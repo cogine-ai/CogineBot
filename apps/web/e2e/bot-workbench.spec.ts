@@ -32,6 +32,10 @@ test("Bots keeps navigation clear of macOS window controls", async ({ page }, te
   expect(box!.x).toBeLessThanOrEqual(16);
   expect(Math.min(box!.y, title!.y)).toBeGreaterThanOrEqual(36);
   expect(title!.x).toBeGreaterThan(box!.x + box!.width);
+  const sun = page.locator('use[href="#wb-sol"]');
+  await expect(sun).toBeVisible();
+  const rays = await sun.boundingBox();
+  expect(rays!.width).toBeCloseTo(rays!.height, 1);
   await captureScreenshot(page, testInfo, "bot-workbench-mac-header");
   await back.click();
   await expect(page).not.toHaveURL(/\/app\/bots$/);

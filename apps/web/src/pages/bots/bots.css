@@ -65,6 +65,16 @@
   overflow: visible;
   z-index: -1;
 }
+.wb-orbit {
+  position: absolute;
+  top: calc(72px + var(--wb-titlebar));
+  right: 0;
+  width: clamp(110px, min(12vw, 19vh), 170px);
+  height: auto;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
 .wb-header,
 .wb-cloud {
   display: flex;

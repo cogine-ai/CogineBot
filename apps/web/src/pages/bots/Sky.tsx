@@ -25,7 +25,6 @@ const stars = [
   [819, 36, 0.82],
   [937, 177, 0.76],
   [1227, 81, 0.7],
-  [1370, 61, 0.5],
   [836, 553, 0.82],
   [512, 594, 1.2],
   [535, 574, 0.5],
@@ -50,6 +49,19 @@ const clouds = [
   [1418, 720, 2.05, 0.97],
 ] as const;
 export const Sky = memo(function Sky() {
+  return (
+    <>
+      <Backdrop />
+      <svg className="wb-orbit" aria-hidden="true" viewBox="-82 -62 164 124">
+        <ellipse rx="122" ry="65" fill="url(#wb-glow)" />
+        <use href="#wb-sol" className="wb-day" />
+        <use href="#wb-saturn" transform="scale(.88)" className="wb-night" />
+      </svg>
+    </>
+  );
+});
+
+function Backdrop() {
   return (
     <svg className="wb-sky" aria-hidden="true" viewBox="0 0 1400 780" preserveAspectRatio="none">
       <defs>
@@ -190,11 +202,6 @@ export const Sky = memo(function Sky() {
           <use href="#wb-cloud" transform={`translate(${x} ${y}) scale(${s})`} />
         </g>
       ))}
-      <g transform="translate(1318 62)">
-        <ellipse rx="122" ry="65" fill="url(#wb-glow)" />
-        <use href="#wb-sol" className="wb-day" />
-        <use href="#wb-saturn" transform="scale(.88)" className="wb-night" />
-      </g>
       <g
         transform="translate(52 28) scale(.9) rotate(-8)"
         strokeLinejoin="round"
@@ -226,4 +233,4 @@ export const Sky = memo(function Sky() {
       ))}
     </svg>
   );
-});
+}
