@@ -26,6 +26,7 @@ import {
   createThreadMessageInTransaction,
   isDirectPeerRun,
   loadDirectPeerInputs,
+  lockSpaceLifecycle,
   settleCollaborationReturnInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -900,9 +901,15 @@ export async function returnBotMessageOutcome(
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
   });
-  if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    return true;
+  if (current?.status === "completed") {
+    // A T3 rebind must see either the deferred wait or a request with no work left to defer.
+    const deferred = await deps.prisma.$transaction(async (tx) => {
+      await lockSpaceLifecycle(tx, run.spaceId);
+      if (!(await peerRequestWorkInFlight(tx, run.id))) return false;
+      await markBotOutcomeReturned(tx, run.id);
+      return true;
+    });
+    if (deferred) return true;
   }
   for (const source of sources) {
     const alreadyReturned = sent.some((message) =>
@@ -958,7 +965,7 @@ export function workPoolReportNote(status: string | null | undefined) {
   return "Work pool report was not posted.";
 }
 
-export async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
+export async function markBotOutcomeReturned(prisma: Pick<PrismaClient, "run">, runId: string) {
   await prisma.run.updateMany({
     where: {
       id: runId,
@@ -989,6 +996,14 @@ export async function peerRequestWorkInFlight(
       OR: [
         { origin: "bot_peer", collaborationStatus: "waiting_peer" },
         { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
+        // Rebinding clears the wake pointer, but a started result carrier still owes its
+        // original request a report. Superseded queued wakes and input prompts do not.
+        {
+          trigger: { in: ["cloud_agent", "work_pool"] },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          startedAt: { not: null },
+          clientNonce: { startsWith: "t3-wake:", not: { contains: ":pending:" } },
+        },
         {
           status: "completed",
           botOutcomeReturnedAt: null,
