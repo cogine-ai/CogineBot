@@ -32,6 +32,11 @@ export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
   const chief = page.getByText("Chief", { exact: true }).first();
   await integrations.or(chief).or(page.getByText("Opening chat…")).waitFor({ timeout: 20_000 });
   if (await integrations.isVisible()) {
+    // While the panel grows, scrolling Skip into view can move it between pointer down and up.
+    await page.waitForFunction(() => {
+      const panel = document.querySelector(".first-run-panel");
+      return !panel?.getAnimations().some((animation) => animation.playState === "running");
+    });
     if (testInfo) await captureScreenshot(page, testInfo, "02-connect-apps");
     await page.getByRole("button", { name: "Skip", exact: true }).click();
   }
