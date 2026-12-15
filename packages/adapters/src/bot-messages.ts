@@ -761,6 +761,7 @@ export async function messageBot(
         botId: target.id,
         name: target.name,
         replayed: true as const,
+        alreadyAnswered: true as const,
         note: "This request already has a result. Nothing was sent. Use status for additional evidence or corrections.",
       };
     }
@@ -928,25 +929,31 @@ export async function returnBotMessageOutcome(
     const message = [report, outcomeUnknown ? missingPeerReport(sender.name) : outcomeText]
       .filter(Boolean)
       .join("\n\n");
-    const outcome = await messageBot(
-      deps,
-      sourceRun,
-      sender,
-      {
-        bot_id: source.fromBotId,
-        message,
-        intent: alreadyReturned && report ? "status" : intent,
-        deliveryKey:
-          sources.length === 1
-            ? `auto-outcome:${run.id}`
-            : `auto-outcome:${run.id}:${source.returnToMessageId ?? source.fromBotId}`,
-      },
-      {
-        allowTerminalSource: true,
-        returnToMessageId: source.returnToMessageId,
-        outcomeUnknown,
-      },
-    );
+    const send = (body: string, kind: "result" | "status") =>
+      messageBot(
+        deps,
+        sourceRun,
+        sender,
+        {
+          bot_id: source.fromBotId,
+          message: body,
+          intent: kind,
+          deliveryKey:
+            sources.length === 1
+              ? `auto-outcome:${run.id}`
+              : `auto-outcome:${run.id}:${source.returnToMessageId ?? source.fromBotId}`,
+        },
+        {
+          allowTerminalSource: true,
+          returnToMessageId: source.returnToMessageId,
+          outcomeUnknown: kind === "result" && outcomeUnknown,
+        },
+      );
+    let outcome = await send(message, alreadyReturned ? "status" : intent);
+    // A different run may have won the receipt lock. A replay of our own key needs no follow-up.
+    if (report && outcome.ok && "alreadyAnswered" in outcome && outcome.alreadyAnswered) {
+      outcome = await send(report, "status");
+    }
     if (!outcome.ok) {
       if (outcome.error !== "policy_disabled") return false;
       await settlePeerDelivery(deps, run.id, "policy_disabled");

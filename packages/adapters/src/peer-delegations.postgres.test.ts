@@ -8,7 +8,7 @@ import { BOT_MESSAGE_MAX_LENGTH, teammateResultPreview } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import { markBotOutcomeReturned, messageBot, returnBotMessageOutcome } from "./bot-messages.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
@@ -444,6 +444,69 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       text: expect.stringContaining("outcome is unknown"),
     });
     expect(verdict?.text).toContain("Work pool report unavailable");
+  });
+
+  it.each(["", "Passed"])(
+    "separates persisted warnings from recovered verdict %s",
+    async (text) => {
+      const f = await fixture();
+      const delivery = await f.start((await f.request()).id);
+      const warning = "Work pool report unavailable for this Bot request.";
+      await prisma.message.create({
+        data: {
+          role: "bot",
+          threadId: delivery.threadId,
+          runId: delivery.id,
+          seq: 701,
+          blocks: [text, warning].filter(Boolean).map((value) => ({ kind: "text", text: value })),
+        },
+      });
+      await f.finish(delivery.id);
+      await prisma.run.update({
+        where: { id: delivery.id },
+        data: { workPoolReportStatus: "unavailable" },
+      });
+      await createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) }).reconcileOnce();
+      const verdict = (await f.coderInbox())[0]?.received;
+      expect(Boolean(verdict?.outcomeUnknown)).toBe(!text);
+      expect(verdict?.text).toContain(text || "outcome is unknown");
+      expect(verdict?.text.split(warning)).toHaveLength(2);
+    },
+  );
+
+  it("forwards the warning as status when a wake has answered first", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const wake = await f.startRun(f.tester, {
+      trigger: "cloud_agent",
+      peerRequestRunId: delivery.id,
+    });
+    await messageBot(
+      f.deps,
+      wake,
+      f.tester.bot,
+      {
+        bot_id: f.coder.bot.id,
+        intent: "result",
+        message: "Passed",
+      },
+      { servedRequest: delivery },
+    );
+    await f.finish(wake.id);
+    await markBotOutcomeReturned(prisma, wake.id);
+    await f.finish(delivery.id);
+    await prisma.run.update({
+      where: { id: delivery.id },
+      data: { workPoolReportStatus: "unavailable" },
+    });
+    for (let i = 0; i < 2; i++) await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "");
+    expect((await f.coderInbox()).map(({ received }) => received)).toEqual([
+      expect.objectContaining({ intent: "result", text: "Passed" }),
+      expect.objectContaining({
+        intent: "status",
+        text: "Work pool report unavailable for this Bot request.",
+      }),
+    ]);
   });
 
   it("keeps the owner's own words when a teammate receives a request", async () => {

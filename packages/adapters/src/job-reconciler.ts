@@ -14,7 +14,11 @@ import type { Pool, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { AUDIT_PRUNE_BATCH_SIZE, BOT_COLLABORATION_ORIGINS, pruneAuditEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { PoolClient } from "pg";
-import { markBotOutcomeReturned, returnBotMessageOutcome } from "./bot-messages.js";
+import {
+  markBotOutcomeReturned,
+  returnBotMessageOutcome,
+  workPoolReportNote,
+} from "./bot-messages.js";
 import { settlePeerDelivery } from "./collaboration-policy.js";
 import { scheduleComputerControlExpiry } from "./computer-control.js";
 import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-delivery.js";
@@ -400,6 +404,7 @@ export function createJobReconciler(
             origin: true,
             trigger: true,
             peerRequestRunId: true,
+            workPoolReportStatus: true,
             clientNonce: true,
             status: true,
             error: true,
@@ -416,7 +421,7 @@ export function createJobReconciler(
             const transcript =
               run.status === "failed" || cancelled
                 ? { text: "", progressOnly: false }
-                : await botRunOutcomeText(deps.prisma, run.id);
+                : await botRunOutcomeText(deps.prisma, run.id, run.workPoolReportStatus);
             const text = exhaustedT3Wake
               ? run.clientNonce?.includes(":unreadable:")
                 ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
@@ -745,6 +750,7 @@ async function botRunOutcomeText(
     };
   },
   runId: string,
+  reportStatus: string | null,
 ): Promise<{ text: string; progressOnly: boolean }> {
   const messages = await prisma.message.findMany({
     where: { runId, role: "bot" },
@@ -753,10 +759,21 @@ async function botRunOutcomeText(
   });
   const progressParts: string[] = [];
   const finalParts: string[] = [];
+  const reportNote = reportStatus ? workPoolReportNote(reportStatus) : "";
   for (const message of messages) {
-    const text = messageText(message.blocks);
+    const progress = isUserProgressClientNonce(message.clientNonce);
+    const blocks = message.blocks;
+    // The executor appends a separate warning block. The return path adds it back once.
+    if (reportNote && !progress && Array.isArray(blocks)) {
+      const last = blocks.at(-1);
+      if (last?.kind === "text" && last.text === reportNote) {
+        finalParts.push(messageText(blocks.slice(0, -1)));
+        continue;
+      }
+    }
+    const text = messageText(blocks);
     if (!text) continue;
-    if (isUserProgressClientNonce(message.clientNonce)) progressParts.push(text);
+    if (progress) progressParts.push(text);
     else finalParts.push(text);
   }
   // Prefer the latest non-progress reply when present so earlier untagged mid-run
