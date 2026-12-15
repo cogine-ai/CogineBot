@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Actor } from "@rakazo/contracts";
+import { BOT_CHAT_PROFILE_FIELDS } from "@rakazo/contracts";
 
 import type { Prisma, PrismaClient } from "./client.js";
 import { runAsSystem } from "./row-security.js";
@@ -33,12 +34,7 @@ export function chatRevision(bot: Definition) {
     .update(
       JSON.stringify([
         bot.id,
-        bot.name,
-        bot.title,
-        bot.description,
-        bot.color,
-        bot.role,
-        bot.instructions,
+        ...BOT_CHAT_PROFILE_FIELDS.map((field) => bot[field]),
         bot.teamAccessKey,
         bot.teamAccessVersion,
       ]),

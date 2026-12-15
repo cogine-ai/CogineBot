@@ -230,11 +230,74 @@ describe("bot settings device voice menu", () => {
     expect(written()).toEqual([
       ["bots/setTeamAccess", { botId: "bot-fixture", revision: "reviewed", shared: true }],
     ]);
+    expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(1);
   });
 
-  it.each([true, false])(
-    "saves edited instructions safely when changing shared=%s",
-    async (shared) => {
+  it.each(["save", "publish"])(
+    "requires fresh review when another device changes instructions during %s",
+    async (stage) => {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const profile = {
+        ...(await normal("bots/get")),
+        role: "general",
+        description: "Support",
+        instructions: "Original",
+        chatAccess: { kind: "creator", shared: false, revision: "r1" },
+      };
+      const published: string[] = [];
+      mocks.rpc.mockImplementation(async (proc: string, input) => {
+        if (proc === "bots/get") return { ...profile };
+        if (proc === "bots/update") {
+          profile.name = input.name;
+          profile.instructions = "Changed elsewhere";
+          profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
+          return { ...profile };
+        }
+        if (proc === "bots/setTeamAccess") {
+          if (stage === "publish" && input.revision === "r1") {
+            profile.instructions = "Changed elsewhere";
+            profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
+            throw Object.assign(new Error("Bot settings changed. Review them again."), {
+              code: "CONFLICT",
+            });
+          }
+          published.push(input.revision);
+          return { ok: true };
+        }
+        return normal(proc, input);
+      });
+      await render();
+      await act(async () => {
+        if (stage === "save") {
+          const name = container.querySelector<HTMLInputElement>('input[value="Fixture"]')!;
+          name.value = "Renamed";
+          name.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        container.querySelector<HTMLButtonElement>('[data-choice="choice:team"]')!.click();
+      });
+      const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => save.click());
+      expect(mocks.alert.mock.calls[0]![1]).toContain("Original");
+      await act(async () => mocks.alert.mock.calls[0]![2][1].onPress());
+      expect(published).toEqual([]);
+      expect(container.textContent).toContain("Bot settings changed. Review them again.");
+      await act(async () => save.click());
+      expect(mocks.alert.mock.calls[1]![1]).toContain("Changed elsewhere");
+      await act(async () => mocks.alert.mock.calls[1]![2][1].onPress());
+      expect(published).toEqual(["r2"]);
+      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(
+        stage === "publish" ? 2 : 1,
+      );
+    },
+  );
+
+  it.each([
+    { shared: true, conflict: false },
+    { shared: true, conflict: true },
+    { shared: false, conflict: false },
+  ])(
+    "saves edited instructions safely when changing shared=$shared with conflict=$conflict",
+    async ({ shared, conflict }) => {
       const normal = mocks.rpc.getMockImplementation()!;
       const profile = {
         ...(await normal("bots/get")),
@@ -258,6 +321,10 @@ describe("bot settings device voice menu", () => {
         if (proc === "bots/setTeamAccess") {
           if (rejectOnce) {
             rejectOnce = false;
+            if (conflict) {
+              profile.chatAccess = { ...profile.chatAccess, revision: "refreshed" };
+              throw Object.assign(new Error("Settings changed"), { code: "CONFLICT" });
+            }
             throw new Error("Save failed");
           }
           profile.chatAccess = { ...profile.chatAccess, shared: !shared, revision: "r3" };
@@ -295,9 +362,15 @@ describe("bot settings device voice menu", () => {
           ? ["bots/setTeamAccess", "bots/setTeamAccess", "bots/update"]
           : ["bots/update", "bots/setTeamAccess", "bots/setTeamAccess"],
       );
-      expect(writes[1]![1]).toMatchObject({ shared: !shared, revision: shared ? "r1" : "r2" });
+      expect(writes[1]![1]).toMatchObject({
+        shared: !shared,
+        revision: conflict ? "refreshed" : shared ? "r1" : "r2",
+      });
       expect(profile.instructions).toBe("New draft");
       expect(profile.chatAccess.shared).toBe(!shared);
+      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(
+        conflict ? 2 : 1,
+      );
     },
   );
 

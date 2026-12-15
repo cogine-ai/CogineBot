@@ -128,6 +128,16 @@ export const BotSchema = z.object({
 });
 export type Bot = z.infer<typeof BotSchema>;
 
+// Keep the confirmation and the server's revision hash on the same profile fields.
+export const BOT_CHAT_PROFILE_FIELDS = [
+  "name",
+  "title",
+  "description",
+  "color",
+  "role",
+  "instructions",
+] as const satisfies readonly (keyof Bot)[];
+
 export const ReorderBotsInput = z.object({
   botIds: z
     .array(Id)
