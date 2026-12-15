@@ -883,7 +883,7 @@ export async function returnBotMessageOutcome(
     return true;
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
-  const message = [report, text].filter(Boolean).join("\n\n").trim();
+  const outcomeText = text.trim();
   if (current?.origin === "external_agent") return finish();
   const sourceRun = {
     ...run,
@@ -917,13 +917,17 @@ export async function returnBotMessageOutcome(
       ),
     );
     if (alreadyReturned && !report) continue;
+    const outcomeUnknown = !alreadyReturned && !outcomeText;
+    const message = [report, outcomeUnknown ? missingPeerReport(sender.name) : outcomeText]
+      .filter(Boolean)
+      .join("\n\n");
     const outcome = await messageBot(
       deps,
       sourceRun,
       sender,
       {
         bot_id: source.fromBotId,
-        message: message || missingPeerReport(sender.name),
+        message,
         intent: alreadyReturned && report ? "status" : intent,
         deliveryKey:
           sources.length === 1
@@ -933,7 +937,7 @@ export async function returnBotMessageOutcome(
       {
         allowTerminalSource: true,
         returnToMessageId: source.returnToMessageId,
-        outcomeUnknown: !message,
+        outcomeUnknown,
       },
     );
     if (!outcome.ok) {

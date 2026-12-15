@@ -393,6 +393,24 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
   });
 
+  it("keeps a missing verdict unknown alongside a work pool warning", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    await f.finish(delivery.id);
+    await prisma.run.update({
+      where: { id: delivery.id },
+      data: { workPoolReportStatus: "unavailable" },
+    });
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "   ");
+    const verdict = (await f.coderInbox())[0]?.received;
+    expect(verdict).toMatchObject({
+      intent: "result",
+      outcomeUnknown: true,
+      text: expect.stringContaining("outcome is unknown"),
+    });
+    expect(verdict?.text).toContain("Work pool report unavailable");
+  });
+
   it("keeps the owner's own words when a teammate receives a request", async () => {
     const f = await fixture();
     const owner = await prisma.message.create({
