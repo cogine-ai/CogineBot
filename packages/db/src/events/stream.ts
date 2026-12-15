@@ -243,7 +243,7 @@ export async function* followThreadEvents(
   }
 }
 
-function threadTopic(threadId: string): string {
+export function threadTopic(threadId: string): string {
   return `thread:${threadId}`;
 }
 
@@ -271,7 +271,7 @@ export function mapProductEvent(event: {
   };
 }
 
-class ChangeLatch {
+export class ChangeLatch {
   generation = 0;
   private wake: (() => void) | undefined;
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NotificationMessage } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
+import type { PrismaClient } from "@rakazo/db";
 
 export const NOTIFY_OWNER_KINDS = ["decide", "ready", "stuck", "proposal"] as const;
 export type NotifyOwnerKind = (typeof NOTIFY_OWNER_KINDS)[number];
@@ -89,7 +90,78 @@ export class NotifyOwnerDeduper {
 
 export const defaultNotifyOwnerDeduper = new NotifyOwnerDeduper();
 
+type NoticeTask = {
+  prisma: PrismaClient;
+  userId: string;
+  holdingId?: string;
+  requestRunId?: string;
+};
+
+// A helper can be woken by the request itself or later by its own list item.
+// Only share a push when the request unambiguously names the owner's item.
+async function readyItem(task: NoticeTask, input: NotifyOwnerInput, holdingId?: string) {
+  const { prisma, userId } = task;
+  const { spaceId, botId } = input;
+  const local = holdingId ?? task.holdingId;
+  const request = holdingId && holdingId !== task.holdingId ? undefined : task.requestRunId;
+  if (!local && !request) return undefined;
+  const own = local ? { id: local, botId } : undefined;
+  const parents = await prisma.$queryRaw<{ id: string | null; botId: string | null }[]>`
+    WITH sources AS (
+      SELECT ${request ?? null}::text AS id WHERE ${request ?? null}::text IS NOT NULL
+      UNION
+      SELECT b."requestRunId" FROM t3_thread_bindings b
+      WHERE b."holdingId"=${local ?? null} AND b."spaceId"=${spaceId}
+        AND b."botId"=${botId} AND b."userId"=${userId}
+    )
+    SELECT DISTINCT item.id, item."botId" FROM sources s
+    LEFT JOIN runs r ON r.id=s.id AND r."spaceId"=${spaceId} AND r."userId"=${userId}
+      AND r."botId"=${botId} AND r.origin='bot_peer' AND r."collaborationStatus"<>'policy_disabled'
+    LEFT JOIN messages q ON q.id=r."collaborationMessageId" AND q."runId"=r."parentRunId" AND q.role='bot'
+      AND q.blocks->0->>'kind'='bot_message_sent' AND q.blocks->0->>'toBotId'=${botId}
+      AND q.blocks->0->>'intent' IN ('request','question') AND q.blocks->0->>'handoff' IS DISTINCT FROM 'true'
+    LEFT JOIN runs sender ON sender.id=q."runId" AND sender."threadId"=q."threadId"
+      AND sender."botId"=q."botId" AND sender."userId"=${userId} AND sender."spaceId"=${spaceId}
+    LEFT JOIN scratchpad_items item ON item.id=COALESCE(q.blocks->0->>'holdingId', sender."holdingId")
+      AND item."botId"=sender."botId" AND item."userId"=${userId} AND item."spaceId"=${spaceId}
+      AND item."handoffBotId" IS NULL
+      AND split_part(item."closedOutcome", ':', 1) IS DISTINCT FROM 'handed_off'
+    LIMIT 2
+  `;
+  const [parent] = parents;
+  return parents.length === 1 && parent?.id && parent.botId
+    ? { id: parent.id, botId: parent.botId }
+    : own;
+}
+
+// Do not hold a database transaction across a push, or change the item's
+// updatedAt (a notification is not new work).
+async function claimReadyPush(
+  task: NoticeTask,
+  input: NotifyOwnerInput,
+  holdingId: string | undefined,
+  nowMs: number,
+) {
+  const item = await readyItem(task, input, holdingId);
+  if (!item) return undefined;
+  const { prisma, userId } = task;
+  const at = new Date(nowMs);
+  const count = await prisma.$executeRaw`
+    UPDATE scratchpad_items SET "readyPushAt"=${at}
+    WHERE id=${item.id} AND "botId"=${item.botId} AND "spaceId"=${input.spaceId} AND "userId"=${userId}
+      AND "handoffBotId" IS NULL AND split_part("closedOutcome", ':', 1) IS DISTINCT FROM 'handed_off'
+      AND ("readyPushAt" IS NULL OR "readyPushAt" <= ${new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS)})
+  `;
+  if (!count) return null;
+  return () => prisma.$executeRaw`
+    UPDATE scratchpad_items SET "readyPushAt"=NULL
+    WHERE id=${item.id} AND "botId"=${item.botId} AND "spaceId"=${input.spaceId} AND "userId"=${userId}
+      AND "readyPushAt"=${at}
+  `;
+}
+
 export type NotifyOwnerDeps = {
+  task?: NoticeTask;
   deduper?: NotifyOwnerDeduper;
   now?: () => number;
   /** Validates that a supplied holdingId belongs to this bot in this space. */
@@ -137,7 +209,11 @@ export async function notifyOwnerFromTool(
     }
   }
 
-  const dedupeScope = notifyOwnerDedupeScope({ kind, text, holdingId });
+  const dedupeScope = notifyOwnerDedupeScope({
+    kind,
+    text,
+    holdingId: holdingId ?? (kind === "ready" ? deps.task?.holdingId : undefined),
+  });
   const deduper = deps.deduper ?? defaultNotifyOwnerDeduper;
   const nowMs = deps.now ? deps.now() : Date.now();
   const lease = deduper.begin(
@@ -160,7 +236,21 @@ export async function notifyOwnerFromTool(
       }
     }
 
-    const pushed = await deps.sendNotification(mapNotifyOwnerKind(kind), text);
+    const release =
+      kind === "ready" && deps.task
+        ? await claimReadyPush(deps.task, input, holdingId, nowMs)
+        : undefined;
+    if (release === null) {
+      lease.release();
+      await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+      return { ok: true, notified: false, deduplicated: true, kind };
+    }
+    let pushed = false;
+    try {
+      pushed = await deps.sendNotification(mapNotifyOwnerKind(kind), text);
+    } finally {
+      if (!pushed) await release?.();
+    }
     await deps.publishChatLine(kind, text, { pushed, dedupeScope });
     if (pushed) {
       lease.commit();

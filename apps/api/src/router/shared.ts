@@ -5,6 +5,7 @@ import type {
   ArtifactStore,
   JobPublisher,
   MemoryStore,
+  RealtimeFanout,
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
@@ -217,6 +218,7 @@ export interface RouterDeps {
   prisma: PrismaClient;
   events: ThreadEvents;
   boardEvents: BoardEvents;
+  realtime?: RealtimeFanout;
   ticketChanges: TicketChangeNotifier;
   auth: Auth;
   jobs: JobPublisher;

@@ -63,6 +63,9 @@ const WelcomePage = lazy(() =>
 const ArtifactsPage = lazy(() =>
   import("./pages/Artifacts").then((module) => ({ default: module.ArtifactsPage })),
 );
+const BotsPage = lazy(() =>
+  import("./pages/bots/Bots").then((module) => ({ default: module.BotsPage })),
+);
 const BoardPage = lazy(() =>
   import("./pages/Board").then((module) => ({ default: module.BoardPage })),
 );
@@ -297,6 +300,7 @@ function SessionApp() {
             <Route path="/app/g/:groupId" element={<ShellPage key={user?.id} />} />
             <Route path="/app/artifacts" element={<ArtifactsPage />} />
             <Route path="/app/artifacts/:artifactId" element={<ArtifactsPage />} />
+            <Route path="/app/bots" element={<BotsPage />} />
             <Route path="/app/board" element={<BoardRoute />} />
             <Route path="/app/:botId" element={<ShellPage key={user?.id} />} />
           </Route>

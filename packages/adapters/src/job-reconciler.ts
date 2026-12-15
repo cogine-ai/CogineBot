@@ -21,7 +21,8 @@ import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-
 import { returnDeferredPeerOutcome } from "./peer-delegations.js";
 import { findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
-import { T3_WAKE_MAX_ATTEMPTS } from "./t3-thread-wake.js";
+import { reconcileDisplacedWake } from "./t3-thread-binding.js";
+import { T3_WAKE_MAX_ATTEMPTS, t3WakeBindingId } from "./t3-thread-wake.js";
 import { isUserProgressClientNonce } from "./user-progress.js";
 
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -362,6 +363,11 @@ export function createJobReconciler(
                 OR: [
                   { status: "completed" },
                   {
+                    status: { in: ["failed", "cancelled"] },
+                    startedAt: { not: null },
+                    clientNonce: { startsWith: "t3-wake:", not: { contains: ":pending:" } },
+                  },
+                  {
                     status: "failed",
                     OR: [
                       {
@@ -432,6 +438,24 @@ export function createJobReconciler(
             const returned = await (async () => {
               const deliveryDeps = { prisma: deps.prisma, jobs: deps.jobs, events };
               const bot = { id: run.botId, name: run.bot.name };
+              const bindingId = t3WakeBindingId(run.clientNonce);
+              if (
+                bindingId &&
+                run.peerRequestRunId &&
+                run.trigger !== "bot_message" &&
+                (cancelled ||
+                  (run.status === "failed" &&
+                    !run.clientNonce?.endsWith(`#${T3_WAKE_MAX_ATTEMPTS}`)))
+              ) {
+                await reconcileDisplacedWake(
+                  { prisma: deps.prisma, events },
+                  run,
+                  bindingId,
+                  run.peerRequestRunId,
+                );
+                await markBotOutcomeReturned(deps.prisma, run.id);
+                return true;
+              }
               if (
                 run.peerRequestRunId &&
                 (run.origin === "peer_return" || run.trigger !== "bot_message")

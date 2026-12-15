@@ -3,11 +3,19 @@ import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { runAsSystem, runAsTenant } from "@rakazo/db";
+import {
+  lockSpaceLifecycle,
+  runAsSystem,
+  runAsTenant,
+  settleCollaborationReturnInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
+import { peerRequestWorkInFlight } from "./bot-messages.js";
+import { notifyCollaborationNotices } from "./collaboration-policy.js";
 import type { ContinuationTask } from "./continuation-context.js";
 import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
+import { DEFERRED_PEER_REQUEST } from "./peer-delegations.js";
 import {
   buildT3WakePrompt,
   decideT3Messages,
@@ -107,6 +115,42 @@ async function scheduleWatch(
   await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId }, availableAt)).catch(() => {
     getLogger().warn("T3 thread watch scheduling deferred to reconciliation");
   });
+}
+
+// Retire only an orphaned wait. A displaced wake can still owe a result until it ends.
+async function settleDisplacedRequest(
+  tx: Prisma.TransactionClient,
+  scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  oldId: string,
+) {
+  const deferred = await tx.run.findFirst({
+    where: { ...scope, id: oldId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
+    select: { id: true },
+  });
+  return deferred && !(await peerRequestWorkInFlight(tx, oldId))
+    ? settleCollaborationReturnInTransaction(tx, oldId)
+    : [];
+}
+
+export async function reconcileDisplacedWake(
+  deps: Pick<T3WatchDeps, "prisma" | "events">,
+  run: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  bindingId: string,
+  requestId: string,
+) {
+  const { spaceId, userId, botId, threadId } = run;
+  const scope = { spaceId, userId, botId, threadId };
+  const notices = await deps.prisma.$transaction(async (tx) => {
+    await lockSpaceLifecycle(tx, spaceId);
+    const binding = await tx.t3ThreadBinding.findFirst({
+      where: { id: bindingId, ...scope },
+      select: { requestRunId: true },
+    });
+    // A still-bound failure belongs to the ordinary wake retry path.
+    if (!binding || binding.requestRunId === requestId) return [];
+    return settleDisplacedRequest(tx, scope, requestId);
+  });
+  await notifyCollaborationNotices(deps.events, notices);
 }
 
 function isT3ToolError(result: unknown): boolean {
@@ -215,11 +259,13 @@ export async function recordT3ThreadBinding(
             }),
         ...state,
       },
-      select: { id: true },
+      select: { id: true, requestRunId: true },
     });
   const committed =
-    input.workPoolRunId || input.workPoolWakeBindingId
+    input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId
       ? await deps.prisma.$transaction(async (tx) => {
+          // Serialize peer deferral and reassignment, including the first insert for a thread.
+          await lockSpaceLifecycle(tx, input.spaceId);
           const scope = {
             spaceId: input.spaceId,
             userId: input.userId,
@@ -237,14 +283,25 @@ export async function recordT3ThreadBinding(
             where: { botId_serverId_t3ThreadId: key },
           });
           if (
-            !input.workPoolRunId ||
-            (previous &&
-              (previous.spaceId !== scope.spaceId ||
-                previous.userId !== scope.userId ||
-                previous.threadId !== scope.threadId ||
-                (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId)))
+            previous &&
+            (previous.spaceId !== scope.spaceId ||
+              previous.userId !== scope.userId ||
+              previous.threadId !== scope.threadId ||
+              (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId))
           )
             return;
+          const bind = async (newAssignment = false) => {
+            const binding = await upsert(tx, newAssignment);
+            const oldId = previous?.requestRunId;
+            if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
+
+            const notices = await settleDisplacedRequest(tx, scope, oldId);
+            return { binding, notices };
+          };
+          if (!input.workPoolRunId) {
+            if (input.workPoolWakeBindingId) return;
+            return bind();
+          }
           if (input.workPoolWakeBindingId) {
             const source = await tx.t3ThreadBinding.findFirst({
               where: {
@@ -272,10 +329,7 @@ export async function recordT3ThreadBinding(
             select: { id: true },
           });
           if (!dispatch) return;
-          const binding = await upsert(
-            tx,
-            Boolean(previous && previous.workPoolRunId !== dispatch.id),
-          );
+          const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
           const notice =
             previous?.workPoolRunId &&
             previous.workPoolRunId !== dispatch.id &&
@@ -288,15 +342,14 @@ export async function recordT3ThreadBinding(
                     "cancelled",
                 )
               : undefined;
-          return { binding, notice };
+          return {
+            binding: result.binding,
+            notices: notice ? [...result.notices, notice] : result.notices,
+          };
         })
-      : { binding: await upsert(deps.prisma), notice: undefined };
+      : { binding: await upsert(deps.prisma), notices: [] };
   if (!committed) return;
-  if (committed.notice) {
-    await deps.events?.notify(committed.notice.threadId, committed.notice.seq).catch(() => {
-      getLogger().warn("Work pool reassignment notice deferred to catch-up");
-    });
-  }
+  if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
   await scheduleWatch(deps, committed.binding.id, nextCheckAt);
   return committed.binding.id;
 }

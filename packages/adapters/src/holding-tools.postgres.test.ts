@@ -317,7 +317,13 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     const targetItem = await prisma.scratchpadItem.findUniqueOrThrow({
       where: { id: handed.handedOffHoldingId! },
     });
-    expect(targetItem.botId).toBe(scope.botBId);
+    expect(targetItem).toMatchObject({
+      botId: scope.botBId,
+      handoffFromBotId: scope.botAId,
+      handoffFromItemId: created.item.id,
+      handoffInitiator: "bot",
+      createdAt: expect.any(Date),
+    });
     expect(targetItem.status).toBe("open");
     expect(targetItem.nextWakeAt).toBeNull();
     expect(targetItem.forBotId).toBe(scope.botAId);
@@ -391,6 +397,11 @@ describePostgres("Holdings persistence, standing uniqueness, and handoffs (Postg
     const received = await prisma.scratchpadItem.findFirstOrThrow({
       where: { botId: botBId, kind: "held" },
     });
-    expect(received.notes).toBe("Updated verification steps");
+    expect(received).toMatchObject({
+      notes: "Updated verification steps",
+      handoffFromBotId: botAId,
+      handoffFromItemId: item.id,
+      handoffInitiator: "owner",
+    });
   });
 });

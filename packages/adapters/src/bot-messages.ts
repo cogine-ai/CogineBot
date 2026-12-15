@@ -26,6 +26,7 @@ import {
   createThreadMessageInTransaction,
   isDirectPeerRun,
   loadDirectPeerInputs,
+  lockSpaceLifecycle,
   settleCollaborationReturnInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -299,6 +300,10 @@ async function loadBotMessageContext(
   return botMessageContext(Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : []);
 }
 
+export function missingPeerReport(name: string) {
+  return `${name} ended the request without a final report. The outcome is unknown.`;
+}
+
 export async function messageBot(
   deps: PeerDispatchDeps & { workPool?: WorkPoolToolCapability },
   run: {
@@ -328,6 +333,7 @@ export async function messageBot(
   },
   options?: {
     allowTerminalSource?: boolean;
+    outcomeUnknown?: boolean;
     returnToMessageId?: string;
     servedRequest?: Parameters<typeof loadPeerSourceContexts>[1];
     workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
@@ -430,18 +436,22 @@ export async function messageBot(
         .digest("hex")}`
     : input.deliveryKey;
   const deliveryKey = dispatchKey ? `bot-message:${dispatchKey}` : undefined;
-  const replayed = () =>
+  const expectsReply = botMessageExpectsReply(intent, handoff);
+  const replayed = (blocks: unknown) =>
     ({
       ok: true as const,
       botId: target.id,
       name: target.name,
       delivered: message,
+      ...(expectsReply &&
+        Array.isArray(blocks) && { requestId: botMessageContext(blocks)?.returnToMessageId }),
       replayed: true as const,
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
   const outboundBlock: MessageBlock = {
     kind: "bot_message_sent",
+    ...(options?.outcomeUnknown && { outcomeUnknown: true }),
     toBotId: target.id,
     toBotName: target.name,
     text: message,
@@ -458,6 +468,7 @@ export async function messageBot(
         ok: true;
         runId: string;
         enqueue: boolean;
+        requestId: string;
         targetEventSeq: number;
         senderEventSeq: number;
         workPoolReportStatus?: string;
@@ -470,6 +481,8 @@ export async function messageBot(
     | {
         ok: true;
         replayed: true;
+        alreadyAnswered?: boolean;
+        blocks?: unknown;
       };
   try {
     committed = await withTransactionRetry(() =>
@@ -498,6 +511,7 @@ export async function messageBot(
             select: {
               id: true,
               runId: true,
+              blocks: true,
               sourceRuns: {
                 where: { collaborationStatus: "policy_disabled" },
                 select: { id: true },
@@ -507,7 +521,28 @@ export async function messageBot(
           });
           if (already && (await isCancelledDelivery(tx, already)))
             return { ok: false as const, error: "policy_disabled" };
-          if (already) return { ok: true as const, replayed: true as const };
+          if (already)
+            return { ok: true as const, replayed: true as const, blocks: already.blocks };
+        }
+
+        // A live turn, its wake and automatic recovery have different tool keys.
+        // They all hold the same thread locks here. Only one can answer this receipt.
+        if (intent === "result" && request?.returnToMessageId) {
+          const answered = await tx.message.findFirst({
+            where: {
+              threadId: targetThreadId,
+              role: "user",
+              replyToMessageId: request.returnToMessageId,
+              blocks: {
+                array_contains: [
+                  { kind: "bot_message_received", fromBotId: sender.id, intent: "result" },
+                ],
+              },
+            },
+            select: { id: true },
+          });
+          if (answered)
+            return { ok: true as const, replayed: true as const, alreadyAnswered: true };
         }
 
         const senderStillRunning = await tx.run.findFirst({
@@ -553,6 +588,7 @@ export async function messageBot(
         });
         const inboundBlock: MessageBlock = {
           kind: "bot_message_received",
+          ...(options?.outcomeUnknown && { outcomeUnknown: true }),
           fromBotId: sender.id,
           fromBotName: sender.name,
           text: message,
@@ -683,6 +719,7 @@ export async function messageBot(
           ok: true as const,
           runId: nextRun.id,
           enqueue: true,
+          requestId: outbound.id,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
           workPoolReportStatus,
@@ -703,6 +740,7 @@ export async function messageBot(
         select: {
           id: true,
           runId: true,
+          blocks: true,
           sourceRuns: {
             where: { collaborationStatus: "policy_disabled" },
             select: { id: true },
@@ -712,11 +750,22 @@ export async function messageBot(
       });
       if (winner && (await isCancelledDelivery(deps.prisma, winner)))
         return { ok: false as const, error: "policy_disabled" };
-      if (winner) return replayed();
+      if (winner) return replayed(winner.blocks);
     }
     throw error;
   }
-  if ("replayed" in committed) return replayed();
+  if ("replayed" in committed) {
+    if (committed.alreadyAnswered) {
+      return {
+        ok: true as const,
+        botId: target.id,
+        name: target.name,
+        replayed: true as const,
+        note: "This request already has a result. Nothing was sent. Use status for additional evidence or corrections.",
+      };
+    }
+    return replayed(committed.blocks);
+  }
   if (!committed.ok) return committed;
 
   await deps.events.notify(targetThreadId, committed.targetEventSeq).catch((error) => {
@@ -736,6 +785,7 @@ export async function messageBot(
     botId: target.id,
     name: target.name,
     delivered: message,
+    ...(expectsReply && { requestId: committed.requestId }),
     ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
       ? `${target.name} received the task. Their replies go directly to the user.`
@@ -834,7 +884,7 @@ export async function returnBotMessageOutcome(
     return true;
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
-  const message = [report, text].filter(Boolean).join("\n\n").trim();
+  const outcomeText = text.trim();
   if (current?.origin === "external_agent") return finish();
   const sourceRun = {
     ...run,
@@ -851,9 +901,15 @@ export async function returnBotMessageOutcome(
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
   });
-  if (current?.status === "completed" && (await peerRequestWorkInFlight(deps.prisma, run.id))) {
-    await markBotOutcomeReturned(deps.prisma, run.id);
-    return true;
+  if (current?.status === "completed") {
+    // A T3 rebind must see either the deferred wait or a request with no work left to defer.
+    const deferred = await deps.prisma.$transaction(async (tx) => {
+      await lockSpaceLifecycle(tx, run.spaceId);
+      if (!(await peerRequestWorkInFlight(tx, run.id))) return false;
+      await markBotOutcomeReturned(tx, run.id);
+      return true;
+    });
+    if (deferred) return true;
   }
   for (const source of sources) {
     const alreadyReturned = sent.some((message) =>
@@ -868,20 +924,28 @@ export async function returnBotMessageOutcome(
       ),
     );
     if (alreadyReturned && !report) continue;
+    const outcomeUnknown = !alreadyReturned && !outcomeText;
+    const message = [report, outcomeUnknown ? missingPeerReport(sender.name) : outcomeText]
+      .filter(Boolean)
+      .join("\n\n");
     const outcome = await messageBot(
       deps,
       sourceRun,
       sender,
       {
         bot_id: source.fromBotId,
-        message: message || `${sender.name} finished your request without a final report.`,
+        message,
         intent: alreadyReturned && report ? "status" : intent,
         deliveryKey:
           sources.length === 1
             ? `auto-outcome:${run.id}`
             : `auto-outcome:${run.id}:${source.returnToMessageId ?? source.fromBotId}`,
       },
-      { allowTerminalSource: true, returnToMessageId: source.returnToMessageId },
+      {
+        allowTerminalSource: true,
+        returnToMessageId: source.returnToMessageId,
+        outcomeUnknown,
+      },
     );
     if (!outcome.ok) {
       if (outcome.error !== "policy_disabled") return false;
@@ -901,7 +965,7 @@ export function workPoolReportNote(status: string | null | undefined) {
   return "Work pool report was not posted.";
 }
 
-export async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {
+export async function markBotOutcomeReturned(prisma: Pick<PrismaClient, "run">, runId: string) {
   await prisma.run.updateMany({
     where: {
       id: runId,
@@ -932,6 +996,14 @@ export async function peerRequestWorkInFlight(
       OR: [
         { origin: "bot_peer", collaborationStatus: "waiting_peer" },
         { origin: "peer_return", status: { in: [...ACTIVE_RUN_STATUSES] } },
+        // Rebinding clears the wake pointer, but a started result carrier still owes its
+        // original request a report. Superseded queued wakes and input prompts do not.
+        {
+          trigger: { in: ["cloud_agent", "work_pool"] },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          startedAt: { not: null },
+          clientNonce: { startsWith: "t3-wake:", not: { contains: ":pending:" } },
+        },
         {
           status: "completed",
           botOutcomeReturnedAt: null,

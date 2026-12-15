@@ -133,6 +133,7 @@ import {
   TriangleAlert,
   UserRound,
   Users,
+  Workflow,
   X,
 } from "lucide-react";
 import type { CSSProperties, MutableRefObject } from "react";
@@ -6850,6 +6851,17 @@ export function ShellPage() {
         <div
           className={`mx-2.5 flex shrink-0 border-t border-border px-1.5 ${compactSidebar ? "flex-col items-center gap-1 py-2" : "h-[60px] items-center justify-between"}`}
         >
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="bot-workbench"
+            aria-label={t`Bots`}
+            title={t`Bots`}
+            onClick={() => navigate("/app/bots")}
+          >
+            <Workflow size={16} />
+            {!compactSidebar && <Trans>Bots</Trans>}
+          </Button>
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger
               data-testid="user-menu-trigger"

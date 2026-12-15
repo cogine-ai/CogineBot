@@ -13,8 +13,11 @@ import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation
 import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
+import { loadTaskItemRecord } from "./holding-context.js";
+import { addHoldingFromTool, updateHoldingFromTool } from "./holding-tools.js";
 import { LocalAgentHomeStore } from "./home.js";
 import { createJobReconciler } from "./job-reconciler.js";
+import { NotifyOwnerDeduper, notifyOwnerFromTool } from "./notify-owner.js";
 import {
   describeOutstandingDelegations,
   linkT3BindingToPeerRequest,
@@ -28,6 +31,7 @@ import {
 } from "./peer-delegations.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import { recordT3ThreadBinding } from "./t3-thread-binding.js";
 import { T3_WAKE_MAX_ATTEMPTS, t3WakeAttemptNonce, t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
@@ -212,6 +216,236 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     };
   }
 
+  it("shares a ready push across workers only for a proven collaboration", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.spaceId };
+    const hold = (botId: string) =>
+      prisma.scratchpadItem.create({
+        data: { ...scope, botId, title: "Build" },
+      });
+    const parent = await hold(f.coder.bot.id);
+    const child = await hold(f.tester.bot.id);
+    const unrelated = await hold(f.tester.bot.id);
+    await messageBot(f.deps, f.coderRun, f.coder.bot, {
+      bot_id: f.tester.bot.id,
+      message: "Check",
+      intent: "request",
+      holdingId: parent.id,
+    });
+    const request = await prisma.run.findFirstOrThrow({ where: { botId: f.tester.bot.id } });
+    await f.binding(f.tester, { holdingId: child.id, requestRunId: request.id });
+    const sendNotification = vi.fn(async () => true);
+    const publishChatLine = vi.fn(async () => undefined);
+    let now = Date.now();
+    const push = (item: typeof parent, kind = "ready") =>
+      notifyOwnerFromTool(
+        {
+          now: () => now,
+          deduper: new NotifyOwnerDeduper(),
+          sendNotification,
+          publishChatLine,
+          task: { prisma, userId: f.spaceId, holdingId: item.id },
+        },
+        { spaceId: f.spaceId, botId: item.botId, kind, text: item.id },
+      );
+    await Promise.all([push(parent), push(child)]);
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(publishChatLine).toHaveBeenCalledTimes(2);
+    await push(child, "decide");
+    expect(sendNotification).toHaveBeenCalledTimes(2);
+    sendNotification.mockResolvedValueOnce(false);
+    expect(await push(unrelated)).toMatchObject({ notified: false });
+    expect(await push(unrelated)).toMatchObject({ notified: true });
+    expect(sendNotification).toHaveBeenCalledTimes(4);
+    now += 10 * 60_000;
+    expect(await push(parent)).toMatchObject({ notified: true });
+    await f.binding(f.tester, { holdingId: child.id, requestRunId: "unresolved" });
+    expect(await push(child)).toMatchObject({ notified: true });
+    expect(
+      (await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: parent.id } })).updatedAt,
+    ).toEqual(parent.updatedAt);
+  });
+
+  it("does not claim a previous owner's ready window after a handoff", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.spaceId };
+    const parent = await prisma.scratchpadItem.create({
+      data: { ...scope, botId: f.coder.bot.id, title: "Build" },
+    });
+    await messageBot(f.deps, f.coderRun, f.coder.bot, {
+      bot_id: f.tester.bot.id,
+      message: "Check",
+      intent: "request",
+      holdingId: parent.id,
+    });
+    const request = await prisma.run.findFirstOrThrow({ where: { botId: f.tester.bot.id } });
+    await prisma.scratchpadItem.update({
+      where: { id: parent.id },
+      data: {
+        status: "done",
+        closedOutcome: "handed_off: Ready for review",
+        handoffBotId: f.tester.bot.id,
+      },
+    });
+    await notifyOwnerFromTool(
+      {
+        task: { prisma, userId: f.spaceId, requestRunId: request.id },
+        sendNotification: async () => true,
+        publishChatLine: async () => undefined,
+      },
+      { spaceId: f.spaceId, botId: f.tester.bot.id, kind: "ready", text: "Checked" },
+    );
+    expect(
+      (await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: parent.id } })).readyPushAt,
+    ).toBeNull();
+  });
+
+  it("links a request sent before its item and tells the requester what is still pending", async () => {
+    const f = await fixture();
+    const scope = { spaceId: f.spaceId, userId: f.spaceId, botId: f.coder.bot.id };
+    const send = () =>
+      messageBot(f.deps, f.coderRun, f.coder.bot, {
+        bot_id: f.tester.bot.id,
+        message: "Check",
+        intent: "request",
+        deliveryKey: "send-check",
+      });
+    const sent = await send();
+    const receipt = await f.receipt();
+    expect(sent).toMatchObject({ requestId: receipt.id });
+    expect(await send()).toMatchObject({ requestId: receipt.id, replayed: true });
+    const requestIds = [receipt.id];
+    const item = await addHoldingFromTool(f.deps, { ...scope, title: "Build", requestIds });
+    if (!("item" in item)) throw new Error(item.error);
+    const holdingId = item.item.id;
+    const record = () => loadTaskItemRecord(f.deps, { ...scope, holdingId });
+    expect(await record()).toContain("Tester: awaiting reply");
+    expect((await f.receipt()).block).toMatchObject({ holdingId });
+    await expect(
+      addHoldingFromTool(f.deps, {
+        ...scope,
+        title: "Wrong",
+        requestIds,
+      }),
+    ).resolves.toHaveProperty("error");
+    await expect(
+      addHoldingFromTool(f.deps, {
+        ...scope,
+        botId: f.tester.bot.id,
+        title: "Other",
+        requestIds,
+      }),
+    ).resolves.toHaveProperty("error");
+    expect(await prisma.scratchpadItem.count({ where: { spaceId: f.spaceId } })).toBe(1);
+    const delivery = await f.start(
+      (
+        await prisma.run.findFirstOrThrow({
+          where: { botId: f.tester.bot.id, trigger: "bot_message" },
+        })
+      ).id,
+    );
+    await messageBot(f.deps, delivery, f.tester.bot, {
+      bot_id: f.coder.bot.id,
+      intent: "status",
+      message: "Checking",
+    });
+    expect(await record()).toContain("Tester: awaiting reply");
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Done");
+    expect((await f.coderInbox()).map(({ run }) => run.holdingId)).toEqual([holdingId, holdingId]);
+    expect(await record()).toContain("Tester: result received");
+    expect(await record()).not.toContain("awaiting reply");
+    const next = await f.request("Next job");
+    const id = next.collaborationMessageId!;
+    await expect(
+      updateHoldingFromTool(f.deps, {
+        ...scope,
+        id: holdingId,
+        requestIds: [id, "missing"],
+      }),
+    ).resolves.toHaveProperty("error");
+    expect(await record()).not.toContain("awaiting reply");
+    await expect(
+      updateHoldingFromTool(f.deps, {
+        ...scope,
+        id: holdingId,
+        requestIds: [id],
+      }),
+    ).resolves.toHaveProperty("item");
+    expect(await record()).toContain("Tester: awaiting reply");
+  });
+
+  it("delivers one final receipt across a live request, a wake and automatic return", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    const wake = await f.startRun(f.tester, {
+      trigger: "cloud_agent",
+      peerRequestRunId: delivery.id,
+    });
+    const send = (run: typeof delivery, intent: "result" | "status", message: string) =>
+      messageBot(
+        f.deps,
+        run,
+        f.tester.bot,
+        {
+          bot_id: f.coder.bot.id,
+          message,
+          intent,
+          deliveryKey: randomUUID(),
+        },
+        { servedRequest: delivery },
+      );
+    await send(delivery, "status", "Checking");
+    const results = await Promise.all([
+      send(delivery, "result", "Passed"),
+      send(wake, "result", "All tests passed"),
+    ]);
+    expect(results.filter((r) => "replayed" in r)).toHaveLength(1);
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "Automatic summary");
+    await send(wake, "status", "Additional evidence");
+    expect((await f.coderInbox()).map(({ received }) => received?.intent)).toEqual([
+      "status",
+      "result",
+      "status",
+    ]);
+    const another = await f.start((await f.request()).id);
+    await f.finish(another.id);
+    await returnBotMessageOutcome(f.deps, another, f.tester.bot, "New verdict");
+    expect((await f.coderInbox()).at(-1)?.received?.text).toBe("New verdict");
+  });
+
+  it("marks a silent terminal return as unknown and ends the wait", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    await f.finish(delivery.id);
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "");
+    expect((await f.coderInbox())[0]?.received).toMatchObject({
+      intent: "result",
+      outcomeUnknown: true,
+      text: expect.stringContaining("outcome is unknown"),
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+  });
+
+  it("keeps a missing verdict unknown alongside a work pool warning", async () => {
+    const f = await fixture();
+    const delivery = await f.start((await f.request()).id);
+    await f.finish(delivery.id);
+    await prisma.run.update({
+      where: { id: delivery.id },
+      data: { workPoolReportStatus: "unavailable" },
+    });
+    await returnBotMessageOutcome(f.deps, delivery, f.tester.bot, "   ");
+    const verdict = (await f.coderInbox())[0]?.received;
+    expect(verdict).toMatchObject({
+      intent: "result",
+      outcomeUnknown: true,
+      text: expect.stringContaining("outcome is unknown"),
+    });
+    expect(verdict?.text).toContain("Work pool report unavailable");
+  });
+
   it("keeps the owner's own words when a teammate receives a request", async () => {
     const f = await fixture();
     const owner = await prisma.message.create({
@@ -370,6 +604,138 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     },
   );
 
+  async function reusePeerThread(otherWork?: "another-thread" | "queued-wake" | "running-wake") {
+    const f = await fixture();
+    const first = await f.start((await f.request()).id);
+    const t3 = await f.binding(f.tester, { requestRunId: first.id });
+    if (otherWork === "another-thread") await f.binding(f.tester, { requestRunId: first.id });
+    if (otherWork === "queued-wake" || otherWork === "running-wake") {
+      const queued = otherWork === "queued-wake";
+      const wakeKey = queued ? "pending:input" : "terminal:review";
+      const wake = await f.startRun(f.tester, {
+        trigger: "cloud_agent",
+        ...(queued && { status: "queued", startedAt: null }),
+        peerRequestRunId: first.id,
+        clientNonce: t3WakeNonce(t3.id, wakeKey),
+      });
+      await prisma.t3ThreadBinding.update({
+        where: { id: t3.id },
+        data: { wakeKey, wakeRunId: wake.id },
+      });
+    }
+    await f.finish(first.id);
+    await returnBotMessageOutcome(f.deps, first, f.tester.bot, "Dispatched.");
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+
+    const next = await f.start((await f.request("Check the new revision")).id);
+    const send = async (requestRunId: string) =>
+      recordT3ThreadBinding(
+        { ...f.deps, events: { ...f.deps.events, append: vi.fn() } },
+        {
+          spaceId: f.spaceId,
+          userId: f.spaceId,
+          botId: f.tester.bot.id,
+          threadId: f.tester.thread.id,
+          serverId: t3.serverId,
+          toolName: "t3_thread_send",
+          args: { threadId: t3.t3ThreadId },
+          result: { runId: "new-revision" },
+          requestRunId,
+        },
+      );
+    f.deps.events.notify.mockClear();
+    await send(next.id);
+    return { f, first, next, t3, send };
+  }
+
+  it("settles a displaced wait without routing the new T3 result to the old request", async () => {
+    const { f, first, next, t3, send } = await reusePeerThread();
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({
+      collaborationStatus: "completed",
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    expect(await f.coderInbox()).toEqual([]);
+    expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
+    await f.finish(next.id);
+    await returnBotMessageOutcome(f.deps, next, f.tester.bot, "Dispatched.");
+    await send(next.id);
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({
+      collaborationStatus: "waiting_peer",
+    });
+    await prisma.t3ThreadBinding.update({
+      where: { id: t3.id },
+      data: { status: "completed", terminalRunId: "new-revision" },
+    });
+    const wake = await f.startRun(f.tester, { trigger: "cloud_agent" });
+    await f.finish(wake.id);
+    await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+      continuationBindingId: t3.id,
+      outcome: { text: "New revision passed", intent: "result" },
+    });
+    const inbox = await f.coderInbox();
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(next.collaborationMessageId);
+    expect(inbox[0]?.received?.text).toContain("New revision passed");
+  });
+
+  it("does not keep waiting for a queued wake that lost its binding", async () => {
+    const { f, t3, next } = await reusePeerThread("queued-wake");
+    expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: t3.id } })).toMatchObject({
+      requestRunId: next.id,
+      wakeRunId: null,
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+  });
+
+  it.each(["failed", "cancelled"])(
+    "releases a %s displaced wake without waiting for a retry",
+    async (status) => {
+      const { f, first, next } = await reusePeerThread("running-wake");
+      await prisma.run.updateMany({
+        where: { peerRequestRunId: first.id, trigger: "cloud_agent" },
+        data: { status, completedAt: new Date() },
+      });
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await f.coderInbox()).toEqual([]);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({
+        collaborationStatus: "waiting_peer",
+      });
+    },
+  );
+
+  it("lets a running terminal wake report to the displaced request", async () => {
+    const { f, first, next, t3 } = await reusePeerThread("running-wake");
+    const wake = await prisma.run.findFirstOrThrow({
+      where: { peerRequestRunId: first.id, trigger: "cloud_agent" },
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+    await f.finish(wake.id);
+    await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+      continuationBindingId: t3.id,
+      outcome: { text: "Original verdict", intent: "result" },
+    });
+    const inbox = await f.coderInbox();
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(first.collaborationMessageId);
+    expect(inbox[0]?.received?.text).toContain("Original verdict");
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({
+      collaborationStatus: "waiting_peer",
+    });
+  });
+
+  it("keeps waiting when another T3 thread still serves the displaced request", async () => {
+    const { f, first } = await reusePeerThread("another-thread");
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({
+      collaborationStatus: "waiting_peer",
+    });
+    expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+    expect(await f.coderInbox()).toEqual([]);
+  });
+
   it("returns a teammate's verdict when its own T3 work ends, not when it dispatches", async () => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
@@ -499,7 +865,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         text:
           outcome.intent === "result"
             ? outcome.text
-            : "Tester finished the work for your request without a final report.",
+            : "Tester ended the request without a final report. The outcome is unknown.",
       }),
     ]);
   });
@@ -1165,6 +1531,115 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           });
         }
         expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it("associates explicit progress from a helper item only when its request is unambiguous", async () => {
+      const f = await fixture();
+      const first = await f.request();
+      const scope = { spaceId: f.spaceId, userId: f.spaceId, botId: f.tester.bot.id };
+      const item = await prisma.scratchpadItem.create({ data: { ...scope, title: "Check" } });
+      await f.binding(f.tester, { holdingId: item.id, requestRunId: first.id });
+      const report = () =>
+        f.startRun(f.tester, {
+          trigger: "holding",
+          holdingId: item.id,
+          status: "queued",
+          leaseFence: 1,
+        });
+      const call = {
+        name: "message_bot",
+        args: { bot_id: f.coder.bot.id, message: "More evidence", intent: "status" },
+      };
+      const h = await executorWith(f, [{ toolCalls: [call] }, { toolCalls: [call] }]);
+      try {
+        const started = await f.start(first.id);
+        await f.finish(first.id);
+        await returnBotMessageOutcome(f.deps, started, f.tester.bot, "");
+        await h.executor.continueRun((await report()).id, "worker");
+        const second = await f.request();
+        await f.binding(f.tester, { holdingId: item.id, requestRunId: second.id });
+        await h.executor.continueRun((await report()).id, "worker");
+        const rows = await prisma.message.findMany({
+          where: {
+            threadId: f.coder.thread.id,
+            role: "user",
+            blocks: { array_contains: [{ intent: "status" }] },
+          },
+          orderBy: { seq: "asc" },
+          select: { replyToMessageId: true },
+        });
+        expect(rows.map((row) => row.replyToMessageId)).toEqual([
+          first.collaborationMessageId,
+          null,
+        ]);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it("returns the source receipt ID through the message_bot tool boundary", async () => {
+      const f = await fixture();
+      await f.finish(f.coderRun.id);
+      const next = await f.startRun(f.coder, { status: "queued", leaseFence: 1 });
+      const h = await executorWith(f, [
+        {
+          toolCalls: [
+            {
+              name: "message_bot",
+              args: { bot_id: f.tester.bot.id, message: "Check this", intent: "request" },
+            },
+          ],
+        },
+      ]);
+      try {
+        await h.executor.continueRun(next.id, "worker");
+        const receipt = await f.receipt();
+        const effect = await prisma.externalEffect.findFirstOrThrow({
+          where: { runId: next.id, kind: { endsWith: "message_bot" } },
+        });
+        expect(effect.result).toMatchObject({ requestId: receipt.id });
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it("uses an earlier request ID in holding_add and exposes only that item's replies on wake", async () => {
+      const f = await fixture();
+      const first = await f.request("Check the build");
+      await f.request("Unrelated verification");
+      await f.finish(f.coderRun.id);
+      const next = await f.startRun(f.coder, { status: "queued", leaseFence: 1 });
+      const h = await executorWith(f, [
+        {
+          toolCalls: [
+            {
+              name: "holding_add",
+              args: { title: "Build", requestIds: [first.collaborationMessageId] },
+            },
+          ],
+        },
+        { assistant: "Checking." },
+        { assistant: "Got the report." },
+      ]);
+      try {
+        await h.executor.continueRun(next.id, "worker");
+        const item = await prisma.scratchpadItem.findFirstOrThrow({
+          where: { botId: f.coder.bot.id, title: "Build" },
+        });
+        expect((await f.receipt()).block).toMatchObject({ holdingId: item.id });
+        const started = await f.start(first.id);
+        await f.finish(first.id);
+        await returnBotMessageOutcome(f.deps, started, f.tester.bot, "Passed");
+        const [wake] = await f.coderInbox();
+        expect(wake?.run.holdingId).toBe(item.id);
+        await h.executor.continueRun(wake!.run.id, "worker");
+        const prompt = JSON.stringify(h.runScript.mock.calls.at(-1)?.[0]);
+        expect(prompt).toContain("Tester: result received");
+        expect(prompt).not.toContain("Tester: awaiting reply");
+        expect(prompt).not.toContain("Unrelated verification");
       } finally {
         await h.cleanup();
       }

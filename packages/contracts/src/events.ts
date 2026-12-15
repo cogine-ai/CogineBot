@@ -334,6 +334,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     /** Shown in the sending bot's own chat, so the user can see what it sent. */
     kind: z.literal("bot_message_sent"),
+    outcomeUnknown: z.literal(true).optional(),
     deliveryStatus: BotCollaborationDeliveryStatus.optional(),
     toBotId: Id,
     toBotName: z.string(),
@@ -347,6 +348,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     /** Delivered into the receiving bot's own chat as the prompt that woke it. */
     kind: z.literal("bot_message_received"),
+    outcomeUnknown: z.literal(true).optional(),
     fromBotId: Id,
     fromBotName: z.string(),
     text: z.string(),

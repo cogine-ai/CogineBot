@@ -1,7 +1,11 @@
 import type { BotHoldingSummary, BotHoldingWaitKind } from "@rakazo/contracts";
-import { HOLDING_STAGE_NOTE_MAX } from "@rakazo/contracts";
+import { HOLDING_STAGE_NOTE_MAX, MessageBlock } from "@rakazo/contracts";
+import { botMessageExpectsReply } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { appendEventInTransaction, lockSpaceLifecycle } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import type { PeerDispatchDeps } from "./collaboration-policy.js";
+import { notifyCollaborationNotices } from "./collaboration-policy.js";
 import { buildHandoffWakePrompt } from "./holding-promise.js";
 import { normalizeHoldingPullRequestUrl } from "./holding-pull-requests.js";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
@@ -57,6 +61,7 @@ export type HoldingHandoffCreated = {
 };
 
 export type HoldingToolDeps = {
+  events?: PeerDispatchDeps["events"];
   prisma: PrismaClient;
   now?: () => Date;
   onNextWakeScheduled?: (holdingId: string, nextWakeAt: Date) => Promise<void>;
@@ -235,6 +240,77 @@ async function ownT3Bindings(
   return { bindingIds: rows.map((row) => row.id) };
 }
 
+// Validate the entire set before changing an item. Settlement writes the same
+// receipts under this lock, so linking cannot revert a concurrent return.
+async function prepareRequestLinks(
+  tx: Prisma.TransactionClient,
+  scope: { spaceId: string; userId: string; botId: string; requestIds?: unknown },
+  existingId?: string,
+): Promise<
+  | { error: string }
+  | { apply: (holdingId: string) => Promise<Array<{ threadId: string; seq: number }>> }
+> {
+  const ids = scope.requestIds;
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 20 ||
+    ids.some((id) => typeof id !== "string" || !id.trim())
+  ) {
+    return { error: "Provide 1 to 20 request IDs." } as const;
+  }
+  const { spaceId, userId, botId } = scope;
+  await lockSpaceLifecycle(tx, spaceId);
+  const rows = await tx.message.findMany({
+    where: { id: { in: ids }, botId, role: "bot", thread: { spaceId, userId, botId } },
+    select: { id: true, runId: true, threadId: true, seq: true, blocks: true },
+  });
+  const error = {
+    error: "Use your own teammate requests that are not linked to another item.",
+  } as const;
+  if (rows.length !== new Set(ids).size) return error;
+  const runs = await tx.run.findMany({
+    where: {
+      spaceId,
+      userId,
+      botId,
+      id: { in: rows.flatMap((row) => (row.runId ? [row.runId] : [])) },
+    },
+    select: { id: true, holdingId: true },
+  });
+  const links: {
+    row: (typeof rows)[number];
+    block: Extract<MessageBlock, { kind: "bot_message_sent" }>;
+  }[] = [];
+  for (const row of rows) {
+    const parsed = MessageBlock.array().safeParse(row.blocks);
+    const block = parsed.data?.[0];
+    if (block?.kind !== "bot_message_sent" || !botMessageExpectsReply(block.intent, block.handoff))
+      return error;
+    const held = block.holdingId ?? runs.find((run) => run.id === row.runId)?.holdingId;
+    if (held && held !== existingId) return error;
+    if (!block.holdingId) links.push({ row, block });
+  }
+  return {
+    apply: async (holdingId: string) => {
+      const notices = [];
+      for (const { row, block } of links) {
+        const blocks = [{ ...block, holdingId }, ...(row.blocks as MessageBlock[]).slice(1)];
+        await tx.message.update({ where: { id: row.id }, data: { blocks } });
+        const event = await appendEventInTransaction(tx, {
+          spaceId,
+          botId,
+          threadId: row.threadId,
+          type: "thread.message.updated",
+          payload: { messageId: row.id, messageSeq: row.seq, role: "bot", blocks },
+        });
+        notices.push({ threadId: row.threadId, seq: event.seq });
+      }
+      return notices;
+    },
+  };
+}
+
 async function linkT3Bindings(db: HoldingDbClient, bindingIds: string[], holdingId: string) {
   if (bindingIds.length === 0) return;
   await db.t3ThreadBinding.updateMany({ where: { id: { in: bindingIds } }, data: { holdingId } });
@@ -323,6 +399,7 @@ export async function addHoldingFromTool(
     ownerMessageIds?: string[];
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
+    requestIds?: unknown;
   },
 ) {
   const title = input.title.trim();
@@ -372,20 +449,27 @@ export async function addHoldingFromTool(
     ownerMessageIds: input.ownerMessageIds ?? [],
     pullRequestUrl,
   };
-  const created = linked?.ids.length
-    ? await inHoldingTransaction(deps.prisma, async (tx) => {
-        const bindings = await ownT3Bindings(
-          tx,
-          { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
-          linked.ids,
-        );
-        if ("error" in bindings) return bindings;
-        const item = await tx.scratchpadItem.create({ data });
-        await linkT3Bindings(tx, bindings.bindingIds, item.id);
-        return { item };
-      })
-    : { item: await deps.prisma.scratchpadItem.create({ data }) };
+  const created =
+    linked?.ids.length || input.requestIds !== undefined
+      ? await inHoldingTransaction(deps.prisma, async (tx) => {
+          const bindings = await ownT3Bindings(
+            tx,
+            { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
+            linked?.ids ?? [],
+          );
+          if ("error" in bindings) return bindings;
+          const requests =
+            input.requestIds === undefined ? undefined : await prepareRequestLinks(tx, input);
+          if (requests && "error" in requests) return requests;
+          const item = await tx.scratchpadItem.create({ data });
+          const notices = await requests?.apply(item.id);
+          await linkT3Bindings(tx, bindings.bindingIds, item.id);
+          return { item, notices };
+        })
+      : { item: await deps.prisma.scratchpadItem.create({ data }) };
   if ("error" in created) return created;
+  if (deps.events && "notices" in created && created.notices)
+    await notifyCollaborationNotices(deps.events, created.notices);
   const row = created.item;
 
   if (nextWakeAt) {
@@ -414,6 +498,7 @@ export async function updateHoldingFromTool(
     ownerMessageIds?: string[];
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
+    requestIds?: unknown;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -421,6 +506,8 @@ export async function updateHoldingFromTool(
 
   const now = deps.now ? deps.now() : new Date();
   let targetId = rawId;
+  if (rawId === "standing" && input.requestIds !== undefined)
+    return { error: "Use a held item for teammate requests." };
   if (rawId === "standing") {
     const standing = await ensureStandingHolding(deps, input);
     targetId = standing.id;
@@ -480,11 +567,12 @@ export async function updateHoldingFromTool(
     !inPlace &&
     parsedNext === undefined &&
     input.pullRequestUrl === undefined &&
+    input.requestIds === undefined &&
     !linked?.ids.length
   ) {
     return {
       error:
-        "Provide title, status, notes, stageNote, appendNotes, replaceInNotes, next, pullRequestUrl, and/or t3ThreadIds to update.",
+        "Provide title, status, notes, stageNote, appendNotes, replaceInNotes, next, pullRequestUrl, requestIds, and/or t3ThreadIds to update.",
     };
   }
 
@@ -500,6 +588,13 @@ export async function updateHoldingFromTool(
         linked?.ids ?? [],
       );
       if ("error" in bindings) return bindings;
+      if (existing.kind === "standing" && input.requestIds !== undefined)
+        return { error: "Use a held item for teammate requests." } as const;
+      const requests =
+        input.requestIds === undefined
+          ? undefined
+          : await prepareRequestLinks(tx, input, existing.id);
+      if (requests && "error" in requests) return requests;
       const needsOpen = parsedNext?.hasTimer && input.status === undefined;
       if (needsOpen && existing.status !== "open") {
         return {
@@ -566,14 +661,17 @@ export async function updateHoldingFromTool(
         if (!inPlace && !checkStatus) return { error: "Holding item not found." } as const;
         return { retry: true } as const;
       }
+      const notices = await requests?.apply(updated.id);
       await linkT3Bindings(tx, bindings.bindingIds, updated.id);
 
-      return { updated, parking } as const;
+      return { updated, parking, notices } as const;
     });
 
     if ("retry" in txOutcome) continue;
     if ("error" in txOutcome) return txOutcome;
 
+    if (deps.events && txOutcome.notices)
+      await notifyCollaborationNotices(deps.events, txOutcome.notices);
     if (!txOutcome.parking && parsedNext?.hasTimer && parsedNext.nextWakeAt) {
       await deps.onNextWakeScheduled?.(txOutcome.updated.id, parsedNext.nextWakeAt);
     }
@@ -714,6 +812,9 @@ export async function closeHoldingFromTool(
           planRequired: false,
           nextWakeAt: null,
           wakeKey: "handoff",
+          handoffFromItemId: updated.id,
+          handoffFromBotId: updated.botId,
+          handoffInitiator: input.initiatedByOwner ? "owner" : "bot",
         },
       });
       await tx.scratchpadItem.update({

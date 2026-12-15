@@ -1,0 +1,400 @@
+.wb-world {
+  --wb-titlebar: 0px;
+  position: relative;
+  isolation: isolate;
+  --wb-white: var(--favicon-plate);
+  --wb-soft: color-mix(in srgb, var(--wb-day) 32%, var(--wb-white));
+  --wb-shade: color-mix(in srgb, var(--wb-day) 28%, var(--wb-white));
+  --wb-puff: var(--wb-white);
+  --wb-star: var(--wb-white);
+  --wb-line: var(--wb-ink);
+  --wb-paper: var(--wb-white);
+  --wb-text: var(--wb-ink);
+  --wb-rail: color-mix(in srgb, var(--wb-white) 84%, var(--wb-day));
+  --wb-trim: color-mix(in srgb, var(--wb-white) 56%, var(--wb-day));
+  --wb-desk: color-mix(in srgb, var(--wb-white) 85%, var(--wb-lemon));
+  background: linear-gradient(
+    154deg,
+    var(--wb-blue) -16%,
+    var(--wb-day) 34%,
+    color-mix(in srgb, var(--wb-day) 80%, var(--wb-mint)) 57%,
+    var(--wb-white) 110%
+  );
+}
+.wb-world .wb-night {
+  display: none;
+}
+:root[data-theme="dark"] .wb-world:not([data-theme="light"]),
+.wb-world[data-theme="dark"] {
+  --wb-shade: color-mix(in srgb, var(--wb-iris) 60%, var(--wb-blue));
+  --wb-puff: var(--wb-lavender);
+  --wb-star: var(--wb-lemon);
+  --wb-line: var(--background);
+  --wb-paper: color-mix(in srgb, var(--wb-ink) 86%, var(--background));
+  --wb-text: var(--wb-white);
+  --wb-rail: color-mix(in srgb, var(--wb-ink) 78%, var(--wb-blue));
+  --wb-trim: color-mix(in srgb, var(--wb-ink) 50%, var(--wb-iris));
+  --wb-desk: color-mix(in srgb, var(--wb-ink) 89%, var(--wb-blue));
+  background: linear-gradient(
+    158deg,
+    var(--wb-ink) 0%,
+    color-mix(in srgb, var(--wb-ink) 57%, var(--wb-blue)) 56%,
+    color-mix(in srgb, var(--wb-iris) 88%, var(--wb-pink)) 88%,
+    var(--wb-lavender)
+  );
+  .wb-day {
+    display: none;
+  }
+  .wb-night {
+    display: block;
+  }
+  .wb-sky .wb-puff,
+  .wb-sky > path {
+    opacity: 0.48;
+  }
+}
+.wb-world:has(> .wb-header[data-chrome="darwin"]) {
+  --wb-titlebar: 28px;
+}
+.wb-sky {
+  position: absolute;
+  inset: calc(64px + var(--wb-titlebar)) 0 0;
+  width: 100%;
+  height: calc(100% - 64px - var(--wb-titlebar));
+  pointer-events: none;
+  overflow: visible;
+  z-index: -1;
+}
+.wb-orbit {
+  position: absolute;
+  top: calc(72px + var(--wb-titlebar));
+  right: 0;
+  width: clamp(110px, min(12vw, 19vh), 170px);
+  height: auto;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
+.wb-header,
+.wb-cloud {
+  display: flex;
+  align-items: center;
+  color: var(--wb-ink);
+}
+.wb-header {
+  position: relative;
+  flex: none;
+  gap: 12px;
+  min-height: calc(70px + var(--wb-titlebar));
+  padding: calc(12px + var(--wb-titlebar)) 24px 5px 12px;
+  flex-wrap: wrap;
+}
+.wb-header h1 {
+  width: 106px;
+  transform: rotate(-5deg);
+  filter: drop-shadow(0 3px 0 var(--wb-ink));
+}
+.wb-header .wb-back {
+  color: var(--wb-white);
+  background: color-mix(in srgb, var(--wb-ink) 45%, transparent);
+  border-radius: 50%;
+}
+.wb-header .wb-flag {
+  position: relative;
+  isolation: isolate;
+  max-width: min(280px, 80vw);
+  height: 36px;
+  padding: 0 20px 0 12px;
+  font-weight: 700;
+  color: var(--wb-ink);
+  background: transparent;
+  transform: rotate(1.5deg);
+}
+.wb-header .wb-flag:hover {
+  transform: translateY(-2px) rotate(-1deg);
+}
+.wb-flag .ribbon,
+.wb-cloud .cloud {
+  position: absolute;
+  inset: auto 0 -2px;
+  width: 100%;
+  height: 40px;
+  z-index: -1;
+  filter: drop-shadow(0 2px 0 var(--wb-ink));
+  pointer-events: none;
+}
+.wb-cloud {
+  isolation: isolate;
+  position: relative;
+  margin-inline-start: auto;
+  padding: 0 7px;
+  gap: 4px;
+}
+.wb-cloud .cloud {
+  height: 48px;
+  bottom: -4px;
+}
+.wb-cloud button {
+  border-radius: 24px;
+  color: var(--wb-ink);
+  font-weight: 650;
+  font-size: 13px;
+}
+.wb-cloud button:hover,
+.wb-cloud button[aria-expanded="true"] {
+  background: var(--wb-soft);
+}
+.wb-cloud .wb-icon {
+  fill: var(--wb-lemon);
+}
+.wb-stage {
+  container-type: inline-size;
+}
+.wb-desk {
+  width: clamp(211px, calc(100cqw / var(--wb-columns) - 36px), 244px);
+
+  border-radius: 22px;
+  border: 2.5px solid var(--wb-line);
+  color: var(--wb-text);
+  background: linear-gradient(
+    color-mix(in srgb, var(--wb-color) 24%, var(--wb-desk)),
+    color-mix(in srgb, var(--wb-color) 12%, var(--wb-desk))
+  );
+  box-shadow:
+    0 5px var(--wb-color),
+    0 7px var(--wb-line),
+    0 13px 16px color-mix(in srgb, var(--wb-ink) 22%, transparent);
+}
+.wb-name {
+  font-size: 16px;
+  cursor: pointer;
+}
+.wb-name:focus-visible,
+.wb-card:focus-visible {
+  outline: 3px solid var(--wb-text);
+  outline-offset: -2px;
+  border-radius: 15px;
+}
+.wb-desk .wb-card {
+  border-radius: 11px;
+  background: var(--wb-paper);
+  border-color: var(--wb-trim);
+  font-weight: 550;
+  cursor: pointer;
+}
+.wb-desk .wb-card:not([aria-current]):hover {
+  outline: 2px solid var(--wb-text);
+  outline-offset: -2px;
+}
+.wb-desk .wb-waiting {
+  background: var(--wb-lemon);
+  color: var(--wb-ink);
+  border: 2px solid var(--wb-ink);
+  font-weight: 700;
+}
+.wb-desk .wb-card[aria-current] {
+  background: var(--wb-text);
+  color: var(--wb-paper);
+  border-color: var(--wb-text);
+  font-weight: 700;
+}
+.wb-card[aria-current] .wb-flag-icon {
+  fill: var(--wb-lemon);
+}
+.wb-card[aria-current]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+.wb-companion {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --side: 21%;
+}
+.wb-companion.wb-right {
+  --side: 79%;
+}
+.wb-prop {
+  position: absolute;
+  bottom: 100%;
+  width: 56px;
+  left: calc(100% - var(--side));
+  translate: -50% 0;
+}
+.wb-character {
+  position: absolute;
+  left: var(--side);
+  bottom: calc(100% - 6px);
+  translate: -50% 0;
+  transform-origin: 50% 100%;
+}
+/* Anchor the shadow to the desk while the avatar sways. */
+.wb-companion::before {
+  content: "";
+  position: absolute;
+  left: var(--side);
+  top: -5px;
+  translate: -50% 0;
+  width: 48px;
+  height: 8px;
+  background: radial-gradient(ellipse, var(--wb-ink), transparent 72%);
+  opacity: 0.44;
+}
+.wb-character .rakazo-bot-avatar {
+  filter: drop-shadow(0 -1.25px 0 color-mix(in srgb, var(--wb-white) 48%, transparent));
+}
+.wb-character .rakazo-gaze-avatar > path:first-child {
+  stroke: var(--wb-ink);
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+}
+.wb-character img {
+  outline: 2px solid var(--wb-ink);
+  outline-offset: -2px;
+}
+.wb-rail,
+.wb-hub {
+  background: var(--wb-rail);
+  border-color: var(--wb-line);
+}
+.wb-rail > div:first-child {
+  border-color: var(--wb-trim);
+}
+.wb-hub {
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--wb-ink) 25%, transparent);
+}
+.wb-hub:before {
+  content: "";
+  width: 19px;
+  height: 19px;
+  border-radius: 100%;
+  background: var(--wb-sun);
+  border: 4px solid var(--wb-rail);
+  outline: 1.5px solid var(--wb-ink);
+  box-shadow: 0 0 0 6px var(--wb-trim);
+}
+.wb-tread {
+  color: var(--wb-trim);
+}
+.wb-plug {
+  background: var(--wb-line);
+}
+.wb-packet {
+  outline: 2px solid var(--wb-ink);
+  border-radius: 7px;
+  box-shadow: 0 3px 3px color-mix(in srgb, var(--wb-ink) 30%, transparent);
+}
+.wb-world aside {
+  margin: 10px 14px 14px 0;
+  border: 2px solid var(--wb-line);
+  border-radius: 22px;
+  box-shadow: 0 4px var(--wb-ink);
+}
+.wb-world aside[inert] {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wb-world aside {
+    transition:
+      opacity 330ms,
+      transform 330ms cubic-bezier(0.16, 1, 0.3, 1);
+    @starting-style {
+      opacity: 0;
+      transform: translateX(56px);
+    }
+  }
+  .wb-world aside[inert] {
+    opacity: 0;
+    transform: translateX(56px);
+    transition:
+      opacity 260ms ease-in,
+      transform 260ms cubic-bezier(0.4, 0, 1, 1);
+  }
+  .wb-world [data-returning] .wb-stage {
+    animation: wb-overview-in 260ms ease-out;
+  }
+  .wb-stage[data-focused] {
+    animation: wb-focus-in 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .wb-stage[data-focused] .wb-parked {
+    animation: wb-dock-in 520ms 100ms ease-out backwards;
+  }
+  .wb-character {
+    animation: wb-sway 3s ease-in-out infinite alternate;
+  }
+  .wb-desk:hover .wb-character {
+    animation: none;
+    transform: rotate(6deg);
+  }
+  .wb-puff {
+    animation: wb-float 15s ease-in-out infinite alternate;
+  }
+  .wb-star {
+    animation: wb-twinkle 4s ease-in-out infinite alternate;
+  }
+  .wb-smoke {
+    animation: wb-steam 3s ease-in-out infinite;
+  }
+}
+@keyframes wb-overview-in {
+  from {
+    opacity: 0.35;
+    transform: scale(0.94);
+  }
+}
+@keyframes wb-focus-in {
+  from {
+    opacity: 0.4;
+    transform: scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+}
+@keyframes wb-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.6);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-6px) rotate(-10deg) scale(1.15);
+  }
+  80% {
+    transform: translateY(1px) rotate(4deg);
+  }
+}
+@keyframes wb-sway {
+  to {
+    transform: rotate(4deg);
+  }
+}
+@keyframes wb-float {
+  to {
+    transform: translate(16px, -6px);
+  }
+}
+@keyframes wb-twinkle {
+  to {
+    opacity: 0.38;
+  }
+}
+@keyframes wb-steam {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translateY(-9px);
+  }
+}

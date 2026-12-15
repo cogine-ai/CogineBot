@@ -794,6 +794,7 @@ async function buildApp(
     events,
     ticketChanges,
     boardEvents,
+    realtime,
     auth,
     jobs,
     sandbox,
