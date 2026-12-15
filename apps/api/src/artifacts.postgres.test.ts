@@ -3,13 +3,13 @@ import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, IsolationError } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createOwnedArtifact } from "./artifacts.js";
+import { createOwnedArtifact, readArtifact } from "./artifacts.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
   process.env.VERIFY_DATABASE && databaseUrl ? describe.sequential : describe.skip;
 
-describePostgres("artifact upload nonce (PostgreSQL)", () => {
+describePostgres("artifact uploads and downloads (PostgreSQL)", () => {
   const suffix = `${process.pid}-${Date.now()}`;
   const userId = `artifact-nonce-user-${suffix}`;
   const organizationId = `artifact-nonce-org-${suffix}`;
@@ -28,6 +28,10 @@ describePostgres("artifact upload nonce (PostgreSQL)", () => {
       const id = `blob-${puts}`;
       stored.add(id);
       return { id };
+    },
+    async get(id: string) {
+      if (!stored.has(id)) throw new Error("Missing file");
+      return Buffer.from("hello");
     },
     async remove(id: string) {
       stored.delete(id);
@@ -108,5 +112,33 @@ describePostgres("artifact upload nonce (PostgreSQL)", () => {
   it("refuses a nonce reused for another chat", async () => {
     await upload("send-3:0", { botId });
     await expect(upload("send-3:0", { botId: otherBotId })).rejects.toBeInstanceOf(IsolationError);
+  });
+
+  it("scopes downloads to the requested conversation and owner", async () => {
+    const group = await prisma.chatGroup.create({ data: { spaceId, userId, name: "Group" } });
+    const direct = await upload(undefined, { botId });
+    const grouped = await upload(undefined, { botId, groupId: group.id });
+    const deps = { prisma, artifacts };
+    const botTarget = { kind: "bot", botId } as const;
+    const groupTarget = { kind: "group", groupId: group.id, contextBotId: otherBotId } as const;
+    await expect(readArtifact(deps, actor, direct.id, botTarget)).resolves.toMatchObject(direct);
+    await expect(readArtifact(deps, actor, grouped.id, groupTarget)).resolves.toMatchObject(
+      grouped,
+    );
+    await expect(readArtifact(deps, actor, direct.id, groupTarget)).rejects.toBeInstanceOf(
+      IsolationError,
+    );
+    await expect(readArtifact(deps, actor, grouped.id, botTarget)).rejects.toBeInstanceOf(
+      IsolationError,
+    );
+    await expect(
+      readArtifact(deps, actor, direct.id, { ...botTarget, botId: otherBotId }),
+    ).rejects.toBeInstanceOf(IsolationError);
+    await expect(
+      readArtifact(deps, { ...actor, userId: "another" }, direct.id, { kind: "space" }),
+    ).rejects.toBeInstanceOf(IsolationError);
+    await expect(
+      readArtifact(deps, { ...actor, spaceId: "another" }, direct.id, { kind: "space" }),
+    ).rejects.toBeInstanceOf(IsolationError);
   });
 });

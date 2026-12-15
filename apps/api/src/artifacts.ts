@@ -73,7 +73,7 @@ export async function createOwnedArtifact(
   },
 ) {
   const replayed = await findReplayedArtifact(deps.prisma, actor, input);
-  if (replayed) return createdArtifact(replayed);
+  if (replayed) return artifactMetadata(replayed);
   const mimeType = input.mimeType;
   validateAttachmentMimeType(mimeType);
   const bytes = decodeAttachmentBase64(input.contentBase64);
@@ -121,7 +121,7 @@ export async function createOwnedArtifact(
     throw error;
   });
   if (replay) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
-  return createdArtifact(row);
+  return artifactMetadata(row);
 }
 
 /** The artifact an earlier upload with this nonce created; a nonce reused for another chat is refused. */
@@ -154,7 +154,9 @@ async function findReplayedArtifact(
   return row;
 }
 
-function createdArtifact(row: Prisma.ArtifactGetPayload<Record<string, never>>) {
+type ArtifactRow = Prisma.ArtifactGetPayload<Record<string, never>>;
+
+function artifactMetadata(row: ArtifactRow) {
   return {
     id: row.id,
     botId: row.botId,
@@ -169,120 +171,41 @@ function createdArtifact(row: Prisma.ArtifactGetPayload<Record<string, never>>) 
   };
 }
 
-export async function getOwnedArtifact(
-  deps: {
-    prisma: PrismaClient;
-    artifacts: ArtifactStore;
-  },
-  actor: Actor,
-  input: { botId: string; artifactId: string },
-) {
-  const row = await deps.prisma.artifact.findFirst({
-    where: {
-      ...visibleMemberContent,
-      id: input.artifactId,
-      botId: input.botId,
-      groupId: null,
-      spaceId: actor.spaceId,
-      userId: actor.userId,
-    },
-  });
-  if (!row) throw new IsolationError();
-  return readArtifact(deps, actor, row, input.botId);
-}
-
-export async function getSpaceArtifact(
-  deps: {
-    prisma: PrismaClient;
-    artifacts: ArtifactStore;
-  },
-  actor: Actor,
-  input: { artifactId: string; groupId: string; contextBotId: string },
-) {
-  const row = await deps.prisma.artifact.findFirst({
-    where: {
-      ...visibleMemberContent,
-      id: input.artifactId,
-      groupId: input.groupId,
-      spaceId: actor.spaceId,
-      userId: actor.userId,
-    },
-  });
-  if (!row) throw new IsolationError();
-  return readArtifact(deps, actor, row, input.contextBotId);
-}
-
-// Trace with the row's own bot; space and user authorize the read.
-export async function getSpaceArtifactById(
-  deps: {
-    prisma: PrismaClient;
-    artifacts: ArtifactStore;
-  },
-  actor: Actor,
-  input: { artifactId: string },
-) {
-  const row = await deps.prisma.artifact.findFirst({
-    where: {
-      ...visibleMemberContent,
-      id: input.artifactId,
-      spaceId: actor.spaceId,
-      userId: actor.userId,
-    },
-  });
-  if (!row) throw new IsolationError();
-  return readArtifact(deps, actor, row, row.botId ?? row.groupId ?? row.id);
-}
-
-async function readArtifact(
+export async function readArtifact(
   { artifacts, prisma }: { artifacts: ArtifactStore; prisma: PrismaClient },
   actor: Actor,
-  row: {
-    memberThreadId?: string | null;
-    id: string;
-    botId: string | null;
-    groupId: string | null;
-    runId: string | null;
-    storageKey: string;
-    name: string;
-    description: string | null;
-    mimeType: string;
-    size: number;
-    version: number;
-    createdAt: Date;
-  },
-  contextBotId: string,
+  artifactId: string,
+  target:
+    | { kind: "bot"; botId: string }
+    | { kind: "group"; groupId: string; contextBotId: string }
+    | { kind: "space" },
 ) {
-  const chat = row.memberThreadId
-    ? await prisma.thread.findFirst({
-        where: {
-          id: row.memberThreadId,
-          userId: actor.userId,
-          spaceId: actor.spaceId,
-          memberGrant: { not: null },
-        },
-        select: { memberGrant: true },
-      })
-    : null;
-  if (row.memberThreadId && !chat?.memberGrant) throw new IsolationError();
+  const scope =
+    target.kind === "bot"
+      ? Prisma.sql`AND a."botId" = ${target.botId} AND a."groupId" IS NULL`
+      : target.kind === "group"
+        ? Prisma.sql`AND a."groupId" = ${target.groupId}`
+        : Prisma.empty;
+  // Pin the grant in the same database snapshot as the file, before reading its bytes.
+  const [row] = await prisma.$queryRaw<(ArtifactRow & { memberGrant: string | null })[]>`
+    SELECT a.*, t."memberGrant"
+    FROM artifacts a
+    LEFT JOIN threads t ON t.id = a."memberThreadId"
+      AND t."spaceId" = a."spaceId" AND t."userId" = a."userId"
+    WHERE a.id = ${artifactId} AND a."spaceId" = ${actor.spaceId} AND a."userId" = ${actor.userId}
+      AND (a."memberThreadId" IS NULL OR t."memberGrant" <> '')
+      ${scope}`;
+  if (!row) throw new IsolationError();
+
+  const contextBotId =
+    target.kind === "group" ? target.contextBotId : (row.botId ?? row.groupId ?? row.id);
   const bytes = await artifacts.get(
     row.storageKey,
     adapterContext(actor, contextBotId, `artifact-get:${row.id}`),
   );
-  if (row.memberThreadId && chat?.memberGrant)
-    await requireMemberGrant(prisma, actor, row.memberThreadId, chat.memberGrant);
-  return {
-    id: row.id,
-    botId: row.botId,
-    groupId: row.groupId,
-    runId: row.runId,
-    name: row.name,
-    description: row.description,
-    mimeType: row.mimeType,
-    size: row.size,
-    version: row.version,
-    createdAt: row.createdAt.toISOString(),
-    contentBase64: Buffer.from(bytes).toString("base64"),
-  };
+  if (row.memberThreadId !== null && row.memberGrant !== null)
+    await requireMemberGrant(prisma, actor, row.memberThreadId, row.memberGrant);
+  return { ...artifactMetadata(row), contentBase64: Buffer.from(bytes).toString("base64") };
 }
 
 type ListSpaceRow = {

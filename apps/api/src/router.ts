@@ -85,11 +85,9 @@ import {
   ArtifactListCursorError,
   createOwnedArtifact,
   deleteArtifactFamily,
-  getOwnedArtifact,
-  getSpaceArtifact,
-  getSpaceArtifactById,
   listArtifactVersions,
   listSpaceArtifacts,
+  readArtifact,
   requireArtifactListAccess,
 } from "./artifacts.js";
 import type { BillingService } from "./billing.js";
@@ -1765,19 +1763,19 @@ export function createRouter(deps: RouterDeps) {
           const group = await groupRepos.getGroupTarget(context.actor, input.groupId);
           const contextBotId = group.members[0]?.bot.id;
           if (!contextBotId) throw new IsolationError();
-          return getSpaceArtifact(deps, context.actor, {
-            artifactId: input.artifactId,
+          return readArtifact(deps, context.actor, input.artifactId, {
+            kind: "group",
             groupId: input.groupId,
             contextBotId,
           });
         }
-        return getOwnedArtifact(deps, context.actor, {
+        return readArtifact(deps, context.actor, input.artifactId, {
+          kind: "bot",
           botId: input.botId!,
-          artifactId: input.artifactId,
         });
       }),
       getById: authed.artifacts.getById.handler(async ({ context, input }) => {
-        return getSpaceArtifactById(deps, context.actor, input);
+        return readArtifact(deps, context.actor, input.artifactId, { kind: "space" });
       }),
       remove: authed.artifacts.remove.handler(async ({ context, input }) => {
         return deleteArtifactFamily(deps, context.actor, { familyId: input.artifactId });

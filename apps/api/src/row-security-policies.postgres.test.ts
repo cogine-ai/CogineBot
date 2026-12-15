@@ -14,6 +14,7 @@ import {
   currentDbContext,
   describeRowSecurity,
   describeRowSecurityPolicies,
+  IsolationError,
   issueMessagingLinkCode,
   listTicketComments,
   provisionRuntimeRole,
@@ -31,7 +32,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ROW_SECURITY_POLICIES } from "../../../packages/db/src/row-security-policies.js";
-import { deleteArtifactFamily } from "./artifacts.js";
+import { deleteArtifactFamily, readArtifact } from "./artifacts.js";
 import * as modelBindings from "./model-bindings.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -3222,6 +3223,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const botId = id("bot-a");
     const threadId = id("member-chat");
     const viewer = { spaceId: spaceA, userId: userB };
+    const actor = { ...viewer, email: "member@example.test", isDeploymentOwner: false };
     const target = { ...viewer, memberThreadId: threadId, botId };
     const db = runtime!.prisma;
     await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
@@ -3233,7 +3235,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await owner.prisma.memoryDocument.create({
         data: { ...target, path: "MEMORY.md", scope: "bot", content: "Member" },
       });
-      await owner.prisma.artifact.create({
+      const file = await owner.prisma.artifact.create({
         data: {
           ...target,
           name: "private.txt",
@@ -3256,7 +3258,32 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(
         await runAsTenant(viewer, () => db.message.count({ where: { id: id("message-a") } })),
       ).toBe(0);
+      // Replace the grant while a storage read is in flight. Only a fresh request may succeed.
+      const get = vi
+        .fn(async () => Buffer.from("x"))
+        .mockImplementationOnce(async () => {
+          await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+          await owner.prisma.bot.update({
+            where: { id: botId },
+            data: { teamAccessKey: id("reshare") },
+          });
+          await owner.prisma.thread.update({
+            where: { id: threadId },
+            data: { memberGrant: id("fresh") },
+          });
+          return Buffer.from("x");
+        });
+      const artifacts = { get } as unknown as ArtifactStore;
+      const download = () =>
+        runAsTenant(viewer, () =>
+          readArtifact({ prisma: db, artifacts }, actor, file.id, { kind: "bot", botId }),
+        );
+      await expect(download()).rejects.toBeInstanceOf(IsolationError);
+      await expect(download()).resolves.toMatchObject({ id: file.id, contentBase64: "eA==" });
+
       await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await expect(download()).rejects.toBeInstanceOf(IsolationError);
+      expect(get).toHaveBeenCalledTimes(2);
       expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0]);
       expect(
         await runAsTenant(viewer, () =>
