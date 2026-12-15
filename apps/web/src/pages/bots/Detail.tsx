@@ -8,6 +8,7 @@ import type {
 import { askUserBatchQuestions } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { X } from "lucide-react";
+import type { Ref } from "react";
 import { useEffect, useState } from "react";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { rpc } from "../../lib/rpc";
@@ -48,6 +49,8 @@ function Answer({ question, refresh }: { question: Question; refresh: () => Prom
 }
 
 export function Detail({
+  ref,
+  exiting,
   item,
   botId,
   questions,
@@ -56,6 +59,8 @@ export function Detail({
   close,
   refresh,
 }: {
+  ref: Ref<HTMLElement>;
+  exiting: boolean;
   item?: Item;
   botId: string;
   questions: Question[];
@@ -108,7 +113,11 @@ export function Detail({
     minute: "2-digit",
   });
   return (
-    <aside className="rk-scroll w-[340px] max-w-[85vw] shrink-0 space-y-5 overflow-auto border-l bg-background p-5 text-sm">
+    <aside
+      ref={ref}
+      inert={exiting}
+      className="rk-scroll w-[340px] max-w-[85vw] shrink-0 space-y-5 overflow-auto border-l bg-background p-5 text-sm"
+    >
       <div className="flex items-start justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold wrap-anywhere">

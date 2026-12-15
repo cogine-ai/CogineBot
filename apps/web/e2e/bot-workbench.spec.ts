@@ -14,6 +14,80 @@ function avatarFeatures(container: Locator, botId: string) {
     }));
 }
 
+test("Bots keeps navigation clear of macOS window controls", async ({ page }, testInfo) => {
+  await signup(page, `desks-mac-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  await page.evaluate(() => {
+    Object.defineProperty(window, "rakazoDesktop", { value: { platform: "darwin" } });
+  });
+  await page.getByTestId("bot-workbench").click();
+  await page.setViewportSize({ width: 640, height: 720 });
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  const logo = page.getByRole("heading", { name: "Bots", exact: true });
+  await expect(back).toBeVisible();
+  await expect(logo).toBeVisible();
+  // Keep navigation left-aligned below the native controls (y=16 to about 30).
+  const box = await back.boundingBox();
+  const title = await logo.boundingBox();
+  expect(box!.x).toBeLessThanOrEqual(16);
+  expect(Math.min(box!.y, title!.y)).toBeGreaterThanOrEqual(36);
+  expect(title!.x).toBeGreaterThan(box!.x + box!.width);
+  const sun = page.locator('use[href="#wb-sol"]');
+  await expect(sun).toBeVisible();
+  const rays = await sun.boundingBox();
+  expect(rays!.width).toBeCloseTo(rays!.height, 1);
+  await captureScreenshot(page, testInfo, "bot-workbench-mac-header");
+  await back.click();
+  await expect(page).not.toHaveURL(/\/app\/bots$/);
+});
+
+test("Bots animates closing an item and honors reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await signup(page, `desks-motion-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  await rpc(page, "scratchpad/create", { botId: activeBotId(page), title: "Plan a workshop" });
+  await page.getByTestId("bot-workbench").click();
+  const item = page.getByRole("button", { name: "Plan a workshop" });
+  const detail = page.getByRole("complementary");
+  await item.click();
+  await expect(detail).toBeVisible();
+  // Sample the first frame after the click rather than racing a short exit with a locator.
+  const [exiting] = await Promise.all([
+    detail.evaluate(
+      (panel) =>
+        new Promise<boolean>((resolve) => {
+          panel.addEventListener(
+            "click",
+            () => {
+              requestAnimationFrame(() => {
+                resolve(
+                  panel instanceof HTMLElement &&
+                    panel.isConnected &&
+                    panel.inert &&
+                    panel.getAnimations().length > 0,
+                );
+              });
+            },
+            { once: true },
+          );
+        }),
+    ),
+    detail.getByRole("button", { name: "Close panel" }).click(),
+  ]);
+  expect(exiting).toBe(true);
+  await expect(page.locator(".wb-world aside")).toHaveCount(0);
+  await expect(item).not.toHaveAttribute("aria-current", "true");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await item.click();
+  expect(await detail.evaluate((panel) => panel.getAnimations().length)).toBe(0);
+  await page
+    .locator(".wb-stage")
+    .getByRole("button", { name: "Close panel" })
+    .click({ position: { x: 5, y: 5 } });
+  await expect(page.locator(".wb-world aside")).toHaveCount(0);
+});
+
 test("Bots shows the owner's desks, item focus and a recorded reassignment", async ({
   page,
 }, testInfo) => {
@@ -62,13 +136,27 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(source.locator(`[data-avatar-identity="${first.id}"]`)).toBeVisible();
   expect(await avatarFeatures(source, first.id)).toEqual(sidebarAvatar);
   await captureScreenshot(page, testInfo, "bot-workbench-overview");
-  await source.getByRole("button", { name: /Milo/ }).focus();
+  const name = source.getByRole("button", { name: "Milo", exact: true });
+  const contacts = page.getByRole("dialog", { name: "Milo", exact: true });
+  await name.hover();
+  await expect(contacts.getByText("Asked by", { exact: true })).toBeVisible();
+  await contacts.hover();
+  await expect(source.getByText("Pin messages")).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-workbench-contacts");
+  await source.getByText("Pin messages").hover();
+  await expect(contacts).toBeHidden();
+  await name.focus();
   await page.keyboard.press("Tab");
   await expect(source.getByRole("button", { name: "Pin messages" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("complementary").getByText("Pin messages")).toBeVisible();
+  await expect(source.getByRole("button", { name: "Pin messages" })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
   await expect(target).toHaveCount(0);
   await page.getByRole("complementary").getByRole("button", { name: "Close panel" }).click();
+  await expect(source.locator('[aria-current="true"]')).toHaveCount(0);
   await rpc(page, "holdings/reassign", {
     botId: first.id,
     itemId: items[0]!.id,
