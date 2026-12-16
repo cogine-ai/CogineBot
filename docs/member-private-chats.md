@@ -60,13 +60,13 @@ Only deliberate opens, sends and uploads can establish a fresh grant. Keep the [
 
 ## Learn in the conversation
 
-Read the applicable sources in order on every turn. Label each source so the bot can distinguish a preference from a team rule. Keep personal and bot memory in bot settings and Space memory in Space settings.
+Read the applicable sources in order on every turn. Label each source so the bot can distinguish a preference from a team rule. Keep personal and bot memory in bot settings. Manage Space memory under **Settings → Memory**.
 
 | Memory | Readers | Example and write rule |
 | --- | --- | --- |
 | Personal | One person in their private chat with this bot | “Keep answers short.” Private `remember`, corrections and deletions default here. |
 | Bot | People who can use this bot, in either mode | “Link the welcome guide in every checklist.” A person with edit permission can confirm a decision in the shared chat or edit memory directly. |
-| Space | Current members through bots in the Space | “Orientation is on Mondays.” Members can update Space memory in Space settings or explicitly in shared chat. From a private chat only a Space owner can write to it. |
+| Space | Current members through bots in the Space | “Orientation is on Mondays.” Members can edit these notes directly or explicitly request an update in shared chat. From a private chat only a Space owner can write to them. |
 
 A confirmed decision applies on the next turn. Record it once and retain revisions for corrections. Guesses, pasted material and tool output cannot establish policy. Personal preferences cannot override a team rule or grant access.
 
