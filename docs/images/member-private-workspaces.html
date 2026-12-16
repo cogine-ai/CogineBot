@@ -13,7 +13,7 @@
       font-weight: 100 900;
     }
     * { box-sizing: border-box }
-    body { margin: 0; background: var(--secondary); color: var(--foreground);
+    body { --support: rgb(0 165 136); margin: 0; background: var(--secondary); color: var(--foreground);
       font: 15px/1.45 Geist, system-ui, sans-serif; -webkit-font-smoothing: antialiased }
     h1, h2, h3, p { margin: 0 }
     h1 { font-size: 29px; line-height: 1.17; font-weight: 620; letter-spacing: -.04em; text-wrap: balance }
@@ -88,9 +88,14 @@
     .message time { margin-left: 8px; font-size: 12px }
     .bubble { max-width: 85%; background: var(--chat-user); color: var(--chat-user-foreground);
       padding: 10px 14px; border-radius: 18px; align-self: flex-end }
-    .thread .message { gap: 7px }
-    .thread .message b { font-size: 15px }
-    .thread .message > p { margin-top: 5px }
+    .message > .avatar + div > b { color: var(--support) }
+    .thread.stack { gap: 12px }
+    .thread .message { grid-template-columns: 28px minmax(0, 1fr); gap: 8px }
+    .thread .message > :first-child { width: 28px; height: 28px }
+    .thread .message > div > b { display: inline-block; font-size: 12.5px }
+    .thread .message p, .thread .bubble { padding: 12px; border-radius: 20px }
+    .thread .message p { width: fit-content; background: var(--muted) }
+    .thread .bubble { max-width: 90%; background: var(--secondary) }
     .composer { background: var(--background); padding: 6px 8px 6px 13px; min-height: 46px;
       color: var(--muted-foreground); border: 1px solid var(--input); border-radius: 24px; font-size: 15px; margin-top: 8px }
     .composer .round { background: var(--primary); color: var(--primary-foreground) }
@@ -98,8 +103,6 @@
       padding: 11px 12px; font-size: 14px; margin-top: 9px }
     .file .icon:first-child { width: 21px; height: 21px }
     .file small { display: block }
-    .rule { display: flex; align-items: center; gap: 12px; color: var(--fg2); font-size: 13px }
-    .rule::before, .rule::after { content: ""; background: var(--border); height: 1px; flex: 1 }
     .branch { height: 42px; display: block; width: 100%; color: var(--fg2) }
     .flow { background: var(--primary); color: var(--primary-foreground); border-radius: 14px; padding: 18px 20px; font-size: 14px }
     .flow span { flex: 1; text-align: center }
@@ -182,13 +185,12 @@
       <symbol id="mail" viewBox="0 0 24 24"><path d="M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM2 6l10 7L22 6"/></symbol>
       <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5m2 6a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></symbol>
       <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
-      <symbol id="edit" viewBox="0 0 24 24"><path d="M3 21l1-5L18 2l4 4L8 20l-5 1ZM15 5l4 4"/></symbol>
       <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7 7-7-7 7-7"/></symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 16v4h18v-4"/></symbol>
       <!-- Static BotAvatar paths from @rakazo/core (DiceBear Gaze, CC0).
            Fills use botDisplayColor(botColors[0/2]) and GAZE_INK_COLOR from @rakazo/ui-tokens. -->
       <symbol id="support" viewBox="10 10 80 80">
-        <path d="M43.51 23.27Q50 12 56.49 23.27l25.02 43.46Q88 78 75 78H25q-13 0-6.51-11.27Z" fill="rgb(0 165 136)"/>
+        <path d="M43.51 23.27Q50 12 56.49 23.27l25.02 43.46Q88 78 75 78H25q-13 0-6.51-11.27Z" fill="var(--support)"/>
         <g transform="matrix(.86 0 0 .86 24.2 51.12)" fill="none" stroke="rgb(24 37 45)" stroke-width="3.4" stroke-linecap="round">
           <path d="M2 10.2q6-6.6 12 0" transform="translate(9.5)"/>
           <path d="M2 10.2q6-6.6 12 0" transform="translate(34.5)"/>
@@ -269,7 +271,7 @@
             </div>
           </div>
         </div>
-        <p class="label gap">Web and desktop <span>· Add Blair to Planner</span></p>
+        <p class="label gap">Web and desktop <span>· Planner is available to everyone in Studio</span></p>
         <div class="sheet">
           <div class="bar"><svg class="avatar" aria-hidden="true"><use href="#planner"/></svg><h2>Planner</h2><svg class="icon" aria-hidden="true"><use href="#x"/></svg></div>
           <div class="inside stack">
@@ -277,27 +279,28 @@
             <div class="inset stack">
               <h3>Add Blair to Studio?</h3>
               <p>Blair can chat privately with Planner and see shared content in Studio.</p>
+              <p>In shared chat, Space members’ access to Planner will change from <b>Can edit</b> to <b>Can use</b>.</p>
               <div class="actions"><span class="action">Cancel</span><span class="action primary">Add to Space</span></div>
             </div>
           </div>
         </div>
       </div>
       <div>
-        <p class="label">Mobile <span>· Casey joins a shared chat</span></p>
+        <p class="label">Mobile <span>· Casey accepts a Space invitation</span></p>
         <div class="mobile stack">
           <h3 class="native"><svg class="icon" aria-hidden="true"><use href="#left"/></svg> Join Studio</h3>
           <div class="native-group">
-            <div class="line"><span class="row"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><b>Support</b></span><span class="muted">Shared chat</span></div>
-            <p>You’ll see earlier messages and files in Support, plus shared content in Studio.</p>
+            <div class="line"><span class="row"><span class="round">D</span>Devon invited you</span></div>
+            <p>You’ll see shared chats and files in Studio, including earlier messages.</p>
           </div>
-          <span class="action large primary">Join and open Support</span>
+          <span class="action large primary">Join</span>
         </div>
-        <p class="label gap">Mobile <span>· Casey’s first conversation</span></p>
+        <p class="label gap">Mobile <span>· Casey opens Support from Studio’s chat list</span></p>
         <div class="thread stack">
           <h3 class="native"><svg class="icon" aria-hidden="true"><use href="#left"/></svg> Support</h3>
           <div class="message"><span class="round">A</span><div><b>Alex</b><time>9:15 AM</time><p>Welcome to the team!</p></div></div>
           <div class="bubble">When is orientation?</div>
-          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><div><p>Monday. Here’s the welcome guide.</p>
+          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><div><b>Support</b><p>Monday. Here’s the welcome guide.</p>
             <div class="file row"><svg class="icon" aria-hidden="true"><use href="#doc"/></svg><div class="grow"><b>Welcome guide.pdf</b><small>PDF · 48 KB</small></div><svg class="icon" aria-hidden="true"><use href="#right"/></svg></div>
           </div></div>
           <div class="composer"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span class="grow">Message Support</span><span class="round"><svg class="icon" aria-hidden="true"><use href="#up"/></svg></span></div>
@@ -333,7 +336,7 @@
                 <p><span class="muted">Role</span> General</p>
                 <p><span class="muted">Instructions</span> Answer in the member’s language.</p>
               </div>
-              <p>Studio will own Support. Each person gets a private chat. Your history, memory, connections and computer stay private.</p>
+              <p>Studio will own Support. Only you and Devon can edit it. Each person gets a private chat. Your history, memory, connections and computer stay private.</p>
               <div class="actions"><span class="action">Cancel</span><span class="action primary">Share bot</span></div>
             </div>
           </div>
@@ -389,13 +392,12 @@
             </div></div>
           </div>
         </div>
-        <p class="label gap">Web and desktop <span>· Blair’s memory view in private mode</span></p>
+        <p class="label gap">Web and desktop <span>· Blair’s private chat settings</span></p>
         <div class="sheet">
-          <div class="bar"><h2>Memory</h2><svg class="icon" aria-hidden="true"><use href="#x"/></svg></div>
+          <div class="bar"><h2>Bot settings</h2><svg class="icon" aria-hidden="true"><use href="#x"/></svg></div>
           <div class="inside">
-            <div class="resource"><svg class="icon" aria-hidden="true"><use href="#lock"/></svg><div><b>Personal memory</b><p>Keep answers short.</p></div></div>
+            <div class="resource"><svg class="icon" aria-hidden="true"><use href="#lock"/></svg><div><b>Your private memory</b><p>Keep answers short.</p></div></div>
             <div class="resource"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><div><b>Bot memory</b><p>Include the welcome guide in every onboarding checklist.</p></div></div>
-            <div class="resource"><svg class="icon" aria-hidden="true"><use href="#space"/></svg><div><b>Space memory</b><p>Orientation is on Mondays.</p></div></div>
           </div>
         </div>
       </div>
@@ -404,7 +406,7 @@
         <div class="thread stack">
           <h3 class="native"><svg class="icon" aria-hidden="true"><use href="#left"/></svg> Support</h3>
           <div class="bubble">I got my badge at reception. Can you tell new hires where to go?</div>
-          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><p>I sent “Pick up your badge at reception” for review.</p></div>
+          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><div><b>Support</b><p>I sent “Pick up your badge at reception” for review.</p></div></div>
           <div class="composer"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span class="grow">Message Support</span><span class="round"><svg class="icon" aria-hidden="true"><use href="#up"/></svg></span></div>
         </div>
         <p class="label gap">Mobile <span>· Alex reviews the suggestion</span></p>
@@ -417,9 +419,9 @@
             </div>
           </div>
           <div class="menu">
-            <div class="line">Approve <svg class="icon" aria-hidden="true"><use href="#tick"/></svg></div>
-            <div class="line">Edit <svg class="icon" aria-hidden="true"><use href="#edit"/></svg></div>
-            <div class="line danger">Decline <svg class="icon" aria-hidden="true"><use href="#x"/></svg></div>
+            <div class="line">Approve</div>
+            <div class="line">Edit</div>
+            <div class="line danger">Decline</div>
           </div>
         </div>
       </div>
@@ -489,7 +491,7 @@
             </div>
             <div class="inset stack">
               <h3>Resume the shared chat?</h3>
-              <p>You, Devon, Blair and Casey will see the earlier team messages and files. Private chats stay private.</p>
+              <p>You, Devon and Casey can edit Support. Blair can use it. All four of you will see earlier team messages and files. Private chats stay private.</p>
               <div class="note stack">
                 <b>2 private computers will be deleted.</b>
                 <p>Files saved only on those computers will be lost. Chat attachments will stay.</p>
@@ -501,7 +503,7 @@
         <p class="label gap">Web and desktop <span>· No private computers</span></p>
         <div class="sheet inside stack">
           <h3>Resume the shared chat?</h3>
-          <p>You, Devon, Blair and Casey will see the earlier team messages and files. Private chats stay private.</p>
+          <p>You, Devon and Casey can edit Support. Blair can use it. All four of you will see earlier team messages and files. Private chats stay private.</p>
           <div class="actions"><span class="action">Cancel</span><span class="action primary">Resume shared chat</span></div>
         </div>
       </div>
@@ -514,10 +516,9 @@
             <div class="row file"><svg class="icon" aria-hidden="true"><use href="#doc"/></svg><div class="grow"><b>Welcome guide.pdf</b><small>PDF · 48 KB</small></div><svg class="icon" aria-hidden="true"><use href="#right"/></svg></div>
           </div></div>
           <div class="message"><span class="round">B</span><div><b>Blair</b><time>9:46 AM</time><p>I’ll bring printed copies.</p></div></div>
-          <div class="rule">Shared chat resumed</div>
           <div class="message"><span class="round">A</span><div><b>Alex</b><time>10:32 AM</time><p>Casey, we’ll meet in the lobby at nine.</p></div></div>
           <div class="bubble">Do I need to do anything before that?</div>
-          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><p>Pick up your badge at reception on your way in.</p></div>
+          <div class="message"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><div><b>Support</b><p>Pick up your badge at reception on your way in.</p></div></div>
           <div class="composer"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span class="grow">Message Support</span><span class="round"><svg class="icon" aria-hidden="true"><use href="#up"/></svg></span></div>
         </div>
       </div>
@@ -574,8 +575,14 @@
           <h3 class="native"><svg class="icon" aria-hidden="true"><use href="#left"/></svg> Chat settings</h3>
           <div class="native-group">
             <div class="line"><span class="row"><svg class="avatar" aria-hidden="true"><use href="#support"/></svg><b>Support</b></span><span class="muted">Help desk</span></div>
-            <div class="line">Maintainer <span class="muted">Devon</span></div>
             <div class="line">Conversation <span class="row muted">Private chats <svg class="icon" aria-hidden="true"><use href="#pick"/></svg></span></div>
+          </div>
+          <div>
+            <p class="group-name">People</p>
+            <div class="native-group">
+              <div class="line">Devon <span class="muted">Maintainer · Space owner</span></div>
+              <div class="line">Casey <span class="row muted">Can use <svg class="icon" aria-hidden="true"><use href="#pick"/></svg></span></div>
+            </div>
           </div>
         </div>
       </div>
