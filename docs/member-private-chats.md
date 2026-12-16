@@ -1,145 +1,145 @@
 # Team bots in a Space
 
-A team can keep using Support when its maintainer leaves. Everyone who uses the bot benefits when the team agrees on a new onboarding rule. The bot’s managers choose whether people work in **one shared chat** or **a private chat each**. Both modes use the same bot definition and team knowledge.
+Studio uses Support to onboard new hires. People can work in one **shared chat** or ask Support questions in **private chats**. A new onboarding rule reaches both modes. A personal preference stays with the person who taught it. When the maintainer leaves, the team keeps Support.
 
-## Scope
+## What works today
 
-| Area | Implemented in this branch | Proposed design |
+This branch supports private chats for existing members of the same Space. A creator can share the bot definition. A Space owner can turn sharing off. The creator keeps the original thread. Each other member gets a private thread, files and Markdown memory. The [member executor](../packages/adapters/src/executor/member-chat.ts) uses the sender’s model access. The [chat resolver](../apps/api/src/thread-target.ts) returns `computer: null`. When the creator leaves, the [departure trigger](../packages/db/prisma/migrations/20261212010000_member_chats/migration.sql) turns off sharing. [Organization invitations](../packages/auth/src/index.test.ts) are disabled.
+
+**The rest of this document and all seven figures are a proposal.** [Editable design boards](images/member-private-workspaces.html)
+
+![Studio owns Support. Each turn uses the sender’s authority. One shared thread or separate private sessions read the same team memory.](images/member-private-architecture.png)
+
+## Bring someone into the Space
+
+- **Already in this Space.** Pick the person in the bot’s member list. For a Space-wide bot they already have access.
+- **Already in the organization.** List colleagues first under **Space settings → Members**. On a private team bot, a Space owner who also administers the organization can add a colleague directly from the bot’s sharing settings. Show that joining opens other shared content in the Space. On confirmation, add the person to the Space and grant bot use in one transaction. Keep the existing audience and other members’ roles.
+- **Outside the organization.** A Space owner can invite a named recipient by email or copy the link for that recipient. Optionally choose a bot to open on joining. Show the mode, any edit rights and the shared history and files the person will gain. Only the signed-in recipient can accept. Pending, cancelled, expired and misdirected invitations grant nothing. Cancel pending invitations from Members. A retry cannot add rights.
+
+On acceptance, recheck the invitation, authority, bot and access shown to the recipient. A change to what they will see requires a fresh confirmation. Create any guest membership, the target Space membership and any required selected-person grant together. For a Space-wide bot the recipient gets the existing Space role. Open the chosen conversation or the Space’s chat list.
+
+**One invitation opens one Space.** [Signup](../packages/db/src/bootstrap-user.ts) creates a personal organization and default Space. For a new guest invited elsewhere, remove only the default membership just inserted by the [organization trigger](../packages/db/prisma/migrations/20260830200000_space_scope_names_and_user_credentials/migration.sql) in that same transaction. Preserve every pre-existing membership. Organization membership alone gives no access to the target Space.
+
+![Devon can add Blair to Studio and Planner in one step. A guest invited to Support sees that the shared history will be visible.](images/member-private-invitation.png)
+
+## Choose who can use the bot
+
+A personal bot stays **Only me** when colleagues join. The first time its creator shares it, propose private chats and show the audience, the Space owner, the mode, the effective edit rights and the complete definition (name, title, avatar, description, role and instructions). On confirmation the Space owns the team definition. The creator becomes its maintainer. The original chat, memory, files, connections and computer stay personal.
+
+A **new team bot** defaults to **Everyone in Space**, **Shared chat** and **Can edit**. Show these defaults before creation. The maintainer and Space owner always have access to a team bot. Only they can change access, switch modes or archive it. Neither can read another person’s private chat. Reducing the audience to those two keeps the bot under Space management.
+
+| Conversation | Everyone in Space | Selected people |
 | --- | --- | --- |
-| Membership | Sharing requires an existing member of this exact Space. Organization invitations are disabled. | Invite a colleague, join the Space, open the assigned bot and remove or transfer access. |
-| Management | The creator controls sharing. A Space owner can withdraw it. Creator departure turns sharing off. | The Space owns team bots. A maintainer and the Space owner manage them. Named editors can change the definition. |
-| Conversations | The creator keeps the original thread. Other members have separate chats and attachments. | A new team bot defaults to a shared chat. Private mode gives everyone, including the maintainer, their own chat. |
-| Knowledge | Each member has private Markdown memory for this bot. | Read applicable personal, bot and Space knowledge automatically. Learn confirmed team decisions in the conversation. |
-| Execution | Restricted member turns use the sender’s model defaults, private memory and attachment reads. Member chats have no computer. | Run the common agent loop in the right conversation. Add optional private computers, personal skills and routines in a later stage. |
+| Shared chat | One **Can use** or **Can edit** role applies to current and future members. | Set **Can use** or **Can edit** beside each name. New selections start with **Can use**. |
+| Private chats | Everyone gets a personal conversation. Only the maintainer and Space owner can edit the bot. | Selected people can use it. Hide edit choices. Only the maintainer and Space owner can edit the bot. |
 
-**All seven figures describe the proposal.** The current [chat resolver](../apps/api/src/thread-target.ts) returns `computer: null` for members. The [member executor](../packages/adapters/src/executor/member-chat.ts) and [access service](../packages/db/src/member-chats.ts) implement the narrower behavior above. [Editable design boards](images/member-private-workspaces.html)
+**Can edit** covers the team definition and bot memory. Keep shared-chat roles dormant while private chats are active. Restore them only for people still in the audience. Removing a person removes their role. Switching to Everyone replaces individual roles with the Space role. Show the effective role when switching back to shared chat. Enforce permissions on the server, including direct links, settings history, duplication, exports and group actions. Profiles for people with use access omit management actions and creator resources.
 
-![One Space owns Support. The runtime checks the sender and routes each turn into either one team thread or separate personal sessions.](images/member-private-architecture.png)
+![Alex checks the definition before sharing a personal bot. In a shared chat the mobile member list offers roles beside each name. Private chats offer use only.](images/member-private-bot-settings.png)
 
-## Bring a colleague into the Space
+### Change access in place
 
-1. From **Space settings → Members**, an owner chooses **Invite member** and optionally selects a team bot. Show the Space, the bot, its conversation mode and any earlier team history the person will gain. A pending invitation grants no access. A maintainer who lacks membership permissions can choose existing members only.
-2. The intended recipient signs in and accepts. Verify the invite, recipient, membership authority and current bot settings. Create any required organization membership, the exact Space membership and any selected-bot grant together. A Space-wide bot needs no extra grant. A changed audience or mode requires a fresh review. Reject expired, cancelled or misdirected invitations. Retrying acceptance cannot add another membership or widen anyone’s rights.
-3. Open the chosen bot with permission to chat, or the Space’s chat list if none was selected. In shared mode they see the team history and attachments disclosed on joining. In private mode they start with their own conversation. They can send a first message without starting a computer.
-4. Owners can cancel pending invitations or remove Space members. Leaving the Space ends access to all its bots. Removing access to just one bot keeps Space membership intact.
+- Web and Electron use the settings panel and existing field autosave. Mobile uses native pickers in **Chat settings** and the existing **Save** for definition edits. Save role changes directly from the member row.
+- Confirm widening to the whole Space. When adding a person, disclose any existing bot memory, shared messages and attachments they will gain, including history that can return on a mode switch. Use a short confirmation when that content exists. Keep the full definition review for first sharing only.
+- Disable **Selected people** while the bot belongs to a group chat, uses a Team Computer or is switching computers. Show the relevant action at that control. Apply the same checks on the server. Prevent a restricted bot from re-entering a conflicting group or computer.
+- Check the expected revision, membership and audience on save. Cancel or a stale confirmation leaves access unchanged. Apply restrictions before edits meant for a narrower audience. If the edit then fails, keep the restriction and draft. Reject legacy on/off updates that would overwrite a richer setting.
 
-[Signup](../packages/db/src/bootstrap-user.ts) creates a personal organization and default Space. The [current membership trigger](../packages/db/prisma/migrations/20260830200000_space_scope_names_and_user_credentials/migration.sql) also enrolls new organization members in its default Space. If the default Space differs from the requested one, disclose both memberships and their shared access before either side confirms. Require authority for both. Never silently enroll someone in an additional Space. Organization membership alone never authorizes another Space. Keep unrelated [organization routes](../packages/auth/src/index.test.ts) closed.
+## Route each turn
 
-![Devon invites Blair into Studio with Support. Blair reviews shared history on mobile, joins and gets a first reply.](images/member-private-invitation.png)
+**Shared chat.** Use one explicit team thread per Space and bot. Attribute messages, runs, approvals and usage to their senders. Everyone with access sees the team history and attachments. A first shared conversation starts empty. Exclude personal memory, private tools and signed-in desktops. The initial shared-chat release has no computer.
 
-## Choose access, editors and conversation separately
+**Private chats.** Use one thread per Space, bot and account, including the maintainer. Keep transcripts, files, summaries, memory and sessions separate. Reuse the unique `(memberBotId, userId)` key and same-Space binding. Concurrent opens return one thread. Resolve the creator’s original thread by the original account even after handover.
 
-| Setting | Choices and defaults |
+**Both modes.** Only one mode is active at a time. Reuse the [agent loop](../packages/adapters/src/executor.ts). Resolve the sender’s authorized model or allowed deployment default, obtain required consent and charge that sender. If unavailable, ask them to connect. Assemble context and tools for this conversation. Never inherit another person’s credentials, connections, MCP servers, pages or browser. Keep board writes, holdings, T3, group publishing and external delivery off until each respects the audience.
+
+Only deliberate opens, sends and uploads can establish a fresh grant. Keep the [access service](../packages/db/src/member-chats.ts) checks on account, Space, bot, thread, mode and grant through actions, approvals, retries and delivery. Check the reader before each protected frame. Reconnects cannot renew access. Apply this to [workers](../packages/adapters/src/wake-outbox.ts), [tenant policies](../packages/db/src/row-security-policies.ts), [search](../apps/api/src/search.ts), previews, [exports](../apps/api/src/router.ts), [downloads](../apps/api/src/artifacts.ts), [versions and upload replay](../packages/db/src/artifact-versions.ts). Keep personal preferences private and private uploads out of legacy group lookups.
+
+## Learn in the conversation
+
+Read the applicable sources in order on every turn. Label the source so the bot can distinguish a preference from a team rule.
+
+| Memory | Readers | Example and write rule |
+| --- | --- | --- |
+| Personal | One person in their private chat with this bot | “Keep answers short.” Private `remember`, corrections and deletions default here. |
+| Bot | People who can use this bot, in either mode | “Link the welcome guide in every checklist.” A person with edit permission can confirm a decision in the shared chat or edit memory directly. |
+| Space | Current members through bots in the Space | “Orientation is on Mondays.” The Space owner can explicitly set a rule for the whole Space. |
+
+A confirmed decision applies on the next turn. Record it once and retain revisions for corrections. Guesses, pasted material and tool output cannot establish policy. Personal preferences cannot override a team rule or grant access.
+
+**Private suggestions.** Support can recognize a reusable fact or respond to a request to share it. Submit one sentence stripped of personal details and credentials, then tell the member in the conversation. Skip unsafe suggestions. Notify the maintainer and Space owner in their own chats. Show only the sentence in **Suggestions** in bot settings. Keep the proposer’s identity and private source material out of notifications and review surfaces. Keep authorship internal for access checks.
+
+Reviewers choose **Approve**, **Edit** or **Decline** in place, using a native menu on mobile. Editing lets the reviewer correct the sentence before approval. Approval adds the fact once to this bot’s memory. Declining changes nothing.
+
+Store team memory separately from the [personal Markdown store](../packages/memory/src/index.ts). Existing `MEMORY.md` documents and their revisions stay with the author through sharing, mode changes and handover. Invalidate stale recall after a correction or deletion. Only use semantic providers that isolate the applicable scopes through reads, writes, history and deletion.
+
+![Support learns a team decision immediately. A private suggestion reaches the native review menu without the member’s name or chat history.](images/member-private-memory.png)
+
+## Private computers, skills and routines
+
+If the bot has a supported sandbox, resolve a private computer automatically for each `(spaceId, botId, userId)`. Creating a record need not boot a container. Start it when an action needs it, under the action’s usual approval rules. Opening a chat, profile or attachment requires no running computer. If unsupported or at capacity, keep chat available and show the limitation only where relevant.
+
+- Serialize creation and quota checks in the [computer service](../packages/db/src/computers.ts). Give each person separate storage, terminal and browser sessions. Never copy or fall back to a host, Team Computer or another person’s machine. Bind screen, controls, leases and file transfers to that person’s current grant and computer.
+- The bot can attach a deliverable to the private chat. The attachment survives disposal of the sandbox. Keep the [file browser](../apps/web/src/components/computer/FilesApp.tsx) download action for direct copies. [Idle suspension](../packages/adapters/src/computer-workspace.ts) can reuse the same home without promising process continuity.
+- A private chat can use the bot’s shared skills and the skills that member taught it privately. Private skills are absent from shared and group runs. The [agent skill library](../apps/api/src/agent-skills.ts) keeps its own user and Space scope.
+- A private routine targets only its member’s private thread. Recheck access, model and destination on each firing. While the bot is shared it has no eligible destination. When private mode returns, the next eligible scheduled run proceeds automatically. Never replay missed runs into the team thread. Disable the departing member’s private routines on Space exit.
+
+![Support creates guide.md on Blair’s private computer and attaches the result. The mobile profile shows the computer limit alongside the existing controls.](images/member-private-computer.png)
+
+## Switch the conversation
+
+Check the bot at commit. Block a switch during a computer change, a teaching session, work in the bot’s own chats or a shared run waiting for an answer. Unrelated group runs and a private chat waiting for its member do not block everyone else. Invalidate old approvals, streams and tool handles on switch. A stale or cancelled switch changes nothing.
+
+| Switch | Result |
 | --- | --- |
-| **Who can chat** | **Only me** keeps a personal bot private. For a team bot, **Space members** includes current and future members. **Selected members** limits use to the named accounts in this Space. |
-| **Who can edit** | The maintainer and Space owner are the bot’s managers. They can add individual editors from the audience. Editors can update the definition and bot knowledge. Only managers change access, conversation mode or editors. The owner can reassign the maintainer. |
-| **Conversation** | **Shared chat** gives the audience one conversation with attributed messages and team attachments. **Private chats** gives each participant separate history, files and preferences. One mode is active at a time. |
+| Shared → private | Pause the team thread. Each person sees their own prior history or a new empty chat. A previously retired computer gets a fresh home on next use. |
+| Private → shared | Show who will see the team history and whether the team starts empty or resumes. Restore the shared roles. Keep private messages, attachments and memory out of the team thread. |
 
-Create a **team bot** in a multi-member Space with Space-wide access, a shared chat and the creator as first maintainer. Show those defaults before creation. A personal bot stays personal when colleagues join. Sharing an existing personal bot proposes private chats and requires confirmation of the definition and recipients. The Space then manages the team definition. Narrowing a team bot to one person keeps it under Space management.
+Confirm once. When returning to shared chat will delete private computers, show the count including any stopped ones and explain that files saved only there will be lost. Chat attachments remain. With zero computers use the ordinary mode confirmation.
 
-Managing a team bot exposes its team definition and access settings. It grants no right to open another person’s private material. A manager outside the audience can manage the bot from Space settings without opening a conversation. Losing chat access removes delegated edit rights. Ordinary members see a read-only profile and their available actions. The server enforces these permissions for lists, direct links, edits, duplication, group additions, export and settings history. Personal resources and historical settings stay out of the team definition.
-
-![Web and desktop review a personal bot before sharing. Mobile Chat settings stages members, editors and conversation mode before Save.](images/member-private-bot-settings.png)
-
-### Review the change that affects other people
-
-- **Web and Electron.** Keep field autosave with the audience visible. Stage access, editor and mode changes together. Finish pending saves before showing the review. Pause shared-field autosave during review.
-- **Mobile.** Use native pickers and member sheets in **Chat settings**. **Done** updates the selection. **Save** opens the same review. Back or Cancel leaves the grant unchanged. In both clients, narrow access before saving edits intended for the smaller audience. If only the edit fails, keep the restriction and the unsaved draft.
-- **First share or wider access.** Show recipients, editors, mode, full current name, title, avatar, description, role and instructions. Identify existing bot knowledge, shared history and files that new readers will gain, including any dormant team history that can return. Show reviewable team content without including personal material. The Space-wide choice covers future joiners. Adding one person to a selected audience does not open it to the whole Space.
-- **Commit.** Check the reviewed settings, audience, membership and affected content are current. A stale review must refresh. Revoke only removed grants when editing a list. Reject older on/off clients that cannot represent a selected audience or a mode change.
-
-## Route each turn to the right conversation
-
-**Shared chat.** Use one explicitly team-owned thread per Space and bot. Resolve access separately for each sender and reader. A sender’s identity stays on their message, run, approvals and usage. Share the transcript and its attachments. Exclude personal memories, personal tools, private files and signed-in desktops. Shared chat starts without a computer. The creator’s original computer stays private.
-
-**Private chats.** Resolve one thread per Space, bot and account, including the maintainer. Preserve each person’s files, memory, transcript, summaries and session state separately. Use the existing unique `(memberBotId, userId)` key and same-Space binding for member threads. A concurrent first open from two devices returns the same thread. Resolve the creator’s original thread by its original account, even after handover. Never open a second private thread for that account.
-
-**Both modes.** Reuse the [agent loop](../packages/adapters/src/executor.ts) with a separate runtime session for each conversation. Resolve the acting person’s authorized model or an allowed deployment default, obtain required consent and attribute usage to that person. Ask them to connect if unavailable. Build context and tool permissions from the current thread, audience, sender and bot restrictions before calling the model. Do not inherit another person’s connections, secrets, MCP servers, pages, browser state or computer. Keep board writes, holdings, T3, group publishing and external delivery off until each respects the conversation’s audience.
-
-Only a deliberate open, send or upload may establish a fresh grant. Bind each run and approval to its initiating account, Space, bot, thread, mode and grant. Check that authority before a new effect, write, retry or result. Check the reader’s own grant before delivering each protected frame. Enforce the same boundaries on trusted [workers](../packages/adapters/src/wake-outbox.ts), in [tenant policies](../packages/db/src/row-security-policies.ts) and through the API. Readers, background retries and stale reconnects cannot silently restore access.
-
-Apply the conversation’s audience to [search](../apps/api/src/search.ts), previews, export, [downloads](../apps/api/src/artifacts.ts), [file versions and upload replay](../packages/db/src/artifact-versions.ts). A shared upload stays on its team thread. A private upload cannot appear through a legacy group fallback. Keep unread state, pinning, notifications, voice and display preferences personal.
-
-## Let the team learn as it works
-
-| Source | Read on each turn | Write and correct |
-| --- | --- | --- |
-| **Private memory** | Only this person’s private chat with this bot | “Keep my answers short” stays with the speaker. Private `remember` calls, corrections and deletions default here. |
-| **Bot knowledge** | Everyone using this bot, in either mode | Learn confirmed decisions from the shared chat for the same audience. A maintainer, owner or editor can update a fact directly. |
-| **Space knowledge** | Bots in this Space for current members | A Space owner can set a Space-wide rule such as “Orientation is on Mondays.” A bot-level decision stays with its bot unless explicitly extended. |
-
-**Learn in place.** In the shared chat, Alex confirms “Every checklist should link the welcome guide.” Support records the decision once and uses it on the next turn, including in Casey’s private chat if the mode changes. A confirmed decision needs a person with authority for that scope. A tentative suggestion, a pasted document or a tool result cannot establish policy. Attribute changes and keep revisions so an editor can correct mistakes. Authorized edits take effect directly without a second publishing step.
-
-**Contribute from a private chat.** Blair asks to share a useful tip. Show the exact proposed sentence and who will review it before sending. The maintainer and Space owner see the proposer’s name and that sentence. Exclude private source messages, links back to the conversation, attachments, credentials and personal details. The reviewer can edit, accept or dismiss the suggestion. Acceptance adds the fact to bot knowledge once. Dismissal leaves team memory untouched. Confirm any further expansion to the Space with its owner.
-
-**Read what applies.** Load labeled sources in personal, bot and Space order within the context budget. Private preferences can affect presentation. They cannot override a team rule or grant tool access. Store shared facts with explicit bot or Space ownership, separate from the [personal Markdown store](../packages/memory/src/index.ts). Keep private keys, revisions and existing `MEMORY.md` files with their authors. Changing mode, sharing or handing over a bot never promotes those files. Invalidate old recall results on correction or removal. Keep semantic providers disabled for scopes they cannot isolate across reads, writes, history and deletion. Filter [exports](../apps/api/src/router.ts) by the same rules.
-
-![A confirmed decision takes effect in the team chat. Blair sees three memory sources and can propose a single sentence for Alex to accept.](images/member-private-memory.png)
-
-## Personal tools in private chats
-
-A chat, profile or attachment requires no computer. When Blair first needs a terminal, show the intended action and ask to **Start computer**. Cancel allocates nothing. Approval starts a private sandbox on demand. Further actions retain their usual approval rules.
-
-- Resolve one computer per `(spaceId, botId, userId)`, with its own storage identity, browser and terminal. Serialize simultaneous starts and quota checks using the existing [computer service](../packages/db/src/computers.ts). Two people can each work on `guide.md`. Each signs in independently. Never clone or fall back to a creator, host, Team or other member’s computer.
-- Bind input, screen, leases, tools and file transfers to the current grant and computer. **Save to Files** copies a deliverable into the private chat as an attachment. The copy survives disposal of the sandbox.
-- Keep chat usable when a sandbox is unavailable or at its limit. Hide unsupported actions. Use normal [workspace persistence](../packages/adapters/src/computer-workspace.ts) for idle suspension. A resumed computer can reuse its home without guaranteeing a running process survives.
-- Personal skills and routines belong to the member and bot. Only that member’s private runs can discover or use them. Check identity, permission, model access and delivery again when a routine fires. Pause on access loss or a move to shared chat. Require the member to resume explicitly. Never redirect scheduled output to the team.
-
-![Blair starts an isolated computer and saves guide.md to private chat Files. The mobile profile shows personal tools and a temporary computer limit.](images/member-private-computer.png)
-
-## Switch conversation mode
-
-Wait for active runs and computer control to finish, then recheck at commit. A cancelled or stale switch changes nothing. Change the mode and invalidate old streams, approvals and tool handles together. Keep the bot, roster, editors and team knowledge. No transcript, attachment or private memory moves between modes.
-
-| Switch | What each person sees | What happens to computers |
-| --- | --- | --- |
-| Shared → private | Pause the shared thread. Each person opens their previous private history or an empty chat. | A private computer starts only on request. After prior disposal, start with a clean home. |
-| Private → shared | Show the readers and whether the team will start empty or resume its earlier shared thread. Keep private histories separate and hidden. | Warn how many private computers will be deleted, including any retained after access removal. Name the loss of disk-only files. Confirm before retiring them. |
-
-![The manager reviews a switch to shared chat. The team resumes its earlier conversation and no personal files or private messages appear.](images/member-private-mode.png)
+![Alex sees that switching will delete two private computers. Casey returns to the shared thread and sees only its earlier team messages and files.](images/member-private-mode.png)
 
 ## Remove access and hand over responsibility
 
-| Event | Access and data | Computer |
-| --- | --- | --- |
-| Idle suspension | Permission is unchanged. | Pause and resume the same workspace normally. |
-| Remove Blair from this bot | End Blair’s access and runs immediately. Other members continue. Keep Blair’s private chat, memory and attachments under Blair’s account. | Stop only Blair’s instance. Keep its existing disk inaccessible. No new snapshot or guaranteed restore. The disk still uses storage. |
-| Archive the bot | Suspend access and work for everyone. Recheck the audience before resuming. | Stop affected instances. Archiving alone leaves disks intact. |
-| Leave or be removed from the Space | Revoke all Space grants, selections and delegated roles. Hand over team responsibilities. Private records stay with the departing account. | Retire that member’s private computers and delete their disks, including previously stopped ones. |
-| Switch to shared chat | Confirm the switch and keep the histories separate. | Delete this bot’s member computers and disks after confirmation. |
-| Permanently delete a team bot | The Space owner confirms the scope. Remove the team definition, shared chat, its files and bot knowledge. Keep other members’ retained private records detached under their existing ownership. | Retire the bot’s member computers and disks. A leftover disk cannot block deletion. |
+| Action | Result |
+| --- | --- |
+| Remove a person from this bot | Revoke only their bot access. Stop their instance and keep its disk inaccessible. Use a one-time notice if they open an old link. Their Space membership and other people’s work continue. |
+| Archive the bot | Suspend access and stop instances. Keep disks. Recheck access before resuming. |
+| Leave or be removed from the Space | End the member’s Space grants and roles. Retire their member computers, including stopped ones, and delete their disks. Keep private records with their account. |
+| Maintainer leaves the Space | The Space owner takes over the team definition, shared thread and team memory in the same transaction. Personal bots, private chats, credentials, personal skills, private routines and member computers never transfer. The Space owner cannot leave or be removed as an ordinary member. |
+| Switch back to shared chat | After confirmation, retire this bot’s member computers and delete their disks. |
+| Permanently delete the team bot | The Space owner confirms removal of the definition, team history, attachments, bot memory and member computers. Detach members’ retained private records under their original accounts. |
 
-**Handover.** When a maintainer leaves, transfer responsibility to the Space owner as part of removing that membership. If there are multiple owners, identify the successor before confirmation. Require a successor before the last owner leaves a continuing Space. Preserve the shared conversation and team knowledge for the remaining audience. Transfer no private thread, personal connection, signed-in browser, skill, routine or private computer. The successor uses their own identity. A personal bot stays personal.
+**Revocation.** End affected grants and runs at commit, release control and clear client snapshots and previews. Discard late results. Returning requires fresh access and, for a selected audience, reselection. Only the original account can reopen its own retained chat. Old approvals and cursors stay invalid.
 
-**Revocation.** At commit, invalidate affected grants and block new actions. Discard late replies, disconnect screens and clear client snapshots and previews. Other members’ grants survive a targeted removal. Rejoining never revives old approvals or cursors. A return to a selected audience requires explicit selection. Only the same account with fresh access can reopen its retained history.
+**Cleanup.** Retire the exact computer before deleting its instance and home. Retry failed cleanup against that identity only. Release runtime capacity on stop. No extra snapshot or restore workflow is required. Never target the original personal computer. Keep the existing [deletion guard](../packages/db/src/member-chats.ts) until team deletion can detach private records safely. Account and Space erasure remain separate.
 
-**Cleanup.** Stop or retire the exact affected computer. Retry failed cleanup without reopening access or targeting a replacement. Release runtime capacity when the stop completes. No extra backup is required to release capacity, reopen chat or delete the bot. Disk cleanup never touches the original personal computer. Ordinary deletion still follows the existing [retained chat guard](../packages/db/src/member-chats.ts) until the explicit team deletion path can detach private records safely. Account and Space erasure remain separate.
-
-![Removing Blair from Support stops one instance. When Alex leaves Studio, Devon takes over Support and Alex’s member disk is deleted.](images/member-private-withdrawal.png)
+![Removing Blair from Support leaves Blair in Studio. Removing Alex from Studio transfers team responsibility to Devon and deletes Alex’s private computer.](images/member-private-withdrawal.png)
 
 ## Delivery and migration
 
-1. **P0 · Membership and management.** Add invitation, distribution, removal, editor permissions and handover. Separate the team definition from personal fields, computer bindings and model credentials before handover. Preserve personal bots as **Only me**. Map an existing active `teamAccessKey` to **Space members + Private chats**, keeping the current definition, links and grants. Keep archived and withdrawn bots closed. Replace the [creator departure trigger](../packages/db/prisma/migrations/20261212010000_member_chats/migration.sql) for team bots so handover does not withdraw everyone.
-2. **P0 · Conversations and knowledge.** Give the shared thread an explicit same-Space bot binding. Existing `Thread.botId` rows stay private to their original users. Never infer public visibility from an empty `memberBotId` or move someone’s records by changing `Bot.userId`. Preserve [existing keys](../packages/db/prisma/schema.prisma), personal memory revisions and group and external conversation rules. Enable shared chat, private mode and automatic knowledge together.
-3. **P1 · Personal execution.** Add member computers, then personal skills, then routines. Require provider support for isolated storage and disconnect before enabling computer actions. Keep the restricted private executor available while these capabilities are unavailable.
+1. **P0 · Membership and management.** Add invitations, direct assignment, per-person roles, removal and handover. Separate the team definition from credentials, personal fields and computers. Keep existing personal bots on **Only me**. Map active `teamAccessKey` bots to **Everyone in Space + Private chats** with existing grants and links. Use **Can use** for their first switch to shared chat unless a manager chooses otherwise. Keep archived and withdrawn bots closed. Replace automatic withdrawal on creator departure with handover for team bots.
+2. **P0 · Conversations and memory.** Give the team thread an explicit same-Space bot binding. Existing `Thread.botId` rows stay with their original users. An empty `memberBotId` conveys no new rights. Preserve [existing keys](../packages/db/prisma/schema.prisma), group and external chat permissions and personal revisions. Enable both conversation modes and team memory together.
+3. **P1 · Private tools.** Enable isolated computers, then taught skills and routines. Keep restricted chat available where the provider cannot isolate storage or disconnect controls.
 
-Ship each stage with server capability checks and the matching [web and desktop](../apps/web/src/pages/shell/bot-settings.tsx) and [native mobile](../apps/mobile/app/bot-settings.tsx) flows. Drain incompatible readers and workers before activating new audiences or handover. Verify [row security](self-host.md) under the tenant role. Roll back only to a release that understands the active policies, audiences and modes.
+Use server capabilities consistently across [web and Electron](../apps/web/src/pages/shell/bot-settings.tsx) and [mobile](../apps/mobile/app/bot-settings.tsx). Drain incompatible readers and workers before activation. Verify [row security](self-host.md) under the tenant role. Roll back only to a version that understands the active policies and modes.
 
-### Acceptance checks for the proposal
+### Acceptance checks
 
-| Scenario | Expected result |
+| Exercise | Expected result |
 | --- | --- |
-| Invite a second real account from an ordinary signup, cancel once, accept the replacement twice and send a message | One membership in each disclosed Space and one first reply, including when the target is a non-default Space. An unrelated account cannot redeem the invitation. |
-| Upgrade an old personal bot and an already shared bot. Race first opens on web and mobile | Personal history and computer IDs survive. Existing members keep their private threads. First shared use starts empty. One thread per intended scope. |
-| Edit recipients and roles, cancel, save stale settings, then narrow access while changing instructions | Only authorized saves succeed. Removed readers never see the draft. An editor cannot widen access. A manager cannot read a colleague’s private data. |
-| Alternate modes twice. Upload the same filename in three chats and as a legacy group attachment | Only the correct history, memory, versions and files appear in search, replay, downloads, exports and model inputs. Returning to shared chat resumes only team content. |
-| Confirm a rule, correct it, offer a guess and propose a fact from a private chat | The correction reaches the next authorized turn. The guess does not. Reviewers see the proposed sentence and author, with no private context. Rejection leaves team knowledge unchanged. |
-| Remove a member with a live stream, screen, download, approval and scheduled run. Re-add and reconnect | The other member keeps working. No stale update, control lease, approval or delayed delivery succeeds. Private history can reopen only under a new grant. |
-| Start concurrently, hit quota, suspend, remove access, then switch modes while busy and again when idle | One computer per person. Chat remains available. Removal keeps the disk. Only the confirmed idle switch retires all member disks. Chat attachments survive. |
-| Remove a maintainer who also has a private computer. Retry cleanup and test permanent deletion against a concurrent open | A successor can maintain the bot. No personal resource transfers. Cleanup targets the old disk only. Deletion leaves no running jobs or orphan computers. |
+| Add an organization colleague to a private bot. Cancel and replace a guest invitation to a non-default Space, then redeem it twice. | Each account can send a first message. Only the intended Space gains membership. Existing memberships and roles survive. A different recipient cannot redeem the link. |
+| Upgrade personal and shared bots. Open one private chat on two devices. | The old creator thread remains personal. Concurrent opens share one private thread per person. The first team chat is empty. |
+| Change the Space role, limit access, grant edit to one person and switch modes. | Group and Team Computer conflicts block restriction. Only the maintainer and Space owner manage sharing or edit in private mode. Switching back restores delegated rights only for current editors. Direct API calls match the UI. |
+| Use the same filenames and memory paths in two private chats. Return to the shared chat. | Search, previews, versions, replay, downloads, exports and model inputs respect the active audience. Only the team thread returns. |
+| Correct a team rule, offer a guess, then suggest a fact privately. | The next turn uses the correction. The guess stays out. Reviewers see the sentence without a name or source chat. Decline changes nothing and repeated approval adds the fact once. |
+| Revoke and restore one person during an open stream, download, approval, computer session and scheduled run. | Others continue. No stale result, control or approval succeeds. The same account can reopen its history with fresh access. |
+| Race two starts, hit quota, suspend, then switch modes with work in progress and with only a private question waiting. | One computer per person. Chat survives quota limits. Active work blocks the switch. A private question does not. The warning matches the disks deleted. Attachments survive. Private routines wait until private mode returns. |
+| Remove a maintainer, retry cleanup and race permanent deletion against a new open. | The owner can maintain the bot. No private material transfers. Cleanup reaches only retired computers. No running jobs or orphan instances remain. |
 
-Extend the [collaboration](../apps/api/src/space-collaboration.postgres.test.ts) and [tenant role](../apps/api/src/row-security-policies.postgres.test.ts) suites plus [web settings](../apps/web/e2e/space-settings.spec.ts), [rapid switching](../apps/web/e2e/chat-reliability.spec.ts) and [mobile settings](../apps/mobile/lib/bot-settings-voice.test.tsx). Use offline doubles by default. Verify the two-account journey on web, Electron and mobile, and exercise isolation and cleanup in disposable sandboxes before enabling computers.
+Extend the [collaboration](../apps/api/src/space-collaboration.postgres.test.ts), [tenant role](../apps/api/src/row-security-policies.postgres.test.ts), [web settings](../apps/web/e2e/space-settings.spec.ts), [rapid switching](../apps/web/e2e/chat-reliability.spec.ts) and [mobile settings](../apps/mobile/lib/bot-settings-voice.test.tsx) suites. Use offline doubles by default. Verify the two-account journey on all three clients and exercise isolation and cleanup in disposable sandboxes before enabling computers.
 
-### Implementation references
+### Rakazo implementation references
 
-Rakazo separates [access and editing](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/packages/db/src/bots/bot-access.ts#L126-L155), supports [distribution to an organization member](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/packages/db/src/bots/bot-access.ts#L307-L337) and [hands over team resources on departure](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/packages/db/src/spaces/space-members.ts#L606-L638). Its [memory reader](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/packages/adapters/src/memory/memory-context.ts#L95-L125) and [private suggestions](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/packages/adapters/src/runs/tools/run-tools-memory.ts#L366-L405) illustrate the two knowledge paths. Compare [access changes](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/apps/api/src/routes/bots.ts#L532-L535) with [computer retirement on mode change](https://github.com/elie222/rakazo/blob/fbac49a9174828951298ed3bf58bfed9ccd611e8/apps/api/src/bots/bot-removal.ts#L57-L71).
+- [Guest membership](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/spaces/space-invites.ts#L269-L306), [direct distribution](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/bots/bot-access.ts#L290-L337), [editing rules](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/bots/bot-access.ts#L126-L155) and [member roles](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/apps/mobile/components/bots/bot-sharing.tsx#L83-L118).
+- [Shared and personal storage](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/memory/src/index.ts#L19-L55), [suggestions](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/adapters/src/runs/tools/run-tools-memory.ts#L366-L405) and [review fields](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/apps/api/src/routes/memory.ts#L251-L267).
+- [Member computers](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/adapters/src/computers/member-computers.ts#L137-L155), [taught skills](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/bots/member-threads.ts#L56-L68), [routine destination](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/adapters/src/routines/routine-thread.ts#L30-L67), [switch conditions](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/bots/member-threads.ts#L288-L333), [computer retirement](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/apps/api/src/bots/bot-removal.ts#L57-L71) and [handover](https://github.com/elie222/rakazo/blob/75e2e7b6ee913066e3f4a97b58c19eba94d90b90/packages/db/src/spaces/space-members.ts#L606-L638).
