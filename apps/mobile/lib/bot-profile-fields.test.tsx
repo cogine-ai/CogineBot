@@ -51,6 +51,10 @@ vi.mock("./bot-voices", () => ({
 vi.mock("./device-voice", () => ({ loadDeviceVoiceEnabled: async () => true }));
 vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
+vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("./space-settings", () => ({
+  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
+}));
 vi.mock("./api", () => ({
   rpc: mocks.rpc,
   captureApiRequestContext: async () => ({

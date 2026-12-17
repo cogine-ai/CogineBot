@@ -210,6 +210,7 @@ vi.mock("../components/menu-picker", () => ({
     );
   },
 }));
+vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("react-native", () => {
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>

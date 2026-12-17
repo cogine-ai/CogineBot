@@ -4,13 +4,17 @@ Studio uses Support to onboard new hires. People can work in one **shared chat**
 
 ## What works today
 
-This branch supports private chats for existing members of the same Space. A creator can share the bot definition. A Space owner can turn sharing off. The creator keeps the original thread. Each other member gets a private thread, files and Markdown memory. The [member executor](../packages/adapters/src/executor/member-chat.ts) uses the sender’s model access. The [chat resolver](../apps/api/src/thread-target.ts) returns `computer: null`. When the creator leaves, the [departure trigger](../packages/db/prisma/migrations/20261212010000_member_chats/migration.sql) turns off sharing. [Organization invitations](../packages/auth/src/index.test.ts) are disabled.
+Space owners can [invite people, cancel links and remove members](../packages/db/src/space-members.ts). A link admits one signed-in person to that Space and expires after seven days. Email delivery is optional. Organization administrators who also own the Space can add an existing colleague directly. Members can leave. [Organization invitations](../packages/auth/src/index.test.ts) remain disabled.
+
+The [team definition](../packages/db/src/bot-audience.ts) starts as a copy of the bot’s name, title, avatar, description, role and instructions. The maintainer and Space owner can edit that copy and allow everyone or selected people to use it. Personal settings remain independent. When the maintainer leaves the Space, the [departure trigger](../packages/db/prisma/migrations/20261217110000_space_members_and_bot_access/migration.sql) hands the team definition to the Space owner and revokes the departing member’s access.
+
+All team bots currently use **Private chats**. The creator keeps the original thread, memory and computer. Each other member gets a separate thread, files and Markdown memory. The [member executor](../packages/adapters/src/executor/member-chat.ts) uses the sender’s model access. The [chat resolver](../apps/api/src/thread-target.ts) returns `computer: null` for these members. Shared chat, delegated editing, team memory and member computers are still planned.
 
 The worker checks the original grant before each model request and again after claiming a quota retry. If access ends after that last check, the request can still reach the member’s model provider. The [reply transaction](../packages/db/src/events/finalize.ts) rejects late answers even if the member has since regained access.
 
 Account deletion revokes the departing member’s grants before removing private files. If storage cleanup fails, retry account deletion to finish it. Private chats remain unavailable during cleanup. Deleting a creator’s account also removes their bots. Other members’ private records stay separate, but they cannot reopen or export those chats once the bot is gone.
 
-**The rest of this document and all seven figures are a proposal.** [Editable design boards](images/member-private-workspaces.html)
+**The following design and seven figures describe the full target, including planned features.** [Editable design boards](images/member-private-workspaces.html)
 
 ![Studio owns Support. Each turn uses the sender’s authority. One shared thread or separate private sessions read the same team memory.](images/member-private-architecture.png)
 

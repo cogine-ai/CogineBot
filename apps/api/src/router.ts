@@ -42,6 +42,8 @@ import {
   CannotDeleteSpaceAsNonOwnerError,
   CannotRenameSpaceAsNonOwnerError,
   CollaborationRevisionConflictError,
+  cancelSpaceInvitations,
+  changeSpaceMember,
   claimEmptySpaceDeletionForMember,
   createExternalConversationRepos,
   createSpaceForMember,
@@ -61,6 +63,7 @@ import {
   readVoiceDefaults,
   recordCredentialAudit,
   recordSpaceVoiceChoice,
+  redeemSpaceInvitation,
   releaseSpaceDeletionClaim,
   renameSpaceForMember,
   renewSpaceDeletionClaim,
@@ -72,6 +75,7 @@ import {
   SpaceNotEmptyError,
   SpaceNotFoundError,
   selectSpaceVoicePreference,
+  spaceMembers,
   updateReadAloud,
   updateSpaceCollaborationForMember,
   updateSpaceWebsiteAccessForMember,
@@ -121,6 +125,7 @@ import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js"
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
 import { createHoldingRoutes } from "./router/holdings.js";
+import { membershipAction, sendSpaceInvitation, syncSpaceSeats } from "./router/members.js";
 import { createModelRoutes } from "./router/models.js";
 import type { RouterDeps } from "./router/shared.js";
 import {
@@ -259,6 +264,53 @@ export function createRouter(deps: RouterDeps) {
       }),
     },
     spaces: {
+      members: authed.spaces.members.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          spaceMembers(deps.prisma, { ...actor, spaceId: input.spaceId }, Boolean(deps.email)),
+        ),
+      ),
+      invite: authed.spaces.invite.handler(({ context, input }) =>
+        membershipAction(context, (actor) => sendSpaceInvitation(deps, actor, input)),
+      ),
+      invitation: authed.spaces.invitation.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          redeemSpaceInvitation(deps.prisma, actor.userId, input.token, false),
+        ),
+      ),
+      join: authed.spaces.join.handler(({ context, input }) =>
+        membershipAction(context, async (actor) => {
+          const { spaceId, joined } = await redeemSpaceInvitation(
+            deps.prisma,
+            actor.userId,
+            input.token,
+            true,
+          );
+          if (!joined) await syncSpaceSeats(deps, spaceId);
+          return { spaceId };
+        }),
+      ),
+      cancelInvites: authed.spaces.cancelInvites.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          cancelSpaceInvitations(deps.prisma, { ...actor, spaceId: input.spaceId }),
+        ),
+      ),
+      addMember: authed.spaces.addMember.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          changeSpaceMember(deps.prisma, { ...actor, spaceId: input.spaceId }, input.userId, "add"),
+        ),
+      ),
+      removeMember: authed.spaces.removeMember.handler(({ context, input }) =>
+        membershipAction(context, async (actor) => {
+          const result = await changeSpaceMember(
+            deps.prisma,
+            { ...actor, spaceId: input.spaceId },
+            input.userId,
+            "remove",
+          );
+          await syncSpaceSeats(deps, input.spaceId);
+          return result;
+        }),
+      ),
       list: authed.spaces.list.handler(async ({ context }) =>
         spaceNavigationDto(deps, context.actor, repos, groupRepos),
       ),
@@ -2163,13 +2215,8 @@ async function memberSpaceNavigation(
   repos: ReturnType<typeof createRepos>,
   groupRepos: ReturnType<typeof createGroupRepos>,
 ): Promise<SpaceNavigation> {
-  const currentSpace = await deps.prisma.space.findUnique({
-    where: { id: actor.spaceId },
-    select: { organizationId: true },
-  });
-  if (!currentSpace) throw new IsolationError();
   const memberships = await deps.prisma.spaceMember.findMany({
-    where: { userId: actor.userId, organizationId: currentSpace.organizationId },
+    where: { userId: actor.userId },
     select: {
       spaceId: true,
       role: true,

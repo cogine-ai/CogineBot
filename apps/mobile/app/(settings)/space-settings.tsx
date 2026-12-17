@@ -6,6 +6,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeActionButton } from "../../components/native-action-button";
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "../../components/settings-group";
+import { SpaceMembersSection } from "../../components/space-members";
 import type { MobileMe } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { native, useThemedStyles } from "../../lib/native";
@@ -257,6 +258,9 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
         policy?.canManageCollaboration &&
         draft !== policy.allowBotCollaboration ? (
           <NativeActionButton label={t("Save")} onPress={() => void save(draft)} />
+        ) : null}
+        {ready && spaceId && policy ? (
+          <SpaceMembersSection key={spaceId} spaceId={spaceId} />
         ) : null}
       </ScrollView>
     </SafeAreaView>

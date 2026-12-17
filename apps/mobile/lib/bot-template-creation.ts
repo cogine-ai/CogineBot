@@ -45,6 +45,7 @@ export async function mobileBotCreation(scope: MobileScope, isMounted: () => boo
     return value;
   };
   return {
+    team: me.canCreateTeamBots,
     scope,
     userId: me.userId,
     isCurrent,

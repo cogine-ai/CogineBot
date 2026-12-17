@@ -34,6 +34,9 @@ export function AuthPage({
   const { t } = useLingui();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const invitation = /^#\/join\/[a-zA-Z0-9_-]{43}$/.test(window.location.hash)
+    ? window.location.hash
+    : "";
   const [localEmail, setLocalEmail] = useState("");
   const { email, setEmail } = emailDraft ?? { email: localEmail, setEmail: setLocalEmail };
   const [password, setPassword] = useState("");
@@ -133,7 +136,7 @@ export function AuthPage({
       // The authenticated route performs the one full-page kickoff after session routing catches up.
       if (isNativeAuthDestination(destination))
         navigate(`/sign-in?next=${encodeURIComponent(destination)}`, { replace: true });
-      else navigate(destination);
+      else navigate(invitation ? `/${invitation}` : destination);
     } catch {
       setError(t`Could not reach the server`);
     } finally {
@@ -322,14 +325,14 @@ export function AuthPage({
                 {mode === "in" ? (
                   <>
                     <Trans>Don’t have an account?</Trans>{" "}
-                    <Link to="/sign-up">
+                    <Link to={`/sign-up${invitation}`}>
                       <Trans>Sign up</Trans>
                     </Link>
                   </>
                 ) : mode === "up" ? (
                   <>
                     <Trans>Already have an account?</Trans>{" "}
-                    <Link to="/sign-in">
+                    <Link to={`/sign-in${invitation}`}>
                       <Trans>Sign in</Trans>
                     </Link>
                   </>

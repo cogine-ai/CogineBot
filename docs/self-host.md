@@ -259,6 +259,13 @@ For manual recovery, keep writers stopped and run
 maintenance image**. This also checks computer state. Use matching cached API
 and worker images only if that check passes. Older releases reject the option.
 
+For installations using Space guests, separate Team Computers, selected members
+or team definitions that differ from the creator’s settings, use
+`pnpm db:row-security verify --team-access-rollback` on the target maintenance
+image instead. Stop all writers first. Keep the API and workers on the same
+release. Older versions can show a restricted bot to the entire Space or use
+the creator’s private instructions, even with row policies enabled.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and

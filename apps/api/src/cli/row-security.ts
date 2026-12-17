@@ -5,6 +5,7 @@ import {
   createDb,
   databaseUrls,
   describeRowSecurityPolicies,
+  requiresTeamAccess,
   runAsSystem,
   verifyRealtimeDatabase,
   verifyRuntimeDatabase,
@@ -30,7 +31,8 @@ function print(status: RowSecurityPolicyStatus): void {
 async function main(): Promise<void> {
   loadRootEnv();
   const [command = "status", ...extra] = process.argv.slice(2);
-  const memberChatTarget = extra[0] === "--member-chat-rollback";
+  const teamTarget = extra[0] === "--team-access-rollback";
+  const memberChatTarget = teamTarget || extra[0] === "--member-chat-rollback";
   const rollback =
     command === "verify" &&
     extra.length === 1 &&
@@ -61,11 +63,18 @@ async function main(): Promise<void> {
       if (status.problems.includes("runtime-not-prepared"))
         throw new Error("Runtime role preparation failed");
       if (rollback) {
-        const [schema] = await prisma.$queryRaw<Array<{ present: boolean }>>`
+        const [schema] = await prisma.$queryRaw<Array<{ present: boolean; teams: boolean }>>`
           SELECT EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.computers'::pg_catalog.regclass
               AND attname = 'stopRequestedAt' AND NOT attisdropped
-          ) AS present`;
+          ) AS present, EXISTS (
+            SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.bots'::pg_catalog.regclass
+              AND attname = 'teamRestricted' AND NOT attisdropped
+          ) AS teams`;
+        // Earlier readers expose all shared bots to the whole Space and use the
+        // original creator's live instructions, even when row policies are active.
+        if (schema?.teams && !teamTarget && (await requiresTeamAccess(prisma)))
+          throw new Error("Team access requires a compatible rollback target");
         if (schema?.present) {
           const [computer] = await runAsSystem(
             "verify rollback-safe computer state",
@@ -118,6 +127,10 @@ async function main(): Promise<void> {
 }
 
 const commandHints = new Map([
+  [
+    "Team access requires a compatible rollback target",
+    "Team access requires a compatible rollback target. Run db:row-security verify --team-access-rollback with the target release before manual recovery.",
+  ],
   [
     "Private chats require a compatible rollback target",
     "Private chats require a compatible rollback target. Run db:row-security verify --member-chat-rollback with the target release before manual recovery.",

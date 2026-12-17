@@ -25,7 +25,7 @@ function fixture(context = {}) {
   const computer = {
     id: "computer",
     spaceId: actor.spaceId,
-    userId: "team-computer-owner",
+    userId: actor.userId,
     scope: "team",
     scopeKey: "team:workspace",
     homeKey: "team-workspace",
@@ -127,6 +127,9 @@ describe("computer storage RPC", () => {
     const f = fixture();
     f.findFirst.mockResolvedValueOnce(null);
     await expect(f.diagnose()).rejects.toBeDefined();
+    f.computer.userId = "other";
+    await expect(f.diagnose()).rejects.toBeDefined();
+    f.computer.userId = actor.userId;
     f.computer.scopeKey = "team:other";
     await expect(f.diagnose()).rejects.toBeDefined();
     expect(f.getDiskUsage).not.toHaveBeenCalled();

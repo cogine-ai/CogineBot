@@ -8,6 +8,7 @@ import type {
   RealtimeFanout,
   SandboxProvider,
   SecretStore,
+  TransactionalEmailProvider,
 } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError, WorkspaceTooLargeError } from "@rakazo/adapter-kit";
 import type {
@@ -91,6 +92,7 @@ import {
   recordCredentialAudit,
   runAsSystem,
   selectSpaceModelPreference,
+  sharingPending,
 } from "@rakazo/db";
 import type { BillingService } from "../billing.js";
 import { lockChatGPTPlanConnection } from "../chatgpt-plan.js";
@@ -205,6 +207,7 @@ export async function assertMcpRemoteEndpoint(
 }
 
 export interface RouterDeps {
+  email?: TransactionalEmailProvider;
   routineClock?: () => Date;
   deploymentTransfer?: ReturnType<typeof createDeploymentTransferService>;
   /** Supplied only when this deployment can serve links and guard every Page writer. */
@@ -331,11 +334,19 @@ function hostCredentials(active: boolean, provider: string) {
 }
 
 export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
-  const [user, setup] = await Promise.all([
+  const [user, setup, canCreateTeamBots] = await Promise.all([
     deps.prisma.user.findUniqueOrThrow({ where: { id: actor.userId } }),
     modelSetup(deps, actor),
+    runAsSystem("check for a second member before offering team bot creation", async () => {
+      const other = await deps.prisma.spaceMember.findFirst({
+        where: { spaceId: actor.spaceId, userId: { not: actor.userId } },
+        select: { id: true },
+      });
+      return Boolean(other) && !(await sharingPending(deps.prisma));
+    }),
   ]);
   return {
+    canCreateTeamBots,
     ticketBoardEnabled: deps.env.ticketBoardEnabled === true,
     userId: actor.userId,
     email: user.email,

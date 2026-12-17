@@ -26,6 +26,7 @@ import {
   deletePageShareSecrets,
   expireComputerExecutionLeases,
   lockBotCreationIntro,
+  memberTeamKey,
   pauseGroupRoutines,
   prepareMemberChatsForBotDeletion,
   retireMemberChatsForAccountDeletion,
@@ -707,7 +708,7 @@ export async function destroyBot(
       }
       // Serialize the deletion marker with a Team Computer's final workspace publication.
       await tx.$queryRaw`
-        SELECT id FROM computers WHERE "scopeKey" = ${computerScopeKey("team", bot.spaceId)} FOR UPDATE
+        SELECT id FROM computers WHERE "spaceId" = ${bot.spaceId} AND "userId"=${bot.userId} AND scope='team' FOR UPDATE
       `;
       await tx.botDeletion.create({
         data: {
@@ -994,9 +995,14 @@ async function removeTeamBotWorkspace(
 ) {
   if (!isTeamBotFolderName(bot.id)) return;
   // Look the computer up by space: a bot moved to its own computer can still have a folder here.
-  const computer = await deps.prisma.computer.findUnique({
-    where: { scopeKey: computerScopeKey("team", bot.spaceId) },
-  });
+  const userId = bot.userId ?? context.userId;
+  const computer =
+    (await deps.prisma.computer.findUnique({
+      where: { scopeKey: computerScopeKey("team", bot.spaceId), userId },
+    })) ??
+    (await deps.prisma.computer.findUnique({
+      where: { scopeKey: memberTeamKey(bot.spaceId, userId), userId },
+    }));
   if (!computer) return;
   // Remote providers keep a stored copy that only the server writes, and replacement computers
   // restore from it. Any other home may be mounted by a running computer, where a bot could

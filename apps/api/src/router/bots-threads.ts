@@ -50,6 +50,7 @@ import type { BotSettingsRow } from "@rakazo/db";
 import {
   appendEventInTransaction,
   BotSectionNameConflictError,
+  botAudience,
   botSettingsVersions,
   ChatRevisionConflict,
   ComputerLimitError,
@@ -121,6 +122,7 @@ import {
 } from "../thread-target.js";
 import { loadDefaultVoiceCredential, voiceContext } from "../voice.js";
 import type { RouterBindings, RouterRequestContext } from "./context.js";
+import { membershipAction } from "./members.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertPreparedModelAuth,
@@ -523,6 +525,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     bots: {
       list: authed.bots.list.handler(async ({ context }) =>
         repos.listBots(context.actor, { includeMembers: true }),
+      ),
+      audience: authed.bots.audience.handler(({ context, input }) =>
+        membershipAction(context, (actor) => botAudience(deps.prisma, actor, input)),
+      ),
+      changeAudience: authed.bots.changeAudience.handler(({ context, input }) =>
+        membershipAction(context, (actor) => botAudience(deps.prisma, actor, input)),
       ),
       setTeamAccess: authed.bots.setTeamAccess.handler(async ({ context, input }) => {
         try {
@@ -1035,6 +1043,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       setComputer: authed.bots.setComputer.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.computer) throw new IsolationError();
+        if (bot.teamRestricted && input.mode === "team")
+          throw new ORPCError("CONFLICT", {
+            message: "Selected people requires a private computer.",
+          });
         const currentMode = bot.computer.scope === "dedicated" ? "dedicated" : "team";
         if (currentMode === input.mode) {
           try {
@@ -1161,6 +1173,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       }),
       archive: authed.bots.archive.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
+        if (bot.teamMaintainerId && bot.teamMaintainerId !== context.actor.userId)
+          throw new ORPCError("FORBIDDEN");
         await archiveBot(
           {
             prisma: deps.prisma,

@@ -1,7 +1,7 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { disabledBuiltinToolSet, MessageBlock } from "@rakazo/contracts";
 import { memoryWriteNeedsApproval, redactSecrets } from "@rakazo/core";
-import { IsolationError, recordUsage, requireMemberGrant } from "@rakazo/db";
+import { IsolationError, recordUsage, requireMemberGrant, teamDefinition } from "@rakazo/db";
 import { builtinAgentTools } from "../builtin-tools.js";
 import type { ExecutorDeps } from "../executor.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
@@ -59,10 +59,11 @@ export async function executeMemberTurn(
       throw new IsolationError();
   };
   await authorize();
-  const [bot, source, model, memory] = await Promise.all([
+  const [definition, source, model, memory] = await Promise.all([
     deps.prisma.bot.findFirstOrThrow({
       where: { id: botId, spaceId, teamAccessKey: { not: null }, archivedAt: null },
       select: {
+        teamProfile: true,
         name: true,
         title: true,
         role: true,
@@ -78,6 +79,7 @@ export async function executeMemberTurn(
     resolveModel({ userId, spaceId }),
     deps.memory.read({ scope: "bot", botId }, context),
   ]);
+  const bot = teamDefinition(definition);
   const blocks = MessageBlock.array().parse(source.blocks);
   const previous = await deps.prisma.message.findMany({
     where: { threadId, seq: { lt: source.seq }, role: { in: ["user", "bot"] } },

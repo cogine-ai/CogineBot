@@ -1,4 +1,10 @@
-import type { ComputerMode, ReadAloudEffective, ThinkingLevel, VoiceInfo } from "@rakazo/contracts";
+import type {
+  BotAudience,
+  ComputerMode,
+  ReadAloudEffective,
+  ThinkingLevel,
+  VoiceInfo,
+} from "@rakazo/contracts";
 import {
   BOT_CHAT_PROFILE_FIELDS,
   BOT_DESCRIPTION_MAX_LENGTH,
@@ -8,21 +14,16 @@ import {
   isBotInstructionsConflict,
   isReadAloudConflict,
   normalizeCreateBotProfile,
-  parseBotAvatarValue,
 } from "@rakazo/contracts";
 import {
   connectedModelChoices,
   credentialForModel,
   effectiveDefaultModelCredential,
   GAZE_BOT_COLORS,
-  GAZE_SHAPE_KEYS,
-  gazeShapeLabel,
   modelOptionKey,
   resolveBotModelOption,
-  resolveGazeAvatar,
   resolveSelectableModelId,
 } from "@rakazo/core";
-import { botDisplayColor } from "@rakazo/ui-tokens";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { Voice } from "expo-speech";
 import {
@@ -37,6 +38,7 @@ import {
 } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
+import { BotAvatarFields } from "../components/bot-avatar-fields";
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { glassHeaderOptions } from "../components/glass-title";
 import type { MenuPickerChoice } from "../components/menu-picker";
@@ -45,6 +47,7 @@ import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
+import { TeamAccessSection } from "../components/space-members";
 import type { MobileBot, MobileMe, MobileModel, MobileModelCredential } from "../lib/api";
 import { rpc } from "../lib/api";
 import { deviceVoices, setVoiceForBot, voiceForBot, voiceLabel } from "../lib/bot-voices";
@@ -80,22 +83,12 @@ export default function BotSettingsScreen() {
   const { botId } = useLocalSearchParams<{ botId: string }>();
   const [bot, setBot] = useState<BotSettingsRecord | null>(null);
   const [shared, setShared] = useState(false);
+  const [restricted, setRestricted] = useState(false);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [color, setColor] = useState<string>(GAZE_BOT_COLORS[0]);
-  const parsedColor = parseBotAvatarValue(color);
-  const avatarColor =
-    parsedColor.kind === "color" || parsedColor.kind === "shape"
-      ? parsedColor.color
-      : GAZE_BOT_COLORS[0];
-  const selectedShape =
-    parsedColor.kind === "shape"
-      ? parsedColor.shapeIndex
-      : parsedColor.kind === "color" && bot
-        ? resolveGazeAvatar(bot.id).shapeIndex
-        : undefined;
   const [computerMode, setComputerMode] = useState<ComputerMode>("team");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [packageOpen, setPackageOpen] = useState(false);
@@ -187,6 +180,7 @@ export default function BotSettingsScreen() {
           return;
         }
         setShared(next.chatAccess?.shared ?? false);
+        setRestricted(false);
         loadSettings(next);
       })
       .catch((err) => {
@@ -426,11 +420,18 @@ export default function BotSettingsScreen() {
     }
     const access = bot.chatAccess;
     const changing =
-      access?.kind === "creator" && access.shared !== shared && (!shared || !instructionsConflict);
+      access?.kind === "creator" &&
+      !access.managed &&
+      access.shared !== shared &&
+      (!shared || !instructionsConflict);
     const profile = normalizeCreateBotProfile({ name, title, description, instructions });
     if (changing && !confirmed) {
       Alert.alert(
-        shared ? t("Share with Space members?") : t("Turn off team access?"),
+        shared
+          ? restricted
+            ? t("Share with the Space owner?")
+            : t("Share with Space members?")
+          : t("Turn off team access?"),
         shared
           ? [
               profile.name,
@@ -439,7 +440,7 @@ export default function BotSettingsScreen() {
               `${t("Role")} · ${bot.role}`,
               `${t("Instructions")}\n${instructions}`,
               t(
-                "Each member gets a private chat, files and memory. Your connections and computer stay private.",
+                "Each member gets a private chat, files and memory. Only you and the Space owner can edit the team bot. Your connections and computer stay private.",
               ),
             ]
               .filter(Boolean)
@@ -568,7 +569,21 @@ export default function BotSettingsScreen() {
           if (saved?.id === botId) loadSettings(saved);
           throw new Error(t("Bot settings changed. Review them again."));
         }
-        await changeAccess(saved.chatAccess.revision);
+        if (saved.spaceId && saved.chatAccess.managed === false) {
+          const target = { spaceId: saved.spaceId, botId };
+          const state = await rpc<BotAudience>("bots/audience", target);
+          if (!current()) return;
+          if (
+            state.audience !== "personal" ||
+            BOT_CHAT_PROFILE_FIELDS.some((field) => state.profile[field] !== reviewed[field])
+          )
+            throw new Error(t("Bot settings changed. Review them again."));
+          await rpc("bots/changeAudience", {
+            ...target,
+            change: { kind: "audience", audience: restricted ? "selected" : "everyone" },
+            revision: state.revision,
+          });
+        } else await changeAccess(saved.chatAccess.revision);
       }
       // A successful partial save must leave the unresolved rule draft available.
       if (current() && !instructionsConflict) router.back();
@@ -736,86 +751,17 @@ export default function BotSettingsScreen() {
             textAlignVertical: "top",
           }}
         />
-        <Text style={{ color: tokens.mutedForeground, marginTop: 16, fontSize: 14 }}>
-          {t("Color")}
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 10, marginTop: 8 }}
-          accessibilityRole="radiogroup"
-        >
-          {GAZE_BOT_COLORS.map((option, index) => (
-            <Pressable
-              key={option}
-              accessibilityRole="radio"
-              accessibilityLabel={t("Color {number}", { number: index + 1 })}
-              accessibilityState={{
-                checked:
-                  (parsedColor.kind === "color" || parsedColor.kind === "shape") &&
-                  parsedColor.color.toUpperCase() === option,
-              }}
-              onPress={() =>
-                setColor(
-                  parsedColor.kind === "shape"
-                    ? `${option}::shape_${parsedColor.shapeIndex}`
-                    : option,
-                )
-              }
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                backgroundColor: botDisplayColor(option),
-                borderWidth: 3,
-                borderColor:
-                  (parsedColor.kind === "color" || parsedColor.kind === "shape") &&
-                  parsedColor.color.toUpperCase() === option
-                    ? tokens.foreground
-                    : "transparent",
-              }}
-            />
-          ))}
-        </ScrollView>
-        {bot ? (
-          <View
-            accessibilityRole="radiogroup"
-            style={{
-              alignSelf: "center",
-              flexDirection: "row",
-              flexWrap: "wrap",
-              width: 220,
-              marginTop: 8,
-            }}
-          >
-            {GAZE_SHAPE_KEYS.map((shape, index) => {
-              const selected = selectedShape === index;
-              const value = `${avatarColor}::shape_${index}`;
-              return (
-                <Pressable
-                  key={shape}
-                  accessibilityRole="radio"
-                  accessibilityLabel={gazeShapeLabel(shape)}
-                  accessibilityState={{ checked: selected }}
-                  disabled={pending}
-                  onPress={() => setColor(value)}
-                  style={{
-                    width: 44,
-                    height: 44,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: 22,
-                    borderWidth: 1,
-                    borderColor: selected ? tokens.mutedForeground : "transparent",
-                  }}
-                >
-                  <BotAvatar color={value} identity={bot.id} size={34} />
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-        <ComputerModePicker value={computerMode} onChange={setComputerMode} />
+        <BotAvatarFields color={color} setColor={setColor} pending={pending} botId={bot?.id} />
+        <ComputerModePicker
+          value={computerMode}
+          onChange={(mode) => {
+            setComputerMode(mode);
+            if (mode === "team" && restricted) {
+              setShared(false);
+              setRestricted(false);
+            }
+          }}
+        />
         <View style={[styles.row, { marginTop: 20 }]}>
           <Text style={[styles.rowLabel, { color: tokens.mutedForeground }]}>
             {t("Read replies aloud")}
@@ -971,16 +917,24 @@ export default function BotSettingsScreen() {
           </View>
         ) : null}
         {error ? <Text style={{ color: tokens.destructive, marginTop: 16 }}>{error}</Text> : null}
-        {bot?.chatAccess?.kind === "creator" ? (
+        {bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed && bot.spaceId ? (
+          <TeamAccessSection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
+        ) : bot?.chatAccess?.kind === "creator" ? (
           <MenuPicker
-            label={t("Who can chat")}
-            value={shared ? "team" : "private"}
+            label={t("Who can use")}
+            value={shared ? (restricted ? "selected" : "team") : "private"}
             choices={[
               { key: "private", label: t("Only me") },
-              { key: "team", label: t("Space members") },
+              { key: "team", label: t("Everyone in Space") },
+              ...(computerMode === "dedicated" && bot.chatAccess.managed === false
+                ? [{ key: "selected", label: t("Selected people") }]
+                : []),
             ]}
             onChange={(key) => {
-              if (!pending) setShared(key === "team");
+              if (!pending) {
+                setShared(key !== "private");
+                setRestricted(key === "selected");
+              }
             }}
           />
         ) : null}

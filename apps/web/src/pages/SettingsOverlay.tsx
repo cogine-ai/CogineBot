@@ -13,6 +13,7 @@ import {
   Plug,
   Settings,
   ShieldCheck,
+  Users,
   Volume2,
   XIcon,
 } from "lucide-react";
@@ -23,6 +24,7 @@ import { computersAreUnavailable } from "../components/ComputersUnavailableHint"
 import { ListboxSelect } from "../components/ListboxSelect";
 import type { SettingsSubpage } from "../components/SettingsGroup";
 import { SpaceCollaborationSettings } from "../components/SpaceCollaborationSettings";
+import { SpaceMembersSettings } from "../components/SpaceMembersSettings";
 import { SpaceWebsiteAccessSettings } from "../components/SpaceWebsiteAccessSettings";
 import { createSpaceRpc } from "../lib/rpc";
 import { SpaceRpcProvider, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
@@ -51,6 +53,7 @@ export type SettingsSection =
   | "memory"
   | "voice"
   | "confirmations"
+  | "members"
   | "collaboration"
   | "credentials"
   | "usage"
@@ -216,6 +219,7 @@ export function SettingsOverlay({
     { id: "voice", label: t`Voice`, icon: Volume2 },
     { id: "confirmations", label: t`Confirmations`, icon: ShieldCheck },
     { id: "credentials", label: t`Credentials`, icon: KeyRound },
+    { id: "members", label: t`Members`, icon: Users },
     { id: "collaboration", label: t`Bot collaboration`, icon: MessagesSquare },
     { id: "usage", label: t`Usage`, icon: Gauge },
     ...(showComputer ? [{ id: "computer" as const, label: t`Computer`, icon: Monitor }] : []),
@@ -498,6 +502,9 @@ export function SettingsOverlay({
                       />
                     ) : null}
                     {section === "collaboration" ? <SpaceCollaborationSettings /> : null}
+                    {section === "members" && space?.id ? (
+                      <SpaceMembersSettings spaceId={space.id} />
+                    ) : null}
                   </>
                 ) : (
                   <p>
@@ -520,6 +527,7 @@ const SPACE_SECTIONS = new Set<SettingsSection>([
   "voice",
   "confirmations",
   "credentials",
+  "members",
   "collaboration",
 ]);
 function TargetMemorySettings({

@@ -42,6 +42,7 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
   useRouter: () => ({ push: vi.fn() }),
 }));
+vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("react-native", () => {
   const view = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   return {
@@ -125,6 +126,19 @@ beforeEach(() => {
   state.rpc.mockReset().mockImplementation(async (name: string) => {
     if (name === "me") return { userId: "user-1", spaceId: state.params.spaceId };
     if (name === "spaces/list") return { spaces: [{ ...ownerPolicy }] };
+    if (name === "spaces/members")
+      return {
+        spaceId: state.params.spaceId,
+        name: "Research",
+        owner: true,
+        userId: "user-1",
+        people: [{ userId: "user-1", name: "Owner", owner: true }],
+        colleagues: [],
+        managedBots: [],
+        openInvites: 0,
+        canEmail: false,
+        canShare: true,
+      };
     throw new Error(`Unexpected procedure: ${name}`);
   });
   container = document.createElement("div");
@@ -155,6 +169,17 @@ function button(label: string) {
   expect(control, `${label} action`).toBeDefined();
   return control!;
 }
+
+it("loads people and invitation actions for the Space opened in native settings", async () => {
+  await render();
+  const request = state.rpc.mock.calls.find(([name]) => name === "spaces/members");
+  expect(request?.[1]).toEqual({ spaceId: "space-b" });
+  expect(request?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");
+  expect(container.textContent).toContain("Space owner");
+  await act(async () => button("Invite").click());
+  expect(container.textContent).toContain("Copy invite link");
+  expect(container.textContent).not.toContain("Invite by email");
+});
 
 it("updates website access in the Space opened in native settings", async () => {
   state.rpc.mockImplementation(async (name: string) => {

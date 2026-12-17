@@ -45,6 +45,10 @@ vi.mock("./bot-voices", () => ({
 vi.mock("./device-voice", () => ({ loadDeviceVoiceEnabled: async () => mocks.deviceEnabled }));
 vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
+vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("./space-settings", () => ({
+  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
+}));
 vi.mock("./api", () => ({ rpc: mocks.rpc }));
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
@@ -232,6 +236,66 @@ describe("bot settings device voice menu", () => {
     ]);
     expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(1);
   });
+
+  it.each([false, true])(
+    "reviews the selected audience and refuses a changed profile (stale %s)",
+    async (stale) => {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const profile = {
+        name: "Fixture",
+        title: "",
+        description: "Support",
+        instructions: "Personal draft",
+        role: "general",
+        color: "#62A8EC",
+      };
+      mocks.rpc.mockImplementation(async (proc: string, input?: unknown) => {
+        if (proc === "bots/get")
+          return {
+            ...(await normal(proc, input)),
+            ...profile,
+            spaceId: "studio",
+            computerMode: "dedicated",
+            chatAccess: { kind: "creator", shared: false, managed: false, revision: "original" },
+          };
+        if (proc === "bots/audience")
+          return {
+            audience: "personal",
+            profile: stale ? { ...profile, instructions: "New instructions" } : profile,
+            revision: "reviewed",
+          };
+        return normal(proc, input);
+      });
+      await render();
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-choice="choice:selected"]')!.click(),
+      );
+      const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => save.click());
+      const writes = () =>
+        mocks.rpc.mock.calls.filter(
+          ([proc]) => proc === "bots/changeAudience" || proc === "bots/setTeamAccess",
+        );
+      expect(writes()).toEqual([]);
+      expect(mocks.alert.mock.calls[0]?.[1]).toContain(profile.instructions);
+      await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+      expect(writes()).toEqual(
+        stale
+          ? []
+          : [
+              [
+                "bots/changeAudience",
+                {
+                  spaceId: "studio",
+                  botId: "bot-fixture",
+                  revision: "reviewed",
+                  change: { kind: "audience", audience: "selected" },
+                },
+              ],
+            ],
+      );
+    },
+  );
 
   it.each(["save", "publish"])(
     "requires fresh review when another device changes instructions during %s",
