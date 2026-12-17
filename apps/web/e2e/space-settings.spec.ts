@@ -838,6 +838,66 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
   }
 });
 
+test("email verification in another tab returns an invitee to the Space join prompt", async ({
+  page,
+  browser,
+  request,
+}, testInfo) => {
+  const stamp = randomUUID();
+  await signup(page, `owner-${stamp}@example.test`, "password12", "Alex");
+  await completeOnboarding(page);
+  const { id: spaceId } = await rpc<{ id: string }>(page, "spaces/create", { name: "Studio" });
+  const { link } = await rpc<{ link: string }>(page, "spaces/invite", { spaceId });
+  const { origin, hash } = new URL(link);
+  const guest = await browser.newContext({ baseURL: origin });
+  try {
+    const email = `invitee-${stamp}@example.test`;
+    const tab = await guest.newPage();
+    await tab.route("**/api/auth/sign-up/email", (route) =>
+      route.fulfill({ json: { token: null, user: { emailVerified: false } } }),
+    );
+    await tab.goto(link);
+    await tab.getByRole("link", { name: "Sign up", exact: true }).click();
+    await tab.getByLabel("Name").fill("Guest");
+    await tab.getByLabel("Email").fill(email);
+    await tab.getByLabel("Password", { exact: true }).fill("password12");
+    const submitted = tab.waitForRequest("**/api/auth/sign-up/email");
+    await tab.getByRole("button", { name: "Create account" }).click();
+    const registration = (await submitted).postDataJSON();
+    expect(registration.callbackURL).toBe(`/${hash}`);
+    await expect(tab.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    await tab.reload();
+    await expect(tab.getByRole("link", { name: "Back to sign in" })).toHaveAttribute(
+      "href",
+      `/sign-in${hash}`,
+    );
+
+    // Simulate mailbox proof in a separate session, then follow the server's fixed redirect.
+    expect(
+      (
+        await request.post("/api/auth/sign-up/email", { data: registration, headers: { origin } })
+      ).ok(),
+    ).toBe(true);
+    const verified = await guest.newPage();
+    await verified.route("**/api/auth/verify-email?*", (route) =>
+      route.fulfill({ status: 302, headers: { location: `${origin}/sign-in` } }),
+    );
+    await verified.goto(`/api/auth/verify-email?token=fixture${hash}`);
+    await expect(verified).toHaveURL(`${origin}/sign-in${hash}`);
+    await verified.getByLabel("Email").fill(email);
+    await verified.getByLabel("Password", { exact: true }).fill("password12");
+    await verified.getByRole("button", { name: "Continue with email" }).click();
+    await expect(verified.getByRole("heading", { name: "Join Studio?" })).toBeVisible();
+    await captureScreenshot(verified, testInfo, "space-invite-after-verification");
+    await verified.getByRole("button", { name: "Join", exact: true }).click();
+    await expect
+      .poll(() => verified.evaluate(() => localStorage.getItem("rakazo:space-id")))
+      .toBe(spaceId);
+  } finally {
+    await guest.close();
+  }
+});
+
 test("a Space owner can archive and restore a team bot after handover", async ({
   page,
   browser,

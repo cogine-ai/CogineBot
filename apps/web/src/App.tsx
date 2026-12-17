@@ -2,7 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { LinkFavicons } from "@rakazo/chat-ui/web";
 import { LinkFaviconsContext, RemoteImagesContext } from "@rakazo/chat-ui/web";
 import { isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts";
-import { parseDeploymentTransferPage } from "@rakazo/core";
+import { parseDeploymentTransferPage, spaceInvitationToken } from "@rakazo/core";
 import { Button, CogineBotWordmark, Skeleton } from "@rakazo/ui-web";
 import { PanelLeftClose } from "lucide-react";
 import type { ReactNode } from "react";
@@ -23,11 +23,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { JoinSpace } from "./components/SpaceMembersSettings";
 import { SubscriptionGate } from "./components/SubscriptionGate";
 import { authClient } from "./lib/auth";
-import {
-  authDestination,
-  isNativeAuthDestination,
-  spaceInvitationToken,
-} from "./lib/auth-destination";
+import { authDestination, isNativeAuthDestination } from "./lib/auth-destination";
 import {
   getTicketBoardEnabled,
   peekInitialBootstrap,
