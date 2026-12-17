@@ -2,7 +2,7 @@
 
 import type { DelegatedApproval, MessageBlock } from "@rakazo/contracts";
 import type { ReactNode } from "react";
-import { act, createElement, forwardRef, useEffect, useImperativeHandle } from "react";
+import { act, createElement, forwardRef, useEffect, useImperativeHandle, useMemo } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,6 +15,8 @@ import type { MessageMenuEntry } from "./message-context-menu";
 import * as voice from "./voice-call-entry";
 
 const state = vi.hoisted(() => ({
+  platform: "android",
+  actionSheet: vi.fn(),
   rpc: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() },
   navigation: { isFocused: () => true, setOptions: vi.fn(), goBack: vi.fn() },
@@ -173,15 +175,12 @@ vi.mock("./native", () => ({
     foreground: "#000000",
     mutedForeground: "#777777",
   }),
-  useThemedStyles: <T,>(factory: () => T) => factory(),
+  useThemedStyles: <T,>(factory: () => T) => useMemo(factory, [factory]),
 }));
-vi.mock("./appearance", () => ({
-  mobileTokens: () => ({
-    background: "#ffffff",
-    foreground: "#000000",
-    mutedForeground: "#777777",
-  }),
-}));
+vi.mock("./appearance", () => {
+  const tokens = { background: "#ffffff", foreground: "#000000", mutedForeground: "#777777" };
+  return { mobileTokens: () => tokens };
+});
 vi.mock("react-native", () => {
   const host = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   const scroll = forwardRef((_props: { children?: ReactNode }, ref) => {
@@ -226,9 +225,11 @@ vi.mock("react-native", () => {
     ActivityIndicator: () => <span role="progressbar" />,
     StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
     Platform: {
-      OS: "android",
+      get OS() {
+        return state.platform;
+      },
       Version: 35,
-      select: (values: Record<string, unknown>) => values.android ?? values.default,
+      select: (values: Record<string, unknown>) => values[state.platform] ?? values.default,
     },
     useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
@@ -253,7 +254,7 @@ vi.mock("react-native", () => {
         {title}
       </button>
     ),
-    ActionSheetIOS: {},
+    ActionSheetIOS: { showActionSheetWithOptions: state.actionSheet },
     Linking: { openURL: vi.fn() },
     I18nManager: { isRTL: false },
     Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) =>
@@ -336,6 +337,9 @@ beforeEach(() => {
   resetI18nForTests("en");
   state.params.botId = "bot-a";
   state.params.readOnly = "1";
+  state.platform = "android";
+  state.actionSheet.mockClear();
+  state.navigation.setOptions.mockClear();
   state.approvals = [];
   state.files = [];
   state.openArtifact.mockClear();
@@ -400,6 +404,36 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it.each(["member", "creator"])(
+  "updates iOS actions from the %s snapshot before the roster arrives",
+  async (kind) => {
+    state.platform = "ios";
+    state.params.readOnly = "0";
+    const originalRpc = state.rpc.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state.rpc.mockImplementation(async (procedure, body) => {
+      if (procedure === "bots/list") return [];
+      const result = await originalRpc(procedure, body);
+      if (procedure !== "threads/get") return result;
+      await pending;
+      return { ...result, memberGrant: kind === "member" ? "private" : undefined };
+    });
+    const actions = () => {
+      const header = state.navigation.setOptions.mock.calls.at(-1)![0];
+      header.unstable_headerRightItems()[0].onPress();
+      return state.actionSheet.mock.calls.at(-1)![0].options;
+    };
+    await act(async () => root.render(<ThreadRoute />));
+    expect(actions()).toEqual(["Profile", "Cancel"]);
+    await act(async () => release());
+    if (kind === "member") expect(actions()).toEqual(["Profile", "Cancel"]);
+    else expect(actions()).toContain("Chat settings");
+  },
+);
 
 it.each(["creator", "member"])(
   "checks the %s chat before answering a voice handoff",

@@ -750,6 +750,28 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await composer.press("Enter");
     await expect(member.getByText(/noted — i will keep that in memory/i).first()).toBeVisible();
     await expect(page.getByText("Remember that I prefer short answers.")).toHaveCount(0);
+    await member.route("**/rpc/threads/imageInput", (route) =>
+      route.fulfill({ json: { json: { status: "unsupported", botId } } }),
+    );
+    await member
+      .getByTestId("composer-bar")
+      .locator('input[type="file"]')
+      .setInputFiles({
+        name: "receipt.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      });
+    await expect(member.getByTestId("image-input-choice").getByRole("status")).toHaveText(
+      "This model cannot see images",
+    );
+    await member.getByRole("button", { name: "Choose model", exact: true }).click();
+    await expect(member.getByTestId("model-settings")).toBeVisible();
+    await captureScreenshot(member, testInfo, "space-member-image-model-settings");
+    await member.keyboard.press("Escape");
+    await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
     await member.getByTestId("bot-settings-trigger").click();
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
     await expect(member.getByLabel("Who can chat")).toHaveCount(0);

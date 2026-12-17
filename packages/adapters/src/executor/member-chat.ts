@@ -227,8 +227,8 @@ export async function executeMemberTurn(
       model: {
         ...model,
         authorize: async () => {
-          await authorize();
           await model.authorize?.();
+          await authorize();
         },
       },
       instructions,

@@ -285,7 +285,11 @@ export class PiAgentRuntime implements AgentRuntime {
               if (!target || !sameQuotaTarget(target, quotaResume.target)) {
                 throw new Error(MODEL_QUOTA_CONNECTION_CHANGED);
               }
-              quotaResumeAdmission ??= quotaResume.claim();
+              // Access can be withdrawn while the database claim is in flight.
+              quotaResumeAdmission ??= quotaResume.claim().then(async () => {
+                signal.throwIfAborted();
+                await modelTarget.config.authorize?.();
+              });
               await quotaResumeAdmission;
             }
           : undefined;

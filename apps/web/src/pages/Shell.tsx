@@ -7585,7 +7585,9 @@ export function ShellPage() {
                   : undefined
               }
               onChooseImageModel={(targetBotId) => {
-                if (targetBotId) openChatSettings({ botId: targetBotId });
+                const target = bots.find((bot) => bot.id === targetBotId);
+                if (target && target.chatAccess?.kind !== "member")
+                  openChatSettings({ botId: target.id });
                 else openSettings("models");
               }}
               onRunErrorPresented={handleRunErrorPresented}

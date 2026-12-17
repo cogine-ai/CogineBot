@@ -1178,6 +1178,8 @@ function Thread({
     })),
   );
   const currentBot = botId ? mentionBots.find((bot) => bot.id === botId) : undefined;
+  const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
+  const canManageBot = !memberChat && Boolean(botId && (currentBot || snap?.botId === botId));
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
@@ -1556,6 +1558,7 @@ function Thread({
     readOnly,
     restoring,
     botId,
+    canManageBot,
     currentBot,
     currentBotStatus,
     displayName,
@@ -1733,7 +1736,6 @@ function Thread({
       });
   }
 
-  const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
   const canCall = Boolean(
     botId && !inGroup && !readOnly && !showingSaved && snap?.botId === botId && !memberChat,
   );
@@ -1759,7 +1761,7 @@ function Thread({
     }
   }
 
-  const botActions = memberChat
+  const botActions = !canManageBot
     ? [{ text: t("Profile"), onPress: openBotProfile, destructive: false }]
     : [
         { text: t("Profile"), onPress: openBotProfile },
