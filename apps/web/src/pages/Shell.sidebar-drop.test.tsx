@@ -167,15 +167,17 @@ describe("actual Shell drop persistence announcements", () => {
 });
 
 describe("actual Shell nested drag-over announcements", () => {
-  const callback = (indent: string) => {
-    const code = slice(`${indent}onDragOver={(event) => {`, `${indent}onDrop=`).trim();
-    return code.slice("onDragOver={".length, code.lastIndexOf("}"));
+  const callback = (indent: string, name = "onDragOver", next = "onDrop") => {
+    const code = slice(`${indent}${name}={(event) => {`, `${indent}${next}=`).trim();
+    return code.slice(`${name}={`.length, code.lastIndexOf("}"));
   };
   const groupHover = callback("                    ");
   const rowHover = callback("                                ");
+  const rowDrop = callback("                                ", "onDrop", "onDragEnd");
 
-  async function hoverSetup(rowMatches = true, sameSpace = true) {
+  async function hoverSetup({ rowMatches = true, sameSpace = true, memberChat = false } = {}) {
     let controls!: ReturnType<typeof useSidebarAnnouncements>;
+    const groupDrop = vi.fn();
     function Sidebar() {
       controls = useSidebarAnnouncements("scope");
       const env = {
@@ -185,8 +187,12 @@ describe("actual Shell nested drag-over announcements", () => {
         draggedBotId: "source",
         group: { spaceId: "space", sectionId: "section", kind: "section" },
         displayTitle: "Product group",
-        item: { kind: "bot", chat: { name: "Product bot" } },
-        groupBotIds: ["source", "target"],
+        item: { kind: "bot", chat: { id: "target", name: "Product bot" } },
+        memberChat,
+        groupBotIds: memberChat ? ["source"] : ["source", "target"],
+        reorderRosterBot: vi.fn(),
+        setDraggedBotId: vi.fn(),
+        setDraggedChat: vi.fn(),
         rosterParent: new Map([["source", null]]),
         parentId: rowMatches ? null : "other-parent",
         t: (parts: TemplateStringsArray) => parts.join(""),
@@ -198,9 +204,9 @@ describe("actual Shell nested drag-over announcements", () => {
       return (
         <>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Match the real nested drag targets to exercise DOM bubbling. */}
-          <div data-target="group" onDragOver={handler(groupHover)}>
+          <div data-target="group" onDragOver={handler(groupHover)} onDrop={groupDrop}>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: Match the real row target without adding unrelated input behavior. */}
-            <div data-target="row" onDragOver={handler(rowHover)} />
+            <div data-target="row" onDragOver={handler(rowHover)} onDrop={handler(rowDrop)} />
           </div>
           <div role="status">{controls.text}</div>
         </>
@@ -214,15 +220,15 @@ describe("actual Shell nested drag-over announcements", () => {
     await act(async () => root.render(<Sidebar />));
     await act(async () => controls.start("Research"));
     await act(async () => vi.runOnlyPendingTimers());
-    const dispatch = async (target: "row" | "group") => {
-      const event = new Event("dragover", { bubbles: true, cancelable: true });
+    const dispatch = async (target: "row" | "group", type = "dragover") => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
       Object.defineProperty(event, "dataTransfer", { value: { dropEffect: "none" } });
       await act(async () => view.querySelector(`[data-target="${target}"]`)!.dispatchEvent(event));
       const timers = vi.getTimerCount();
       await act(async () => vi.runOnlyPendingTimers());
       return { timers, prevented: event.defaultPrevented };
     };
-    return { dispatch, text: () => view.querySelector('[role="status"]')!.textContent };
+    return { dispatch, groupDrop, text: () => view.querySelector('[role="status"]')!.textContent };
   }
 
   it("announces a matching row once without alternating with its containing group", async () => {
@@ -233,17 +239,28 @@ describe("actual Shell nested drag-over announcements", () => {
       expect((await value.dispatch("row")).timers).toBe(0);
       expect(value.text()).toBe("Move Research to Product bot");
     }
+    await value.dispatch("row", "drop");
+    expect(value.groupDrop).not.toHaveBeenCalled();
   });
 
-  it.each(["group", "unmatched-row"])("keeps the group target for %s", async (target) => {
-    const value = await hoverSetup(target !== "unmatched-row");
-    expect((await value.dispatch(target === "group" ? "group" : "row")).prevented).toBe(true);
-    expect(value.text()).toBe("Move Research to Product group");
-    expect((await value.dispatch(target === "group" ? "group" : "row")).timers).toBe(0);
-  });
+  it.each(["group", "unmatched-row", "member-row"])(
+    "keeps the group target for %s",
+    async (target) => {
+      const value = await hoverSetup({
+        rowMatches: target !== "unmatched-row",
+        memberChat: target === "member-row",
+      });
+      const element = target === "group" ? "group" : "row";
+      expect((await value.dispatch(element)).prevented).toBe(true);
+      expect(value.text()).toBe("Move Research to Product group");
+      expect((await value.dispatch(element)).timers).toBe(0);
+      await value.dispatch(element, "drop");
+      expect(value.groupDrop).toHaveBeenCalledOnce();
+    },
+  );
 
   it("does not accept an unmatched row in another Space", async () => {
-    const value = await hoverSetup(false, false);
+    const value = await hoverSetup({ rowMatches: false, sameSpace: false });
     expect((await value.dispatch("row")).prevented).toBe(false);
     expect(value.text()).toBe("Moving Research");
   });

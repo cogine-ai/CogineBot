@@ -6582,6 +6582,7 @@ export function ShellPage() {
                                 onDrop={(event) => {
                                   if (
                                     item.kind !== "bot" ||
+                                    memberChat ||
                                     !draggedBotId ||
                                     rosterParent.get(draggedBotId) !== parentId
                                   )
