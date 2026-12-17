@@ -737,9 +737,13 @@ export async function destroyBot(
           WHERE "botId" = ${bot.id}
         `;
       }
-      // Serialize the deletion marker with a Team Computer's final workspace publication.
+      // A moved bot can still have files on the original Team Computer. Both computers
+      // check the deletion marker before publishing a checkpoint.
       await tx.$queryRaw`
-        SELECT id FROM computers WHERE "spaceId" = ${bot.spaceId} AND "userId"=${bot.userId} AND scope='team' FOR UPDATE
+        SELECT id FROM computers
+        WHERE "spaceId" = ${bot.spaceId} AND scope = 'team'
+          AND ("userId" = ${bot.userId ?? context.userId} OR "scopeKey" = ${computerScopeKey("team", bot.spaceId)})
+        ORDER BY id FOR UPDATE
       `;
       await tx.botDeletion.create({
         data: {
@@ -1025,7 +1029,8 @@ async function removeTeamBotWorkspace(
   context: AdapterContext,
 ) {
   if (!isTeamBotFolderName(bot.id)) return;
-  // Look the computer up by space: a bot moved to its own computer can still have a folder here.
+  // Only clean the bot owner's Team Computer directly. Other owners' computers
+  // apply the Space deletion marker on their own next boot or checkpoint.
   const userId = bot.userId ?? context.userId;
   const computer =
     (await deps.prisma.computer.findUnique({
