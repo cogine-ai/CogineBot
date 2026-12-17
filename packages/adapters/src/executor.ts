@@ -1214,8 +1214,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
   };
   async function resolveModel(
     scope: { userId: string; spaceId: string; botId?: string },
-    pin?: ModelChoice & { requiresSpaceModelBinding: boolean; usesDefaultThinkingLevel: boolean },
+    memberRun?: ModelChoice & {
+      modelPinned: boolean;
+      requiresSpaceModelBinding: boolean;
+      usesDefaultThinkingLevel: boolean;
+    },
   ): Promise<AgentRunRequest["model"]> {
+    const pin = memberRun?.modelPinned ? memberRun : undefined;
     const override = scope.botId
       ? await deps.prisma.bot.findFirst({
           where: {
@@ -1316,7 +1321,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
       id,
       authorize: resolved.authorize,
       modelCredentialId: resolved.modelCredentialId,
-      ...quotaBinding(resolved, credential?.connectionRevision),
+      // Background compaction has no durable run to resume after a quota wait.
+      ...(memberRun && quotaBinding(resolved, credential?.connectionRevision)),
       apiKey: resolved.oauth ? undefined : resolved.apiKey,
       ...cloudflareRunFields(resolved),
       baseUrl: resolved.baseUrl,
@@ -2345,7 +2351,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 (!quotaWait || quotaWait.dispatchedFence !== null || target?.backup)
               )
                 throw new UnavailableModelForAuthError(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
-              const model = await resolveModel(viewer, run.modelPinned ? run : undefined);
+              const model = await resolveModel(viewer, run);
               if (
                 target &&
                 (target.provider !== model.provider ||

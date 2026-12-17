@@ -578,6 +578,17 @@ async function runWithModel(
 }
 
 describe("recent turn images follow model vision", () => {
+  it("binds quota recovery to the member's default connection on an unpinned turn", async () => {
+    const { request } = await runWithModel(VISION_MODEL, undefined, false, false, {
+      memberImage: "space",
+    });
+    expect(request.model).toMatchObject({
+      id: TEXT_ONLY_MODEL,
+      modelCredentialId: "primary-credential",
+      quotaConnectionRevision: 1,
+    });
+  });
+
   it("uses the member's thinking preference for a pinned model with copied defaults", async () => {
     const { request } = await runWithModel("gpt-6-luna", undefined, false, false, {
       memberImage: "account",
