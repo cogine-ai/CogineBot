@@ -196,6 +196,67 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
   });
 
+  it.each(["before", "during"] as const)(
+    "serializes a Space owner's restore %s the maintainer's dedicated computer stop",
+    async (timing) => {
+      const { spaceId } = owner;
+      const { id: botId } = await call<Bot>(
+        "bots/create",
+        { name: "Planner", computerMode: "dedicated", audience: "everyone" },
+        memberCookie,
+        spaceId,
+      );
+      const { computerId } = await handles.prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+      await handles.prisma.computer.update({
+        where: { id: computerId! },
+        data: { kind: "fake", providerRef: randomUUID(), state: "running", restorePending: true },
+      });
+      const routine = await handles.prisma.routine.create({
+        data: {
+          spaceId,
+          userId: member.userId,
+          botId,
+          name: "Daily",
+          prompt: "Plan",
+          crons: [],
+          active: true,
+        },
+      });
+      const restore = () => request("bots/restore", { botId }, ownerCookie, spaceId);
+      let status: number | undefined;
+      const cancel = vi.spyOn(handles.jobs, "cancel").mockImplementation(async (key) => {
+        if (timing === "before" && key === `routine:${routine.id}`)
+          status = (await restore()).status;
+      });
+      const stop = vi.spyOn(handles.sandbox, "stop").mockImplementation(async () => {
+        if (timing === "during") status = (await restore()).status;
+      });
+      try {
+        await call("bots/archive", { botId }, memberCookie, spaceId);
+        if (timing === "before") {
+          expect(status).toBe(200);
+          expect(stop).not.toHaveBeenCalled();
+        } else {
+          expect(status).toBe(409);
+          expect(stop).toHaveBeenCalledOnce();
+          expect((await restore()).status).toBe(200);
+        }
+        expect(
+          await handles.prisma.bot.findUniqueOrThrow({
+            where: { id: botId },
+            include: { computer: true },
+          }),
+        ).toMatchObject({
+          archivedAt: null,
+          computer: { state: timing === "before" ? "running" : "stopped" },
+        });
+      } finally {
+        cancel.mockRestore();
+        stop.mockRestore();
+      }
+    },
+  );
+
   it("revokes a departing member's screen and retains a failed provider release for retry", async () => {
     const cookie = await signup();
     const { userId } = await call<Actor>("me", {}, cookie);

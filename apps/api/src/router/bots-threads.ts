@@ -66,6 +66,7 @@ import {
   listHistorySources,
   loadDelegatedApprovals,
   lockBotCreationIntro,
+  lockDedicatedComputer,
   lockDefaultVoiceCredential,
   lockOwnedGroup,
   lockSpaceModelSelection,
@@ -1229,25 +1230,25 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         const bot = await lifecycleBot(context, input.botId);
         if (!bot.archivedAt) return { ok: true as const };
         try {
-          const restore = async (tx: Prisma.TransactionClient) => {
-            if (bot.computerId) {
-              await restoreBotUnderComputerQuota(tx, {
-                userId: bot.userId,
-                botId: bot.id,
-                computerId: bot.computerId,
-              });
-            } else {
-              await tx.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
-            }
-          };
-          if (bot.teamMaintainerId) {
-            await withTransactionRetry(() =>
-              deps.prisma.$transaction(async (tx) => {
-                await lockTeamBotManager(tx, context.actor, bot.id);
-                await restore(tx);
-              }),
-            );
-          } else await restore(deps.prisma);
+          await withTransactionRetry(() =>
+            deps.prisma.$transaction(async (tx) => {
+              if (bot.teamMaintainerId) await lockTeamBotManager(tx, context.actor, bot.id);
+              if (bot.computerId) {
+                const dedicated = await lockDedicatedComputer(tx, bot.computerId);
+                if (dedicated?.state === "suspending" || dedicated?.stopRequestedAt)
+                  throw new ORPCError("CONFLICT", {
+                    message: "The computer is stopping. Try again shortly.",
+                  });
+                await restoreBotUnderComputerQuota(tx, {
+                  userId: bot.userId,
+                  botId: bot.id,
+                  computerId: bot.computerId,
+                });
+              } else {
+                await tx.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
+              }
+            }),
+          );
         } catch (error) {
           throw mapSpaceLifecycleError(error);
         }

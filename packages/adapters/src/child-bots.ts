@@ -26,6 +26,7 @@ import {
   deletePageShareSecrets,
   expireComputerExecutionLeases,
   lockBotCreationIntro,
+  lockDedicatedComputer,
   lockTeamBotManager,
   memberTeamKey,
   pauseGroupRoutines,
@@ -430,7 +431,6 @@ type LifecycleBot = {
   name: string;
   userId?: string;
   archivedAt: Date | null;
-  teamMaintainerId?: string | null;
   computerId?: string | null;
   webhookSecretId?: string | null;
 };
@@ -487,13 +487,13 @@ export async function archiveSpawnedBot(
 
 export async function archiveBot(
   deps: BotLifecycleDeps,
-  bot: LifecycleBot,
+  bot: LifecycleBot & { teamMaintainerId: string | null },
   context: AdapterContext,
 ) {
   const dedicated = await deps.prisma.computer.findUnique({
     where: { scopeKey: computerScopeKey("dedicated", bot.spaceId, bot.id) },
   });
-  const { activeRuns, activeRoutines, outcome } = await deps.prisma.$transaction(async (tx) => {
+  const archive = await deps.prisma.$transaction(async (tx) => {
     // Creation-intent intros take this same transaction mutex. Avoid holding
     // a Bot row ahead of existing Computer/Run writers' locks.
     await lockBotCreationIntro(tx, bot.id);
@@ -551,8 +551,22 @@ export async function archiveBot(
         outcome = "restored";
       }
     }
-    return { activeRuns: cancelledRuns, activeRoutines, outcome };
+    // Restore and re-archive both advance this generation, even in the same millisecond.
+    const archivedBot =
+      dedicated && outcome !== "restored"
+        ? await tx.bot.findUniqueOrThrow({
+            where: { id: bot.id },
+            select: { screenGeneration: true },
+          })
+        : null;
+    return {
+      activeRuns: cancelledRuns,
+      activeRoutines,
+      outcome,
+      archiveGeneration: archivedBot?.screenGeneration,
+    };
   });
+  const { activeRuns, activeRoutines, outcome, archiveGeneration } = archive;
   await Promise.allSettled([
     ...activeRuns.map((run) => deps.jobs.cancel(runJobKey(run.id))),
     ...activeRoutines.map((routine) => deps.jobs.cancel(routineJobKey(routine.id))),
@@ -563,6 +577,7 @@ export async function archiveBot(
     ? await deps.prisma.computer.findUnique({ where: { id: dedicated.id } })
     : null;
   if (
+    archiveGeneration !== undefined &&
     currentDedicated?.providerRef &&
     (currentDedicated.state === "running" ||
       (currentDedicated.state === "error" && currentDedicated.restorePending))
@@ -590,11 +605,20 @@ export async function archiveBot(
       screenGeneration: observed.screenGeneration + 1,
       updatedAt: new Date(Math.max(Date.now(), observed.updatedAt.getTime() + 1)),
     };
-    const claimed = await deps.prisma.computer.updateMany({
-      where: observed,
-      data: { state: claim.state, updatedAt: claim.updatedAt },
+    const claimed = await deps.prisma.$transaction(async (tx) => {
+      await lockDedicatedComputer(tx, observed.id);
+      const archived = await tx.bot.findUnique({
+        where: { id: bot.id, archivedAt: { not: null }, screenGeneration: archiveGeneration },
+        select: { id: true },
+      });
+      if (!archived) return false;
+      const updated = await tx.computer.updateMany({
+        where: observed,
+        data: { state: claim.state, updatedAt: claim.updatedAt },
+      });
+      return updated.count === 1;
     });
-    if (claimed.count !== 1) return outcome;
+    if (!claimed) return outcome;
     let requested = false;
     try {
       const evidence = await saveComputerBeforeStop(

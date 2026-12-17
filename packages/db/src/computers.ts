@@ -18,6 +18,15 @@ export function computerScopeKey(mode: ComputerMode, spaceId: string, botId?: st
   return `bot:${botId}`;
 }
 
+/** Serialize a deferred archive stop with restore, without holding a lock during provider I/O. */
+export async function lockDedicatedComputer(tx: Prisma.TransactionClient, computerId: string) {
+  const [computer] = await tx.$queryRaw<{ state: string; stopRequestedAt: Date | null }[]>`
+    SELECT state, "stopRequestedAt" FROM computers
+    WHERE id = ${computerId} AND scope = 'dedicated' FOR UPDATE
+  `;
+  return computer;
+}
+
 export function memberTeamKey(spaceId: string, userId: string) {
   return (
     "team:member:" +

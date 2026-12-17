@@ -6429,15 +6429,26 @@ describe("bot restore computer quota", () => {
     };
     const $queryRaw = vi.fn(async () => [{ lock: "1" }]);
     const prisma = {
+      $extends() {
+        return this;
+      },
       bot: botApi,
       computer,
       $queryRaw,
       $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-        callback({ $queryRaw, computer, bot: botApi }),
+        callback({
+          [Symbol.for("prisma.client.transaction.scope_context")]: { txId: "restore" },
+          $queryRaw,
+          computer,
+          bot: botApi,
+        }),
       ),
     };
     const handler = new RPCHandler(
-      createRouter({ prisma, env: { sandboxProvider: "fake" } } as unknown as RouterDeps),
+      createRouter({
+        prisma: withTransactionContext(prisma as unknown as PrismaClient),
+        env: { sandboxProvider: "fake" },
+      } as unknown as RouterDeps),
     );
     const call = async () =>
       handler.handle(
