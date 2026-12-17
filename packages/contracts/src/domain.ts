@@ -76,7 +76,18 @@ export const AgentSecretInputSchema = z.object({
 });
 export type AgentSecretInput = z.infer<typeof AgentSecretInputSchema>;
 
+export const ChatAccessSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("creator"), shared: z.boolean(), revision: z.string() }),
+  z.object({
+    kind: z.literal("member"),
+    grant: Id.nullable(),
+    canWithdraw: z.boolean(),
+    revision: z.string(),
+  }),
+]);
+
 export const BotSchema = z.object({
+  chatAccess: ChatAccessSchema.optional(),
   id: Id,
   spaceId: Id,
   name: z.string(),
@@ -92,7 +103,8 @@ export const BotSchema = z.object({
   attentionMessageId: Id.nullable().optional(),
   parentBotId: Id.nullable(),
   memoryScope: MemoryScopeSchema.nullable(),
-  threadId: Id,
+  /** A shared bot has no active member thread until this user opens it. */
+  threadId: Id.nullable(),
   preview: z.string(),
   status: z.string(),
   runErrorId: Id.nullable().default(null),
@@ -116,6 +128,16 @@ export const BotSchema = z.object({
   spawnKey: z.string().nullable(),
 });
 export type Bot = z.infer<typeof BotSchema>;
+
+// Keep the confirmation and the server's revision hash on the same profile fields.
+export const BOT_CHAT_PROFILE_FIELDS = [
+  "name",
+  "title",
+  "description",
+  "color",
+  "role",
+  "instructions",
+] as const satisfies readonly (keyof Bot)[];
 
 export const ReorderBotsInput = z.object({
   botIds: z
@@ -252,6 +274,7 @@ export type RestoreBotSectionInput = z.infer<typeof RestoreBotSectionInput>;
  * those bots access to the currently active space.
  */
 export const SpaceBotSchema = BotSchema.pick({
+  chatAccess: true,
   id: true,
   spaceId: true,
   name: true,
@@ -507,6 +530,7 @@ export const UpdateBotInput = z
     description: z.string().trim().max(BOT_DESCRIPTION_MAX_LENGTH).optional(),
     instructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
     expectedInstructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    requirePrivate: z.literal(true).optional(),
     notifyOnFinish: z.boolean().optional(),
     role: BotRoleSchema.optional(),
     color: BotAvatarValueSchema.optional(),
@@ -1262,6 +1286,7 @@ export const ThreadMessagePageSchema = z.object({
 export type ThreadMessagePage = z.infer<typeof ThreadMessagePageSchema>;
 
 export const ThreadSnapshotSchema = z.object({
+  memberGrant: Id.optional(),
   threadId: Id,
   /** A prior external cleanup could not be confirmed; omission is not deletion proof. */
   memoryCleanupUnconfirmed: z.literal(true).optional(),

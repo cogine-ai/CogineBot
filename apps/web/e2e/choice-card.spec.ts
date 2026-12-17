@@ -256,9 +256,15 @@ for (const colorScheme of ["light", "dark"] as const) {
       await seoul.focus();
       await lisbon.scrollIntoViewIfNeeded();
       await expect(lisbon).toBeInViewport({ ratio: 1 });
+      // Revealing the message actions must not move a different choice under the pointer.
+      const card = page.getByTestId("message-ask-card");
+      const row = page.locator("[data-message-id]").filter({ has: card });
+      await seoul.hover();
+      await expect(row.getByTestId("message-hover-rail")).toHaveCSS("opacity", "1");
+      expect(await seoul.evaluate((option) => option.matches(":hover"))).toBe(true);
+      await captureSelection(row, testInfo, `narrow-hover-${colorScheme}`);
       await seoul.click();
 
-      const card = page.getByTestId("message-ask-card");
       await expect(card.getByText("Answered", { exact: true })).toBeVisible({ timeout: 30_000 });
       await expect(
         card.locator("[data-selected]").getByText("Seoul", { exact: true }),

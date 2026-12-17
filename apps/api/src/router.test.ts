@@ -6286,7 +6286,10 @@ describe("bot model auth on save", () => {
         findMany: vi.fn(async () => [{ ...bot, name: "Ada renamed" }]),
         update: botUpdate,
       },
-      spaceMember: { findUnique: vi.fn(async () => null) },
+      spaceMember: {
+        findUnique: vi.fn(async () => ({ role: "owner" })),
+        findFirst: vi.fn(async () => null),
+      },
       spaceModelPreference: { findFirst: preferenceFindFirst },
       thread: { findMany: vi.fn(async () => []) },
       userModelCredential: { findFirst: credentialFindFirst },

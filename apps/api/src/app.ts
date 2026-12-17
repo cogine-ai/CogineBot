@@ -138,6 +138,7 @@ import { requestLogging } from "@rakazo/logging/hono";
 import { MarkdownMemoryStore } from "@rakazo/memory";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { eraseMemberChats } from "./artifacts.js";
 import { createBillingService } from "./billing.js";
 import { mountBillingRoutes } from "./billing-webhook.js";
 import { createAuditRequestIpReader } from "./client-ip.js";
@@ -570,6 +571,7 @@ async function buildApp(
     beforeDeleteUser: async (userId) => {
       // First, so a provider failure aborts deletion before anything is destroyed.
       await billing?.cancelForDeletedUser(userId);
+      await eraseMemberChats({ prisma, artifacts }, userId);
       const bots = await prisma.bot.findMany({
         where: { userId },
         select: { id: true, userId: true, spaceId: true, name: true, archivedAt: true },
@@ -587,7 +589,7 @@ async function buildApp(
               botId: bot.id,
               signal: new AbortController().signal,
             },
-            { deleteMemories: true },
+            { deleteMemories: true, erasingAccount: true },
           ),
         ),
       );

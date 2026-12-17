@@ -179,6 +179,7 @@ import {
   historyGrantWhere,
   historyMyChatsAllowed,
   InvalidSpaceNameError,
+  IsolationError,
   isDatabaseUnavailable,
   isDirectPeerRun,
   loadRunHistoryMessages,
@@ -404,6 +405,7 @@ import {
   protectedActivateScriptWriteRefusal,
   protectedComputerLifecycleRefusal,
 } from "./executor/command-guard.js";
+import { executeMemberTurn } from "./executor/member-chat.js";
 import {
   botRoleOf,
   builtinOffered,
@@ -508,6 +510,7 @@ import {
   findConnectedModelCredential,
   helperModelChoicesDescription,
   listHelperModelConnections,
+  type ModelChoice,
   pinnedModelCredentialError,
   routineRunModelPin,
   runModelChoice,
@@ -1111,6 +1114,11 @@ async function savedUserTimezone(
 const ROUTINE_MODEL_UNAVAILABLE_NOTICE =
   "I couldn't run this routine because the selected model is unavailable.";
 
+function quotaBinding(resolved: Awaited<ReturnType<typeof resolveModelKey>>, revision?: number) {
+  if (resolved.modelCredentialId !== null) return { quotaConnectionRevision: revision };
+  return resolved.apiKey ? { quotaConnectionRevision: null } : {};
+}
+
 export function createRunExecutor(deps: ExecutorDeps) {
   const baseDeps = deps;
   const remoteMcpSessions = new RemoteMcpSessionPool({
@@ -1204,33 +1212,40 @@ export function createRunExecutor(deps: ExecutorDeps) {
         : undefined,
     };
   };
-  return {
-    resolveConnectedModel,
-    contextStrategy,
-    closeRemoteMcpSessions: () => remoteMcpSessions.close(),
-    async resolveModel(scope: {
-      userId: string;
-      spaceId: string;
-      botId?: string;
-    }): Promise<AgentRunRequest["model"]> {
-      const override = scope.botId
-        ? await deps.prisma.bot.findFirst({
-            where: {
-              id: scope.botId,
-              userId: scope.userId,
-              spaceId: scope.spaceId,
-            },
-            select: {
-              modelProvider: true,
-              modelId: true,
-              modelCredentialId: true,
-              thinkingLevel: true,
-            },
-          })
-        : null;
-      const hasOverride = Boolean(override?.modelProvider && override.modelId);
-      const [overrideCredential, defaultSelection, settings] = await Promise.all([
-        hasOverride
+  async function resolveModel(
+    scope: { userId: string; spaceId: string; botId?: string },
+    memberRun?: ModelChoice & {
+      modelPinned: boolean;
+      requiresSpaceModelBinding: boolean;
+      usesDefaultThinkingLevel: boolean;
+    },
+  ): Promise<AgentRunRequest["model"]> {
+    const pin = memberRun?.modelPinned ? memberRun : undefined;
+    const override = scope.botId
+      ? await deps.prisma.bot.findFirst({
+          where: {
+            id: scope.botId,
+            userId: scope.userId,
+            spaceId: scope.spaceId,
+          },
+          select: {
+            modelProvider: true,
+            modelId: true,
+            modelCredentialId: true,
+            thinkingLevel: true,
+          },
+        })
+      : (pin ?? null);
+    const hasOverride = Boolean(override?.modelProvider && override.modelId);
+    const [overrideCredential, defaultSelection, settings] = await Promise.all([
+      pin?.requiresSpaceModelBinding && pin.modelProvider
+        ? findAuthorizedSpaceModelCredential(
+            deps.prisma,
+            scope,
+            pin.modelProvider,
+            pin.modelCredentialId,
+          )
+        : hasOverride
           ? findConnectedModelCredential(
               deps.prisma,
               scope,
@@ -1239,89 +1254,106 @@ export function createRunExecutor(deps: ExecutorDeps) {
               override!.modelCredentialId ?? null,
             )
           : Promise.resolve(null),
-        hasOverride ? null : findEffectiveModelDefault(deps.prisma, scope),
-        runAsSystem("resolve deployment defaults for a model request", () =>
-          deps.prisma.deploymentSettings.findUnique({
-            where: { id: "default" },
-            select: { defaultModelProvider: true, defaultModelId: true },
-          }),
-        ),
-      ]);
-      if (hasOverride && override) {
-        const error = pinnedModelCredentialError(override, overrideCredential);
-        if (error) throw new UnavailableModelForAuthError(error);
-      }
-      if (defaultSelection?.unavailable)
-        throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
-      const selected = selectConfiguredModel({
-        override,
-        overrideCredential,
-        defaultCredential: defaultSelection?.credential ?? null,
-        settings,
-        deployment: deps.deploymentModelConfigured ? resolveDeploymentModel() : null,
-      });
-      const { credential, thinkingLevel } = selected;
-      let { provider, id } = selected;
-      if (!provider || !id) {
-        const runtimeFallback = runtimeFallbackModel(deps.runtime);
-        provider ??= runtimeFallback?.provider;
-        id ??= runtimeFallback?.id ?? null;
-      }
-      if (!provider || !id) throw new Error(MISSING_MODEL_MESSAGE);
-      const preferences = await thinkingPreferencesForModel(
-        deps.prisma,
-        scope,
-        credential && !override?.thinkingLevel ? { provider, modelId: id } : null,
-      );
-      // The key is resolved for the provider that won above, not before it is known.
-      const resolved = await resolveModelKey(
-        deps,
-        scope.userId,
-        scope.spaceId,
-        credential,
-        provider,
-        id,
-        undefined,
-        hasOverride || defaultSelection?.source === "account",
-        preferences ? "wait" : undefined,
-      );
-      const effort = applyThinkingDefault(
-        effortModelFromResolved(provider, id, resolved),
-        preferences,
-        thinkingLevel ?? resolved.thinkingLevel ?? null,
-        resolved.thinkingLevels,
-      );
-      return {
-        provider,
-        id,
-        authorize: resolved.authorize,
-        modelCredentialId: resolved.modelCredentialId,
-        apiKey: resolved.oauth ? undefined : resolved.apiKey,
-        ...cloudflareRunFields(resolved),
-        baseUrl: resolved.baseUrl,
-        apiProtocol: resolved.apiProtocol,
-        headers: resolved.headers,
-        cacheCapabilities: resolved.cacheCapabilities,
-        providerCatalogModel: resolved.providerCatalogModel,
-        contextWindow: resolved.contextWindow,
+      hasOverride ? null : findEffectiveModelDefault(deps.prisma, scope),
+      runAsSystem("resolve deployment defaults for a model request", () =>
+        deps.prisma.deploymentSettings.findUnique({
+          where: { id: "default" },
+          select: { defaultModelProvider: true, defaultModelId: true },
+        }),
+      ),
+    ]);
+    if (hasOverride && override) {
+      const error = pinnedModelCredentialError(override, overrideCredential);
+      if (error) throw new UnavailableModelForAuthError(error);
+    }
+    if (defaultSelection?.unavailable)
+      throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
+    const selected = selectConfiguredModel({
+      override,
+      overrideCredential,
+      defaultCredential: defaultSelection?.credential ?? null,
+      settings,
+      deployment: deps.deploymentModelConfigured ? resolveDeploymentModel() : null,
+    });
+    const { credential, thinkingLevel } = selected;
+    let { provider, id } = selected;
+    if (pin && (!credential || provider !== pin.modelProvider || id !== pin.modelId))
+      throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
+    if (!provider || !id) {
+      const runtimeFallback = runtimeFallbackModel(deps.runtime);
+      provider ??= runtimeFallback?.provider;
+      id ??= runtimeFallback?.id ?? null;
+    }
+    if (!provider || !id) throw new Error(MISSING_MODEL_MESSAGE);
+    const preferences = await thinkingPreferencesForModel(
+      deps.prisma,
+      scope,
+      credential && (pin?.usesDefaultThinkingLevel || !override?.thinkingLevel)
+        ? { provider, modelId: id }
+        : null,
+    );
+    // The key is resolved for the provider that won above, not before it is known.
+    const resolved = await resolveModelKey(
+      deps,
+      scope.userId,
+      scope.spaceId,
+      credential,
+      provider,
+      id,
+      undefined,
+      hasOverride || defaultSelection?.source === "account",
+      preferences ? "wait" : undefined,
+    );
+    const selectedEffort =
+      pin?.usesDefaultThinkingLevel && preferences
+        ? credential?.defaultModel === id
+          ? ThinkingLevelSchema.safeParse(credential.thinkingLevel).data
+          : null
+        : thinkingLevel;
+    const effort = applyThinkingDefault(
+      effortModelFromResolved(provider, id, resolved),
+      preferences,
+      selectedEffort ?? resolved.thinkingLevel ?? null,
+      resolved.thinkingLevels,
+    );
+    return {
+      provider,
+      id,
+      authorize: resolved.authorize,
+      modelCredentialId: resolved.modelCredentialId,
+      // Background compaction has no durable run to resume after a quota wait.
+      ...(memberRun && quotaBinding(resolved, credential?.connectionRevision)),
+      apiKey: resolved.oauth ? undefined : resolved.apiKey,
+      ...cloudflareRunFields(resolved),
+      baseUrl: resolved.baseUrl,
+      apiProtocol: resolved.apiProtocol,
+      headers: resolved.headers,
+      cacheCapabilities: resolved.cacheCapabilities,
+      providerCatalogModel: resolved.providerCatalogModel,
+      contextWindow: resolved.contextWindow,
 
-        reasoning: resolved.reasoning,
-        maxTokens: resolved.maxTokens,
-        acceptsImages: resolved.acceptsImages,
-        maxImagesPerPrompt: resolved.maxImagesPerPrompt,
-        thinkingLevel: effort.level,
-        supportedThinkingLevels: resolved.thinkingLevels,
-        oauth: resolved.oauth
-          ? {
-              credential: resolved.oauth,
-              persist: resolved.persistOAuth,
-              refresh: resolved.refreshOAuth,
-              synchronize: resolved.synchronizeOAuth,
-              retire: resolved.retireOAuth,
-            }
-          : undefined,
-      };
-    },
+      reasoning: resolved.reasoning,
+      maxTokens: resolved.maxTokens,
+      acceptsImages: resolved.acceptsImages,
+      maxImagesPerPrompt: resolved.maxImagesPerPrompt,
+      thinkingLevel: effort.level,
+      supportedThinkingLevels: resolved.thinkingLevels,
+      oauth: resolved.oauth
+        ? {
+            credential: resolved.oauth,
+            persist: resolved.persistOAuth,
+            refresh: resolved.refreshOAuth,
+            synchronize: resolved.synchronizeOAuth,
+            retire: resolved.retireOAuth,
+          }
+        : undefined,
+    };
+  }
+  return {
+    resolveConnectedModel,
+    contextStrategy,
+    closeRemoteMcpSessions: () => remoteMcpSessions.close(),
+    resolveModel,
 
     async wakeRoutine(routineId: string, scheduledFor: string) {
       const scheduledAt = new Date(scheduledFor);
@@ -1554,7 +1586,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         where: { id: runId },
         include: {
           space: { select: { allowAllWebsites: true } },
-          thread: { select: { botId: true, groupId: true, externalConversationId: true } },
+          thread: {
+            select: { botId: true, memberBotId: true, groupId: true, externalConversationId: true },
+          },
         },
       });
       if (!run) return;
@@ -1872,6 +1906,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return;
         }
         if (
+          !run.thread?.memberBotId &&
           !expiredQuotaWait &&
           (takeoverResume || heldForTakeover || quotaWait?.dispatchedFence === null)
         ) {
@@ -2242,6 +2277,52 @@ export function createRunExecutor(deps: ExecutorDeps) {
       let dispatchHandedOff = false;
       let quotaAdmissionConsumed = false;
       let openedModelStream = false;
+      const mayDispatchModel = async (signal: AbortSignal) => {
+        const current = await deps.prisma.run.findUnique({
+          where: { id: runId },
+          select: { status: true, leaseOwner: true, leaseFence: true },
+        });
+        return mayOpenModelStream(current, workerId, fence, !leaseValid || signal.aborted);
+      };
+      const quotaResumeFor = (signal: AbortSignal): AgentRunRequest["quotaResume"] => {
+        if (!quotaAdmissionWait) return undefined;
+        return {
+          target: quotaAdmissionWait.target,
+          ...(quotaAdmissionWait.humanResume ? { humanResume: true as const } : {}),
+          claim: async () => {
+            signal.throwIfAborted();
+            const claimed = await claimRunQuotaResume(deps.prisma, {
+              runId,
+              leaseOwner: workerId,
+              leaseFence: fence,
+              state: quotaAdmissionWait,
+            });
+            if (!claimed) throw new Error(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
+            quotaAdmissionConsumed = true;
+            signal.throwIfAborted();
+          },
+        };
+      };
+      const parkQuotaWait = async (error: ModelQuotaWaitError) => {
+        const wait = await parkRunQuotaWait(deps.prisma, {
+          runId,
+          attemptId: attempt.id,
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          leaseOwner: workerId,
+          leaseFence: fence,
+          until: error.until,
+          target: error.target,
+        });
+        if (!wait) return false;
+        stopHeartbeatAfterCompletion();
+        await deps.events.notify(run.threadId, wait.eventSeq).catch(() => undefined);
+        await deps.jobs
+          .enqueue(runQuotaResumeJob(runId, wait.revision, wait.until))
+          .catch((error) => getLogger().error("quota resume wake enqueue", error));
+        return true;
+      };
       let reportedComputerBusy = false;
       let unstartedComputerToolId: string | undefined;
       let unstartedComputerEffectId: string | undefined;
@@ -2251,6 +2332,86 @@ export function createRunExecutor(deps: ExecutorDeps) {
         dispatchHandedOff = Boolean(onRunStarted);
         if (expiredQuotaWait) {
           await settleRunFailure(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
+          return;
+        }
+        // Member turns never enter the creator's tool, computer or integration setup.
+        if (run.thread?.memberBotId || run.memberGrant) {
+          runAbortController = new AbortController();
+          const signal = deps.shutdownSignal
+            ? AbortSignal.any([deps.shutdownSignal, runAbortController.signal])
+            : runAbortController.signal;
+          let memberWorkStarted = false;
+          const result = await executeMemberTurn(
+            deps,
+            run,
+            async (viewer) => {
+              const target = quotaWait?.target;
+              if (
+                (run.quotaWait != null || run.status === "waiting_limit") &&
+                (!quotaWait || quotaWait.dispatchedFence !== null || target?.backup)
+              )
+                throw new UnavailableModelForAuthError(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
+              const model = await resolveModel(viewer, run);
+              if (
+                target &&
+                (target.provider !== model.provider ||
+                  target.modelId !== model.id ||
+                  target.modelCredentialId !== (model.modelCredentialId ?? null) ||
+                  target.connectionRevision !== (model.quotaConnectionRevision ?? null))
+              )
+                throw new UnavailableModelForAuthError(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
+              return model;
+            },
+            { owner: workerId, fence },
+            signal,
+            {
+              beforeDispatch: async () => {
+                openedModelStream = await mayDispatchModel(signal);
+                return openedModelStream;
+              },
+              onWork: () => {
+                memberWorkStarted = true;
+              },
+              quotaResume: quotaResumeFor(signal),
+            },
+          ).catch(async (error: unknown) => {
+            if (!openedModelStream && isDatabaseUnavailable(error)) throw error;
+            if (
+              error instanceof ModelQuotaWaitError &&
+              openedModelStream &&
+              !memberWorkStarted &&
+              leaseValid &&
+              !signal.aborted &&
+              (await parkQuotaWait(error))
+            )
+              return null;
+            if (
+              error instanceof UnavailableModelForAuthError ||
+              (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
+            )
+              return { outcome: "failed" as const, error: error.message };
+            if (!signal.aborted && !(error instanceof IsolationError)) {
+              // Provider messages can contain private prompts and file contents.
+              getLogger().warn("run.member_turn_failed", {
+                "run.id": runId,
+                "error.type": error instanceof Error ? error.constructor.name : typeof error,
+              });
+            }
+            return { outcome: "failed" as const, error: "Could not complete this private chat." };
+          });
+          if (!result || signal.aborted || !leaseValid) return;
+          const finished = await deps.events.finalizeRun({
+            spaceId: run.spaceId,
+            threadId: run.threadId,
+            botId: run.botId,
+            runId,
+            taskId: run.taskId,
+            attemptId: attempt.id,
+            leaseOwner: workerId,
+            leaseFence: fence,
+            ...result,
+          });
+          if (finished) endRunAfterFinalization();
           return;
         }
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
@@ -2317,7 +2478,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           task,
           storedConnections,
           settings,
-          configuredMemory,
+          resolvedMemory,
           savedSkills,
           agentSkills,
           agentSecretRows,
@@ -2611,6 +2772,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // A previous waiting attempt kept its screen. Track that debt before a
         // handback can race with setup; current user control still fences cleanup.
         registerRetainedScreen();
+        // Existing multi-bot groups are personal. Keep the owner's memory only
+        // when the thread, bot and sender belong to that same account.
+        const ownerMemory =
+          !thread.groupId || (thread.userId === run.userId && bot.userId === run.userId);
+        const configuredMemory = ownerMemory ? resolvedMemory : null;
         const memoryScope = configuredMemory
           ? effectiveMemoryScope(bot.memoryScope, configuredMemory.defaultScope)
           : null;
@@ -2763,7 +2929,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ] = await Promise.all([
           discoveredPromise,
           loadCurrentTurnImages(deps, turnBlocks, context),
-          messagingChannelRun
+          messagingChannelRun || !ownerMemory
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           // A turn about one item opens with that item's record instead of the list.
@@ -10477,20 +10643,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Stop during setup must not still open the model. A reclaimed lease can
         // leave status "running" under a new owner, and the stream loop only
         // notices cancellation after the provider request has started.
-        const beforeModel = await deps.prisma.run.findUnique({
-          where: { id: runId },
-          select: { status: true, leaseOwner: true, leaseFence: true },
-        });
-        if (
-          !mayOpenModelStream(
-            beforeModel,
-            workerId,
-            fence,
-            !leaseValid || Boolean(runAbortController?.signal.aborted),
-          )
-        ) {
-          return;
-        }
+        if (!(await mayDispatchModel(ownerSignal))) return;
 
         if (scriptedFileReceipts.length) {
           const saved = scriptedResume.stored;
@@ -10652,36 +10805,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               currentTurnImages,
               currentRunRequiresImageInput,
               tools,
-              ...(quotaAdmissionWait
-                ? {
-                    quotaResume: {
-                      target: quotaAdmissionWait.target,
-                      ...(quotaAdmissionWait.humanResume ? { humanResume: true as const } : {}),
-                      claim: async () => {
-                        context.signal.throwIfAborted();
-                        const claimed = await claimRunQuotaResume(deps.prisma, {
-                          runId,
-                          leaseOwner: workerId,
-                          leaseFence: fence,
-                          state: quotaAdmissionWait,
-                        });
-                        if (!claimed) throw new Error(MODEL_LIMIT_RECOVERY_UNAVAILABLE);
-                        quotaAdmissionConsumed = true;
-                        context.signal.throwIfAborted();
-                      },
-                    },
-                  }
-                : {}),
+              quotaResume: quotaResumeFor(context.signal),
               model: {
                 provider: runModelProvider,
                 id: runModelId,
                 authorize: resolved.authorize,
                 modelCredentialId: resolved.modelCredentialId,
-                ...(resolved.modelCredentialId !== null
-                  ? { quotaConnectionRevision: credential?.connectionRevision }
-                  : resolved.apiKey
-                    ? { quotaConnectionRevision: null }
-                    : {}),
+                ...quotaBinding(resolved, credential?.connectionRevision),
                 apiKey: resolved.oauth ? undefined : resolved.apiKey,
                 ...cloudflareRunFields(resolved),
                 baseUrl: resolved.baseUrl,
@@ -11705,27 +11835,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             runSecrets,
           );
           let partialText: string | undefined;
-          if (error instanceof ModelQuotaWaitError && leaseValid && !handedOff && !assembled) {
-            const wait = await parkRunQuotaWait(deps.prisma, {
-              runId,
-              attemptId: attempt.id,
-              spaceId: run.spaceId,
-              threadId: run.threadId,
-              botId: run.botId,
-              leaseOwner: workerId,
-              leaseFence: fence,
-              until: error.until,
-              target: error.target,
-            });
-            if (wait) {
-              stopHeartbeatAfterCompletion();
-              await deps.events.notify(run.threadId, wait.eventSeq).catch(() => undefined);
-              await deps.jobs
-                .enqueue(runQuotaResumeJob(runId, wait.revision, wait.until))
-                .catch((error) => getLogger().error("quota resume wake enqueue", error));
-              return;
-            }
-          }
+          if (
+            error instanceof ModelQuotaWaitError &&
+            leaseValid &&
+            !handedOff &&
+            !assembled &&
+            (await parkQuotaWait(error))
+          )
+            return;
           if (
             (error instanceof ModelOutputRecoveryError || reportedComputerBusy) &&
             historyEvidence === undefined &&
@@ -11810,10 +11927,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           setupError instanceof Error && setupError.cause instanceof Error
             ? `: ${setupError.cause.message}`
             : "";
-        const setupMessage = sanitizeConnectorError(
-          setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
-          runSecrets,
-        );
+        const setupMessage = run.memberGrant
+          ? "Private chat setup failed"
+          : sanitizeConnectorError(
+              setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
+              runSecrets,
+            );
         if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
             retryRoutine: true,

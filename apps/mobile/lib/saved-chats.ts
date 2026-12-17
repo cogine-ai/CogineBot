@@ -107,23 +107,10 @@ export function writeSavedInbox(
 ): void {
   try {
     const inbox: SavedInbox = {
-      bots: navigation.current.bots.slice(0, SAVED_INBOX_ROWS).map(
-        ({
-          id,
-          name,
-          title,
-          color,
-          preview,
-          unread,
-          pinned,
-          spaceId,
-          status,
-          sectionId,
-          parentBotId,
-          notifyOnFinish,
-          threadId,
-          updatedAt,
-        }) =>
+      bots: navigation.current.bots
+        .filter((bot) => bot.chatAccess?.kind !== "member")
+        .slice(0, SAVED_INBOX_ROWS)
+        .map(
           ({
             id,
             name,
@@ -139,8 +126,24 @@ export function writeSavedInbox(
             notifyOnFinish,
             threadId,
             updatedAt,
-          }) as MobileBot,
-      ),
+          }) =>
+            ({
+              id,
+              name,
+              title,
+              color,
+              preview,
+              unread,
+              pinned,
+              spaceId,
+              status,
+              sectionId,
+              parentBotId,
+              notifyOnFinish,
+              threadId,
+              updatedAt,
+            }) as MobileBot,
+        ),
       groups: navigation.current.groups.slice(0, SAVED_INBOX_ROWS).map(
         ({ id, name, members, preview, unread, pinned, spaceId, sectionId, updatedAt }) =>
           ({
@@ -158,7 +161,9 @@ export function writeSavedInbox(
       botSections: navigation.current.botSections.slice(0, SAVED_INBOX_ROWS),
       spaces: navigation.spaces.slice(0, 40).map((space) => ({
         ...space,
-        bots: space.bots.slice(0, SAVED_INBOX_ROWS),
+        bots: space.bots
+          .filter((bot) => bot.chatAccess?.kind !== "member")
+          .slice(0, SAVED_INBOX_ROWS),
         groups: space.groups.slice(0, SAVED_INBOX_ROWS),
         externalConversations: [],
       })),
@@ -324,7 +329,12 @@ export function writeSavedThread(
   target: string,
   snapshot: MobileSnapshot,
 ): void {
-  if (!isIntegrationsScopeCurrent(scope) || savedChatTarget(snapshot) !== target) return;
+  if (
+    snapshot.memberGrant ||
+    !isIntegrationsScopeCurrent(scope) ||
+    savedChatTarget(snapshot) !== target
+  )
+    return;
   try {
     writeSavedFile(scope, target, {
       key: scopeKey(scope, target),

@@ -15,6 +15,7 @@ function print(status: RowSecurityPolicyStatus): void {
   const enabled = status.tables.filter((table) => table.enabled).length;
   process.stdout.write(
     `Row-level isolation: ${status.connectionEnforced ? "verified for this connection" : "not verified"} (${enabled}/${status.expectedTables} tables enabled).\n` +
+      `Member chat policies: ${status.memberChatPolicies}.\n` +
       "Deployment isolation: not verified.\n",
   );
   const problems = [
@@ -29,7 +30,11 @@ function print(status: RowSecurityPolicyStatus): void {
 async function main(): Promise<void> {
   loadRootEnv();
   const [command = "status", ...extra] = process.argv.slice(2);
-  const rollback = command === "verify" && extra.length === 1 && extra[0] === "--computer-rollback";
+  const memberChatTarget = extra[0] === "--member-chat-rollback";
+  const rollback =
+    command === "verify" &&
+    extra.length === 1 &&
+    (extra[0] === "--computer-rollback" || memberChatTarget);
   if (
     (command !== "status" && command !== "verify" && command !== "apply") ||
     (extra.length > 0 && !rollback)
@@ -50,6 +55,7 @@ async function main(): Promise<void> {
         allowPreModelAuth: rollback,
         allowPreAudit: rollback,
         allowPreComputerCleanup: rollback,
+        allowPreMemberChats: rollback && !memberChatTarget,
       };
       const status = await verifyRuntimeDatabase(prisma, options);
       if (status.problems.includes("runtime-not-prepared"))
@@ -74,6 +80,22 @@ async function main(): Promise<void> {
             throw new Error("Resolve unconfirmed computer stops before starting an older runtime");
           }
         }
+        // With no tenant policies, an old release can pass startup verification
+        // while ignoring withdrawn member grants. The cached target is unknown.
+        if (
+          !memberChatTarget &&
+          !status.connectionEnforced &&
+          status.memberChatPolicies !== "not installed"
+        ) {
+          const [chats] = await runAsSystem(
+            "check retained private chats before rollback",
+            () =>
+              prisma.$queryRaw<Array<{ present: boolean }>>`
+              SELECT EXISTS (SELECT FROM public.threads
+                WHERE "memberBotId" IS NOT NULL OR "retiredMemberBotId" IS NOT NULL) AS present`,
+          );
+          if (chats?.present) throw new Error("Private chats require a compatible rollback target");
+        }
       }
       const realtimeUrl = process.env.REALTIME_DATABASE_URL?.trim();
       if (realtimeUrl && realtimeUrl !== urls.url)
@@ -96,6 +118,10 @@ async function main(): Promise<void> {
 }
 
 const commandHints = new Map([
+  [
+    "Private chats require a compatible rollback target",
+    "Private chats require a compatible rollback target. Run db:row-security verify --member-chat-rollback with the target release before manual recovery.",
+  ],
   [
     "Resolve unconfirmed computer stops before starting an older runtime",
     "Resolve unconfirmed computer stops before starting an older runtime.",

@@ -51,6 +51,7 @@ import {
   appendEventInTransaction,
   BotSectionNameConflictError,
   botSettingsVersions,
+  ChatRevisionConflict,
   ComputerLimitError,
   createThreadMessageInTransaction,
   findBoundModelCredential,
@@ -68,10 +69,13 @@ import {
   lockOwnedGroup,
   lockSpaceModelSelection,
   Prisma,
+  RetainedChatError,
   readAloudForBot,
   readThinkingPreferences,
   recordCredentialAudit,
+  requireMemberGrant,
   restoreBotUnderComputerQuota,
+  setTeamAccess,
   touchGroupUpdatedAt,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -106,6 +110,7 @@ import {
 import type { ThreadTarget } from "../thread-target.js";
 import {
   reactToThreadMessage,
+  resolveChatTarget,
   resolveThreadTarget,
   setThreadUnreadState,
   steersUserMessage,
@@ -420,13 +425,13 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     try {
       yield* streamThreadFrames({
         signal,
-        heartbeatMs: HEARTBEAT_MS,
+        heartbeatMs: anchor.kind === "bot" && anchor.memberGrant ? 2000 : HEARTBEAT_MS,
         sources: targets.map(({ target, cursor }) =>
           deps.events.follow(
             target.threadId,
             cursor,
             signal,
-            !receiptChangesOnly && target.kind === "bot"
+            !receiptChangesOnly && target.kind === "bot" && !target.memberGrant
               ? { spaceId: context.actor.spaceId, botId: target.botId }
               : undefined,
           ),
@@ -442,6 +447,13 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           payload: {},
         }),
         authorize: async () => {
+          if (anchor.kind === "bot" && anchor.memberGrant)
+            await requireMemberGrant(
+              deps.prisma,
+              context.actor,
+              anchor.threadId,
+              anchor.memberGrant,
+            );
           if (!context.stillAuthorized || Date.now() - authorizedAt < SESSION_RECHECK_MS) return;
           if (!(await context.stillAuthorized())) throw new ORPCError("UNAUTHORIZED");
           authorizedAt = Date.now();
@@ -509,7 +521,18 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
 
   return {
     bots: {
-      list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
+      list: authed.bots.list.handler(async ({ context }) =>
+        repos.listBots(context.actor, { includeMembers: true }),
+      ),
+      setTeamAccess: authed.bots.setTeamAccess.handler(async ({ context, input }) => {
+        try {
+          return await setTeamAccess(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof ChatRevisionConflict)
+            throw new ORPCError("CONFLICT", { message: error.message });
+          throw error;
+        }
+      }),
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
@@ -517,7 +540,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         summarizeBotHoldings(deps.prisma, context.actor),
       ),
       get: authed.bots.get.handler(async ({ context, input }) => {
-        const found = (await repos.listBots(context.actor)).find((bot) => bot.id === input.botId);
+        const [found] = await repos.listBots(context.actor, {
+          includeMembers: true,
+          botId: input.botId,
+        });
         if (!found) throw new IsolationError();
         return found;
       }),
@@ -947,6 +973,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           threadId: existing.thread.id,
           botId: input.botId,
           expectedInstructions: input.expectedInstructions,
+          requirePrivate: input.requirePrivate,
           expectedReadAloudRevision: input.expectedReadAloudRevision,
           settingsOwnerId: context.actor.userId,
           emitBotUpdated: botProfileChanged(input),
@@ -998,8 +1025,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             });
           throw error;
         });
-        const bots = await repos.listBots(context.actor);
-        const bot = bots.find((b) => b.id === input.botId);
+        const [bot] = await repos.listBots(context.actor, {
+          includeMembers: true,
+          botId: input.botId,
+        });
         if (!bot) throw new IsolationError();
         return bot;
       }),
@@ -1185,7 +1214,11 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             signal: new AbortController().signal,
           },
           { deleteMemories: input.deleteMemories },
-        );
+        ).catch((error: unknown) => {
+          if (error instanceof RetainedChatError)
+            throw new ORPCError("CONFLICT", { message: error.message });
+          throw error;
+        });
         return { ok: true as const };
       }),
       rotateWebhookSecret: authed.bots.rotateWebhookSecret.handler(async ({ context, input }) => {
@@ -1406,36 +1439,42 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     },
     threads: {
       head: authed.threads.head.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
+        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
           includeArchived: input.peerReceiptChangesOnly,
         });
         return threadHead(deps.prisma, target);
       }),
       get: authed.threads.get.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
-          includeArchived: true,
-        });
-        return projectThreadPageFallbacks(
-          await threadSnapshot(deps, target, input.includeRunActivity),
-          context.supportsWebsiteLoginCard,
-        );
+        try {
+          const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+            openMember: true,
+            includeArchived: true,
+          });
+          return projectThreadPageFallbacks(
+            await threadSnapshot(deps, target, input.includeRunActivity),
+            context.supportsWebsiteLoginCard,
+          );
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
       }),
       messages: authed.threads.messages.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
+        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
           includeArchived: true,
         });
-        return projectThreadPageFallbacks(
-          await loadMessagePage(
-            deps.prisma,
-            target.threadId,
-            input.before,
-            THREAD_MESSAGE_PAGE_SIZE,
-            input.around,
-            input.includePeerRuns,
-            input.includePeerReceipts,
-          ),
-          context.supportsWebsiteLoginCard,
+        const page = await loadMessagePage(
+          deps.prisma,
+          target.threadId,
+          input.before,
+          THREAD_MESSAGE_PAGE_SIZE,
+          input.around,
+          input.includePeerRuns,
+          input.includePeerReceipts,
         );
+        if (target.kind === "bot" && target.memberGrant)
+          await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
+        return projectThreadPageFallbacks(page, context.supportsWebsiteLoginCard);
       }),
       groupPeerReplies: authed.threads.groupPeerReplies.handler(async ({ context, input }) => {
         const [group, bot] = await Promise.all([
@@ -1459,13 +1498,21 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         listHistorySources(deps.prisma, context.actor, input.references),
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input, {
-          includeArchived: input.peerReceiptChangesOnly,
-        });
-        yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
-          includeRunActivity: input.includeRunActivity,
-          receiptChangesOnly: input.peerReceiptChangesOnly,
-        });
+        try {
+          const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+            includeArchived: input.peerReceiptChangesOnly,
+          });
+          if (target.kind === "bot" && input.memberGrant !== target.memberGrant)
+            throw new IsolationError();
+          yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
+            includeRunActivity: input.includeRunActivity,
+            receiptChangesOnly: input.peerReceiptChangesOnly,
+          });
+        } catch (error) {
+          if (input.memberGrant && error instanceof IsolationError)
+            throw new ORPCError("FORBIDDEN");
+          throw error;
+        }
       }),
       subscribeGroupPeerReplies: authed.threads.subscribeGroupPeerReplies.handler(async function* ({
         context,
@@ -1517,7 +1564,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                   }),
                 ),
               }
-            : await resolveThreadTarget(deps.prisma, actor, input);
+            : await resolveChatTarget(deps.prisma, actor, input);
         return threadImageInputStatus(
           { prisma: deps.prisma, imageAdmission },
           actor,
@@ -1555,7 +1602,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         });
       }),
       react: authed.threads.react.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatTarget(deps.prisma, context.actor, input);
         const result = await reactToThreadMessage(deps, context.actor, target, input);
         if (result.eventSeq != null) {
           await deps.events.notify(target.threadId, result.eventSeq).catch((error) => {
@@ -1565,7 +1612,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       stop: authed.threads.stop.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatTarget(deps.prisma, context.actor, input);
         await stopThreadRuns(deps, context.actor, target);
         return { ok: true as const };
       }),
@@ -1900,12 +1947,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       markRead: authed.threads.markRead.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatTarget(deps.prisma, context.actor, input);
         await setThreadUnreadState(deps.prisma, context.actor, target, false);
         return { ok: true as const };
       }),
       markUnread: authed.threads.markUnread.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatTarget(deps.prisma, context.actor, input);
         await setThreadUnreadState(deps.prisma, context.actor, target, true);
         return { ok: true as const };
       }),

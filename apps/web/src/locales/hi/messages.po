@@ -8281,3 +8281,59 @@ msgstr "समय"
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Total tokens"
 msgstr "कुल टोकन"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Who can chat"
+msgstr "कौन चैट कर सकता है"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Only me"
+msgstr "सिर्फ़ मैं"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Space members"
+msgstr "स्पेस के सदस्य"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access"
+msgstr "टीम की पहुँच बंद करें"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share with Space members?"
+msgstr "स्पेस के सदस्यों के साथ साझा करें?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off team access?"
+msgstr "टीम की पहुँच बंद करें?"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Each member gets a private chat, files and memory. Your connections and computer stay private."
+msgstr "हर सदस्य को निजी चैट, अपनी फ़ाइलें और अलग मेमोरी मिलेंगी। आपके कनेक्शन और कंप्यूटर निजी रहेंगे।"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Members lose access. Their private chats are kept."
+msgstr "सदस्यों की पहुँच बंद हो जाएगी। उनकी निजी चैट सुरक्षित रहेंगी।"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Bot settings changed. Review them again."
+msgstr "बॉट की सेटिंग बदल गई हैं। दोबारा जाँचें।"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Share bot"
+msgstr "बॉट साझा करें"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Turn off"
+msgstr "बंद करें"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Team access"
+msgstr "टीम की पहुँच"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "My chat"
+msgstr "मेरी चैट"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Review"
+msgstr "जाँचें"

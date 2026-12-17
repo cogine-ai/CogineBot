@@ -26,7 +26,7 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
               command !== "docker"
                 ? undefined
                 : args[0] === "image" && args[1] === "inspect"
-                  ? `sha256:${"a".repeat(64)}`
+                  ? `sha256:${(args[2]?.endsWith(":v0.9.0") ? "c" : "a").repeat(64)}`
                   : args[0] === "inspect"
                     ? JSON.stringify({
                         image: `sha256:${"a".repeat(64)}`,
@@ -470,16 +470,52 @@ describe("updater orchestration", () => {
     expect(calls).toContainEqual(["checkout", "-B", "deploy", currentCommit]);
   });
 
+  it("leaves the running release alone when the cached target rejects the active policies", async () => {
+    const fixture = await deployment();
+    const envFile = path.join(fixture.deployDir, ".env");
+    const before = await readFile(envFile, "utf8");
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args, { env }) => {
+      calls.push(args);
+      if (args.includes("db:row-security") && env?.RAKAZO_IMAGE_TAG === "v0.9.0") {
+        expect(await readFile(envFile, "utf8")).toBe(before);
+        const file = args[args.lastIndexOf("--file") + 1]!;
+        const { services } = JSON.parse(await readFile(file, "utf8"));
+        expect(services.migrate.image).toBe(`sha256:${"c".repeat(64)}`);
+        expect(services.migrate.environment.DATABASE_MIGRATION_URL).toBe("");
+        expect(args).toEqual(expect.arrayContaining(["--pull", "never", "--no-deps"]));
+        expect(args.at(-1)).toBe("verify");
+        return failed("Policy mismatch");
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const record = (await response.json()) as ServerUpdateRun;
+    expect(record).toMatchObject({ ok: false, restart: "not-required" });
+    expect(record.steps.at(-1)?.output).toBe("Policy mismatch");
+    expect(calls.some((args) => args.includes("stop") || args.includes("up"))).toBe(false);
+    expect(await readFile(envFile, "utf8")).toBe(before);
+  });
+
   it("rolls back from the cached image without trusting the registry tag again", async () => {
     const fixture = await deployment();
     const calls: string[][] = [];
-    const run: UpdaterCommandRunner = async (_command, args) => {
+    const run: UpdaterCommandRunner = async (_command, args, { env }) => {
       calls.push(args);
+      if (args.includes("--computer-rollback")) {
+        expect(env?.RAKAZO_IMAGE_TAG).toBe("v1.0.0");
+        const file = args[args.lastIndexOf("--file") + 1]!;
+        const { services } = JSON.parse(await readFile(file, "utf8"));
+        expect(services.migrate.image).toBe(`sha256:${"a".repeat(64)}`);
+      }
       return ok();
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const record = (await response.json()) as ServerUpdateRun;
     expect(record.ok).toBe(true);
+    expect(
+      calls.filter((args) => args.includes("db:row-security")).map((args) => args.at(-1)),
+    ).toEqual(["verify", "--computer-rollback"]);
     expect(calls.some((args) => args.includes("pull"))).toBe(false);
     expect(calls.find((args) => args.includes("up"))).toEqual(
       expect.arrayContaining(["--pull", "never"]),

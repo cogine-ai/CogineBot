@@ -643,6 +643,11 @@ export const Transcript = memo(function Transcript({
               (item.receiptPlacement !== "body" && isPeerReceiptBlocks(message.blocks));
             const alignedBot = message.role === "bot" && !peerReceipt;
             const messageReactions = reactionView.reactions.get(message.id);
+            const canAnswer =
+              !readOnly &&
+              (message.blocks.some(isApprovalAskBlock)
+                ? answerableApprovalMessageIds.has(message.id)
+                : message.id === answerableAskMessageId);
             return (
               <Fragment key={item.duplicate ? `receipt:${message.id}` : message.id}>
                 {item.separatorAt ? (
@@ -695,12 +700,7 @@ export const Transcript = memo(function Transcript({
                         singleBot={item.runId || !peerReceipt ? singleBot : undefined}
                         hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
-                        canAnswer={
-                          !readOnly &&
-                          (message.blocks.some(isApprovalAskBlock)
-                            ? answerableApprovalMessageIds.has(message.id)
-                            : message.id === answerableAskMessageId)
-                        }
+                        canAnswer={canAnswer}
                         onOpenBot={onOpenBot}
                         onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
@@ -750,7 +750,8 @@ export const Transcript = memo(function Transcript({
                           peerReceipt || readOnly || message.blocks.length === 0 ? undefined : (
                             <MessageHoverActions
                               message={message}
-                              compact={singleChat}
+                              // Reserve space below live choices so hovering cannot scroll them out from under a click.
+                              compact={singleChat && !canAnswer}
                               side={message.role === "user" ? "start" : "end"}
                               onReply={onReply}
                               onReact={onReact}

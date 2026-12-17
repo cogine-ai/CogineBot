@@ -132,6 +132,7 @@ function Profile({
         overlapped && shown ? { ...next, notifyOnFinish: shown.notifyOnFinish } : next,
       );
       setBotError(null);
+      return next;
     } catch (error) {
       if (eligible()) setBotError(errorText(error, t("Could not load bot")));
     }
@@ -155,12 +156,16 @@ function Profile({
     }
   }, [botId, current, scope, t]);
 
+  const loadProfile = useCallback(async () => {
+    const next = await loadBot();
+    if (next && next.chatAccess?.kind !== "member") await loadRoutines();
+  }, [loadBot, loadRoutines]);
+
   useFocusEffect(
     useCallback(() => {
       focused.current = true;
       lifetime.current += 1;
-      void loadBot();
-      void loadRoutines();
+      void loadProfile();
       settingsReturn.current?.focus();
       return () => {
         focused.current = false;
@@ -169,7 +174,7 @@ function Profile({
         botRequest.current += 1;
         routinesRequest.current += 1;
       };
-    }, [loadBot, loadRoutines]),
+    }, [loadProfile]),
   );
 
   async function setNotifyOnFinish(notifyOnFinish: boolean) {
@@ -289,6 +294,25 @@ function Profile({
     }
   }
 
+  const member = bot?.chatAccess?.kind === "member" ? bot.chatAccess : null;
+  async function withdraw() {
+    if (!member?.canWithdraw || !current()) return;
+    try {
+      const requestContext = await spaceRequestContext(scope, current);
+      if (!current()) return;
+      await rpc(
+        "bots/setTeamAccess",
+        { botId, revision: member.revision, shared: false },
+        { requestContext },
+      );
+      if (current()) router.replace("/");
+    } catch (error) {
+      if (current()) {
+        setBotError(errorText(error, t("Could not save bot")));
+        void loadBot();
+      }
+    }
+  }
   const history = readOnly ? { readOnly: "1" } : {};
   return (
     <ScrollView
@@ -320,13 +344,13 @@ function Profile({
             accessibilityRole="button"
             title={botError}
             detail={t("Try again.")}
-            onPress={() => void loadBot()}
+            onPress={() => void loadProfile()}
           />
         </SettingsGroup>
       ) : null}
       {bot ? (
         <SettingsGroup>
-          {!readOnly ? (
+          {!readOnly && !member ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("Chat settings")}
@@ -336,7 +360,7 @@ function Profile({
               }}
             />
           ) : null}
-          {!readOnly ? (
+          {!readOnly && !member ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("Pages")}
@@ -354,7 +378,7 @@ function Profile({
               if (current()) router.push({ pathname: "/artifacts", params: { botId, ...history } });
             }}
           />
-          {!readOnly ? (
+          {!readOnly && !member ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("Computer")}
@@ -364,43 +388,61 @@ function Profile({
               }}
             />
           ) : null}
-          {!readOnly ? <ComputerStorageRow botId={botId} /> : null}
-        </SettingsGroup>
-      ) : null}
-      <SettingsGroup label={t("Routines")}>
-        {routinesError ? (
-          <SettingsRow
-            accessibilityRole="button"
-            title={routinesError}
-            detail={t("Try again.")}
-            onPress={() => void loadRoutines()}
-          />
-        ) : (
-          routines?.map((routine) => (
+          {!readOnly && !member ? <ComputerStorageRow botId={botId} /> : null}
+          {member?.canWithdraw ? (
             <SettingsRow
               accessibilityRole="button"
-              key={routine.id}
-              title={routine.name}
-              detail={routineRowDetail(routine, timeZone)}
-              chevron="right"
+              title={t("Turn off team access")}
               onPress={() => {
-                if (current())
-                  router.push({
-                    pathname: "/routine",
-                    params: {
-                      botId,
-                      botName: name,
-                      routineId: routine.id,
-                      origin: "profile",
-                      ...history,
-                    },
-                  });
+                Alert.alert(
+                  t("Turn off team access?"),
+                  t("Members lose access. Their private chats are kept."),
+                  [
+                    { text: t("Cancel"), style: "cancel" },
+                    { text: t("Turn off"), style: "destructive", onPress: () => void withdraw() },
+                  ],
+                );
               }}
             />
-          ))
-        )}
-      </SettingsGroup>
-      {bot ? (
+          ) : null}
+        </SettingsGroup>
+      ) : null}
+      {bot && !member ? (
+        <SettingsGroup label={t("Routines")}>
+          {routinesError ? (
+            <SettingsRow
+              accessibilityRole="button"
+              title={routinesError}
+              detail={t("Try again.")}
+              onPress={() => void loadRoutines()}
+            />
+          ) : (
+            routines?.map((routine) => (
+              <SettingsRow
+                accessibilityRole="button"
+                key={routine.id}
+                title={routine.name}
+                detail={routineRowDetail(routine, timeZone)}
+                chevron="right"
+                onPress={() => {
+                  if (current())
+                    router.push({
+                      pathname: "/routine",
+                      params: {
+                        botId,
+                        botName: name,
+                        routineId: routine.id,
+                        origin: "profile",
+                        ...history,
+                      },
+                    });
+                }}
+              />
+            ))
+          )}
+        </SettingsGroup>
+      ) : null}
+      {bot && !member ? (
         <SettingsGroup footer={t("Get notified when this Bot finishes or needs input")}>
           <SettingsSwitch
             label={t("Notifications")}

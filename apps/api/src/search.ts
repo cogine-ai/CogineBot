@@ -1,6 +1,7 @@
 import type { Actor, MessageBlock, SearchHit } from "@rakazo/contracts";
 import { extractLinksFromText, matchesSearchQuery, snippetAroundMatch } from "@rakazo/core";
-import { Prisma, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { Prisma, visibleMemberContent } from "@rakazo/db";
 
 const SEARCH_LIMIT = 25;
 /** Cap name matches so content hits (messages/files/links/routines) keep most of the budget. */
@@ -13,7 +14,8 @@ async function findArtifactMessages(
   target: "bot" | "group",
 ): Promise<Map<string, { id: string; seq: number }>> {
   if (artifacts.length === 0) return new Map();
-  const targetColumn = target === "bot" ? Prisma.sql`t."botId"` : Prisma.sql`t."groupId"`;
+  const targetColumn =
+    target === "bot" ? Prisma.sql`COALESCE(t."botId", t."memberBotId")` : Prisma.sql`t."groupId"`;
   const candidates = Prisma.join(
     artifacts.map(({ id, targetId }) => Prisma.sql`(${id}, ${targetId})`),
   );
@@ -27,6 +29,7 @@ async function findArtifactMessages(
         INNER JOIN threads t ON t.id = m."threadId"
         WHERE t."spaceId" = ${actor.spaceId}
           AND t."userId" = ${actor.userId}
+          AND (t."memberBotId" IS NULL OR t."memberGrant" IS NOT NULL)
           AND ${targetColumn} = candidate."targetId"
           AND m.blocks::text ILIKE ('%' || candidate."artifactId" || '%')
         ORDER BY m."createdAt" DESC
@@ -68,7 +71,17 @@ export async function querySpaceSearch(
   const bots = await prisma.bot.findMany({
     where: {
       spaceId: actor.spaceId,
-      userId: actor.userId,
+      AND: [
+        {
+          OR: [
+            { userId: actor.userId },
+            {
+              teamAccessKey: { not: null },
+              memberThreads: { some: { userId: actor.userId, memberGrant: { not: null } } },
+            },
+          ],
+        },
+      ],
       archivedAt: null,
       OR: [
         { name: { contains: literalQuery, mode: "insensitive" } },
@@ -120,6 +133,7 @@ export async function querySpaceSearch(
     where: {
       spaceId: actor.spaceId,
       userId: actor.userId,
+      ...visibleMemberContent,
       groupId: null,
       botId: { not: null },
       name: { contains: literalQuery, mode: "insensitive" },
@@ -248,10 +262,11 @@ export async function querySpaceSearch(
     SELECT m.id, m."threadId", m.seq, m.blocks, b.id AS "botId", b.name AS "botName"
     FROM messages m
     INNER JOIN threads t ON t.id = m."threadId"
-    INNER JOIN bots b ON b.id = t."botId"
+    INNER JOIN bots b ON b.id = COALESCE(t."botId", t."memberBotId")
     WHERE t."spaceId" = ${actor.spaceId}
       AND t."userId" = ${actor.userId}
       AND b."archivedAt" IS NULL
+      AND (t."memberBotId" IS NULL OR t."memberGrant" IS NOT NULL)
       AND ${matchesMessage}
     ORDER BY m."createdAt" DESC
     LIMIT ${SEARCH_LIMIT}

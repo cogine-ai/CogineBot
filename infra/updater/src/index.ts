@@ -764,48 +764,61 @@ export function createUpdaterApp(
     let migrationTarget = composeTarget;
     let runtimeInventory: Set<string> | undefined;
     let runtimeInventoryVerified = false;
-    async function pinMigration(tag: string): Promise<boolean> {
+    const overrides: string[] = [];
+    async function pinImage(tag: string, purpose: "rollback-target" | "maintenance") {
+      const preflight = purpose === "rollback-target";
       if (
         !(await runStep(record, {
-          id: "pin-migration",
-          label: "Pin the administrator image identity",
+          id: preflight ? "pin-rollback-target" : "pin-migration",
+          label: preflight
+            ? "Pin the cached rollback image"
+            : "Pin the administrator image identity",
           command: "docker",
           args: ["image", "inspect", imageRef(config.image, tag), "--format", "{{.Id}}"],
         }))
       )
-        return false;
+        return;
       const id = record.steps.at(-1)?.output.trim() ?? "";
       if (!/^sha256:[0-9a-f]{64}$/.test(id)) {
         record.error = "The administrator image identity could not be verified.";
-        return false;
+        return;
       }
       const file = path.join(tmpdir(), `coginebot-migration-${randomUUID()}.json`);
       let handle: Awaited<ReturnType<typeof open>> | undefined;
       try {
         handle = await open(file, "wx", 0o600);
-        migrationOverride = file;
-        await handle.writeFile(JSON.stringify({ services: { migrate: { image: id } } }));
+        overrides.push(file);
+        const migrate = preflight
+          ? { image: id, environment: { DATABASE_MIGRATION_URL: "" } }
+          : { image: id };
+        await handle.writeFile(JSON.stringify({ services: { migrate } }));
         await handle.sync();
       } catch {
         record.error = "The administrator image could not be pinned.";
-        return false;
+        return;
       } finally {
         await handle?.close();
       }
-      migrationImage = id;
-      migrationTarget = { ...composeTarget, composeFiles: [...composeTarget.composeFiles, file] };
+      const target = { ...composeTarget, composeFiles: [...composeTarget.composeFiles, file] };
       try {
-        const current = await runtimeConfiguration(migrationTarget, { [IMAGE_TAG_ENV]: tag });
+        const current = await runtimeConfiguration(target, { [IMAGE_TAG_ENV]: tag });
         if (
           current.selected.size === 0 ||
           [...current.urls].some((url) => !current.selected.has(url))
         )
           throw new Error("unverified runtime credential inventory");
-        runtimeInventory = current.urls;
+        return { id, file, target, urls: current.urls };
       } catch {
         record.error = "The runtime configuration is outside the verified credential inventory.";
-        return false;
       }
+    }
+    async function pinMigration(tag: string): Promise<boolean> {
+      const pin = await pinImage(tag, "maintenance");
+      if (!pin) return false;
+      migrationImage = pin.id;
+      migrationOverride = pin.file;
+      migrationTarget = pin.target;
+      runtimeInventory = pin.urls;
       return true;
     }
     function pinnedStep(step: ComposeUpdateStep): ComposeUpdateStep {
@@ -859,6 +872,28 @@ export function createUpdaterApp(
       if (toTag === null) {
         record.error = "Could not resolve a target image tag.";
         return record;
+      }
+
+      // The current image can accept policies that the cached release cannot load.
+      // Check that release before changing the environment or stopping healthy writers.
+      if (explicitRollback) {
+        const cached = await pinImage(toTag, "rollback-target");
+        const compatible =
+          cached &&
+          (await runStep(
+            record,
+            {
+              id: "verify-rollback-target",
+              label: "Verify database compatibility with the cached release",
+              ...composeMigrationArgv(cached.target, "verify"),
+            },
+            { [IMAGE_TAG_ENV]: toTag },
+          ));
+        if (!compatible) {
+          record.restartAdvice =
+            "The cached release could not be verified. No services were stopped.";
+          return record;
+        }
       }
 
       try {
@@ -1029,7 +1064,7 @@ export function createUpdaterApp(
           record.restartAdvice = `${record.restartAdvice} The previous Git remote also could not be restored; fix it before retrying.`;
         }
       }
-      if (migrationOverride) await unlink(migrationOverride).catch(() => undefined);
+      for (const file of overrides) await unlink(file).catch(() => undefined);
       record.finishedAt = new Date().toISOString();
     }
   }

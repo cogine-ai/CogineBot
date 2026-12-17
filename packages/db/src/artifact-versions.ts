@@ -1,15 +1,18 @@
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
 
+type ArtifactVersionScope = {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  groupId?: string | null;
+  memberThreadId?: string | null;
+  name: string;
+};
+
 export async function resolveNextArtifactVersion(
   prisma: Pick<PrismaClient, "artifact">,
-  params: {
-    spaceId: string;
-    userId: string;
-    botId: string;
-    groupId?: string | null;
-    name: string;
-  },
+  params: ArtifactVersionScope,
 ): Promise<{ rootArtifactId: string | null; version: number }> {
   const previous = await prisma.artifact.findFirst({
     where: {
@@ -17,6 +20,7 @@ export async function resolveNextArtifactVersion(
       userId: params.userId,
       botId: params.botId,
       groupId: params.groupId ?? null,
+      memberThreadId: params.memberThreadId ?? null,
       name: { equals: params.name, mode: "insensitive" },
     },
     orderBy: [{ version: "desc" }, { createdAt: "desc" }],
@@ -39,13 +43,7 @@ type ArtifactVersionWrite = {
 // Advisory lock queues same-name publishes; retry a unique family-version clash.
 export async function withResolvedArtifactVersion<T>(
   prisma: Pick<PrismaClient, "$transaction">,
-  params: {
-    spaceId: string;
-    userId: string;
-    botId: string;
-    groupId?: string | null;
-    name: string;
-  },
+  params: ArtifactVersionScope,
   attempt: (db: Prisma.TransactionClient, version: ArtifactVersionWrite) => Promise<T>,
 ): Promise<T> {
   let lastError: unknown;
@@ -67,18 +65,13 @@ export async function withResolvedArtifactVersion<T>(
 }
 
 // Same identity as the name lookup, so those publishes share one lock.
-function artifactVersionLockKey(params: {
-  spaceId: string;
-  userId: string;
-  botId: string;
-  groupId?: string | null;
-  name: string;
-}): string {
+function artifactVersionLockKey(params: ArtifactVersionScope): string {
   return [
     params.spaceId,
     params.userId,
     params.botId,
     params.groupId ?? "",
+    ...(params.memberThreadId ? [params.memberThreadId] : []),
     params.name.toLowerCase(),
   ].join("\u001f");
 }

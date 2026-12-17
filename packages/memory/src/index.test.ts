@@ -39,6 +39,7 @@ describe("memory store contract shape", () => {
     });
     expect(findMany).toHaveBeenCalledWith({
       where: {
+        OR: [{ memberThreadId: null }, { memberThread: { memberGrant: { not: null } } }],
         spaceId: "workspace-1",
         userId: "user-1",
         scope: "bot",

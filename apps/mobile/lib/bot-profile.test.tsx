@@ -696,12 +696,13 @@ it("does not issue downstream RPCs from a stale null-selection Me response", asy
   await changeScope({ selectionSeq: 1 });
   await act(async () => {
     gates[0]!.resolve({ spaceId: "space-1" });
-    gates[1]!.resolve({ spaceId: "space-1" });
   });
   expect(state.rpc.mock.calls.some(([p]) => p !== "me")).toBe(false);
   await act(async () => {
+    gates[1]!.resolve({ spaceId: "space-1" });
+  });
+  await act(async () => {
     gates[2]!.resolve({ spaceId: "space-1" });
-    gates[3]!.resolve({ spaceId: "space-1" });
   });
   expect(state.rpc.mock.calls.filter(([p]) => p === "bots/get")).toHaveLength(1);
   expect(state.rpc.mock.calls.filter(([p]) => p === "routines/list")).toHaveLength(1);
@@ -744,7 +745,7 @@ it.each(["before", "during"] as const)(
   },
 );
 
-it("retries a core Bot failure without throwing away independently loaded Routines", async () => {
+it("waits for the Bot profile before loading creator routines on retry", async () => {
   let fail = true;
   state.rpc.mockImplementation(async (p: string) => {
     if (p === "bots/get") {
@@ -754,13 +755,29 @@ it("retries a core Bot failure without throwing away independently loaded Routin
     return [routine];
   });
   await render();
-  expect(container.textContent).toContain("Morning review");
+  expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
   expect(container.textContent).toContain("Bot offline");
   fail = false;
   await act(async () => button("Try again.").click());
   expect(container.textContent).toContain("Collect useful references");
   expect(state.rpc.mock.calls.filter(([p]) => p === "routines/list")).toHaveLength(1);
 });
+
+it.each([true, false])(
+  "keeps a private bot profile read-only and gates Space owner withdrawal (%s)",
+  async (canWithdraw) => {
+    state.rpc.mockImplementation(async () => ({
+      ...bot,
+      chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
+    }));
+    await render();
+    expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
+    expect(container.textContent).not.toContain("Chat settings");
+    expect(container.textContent).not.toContain("Computer");
+    expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
+    expect(toggle()).toBeNull();
+  },
+);
 
 it("does not substitute another archived Bot for a missing historical profile", async () => {
   state.params.readOnly = "1";

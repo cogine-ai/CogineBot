@@ -224,7 +224,19 @@ async function finalizeRunOnce(
     const oneShot = candidate && isOneShotRoutineCrons(candidate.crons) ? candidate : null;
     // Timer producers take the Routine row before writing Run or Thread.
     if (oneShot) await tx.$queryRaw`SELECT id FROM routines WHERE id = ${oneShot.id} FOR UPDATE`;
-    await tx.$queryRaw`SELECT id FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    const [target] = await tx.$queryRaw<
+      {
+        memberBotId: string | null;
+        memberGrant: string | null;
+        userId: string;
+        retiredMemberBotId: string | null;
+      }[]
+    >`SELECT "memberBotId", "memberGrant", "userId", "retiredMemberBotId" FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    if (
+      target?.retiredMemberBotId ||
+      (target?.memberBotId && (target.memberBotId !== input.botId || !target.memberGrant))
+    )
+      return null;
     let writableRun: Awaited<ReturnType<typeof assertRunCanWriteHistory>>;
     try {
       writableRun = await assertRunCanWriteHistory(tx, input.runId);
@@ -262,6 +274,7 @@ async function finalizeRunOnce(
         threadId: input.threadId,
         botId: input.botId,
         taskId: input.taskId,
+        ...(target?.memberBotId && { userId: target.userId, memberGrant: target.memberGrant }),
         status: "running",
         leaseOwner: input.leaseOwner,
         leaseFence: input.leaseFence,
@@ -446,7 +459,8 @@ async function finalizeRunOnce(
       await tx.run.update({ where: { id: input.runId }, data: { routineRetryAt: null } });
       routineRetryAt = undefined;
     }
-    await tx.bot.update({ where: { id: input.botId }, data: { updatedAt: now } });
+    if (!target?.memberBotId)
+      await tx.bot.update({ where: { id: input.botId }, data: { updatedAt: now } });
     return {
       threadId: lastEvent.threadId,
       seq: lastEvent.seq,

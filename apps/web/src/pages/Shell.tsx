@@ -36,6 +36,7 @@ import type {
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
+  BOT_CHAT_PROFILE_FIELDS,
   computerStateRequiresRecovery,
   currentComputerStatus,
   DelegatedApprovalAction,
@@ -486,7 +487,7 @@ export function ShellPage() {
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [panel, setPanelState] = useState<Panel>(null);
+  const [requestedPanel, setPanelState] = useState<Panel>(null);
   const [restoredOnHand, setRestoredOnHand] = useState(false);
   const [t3Session, setT3Session] = useState<{
     scope: string;
@@ -677,7 +678,7 @@ export function ShellPage() {
       const computer = currentComputerStatus(next.computer);
       if (computer !== next.computer) next = { ...next, computer };
     }
-    if (next?.botId) {
+    if (next?.botId && !next.memberGrant) {
       const owner = clearReceiptOwnerKey();
       if (botTranscriptCache.current?.owner !== owner)
         botTranscriptCache.current = { owner, threads: new Map() };
@@ -821,6 +822,18 @@ export function ShellPage() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [pendingChat, setPendingChat] = useState(newChatDraft);
   const inNewChat = searchParams.has("new-chat");
+  const inGroup = Boolean(groupId);
+  const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
+  const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
+  const isMemberChat = memberGrant !== undefined;
+  // A creator panel can outlive its route until effects run. Never mount it for a member.
+  const panel =
+    isMemberChat &&
+    requestedPanel !== "settings" &&
+    requestedPanel !== "create" &&
+    requestedPanel !== "create-group"
+      ? null
+      : requestedPanel;
   const pendingChatRef = useRef(pendingChat);
   pendingChatRef.current = pendingChat;
   const inNewChatRef = useRef(inNewChat);
@@ -1122,13 +1135,11 @@ export function ShellPage() {
   const computerVisible = useRef(false);
   const computerSelection = currentSpaceSelectionGeneration();
   const [savedFilesBotId, setSavedFilesBotId] = useState<string | null>(null);
-  const watchingComputer = panel === "computer" || computerOpen;
+  const watchingComputer = !isMemberChat && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
 
-  const inGroup = Boolean(groupId);
-  const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
   const liveEditingRoutine =
     editingRoutine && active?.id === routinesBotId
       ? routines.find((routine) => routine.id === editingRoutine.id)
@@ -1201,7 +1212,7 @@ export function ShellPage() {
     },
     [panelStorageKey, setPanel],
   );
-  const onHandBotId = active?.id;
+  const onHandBotId = active?.chatAccess?.kind === "member" ? undefined : active?.id;
   const [onHandRevision, setOnHandRevision] = useState(0);
   const [onHandSelection, setOnHandSelection] = useState<{
     scope: string | null;
@@ -2182,6 +2193,7 @@ export function ShellPage() {
     ) {
       snapTranscriptToEndAfterFrame();
     }
+    if (snap.memberGrant) return snap;
     void Promise.all([
       rpc.routines.list({ botId: id }).catch(() => null),
       rpc.skills.list({ botId: id }).catch(() => null),
@@ -2535,7 +2547,7 @@ export function ShellPage() {
   }, [active?.id, botId, snapshot?.threadId, call?.startedAt]);
 
   useEffect(() => {
-    if (!active || !snapshot || snapshot.botId !== active.id) return;
+    if (!active || !snapshot || snapshot.memberGrant || snapshot.botId !== active.id) return;
     const lastBot = [...snapshot.messages].reverse().find((message) => message.role === "bot");
     const legacyServer = active.autoSpeakInherited === undefined;
     if (
@@ -2597,7 +2609,7 @@ export function ShellPage() {
   ]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || memberGrant === null) return;
     // Opening a bot clears the manual unread flag so it can auto-read again.
     manuallyUnread.current.delete(active.id);
     const markVisibleBotRead = () => {
@@ -2610,7 +2622,7 @@ export function ShellPage() {
       window.removeEventListener("focus", markVisibleBotRead);
       document.removeEventListener("visibilitychange", markVisibleBotRead);
     };
-  }, [active?.id, markBotReadIfVisible]);
+  }, [active?.id, memberGrant, markBotReadIfVisible]);
 
   // Entering a conversation resets its history window; retrying the same reader does not.
   useEffect(() => {
@@ -2647,6 +2659,11 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
+        if (status === "recovering" && isMemberChat && reader.ownsReader()) {
+          commitSnapshot(null);
+          setPanel(null);
+          void refreshBots().catch(() => undefined);
+        }
         observeConnection(status, error);
         if (status === "ready" && reader.ownsReader()) refreshDelegatedApprovals.current();
       },
@@ -2655,7 +2672,7 @@ export function ShellPage() {
         bootstrappedThread.current = null;
         // Pending search jumps load the around-page separately; avoid replacing it with latest.
         const initial = await reader.read(
-          primed?.botId === active.id
+          primed?.botId === active.id && primed.memberGrant === memberGrant
             ? Promise.resolve(primed)
             : pendingJump
               ? readThreadSnapshot(abort.signal, (signal) =>
@@ -2663,6 +2680,23 @@ export function ShellPage() {
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
+        // A first open supplies the grant. Hand this snapshot to the reader bound
+        // to it, without another GET or a subscription with a missing grant.
+        if (memberGrant === null && initial.memberGrant && reader.ownsReader()) {
+          const grant = initial.memberGrant;
+          abort.abort();
+          bootstrappedThread.current = initial;
+          setBots((current) =>
+            current.map((bot) =>
+              bot.id === active.id &&
+              bot.chatAccess?.kind === "member" &&
+              bot.chatAccess.grant === null
+                ? { ...bot, threadId: initial.threadId, chatAccess: { ...bot.chatAccess, grant } }
+                : bot,
+            ),
+          );
+          return initial;
+        }
         const committed = snapshotRef.current;
         if (
           reader.ownsReader() &&
@@ -2682,7 +2716,12 @@ export function ShellPage() {
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
         rpc.threads.subscribe(
-          { botId: active.id, cursor, includeRunActivity: true },
+          {
+            botId: active.id,
+            cursor,
+            includeRunActivity: true,
+            memberGrant: memberGrant ?? undefined,
+          },
           { signal: abort.signal },
         ),
       onHeartbeat: () => {
@@ -2774,9 +2813,13 @@ export function ShellPage() {
     });
     return () => {
       abort.abort();
+      // Switching back before the next chat loads must not revive this private transcript.
+      if (memberGrant && snapshotRef.current?.memberGrant === memberGrant) commitSnapshot(null);
     };
   }, [
     active?.id,
+    memberGrant,
+    isMemberChat,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
@@ -3018,7 +3061,9 @@ export function ShellPage() {
       sidebarAnnouncements.start(current.find((bot) => bot.id === sourceId)?.name ?? sourceId);
       sidebarAnnouncements.target(current.find((bot) => bot.id === targetId)?.name ?? targetId);
       pendingBotOrderAnnouncement.current = sidebarAnnouncements.accept();
-      pendingBotOrderRef.current = next.map((bot) => bot.id);
+      pendingBotOrderRef.current = next
+        .filter((bot) => bot.chatAccess?.kind !== "member")
+        .map((bot) => bot.id);
       void flushBotOrder();
     },
     [
@@ -3493,7 +3538,7 @@ export function ShellPage() {
       messages: targetInPage && page ? page.messages : reconciled.snapshot.messages,
       olderCursor: targetInPage && page ? page.olderCursor : reconciled.snapshot.olderCursor,
     });
-    if (threadTarget.botId) {
+    if (threadTarget.botId && !reconciled.snapshot.memberGrant) {
       commitComputer(reconciled.computer);
       // Don't block parent-scroll on routines metadata; a list failure must not abort the jump.
       void rpc.routines
@@ -3604,7 +3649,7 @@ export function ShellPage() {
       ? snapshot?.groupId === groupId
         ? snapshot
         : null
-      : snapshot?.botId === active?.id
+      : snapshot?.botId === active?.id && snapshot?.memberGrant === memberGrant
         ? snapshot
         : null;
   const [replyAnnouncement, stopReplyAnnouncements, observeReplyEvent] = useReplyAnnouncements(
@@ -3849,6 +3894,7 @@ export function ShellPage() {
   const transcriptCache = botTranscriptCache.current;
   const cachedThread =
     !activeSnapshot &&
+    !isMemberChat &&
     !messageDeepLink &&
     active &&
     bootstrapMe?.userId === userId &&
@@ -3959,7 +4005,7 @@ export function ShellPage() {
     currentThreadConnection?.status === "recovering" ||
       currentThreadConnection?.status === "failed",
   );
-  const timelineBotId = activeSnapshot?.botId;
+  const timelineBotId = activeSnapshot?.memberGrant ? undefined : activeSnapshot?.botId;
   const timelineThreadId = activeSnapshot?.threadId;
   const timelineRunId = activeSnapshot?.run?.id;
   const timelineRunStatus = activeSnapshot?.run?.status;
@@ -4260,7 +4306,9 @@ export function ShellPage() {
         query: "",
         includeEveryone: inGroup || (inNewChat && pendingChat.botIds.length > 1),
         currentGroupId: groupId,
-        bots: bots.map((bot) => ({ id: bot.id, name: bot.name, color: bot.color })),
+        bots: bots
+          .filter((bot) => bot.chatAccess?.kind !== "member")
+          .map((bot) => ({ id: bot.id, name: bot.name, color: bot.color })),
         groups: groups.map((group) => ({ id: group.id, name: group.name })),
         routines: mentionRoutines.map((routine) => ({
           id: routine.id,
@@ -4306,7 +4354,7 @@ export function ShellPage() {
   botsForMentionsRef.current = bots;
 
   useEffect(() => {
-    const bots = botsForMentionsRef.current;
+    const bots = botsForMentionsRef.current.filter((bot) => bot.chatAccess?.kind !== "member");
     if (!initialBotsLoaded || bots.length === 0) {
       setMentionRoutines([]);
       setMentionConnectors([]);
@@ -5352,6 +5400,14 @@ export function ShellPage() {
 
   useEffect(() => {
     if (!panelStorageKey) return;
+    if (isMemberChat) {
+      observedPanelKey.current = panelStorageKey;
+      pendingPanelRestore.current = null;
+      pendingExplicitPanel.current = false;
+      explicitPanelTarget.current = null;
+      if (requestedPanel !== panel) setPanelState(null);
+      return;
+    }
     if (observedPanelKey.current !== panelStorageKey) {
       observedPanelKey.current = panelStorageKey;
       if (pendingExplicitPanel.current || explicitPanelTarget.current === panelStorageKey) {
@@ -5410,6 +5466,8 @@ export function ShellPage() {
     panelStorageKey,
     active?.id,
     inGroup,
+    isMemberChat,
+    requestedPanel,
     panel,
     resetRoutineEditor,
     routinesBotId,
@@ -6218,7 +6276,9 @@ export function ShellPage() {
                   previousGroup?.spaceId === group.spaceId &&
                   (previousGroup.key === "pinned" || previousGroup.key.endsWith(":pinned"));
                 const groupBotIds = group.bots.flatMap((item) =>
-                  item.kind === "bot" ? [item.chat.id] : [],
+                  item.kind === "bot" && item.chat.chatAccess?.kind !== "member"
+                    ? [item.chat.id]
+                    : [],
                 );
                 const nestedRows = nestRosterByParent(
                   group.bots,
@@ -6231,7 +6291,11 @@ export function ShellPage() {
                 // Reorder among visible siblings so keyboard and drag moves match the tree.
                 const siblingBotIds = (parentId: string | null) =>
                   nestedRows.flatMap((row) =>
-                    row.item.kind === "bot" && row.parentId === parentId ? [row.item.chat.id] : [],
+                    row.item.kind === "bot" &&
+                    row.item.chat.chatAccess?.kind !== "member" &&
+                    row.parentId === parentId
+                      ? [row.item.chat.id]
+                      : [],
                   );
                 const hasSpaceActions = group.canOpenSpaceSettings;
                 return (
@@ -6456,6 +6520,8 @@ export function ShellPage() {
                             item.kind === "bot"
                               ? formatBotHoldingSummary(holdingSummaries[item.chat.id])
                               : null;
+                          const memberChat =
+                            item.kind === "bot" && item.chat.chatAccess?.kind === "member";
                           const rosterLine = holdingLine ?? item.chat.preview ?? "";
                           const summary =
                             item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
@@ -6498,7 +6564,7 @@ export function ShellPage() {
                               <ConversationRow
                                 {...rowContextPress}
                                 data-roster-space-id={group.spaceId}
-                                draggable
+                                draggable={!memberChat}
                                 data-roster-bot-id={item.kind === "bot" ? item.chat.id : undefined}
                                 data-roster-group-id={
                                   item.kind === "group" ? item.chat.id : undefined
@@ -6507,7 +6573,9 @@ export function ShellPage() {
                                   item.kind === "bot" && treeActive ? depth : undefined
                                 }
                                 aria-keyshortcuts={
-                                  item.kind === "bot" ? "Alt+ArrowUp Alt+ArrowDown" : undefined
+                                  item.kind === "bot" && !memberChat
+                                    ? "Alt+ArrowUp Alt+ArrowDown"
+                                    : undefined
                                 }
                                 onDragStart={(event) => {
                                   sidebarAnnouncements.start(item.chat.name);
@@ -6519,6 +6587,7 @@ export function ShellPage() {
                                 onDragOver={(event) => {
                                   if (
                                     item.kind === "bot" &&
+                                    !memberChat &&
                                     draggedBotId &&
                                     groupBotIds.includes(draggedBotId) &&
                                     rosterParent.get(draggedBotId) === parentId
@@ -6532,6 +6601,7 @@ export function ShellPage() {
                                 onDrop={(event) => {
                                   if (
                                     item.kind !== "bot" ||
+                                    memberChat ||
                                     !draggedBotId ||
                                     rosterParent.get(draggedBotId) !== parentId
                                   )
@@ -6565,6 +6635,7 @@ export function ShellPage() {
                                   }
                                   if (
                                     item.kind !== "bot" ||
+                                    memberChat ||
                                     !event.altKey ||
                                     (event.key !== "ArrowUp" && event.key !== "ArrowDown")
                                   )
@@ -7038,7 +7109,7 @@ export function ShellPage() {
             {inNewChat ? (
               <>
                 <ChatRecipients
-                  bots={bots}
+                  bots={bots.filter((bot) => bot.chatAccess?.kind !== "member")}
                   selectedBotIds={pendingChat.botIds}
                   disabled={!bootstrapMe || sending || Boolean(pendingChat.groupId)}
                   onSelectedBotIdsChange={(botIds) => {
@@ -7137,76 +7208,91 @@ export function ShellPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  {!inGroup && active ? (
+                  {active?.chatAccess?.kind === "member" ? (
                     <Button
-                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                      className="app-no-drag"
                       variant="ghost"
                       size="sm"
-                      aria-pressed={showBotMessages}
-                      onClick={() => {
-                        const enabled = !showBotMessages;
-                        if (!enabled && peerConversation) closePeerConversation();
-                        setShowBotMessages(enabled);
-                        writeBotMessagesPreference(enabled);
-                      }}
+                      onClick={() =>
+                        navigate(`/app/artifacts?botId=${encodeURIComponent(active.id)}`)
+                      }
                     >
-                      <Trans>Bot messages</Trans>
+                      <Trans>Files</Trans>
                     </Button>
-                  ) : null}
-                  {!inGroup && active ? (
-                    <Button
-                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
-                      variant="ghost"
-                      size="sm"
-                      aria-expanded={panel === "on-hand" && panelVisible}
-                      onClick={() => {
-                        setOnHandSelection(undefined);
-                        setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
-                      }}
-                    >
-                      <Trans>On hand</Trans>
-                      {onHandCount > 0 ? (
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                          {onHandCount}
-                        </span>
+                  ) : (
+                    <>
+                      {!inGroup && active ? (
+                        <Button
+                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                          variant="ghost"
+                          size="sm"
+                          aria-pressed={showBotMessages}
+                          onClick={() => {
+                            const enabled = !showBotMessages;
+                            if (!enabled && peerConversation) closePeerConversation();
+                            setShowBotMessages(enabled);
+                            writeBotMessagesPreference(enabled);
+                          }}
+                        >
+                          <Trans>Bot messages</Trans>
+                        </Button>
                       ) : null}
-                    </Button>
-                  ) : null}
-                  {active || activeGroup ? (
-                    <Button
-                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t`Pages`}
-                      aria-expanded={panel === "pages"}
-                      onClick={() => setPanel(panel === "pages" ? null : "pages")}
-                    >
-                      <Layers className="size-4" />
-                      <Trans>Pages</Trans>
-                    </Button>
-                  ) : null}
-                  {!inGroup && active ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      title={t`Agent computer`}
-                      aria-expanded={panel === "computer"}
-                      onClick={() => {
-                        const next = panel === "computer" ? null : "computer";
-                        setPanel(next);
-                        if (next === "computer" && active) {
-                          // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
-                          void refreshThread(active.id).catch(() => undefined);
-                        }
-                      }}
-                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
-                    >
-                      <Monitor className="size-4" strokeWidth={1.6} />
-                      <span className="hidden md:inline">
-                        <Trans>Computer</Trans>
-                      </span>
-                    </Button>
-                  ) : null}
+                      {!inGroup && active ? (
+                        <Button
+                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                          variant="ghost"
+                          size="sm"
+                          aria-expanded={panel === "on-hand" && panelVisible}
+                          onClick={() => {
+                            setOnHandSelection(undefined);
+                            setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
+                          }}
+                        >
+                          <Trans>On hand</Trans>
+                          {onHandCount > 0 ? (
+                            <span className="text-xs tabular-nums text-muted-foreground">
+                              {onHandCount}
+                            </span>
+                          ) : null}
+                        </Button>
+                      ) : null}
+                      {active || activeGroup ? (
+                        <Button
+                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t`Pages`}
+                          aria-expanded={panel === "pages"}
+                          onClick={() => setPanel(panel === "pages" ? null : "pages")}
+                        >
+                          <Layers className="size-4" />
+                          <Trans>Pages</Trans>
+                        </Button>
+                      ) : null}
+                      {!inGroup && active ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title={t`Agent computer`}
+                          aria-expanded={panel === "computer"}
+                          onClick={() => {
+                            const next = panel === "computer" ? null : "computer";
+                            setPanel(next);
+                            if (next === "computer" && active) {
+                              // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
+                              void refreshThread(active.id).catch(() => undefined);
+                            }
+                          }}
+                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                        >
+                          <Monitor className="size-4" strokeWidth={1.6} />
+                          <span className="hidden md:inline">
+                            <Trans>Computer</Trans>
+                          </span>
+                        </Button>
+                      ) : null}
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -7499,7 +7585,9 @@ export function ShellPage() {
                   : undefined
               }
               onChooseImageModel={(targetBotId) => {
-                if (targetBotId) openChatSettings({ botId: targetBotId });
+                const target = bots.find((bot) => bot.id === targetBotId);
+                if (target && target.chatAccess?.kind !== "member")
+                  openChatSettings({ botId: target.id });
                 else openSettings("models");
               }}
               onRunErrorPresented={handleRunErrorPresented}
@@ -7512,7 +7600,7 @@ export function ShellPage() {
               onSend={sendMessage}
               onStop={stopRun}
               onVoice={
-                !inGroup && active
+                !inGroup && active && active.chatAccess?.kind !== "member"
                   ? () => {
                       if (!canSpeakBot(active.id)) {
                         openSettings("voice");
@@ -7532,8 +7620,8 @@ export function ShellPage() {
               replyQuote={activeReplyQuote}
               replyTargetName={replyTargetName}
               onClearReply={clearReply}
-              mentionTargets={composerMentionTargets}
-              agentSkills={agentSkills}
+              mentionTargets={active?.chatAccess?.kind === "member" ? [] : composerMentionTargets}
+              agentSkills={active?.chatAccess?.kind === "member" ? [] : agentSkills}
               onSlashOpen={refreshAgentSkills}
               onSlashAction={(action) => {
                 if (action === "chat-settings") {
@@ -7629,6 +7717,14 @@ export function ShellPage() {
           <BotSettings
             key={active.id}
             bot={active}
+            onAudienceChange={async () => {
+              if (active.chatAccess?.kind === "member") {
+                commitSnapshot(null);
+                setPanel(null);
+              }
+              await refreshBots();
+            }}
+            onFiles={() => navigate(`/app/artifacts?botId=${encodeURIComponent(active.id)}`)}
             memoryProviderConfigured={memoryProviderConfig != null}
             packageTools={
               creationSpaceId === active.spaceId ? (
@@ -7663,7 +7759,17 @@ export function ShellPage() {
               const options = { context: { spaceId: active.spaceId } };
               if (computerMode !== undefined) invalidateComputerBoot();
               const updated = await (computerMode === undefined
-                ? rpc.bots.update({ botId: active.id, ...patch }, options)
+                ? rpc.bots.update(
+                    {
+                      botId: active.id,
+                      ...patch,
+                      ...(!(active.chatAccess?.kind === "creator" && active.chatAccess.shared) &&
+                        BOT_CHAT_PROFILE_FIELDS.some((field) => field in patch) && {
+                          requirePrivate: true as const,
+                        }),
+                    },
+                    options,
+                  )
                 : rpc.bots.setComputer({ botId: active.id, mode: computerMode }, options)
               ).catch(async (error: unknown) => {
                 if (
@@ -7942,7 +8048,7 @@ export function ShellPage() {
               <GroupSettings
                 key={activeGroup.id}
                 group={activeGroup}
-                bots={bots}
+                bots={bots.filter((bot) => bot.chatAccess?.kind !== "member")}
                 covered={computerOpen}
                 onClose={() => setPanel(null)}
                 onSave={async (input) => {

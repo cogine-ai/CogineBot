@@ -395,6 +395,7 @@ export interface MemoryCommitTarget {
 }
 
 export interface MemoryCommitRequest extends MemoryCommitTarget {
+  memberChat?: { threadId: string; grant: string };
   content: string;
   /** When set, commit fails if the live document revision is no longer this value. */
   expectedRevision?: number;
@@ -979,6 +980,8 @@ export interface ArtifactPut {
   name: string;
   mimeType: string;
   bytes: Uint8Array;
+  /** For private uploads, open in the account's erasable storage and authorize before writing bytes. */
+  authorizeMemberUpload?: () => Promise<void>;
 }
 
 export interface NotificationMessage {

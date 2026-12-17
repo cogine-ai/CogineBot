@@ -97,23 +97,47 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "work_pool_comment_writes",
       "work_pool_assignment_wakes",
     ];
+    // Pages fingerprints the exact pre-Pages policies too. Before private member
+    // chats these seven tenant policies only checked the current Space.
+    const chatTables = new Set([
+      "threads",
+      "events",
+      "tasks",
+      "runs",
+      "artifacts",
+      "memory_documents",
+      "usage_records",
+    ]);
+    const policies = (await catalog("public")).filter(
+      (row) => chatTables.has(row.name) && row.policy === `${row.name}_tenant`,
+    );
+    const setPolicy = (row: { name: string; policy: string }, predicate: string) =>
+      `ALTER POLICY ${identifier(row.policy)} ON public.${identifier(row.name)} USING (${predicate})`;
     const pool = owner!.pool;
     await pool.query(
       [
         "BEGIN",
+        ...policies.map((row) =>
+          setPolicy(row, `"spaceId" = NULLIF(current_setting('app.space_id', true), '')`),
+        ),
         `CREATE SCHEMA ${held}`,
         ...tables.map((table) => `ALTER TABLE public.${table} SET SCHEMA ${held}`),
         "COMMIT",
       ].join(";"),
     );
     try {
-      return await work();
+      // Check the frozen catalog before restoring today's policy definitions.
+      const before = await catalog("public");
+      const result = await work();
+      expect(await catalog("public")).toEqual(before);
+      return result;
     } finally {
       await pool.query(
         [
           "BEGIN",
           ...tables.map((table) => `ALTER TABLE ${held}.${table} SET SCHEMA public`),
           `DROP SCHEMA ${held}`,
+          ...policies.map((row) => setPolicy(row, row.qualifier)),
           "COMMIT",
         ].join(";"),
       );

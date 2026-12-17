@@ -41,6 +41,7 @@ export async function commitBotUpdate(
     data: Prisma.BotUncheckedUpdateInput;
     emitBotUpdated: boolean;
     expectedInstructions?: string;
+    requirePrivate?: boolean;
     expectedReadAloudRevision?: number;
     settingsOwnerId?: string;
     validate?: (tx: Prisma.TransactionClient) => Promise<void>;
@@ -54,6 +55,7 @@ export async function commitBotUpdate(
         where: {
           id: options.botId,
           spaceId: options.spaceId,
+          ...(options.requirePrivate && { teamAccessKey: null }),
           ...(options.expectedInstructions !== undefined
             ? { instructions: options.expectedInstructions }
             : {}),
@@ -64,7 +66,7 @@ export async function commitBotUpdate(
     } catch (error) {
       // Only this guarded write's missing row means the accepted rules changed.
       if (
-        options.expectedInstructions !== undefined &&
+        (options.requirePrivate || options.expectedInstructions !== undefined) &&
         error &&
         typeof error === "object" &&
         "code" in error &&
@@ -111,6 +113,7 @@ export async function commitBotUpdate(
               )
             : undefined;
         if (row === null) throw new IsolationError();
+        if (options.requirePrivate && row?.teamAccessKey) throw new BotInstructionsConflictError();
         if (
           row &&
           options.expectedInstructions !== undefined &&

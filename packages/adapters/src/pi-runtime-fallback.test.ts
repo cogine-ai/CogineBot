@@ -533,27 +533,45 @@ describe("Pi runtime completion recovery", () => {
     ]);
   });
 
-  it("does not dispatch or select a backup when the quota resume claim is refused", async () => {
-    const input = request([{ provider: backupA.provider, id: backupA.id, apiKey: "backup-key" }]);
-    input.model.modelCredentialId = "connection";
-    input.model.quotaConnectionRevision = 2;
-    providerState.stream.mockImplementationOnce((target: typeof primary, _context, options) => {
-      void options.onResponse({ status: 429, headers: { "retry-after": "60" } }, target);
-      return stream(target, message(target, [], "error", "HTTP 429 rate limit"));
-    });
-    const wait = await run(input).catch((error: unknown) => error);
-    if (!(wait instanceof ModelQuotaWaitError)) throw wait;
-    const claim = vi.fn(async () => {
-      throw new Error("Model limit recovery is no longer available.");
-    });
-    input.quotaResume = { target: wait.target, claim };
-    providerState.stream.mockClear();
-    const failure = run(input);
-    await expect(failure).rejects.toThrow("Model limit recovery is no longer available.");
-    await expect(failure).rejects.not.toBeInstanceOf(TransientModelError);
-    expect(claim).toHaveBeenCalledOnce();
-    expect(providerState.stream).not.toHaveBeenCalled();
-  });
+  it.each(["claim refused", "grant withdrawn"] as const)(
+    "does not dispatch or select a backup after quota resume: %s",
+    async (reason) => {
+      const input = request([{ provider: backupA.provider, id: backupA.id, apiKey: "backup-key" }]);
+      input.model.modelCredentialId = "connection";
+      input.model.quotaConnectionRevision = 2;
+      providerState.stream.mockImplementationOnce((target: typeof primary, _context, options) => {
+        void options.onResponse({ status: 429, headers: { "retry-after": "60" } }, target);
+        return stream(target, message(target, [], "error", "HTTP 429 rate limit"));
+      });
+      const wait = await run(input).catch((error: unknown) => error);
+      if (!(wait instanceof ModelQuotaWaitError)) throw wait;
+      let authorized = true;
+      input.model.authorize = async () => {
+        if (!authorized) throw new Error("Member grant withdrawn");
+      };
+      const claim = vi.fn(async () => {
+        if (reason === "claim refused")
+          throw new Error("Model limit recovery is no longer available.");
+        // The database committed the claim and then withdrew access before the worker resumed.
+        authorized = false;
+      });
+      input.quotaResume = { target: wait.target, claim };
+      providerState.stream
+        .mockClear()
+        .mockImplementation((target: typeof primary) =>
+          stream(target, message(target, [{ type: "text", text: "Dispatched" }], "stop")),
+        );
+      const failure = run(input);
+      await expect(failure).rejects.toThrow(
+        reason === "claim refused"
+          ? "Model limit recovery is no longer available."
+          : "Member grant withdrawn",
+      );
+      await expect(failure).rejects.not.toBeInstanceOf(TransientModelError);
+      expect(claim).toHaveBeenCalledOnce();
+      expect(providerState.stream).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps backup provenance when the same connection hits quota again after resume", async () => {
     const choice = { provider: backupA.provider, id: backupA.id, modelCredentialId: "backup" };

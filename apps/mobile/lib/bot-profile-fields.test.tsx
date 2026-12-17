@@ -352,6 +352,7 @@ describe("native profile fields", () => {
     await submit();
     expect(mocks.rpc).toHaveBeenCalledWith("bots/update", {
       botId: "bot-fixture",
+      requirePrivate: true,
       description: "A new public role",
     });
   });
@@ -364,6 +365,7 @@ describe("native profile fields", () => {
       await submit();
       expect(mocks.rpc).toHaveBeenCalledWith("bots/update", {
         botId: "bot-fixture",
+        requirePrivate: true,
         instructions,
         expectedInstructions: acceptedInstructions,
       });
@@ -426,6 +428,7 @@ describe("native profile fields", () => {
     for (const [, input] of updates)
       expect(input).toEqual({
         botId: "bot-fixture",
+        requirePrivate: true,
         instructions: "  My replacement\n",
         expectedInstructions: acceptedInstructions,
       });
@@ -460,11 +463,12 @@ describe("native profile fields", () => {
     expect(updates.map(([, input]) => input)).toEqual([
       {
         botId: "bot-fixture",
+        requirePrivate: true,
         description: "A new public role",
         instructions: rawDraft,
         expectedInstructions: acceptedInstructions,
       },
-      { botId: "bot-fixture", description: "A new public role" },
+      { botId: "bot-fixture", requirePrivate: true, description: "A new public role" },
     ]);
     expect(mocks.back).not.toHaveBeenCalled();
     expect(field("Instructions").value).toBe(rawDraft);
@@ -472,6 +476,7 @@ describe("native profile fields", () => {
     await submit("Save other settings");
     expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/update")[2]![1]).toEqual({
       botId: "bot-fixture",
+      requirePrivate: true,
       description: "One more public role",
     });
     expect(field("Instructions").value).toBe(rawDraft);
@@ -536,6 +541,7 @@ describe("native profile fields", () => {
       await submit();
       expect(mocks.rpc).toHaveBeenLastCalledWith("bots/update", {
         botId: mocks.botId,
+        requirePrivate: true,
         instructions: "Current route draft",
         expectedInstructions: accepted,
       });

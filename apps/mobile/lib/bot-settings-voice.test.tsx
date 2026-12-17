@@ -11,6 +11,7 @@ import { MenuPicker } from "../components/menu-picker";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  alert: vi.fn(),
   botId: "bot-fixture",
   deviceEnabled: true,
   deviceVoices: vi.fn(),
@@ -77,12 +78,26 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
     View: view,
     Text: ({ children, style }: { children?: ReactNode; style: unknown }) =>
       createElement("span", { "data-style": JSON.stringify(style) }, children),
-    TextInput: () => null,
+    TextInput: ({
+      accessibilityLabel,
+      value,
+      onChangeText,
+    }: {
+      accessibilityLabel?: string;
+      value: string;
+      onChangeText: (value: string) => void;
+    }) =>
+      createElement("input", {
+        "aria-label": accessibilityLabel,
+        value,
+        onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value),
+      }),
     Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
       createElement("button", { type: "button", onClick: onPress }, children),
   };
@@ -95,7 +110,7 @@ vi.mock("./native", () => ({
 }));
 vi.mock("./i18n", () => {
   const t = (text: string, values?: { name: string }) => text.replace("{name}", values?.name ?? "");
-  return { useI18n: () => ({ t }) };
+  return { t, useI18n: () => ({ t }) };
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
@@ -188,6 +203,209 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("stages team access until the creator reviews and confirms the current definition", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (proc: string, input?: unknown) => {
+      const value = await normal(proc, input);
+      if (proc !== "bots/get") return value;
+      return {
+        ...value,
+        role: "general",
+        description: "Support",
+        instructions: "Use concise replies.",
+        chatAccess: { kind: "creator", shared: false, revision: "reviewed" },
+      };
+    });
+    await render();
+    const team = container.querySelector<HTMLButtonElement>('[data-choice="choice:team"]')!;
+    await act(async () => team.click());
+    const written = () => mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/setTeamAccess");
+    expect(written()).toEqual([]);
+    const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+    await act(async () => save.click());
+    expect(mocks.alert.mock.calls[0]?.[1]).toContain("Use concise replies.");
+    expect(written()).toEqual([]);
+    await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+    expect(written()).toEqual([
+      ["bots/setTeamAccess", { botId: "bot-fixture", revision: "reviewed", shared: true }],
+    ]);
+    expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(1);
+  });
+
+  it.each(["save", "publish"])(
+    "requires fresh review when another device changes instructions during %s",
+    async (stage) => {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const profile = {
+        ...(await normal("bots/get")),
+        role: "general",
+        description: "Support",
+        instructions: "Original",
+        chatAccess: { kind: "creator", shared: false, revision: "r1" },
+      };
+      const published: string[] = [];
+      mocks.rpc.mockImplementation(async (proc: string, input) => {
+        if (proc === "bots/get") return { ...profile };
+        if (proc === "bots/update") {
+          profile.name = input.name;
+          profile.instructions = "Changed elsewhere";
+          profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
+          return { ...profile };
+        }
+        if (proc === "bots/setTeamAccess") {
+          if (stage === "publish" && input.revision === "r1") {
+            profile.instructions = "Changed elsewhere";
+            profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
+            throw Object.assign(new Error("Bot settings changed. Review them again."), {
+              code: "CONFLICT",
+            });
+          }
+          published.push(input.revision);
+          return { ok: true };
+        }
+        return normal(proc, input);
+      });
+      await render();
+      await act(async () => {
+        if (stage === "save") {
+          const name = container.querySelector<HTMLInputElement>('input[value="Fixture"]')!;
+          name.value = "Renamed";
+          name.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        container.querySelector<HTMLButtonElement>('[data-choice="choice:team"]')!.click();
+      });
+      const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => save.click());
+      expect(mocks.alert.mock.calls[0]![1]).toContain("Original");
+      await act(async () => mocks.alert.mock.calls[0]![2][1].onPress());
+      expect(published).toEqual([]);
+      expect(container.textContent).toContain("Bot settings changed. Review them again.");
+      await act(async () => save.click());
+      expect(mocks.alert.mock.calls[1]![1]).toContain("Changed elsewhere");
+      await act(async () => mocks.alert.mock.calls[1]![2][1].onPress());
+      expect(published).toEqual(["r2"]);
+      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(
+        stage === "publish" ? 2 : 1,
+      );
+    },
+  );
+
+  it.each([
+    { shared: true, conflict: false },
+    { shared: true, conflict: true },
+    { shared: false, conflict: false },
+  ])(
+    "saves edited instructions safely when changing shared=$shared with conflict=$conflict",
+    async ({ shared, conflict }) => {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const profile = {
+        ...(await normal("bots/get")),
+        role: "general",
+        description: "Support",
+        instructions: "Original",
+        chatAccess: { kind: "creator", shared, revision: "r1" },
+      };
+      let rejectOnce = true;
+      mocks.rpc.mockImplementation(async (proc: string, input?: unknown) => {
+        if (proc === "bots/get") return { ...profile };
+        if (proc === "bots/update") {
+          expect(input).toMatchObject({
+            expectedInstructions: "Original",
+            instructions: "New draft",
+            requirePrivate: true,
+          });
+          profile.instructions = "New draft";
+          profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
+          return { ...profile };
+        }
+        if (proc === "bots/setTeamAccess") {
+          if (rejectOnce) {
+            rejectOnce = false;
+            if (conflict) {
+              profile.chatAccess = { ...profile.chatAccess, revision: "refreshed" };
+              throw Object.assign(new Error("Settings changed"), { code: "CONFLICT" });
+            }
+            throw new Error("Save failed");
+          }
+          profile.chatAccess = { ...profile.chatAccess, shared: !shared, revision: "r3" };
+          return { ok: true };
+        }
+        return normal(proc, input);
+      });
+      await render();
+      const field = container.querySelector<HTMLInputElement>('input[aria-label="Instructions"]')!;
+      await act(async () => {
+        field.value = "New draft";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        container
+          .querySelector<HTMLButtonElement>(
+            shared ? '[data-choice="choice:private"]' : '[data-choice="choice:team"]',
+          )!
+          .click();
+      });
+      const confirm = async () => {
+        const save = [...container.querySelectorAll("button")].find(
+          (b) => b.textContent === "Save",
+        )!;
+        await act(async () => save.click());
+        await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
+      };
+      await confirm();
+      expect(profile.instructions).toBe(shared ? "Original" : "New draft");
+      expect(profile.chatAccess.shared).toBe(shared);
+      await confirm();
+      const writes = mocks.rpc.mock.calls.filter(
+        ([proc]) => proc === "bots/update" || proc === "bots/setTeamAccess",
+      );
+      expect(writes.map(([proc]) => proc)).toEqual(
+        shared
+          ? ["bots/setTeamAccess", "bots/setTeamAccess", "bots/update"]
+          : ["bots/update", "bots/setTeamAccess", "bots/setTeamAccess"],
+      );
+      expect(writes[1]![1]).toMatchObject({
+        shared: !shared,
+        revision: conflict ? "refreshed" : shared ? "r1" : "r2",
+      });
+      expect(profile.instructions).toBe("New draft");
+      expect(profile.chatAccess.shared).toBe(!shared);
+      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(2);
+    },
+  );
+
+  it("withdraws a share that committed before its response was lost", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    const profile = {
+      ...(await normal("bots/get")),
+      role: "general",
+      description: "Support",
+      instructions: "Original",
+      chatAccess: { kind: "creator", shared: false, revision: "r1" },
+    };
+    mocks.rpc.mockImplementation(async (proc: string, input) => {
+      if (proc === "bots/get") return { ...profile };
+      if (proc === "bots/setTeamAccess") {
+        profile.chatAccess = { ...profile.chatAccess, shared: input.shared, revision: "r2" };
+        if (input.shared) throw new Error("Response lost");
+        return { ok: true };
+      }
+      return normal(proc, input);
+    });
+    await render();
+    for (const choice of ["team", "private"]) {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>(`[data-choice="choice:${choice}"]`)!.click(),
+      );
+      const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => save.click());
+      await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
+      expect(profile.chatAccess.shared).toBe(choice === "team");
+    }
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/setTeamAccess",
+      expect.objectContaining({ revision: "r2", shared: false }),
+    );
+  });
 
   it("clears a hosted voice through the Bot save while preserving device settings", async () => {
     mocks.deviceEnabled = false;

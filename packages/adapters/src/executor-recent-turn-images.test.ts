@@ -89,6 +89,7 @@ async function runWithModel(
     answeredSteering?: boolean;
     computerMode?: ComputerMode;
     pinned?: boolean;
+    memberImage?: "account" | "space";
     inheritedAccount?: boolean;
     thinkingDefault?: ThinkingLevel;
     pinnedThinking?: { level: ThinkingLevel; copiedDefault: boolean };
@@ -132,9 +133,10 @@ async function runWithModel(
       attachmentOptions.externalImageTrigger ??
       (attachmentOptions.answeredSteering ? "routine" : "user"),
     ...(attachmentOptions.externalImageTrigger && { sourceMessageId: "current" }),
+    ...(attachmentOptions.memberImage && { sourceMessageId: "current", memberGrant: "grant" }),
     leaseFence: attachmentOptions.answeredSteering ? 1 : 0,
     scriptedState: null,
-    requiresSpaceModelBinding: false,
+    requiresSpaceModelBinding: attachmentOptions.memberImage === "account",
     ...(attachmentOptions.pinnedThinking && {
       thinkingLevel: attachmentOptions.pinnedThinking.level,
       usesDefaultThinkingLevel: attachmentOptions.pinnedThinking.copiedDefault,
@@ -215,6 +217,13 @@ async function runWithModel(
       }),
     },
     bot: {
+      findFirstOrThrow: vi.fn(async () => ({
+        name: "Support",
+        title: "Assistant",
+        description: "",
+        instructions: "",
+        disabledBuiltinTools: [],
+      })),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         where.id === run.botId ? { spaceId: run.spaceId, disabledBuiltinTools: [] } : null,
       ),
@@ -241,6 +250,7 @@ async function runWithModel(
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     thread: {
+      findFirst: vi.fn(async () => ({ memberBotId: run.botId })),
       findUniqueOrThrow: vi.fn(async () => ({
         id: run.threadId,
         groupId: null,
@@ -264,6 +274,7 @@ async function runWithModel(
       ),
     },
     message: {
+      findFirstOrThrow: vi.fn(async () => historyMessages(undefined, attachmentOptions.block)[0]),
       findFirst: vi.fn(async () =>
         attachmentOptions.answeredSteering
           ? {
@@ -349,8 +360,17 @@ async function runWithModel(
       ]),
       findFirst: vi.fn<(...args: unknown[]) => Promise<Record<string, unknown> | null>>(
         async (query) => {
-          const where = (query as { where: { credentialId?: string } }).where;
-          return attachmentOptions.inheritedAccount && where.credentialId === primaryCredential.id
+          const where = (query as { where: { credentialId?: string; isDefault?: boolean } }).where;
+          if (attachmentOptions.memberImage && where.isDefault)
+            return {
+              credential: primaryCredential,
+              modelId: TEXT_ONLY_MODEL,
+              isDefault: true,
+              thinkingLevel: null,
+            };
+          return (attachmentOptions.inheritedAccount ||
+            attachmentOptions.memberImage === "account") &&
+            where.credentialId === primaryCredential.id
             ? { credential: primaryCredential, modelId, isDefault: true, thinkingLevel: null }
             : null;
         },
@@ -489,8 +509,10 @@ async function runWithModel(
     },
   };
   const finalizeRun = vi.fn(async () => ({ continuationRunId: null }));
+  const shutdown = new AbortController();
   const executor = createRunExecutor({
     prisma,
+    shutdownSignal: shutdown.signal,
     deploymentModelKey: "fake-deployment-key",
     ...(attachmentOptions.codexLevels && { codexCatalog: { read: readCodex } }),
     secretStore: { load: async (ciphertext: string) => ciphertext },
@@ -543,6 +565,8 @@ async function runWithModel(
     exportWorkspace,
     executor,
     runtimeRun,
+    shutdown,
+    finalizeRun,
     readCodex,
     setCodexLevels: (levels?: ThinkingLevel[]) => {
       codexLevels = levels;
@@ -554,6 +578,113 @@ async function runWithModel(
 }
 
 describe("recent turn images follow model vision", () => {
+  it("binds quota recovery to the member's default connection on an unpinned turn", async () => {
+    const { request } = await runWithModel(VISION_MODEL, undefined, false, false, {
+      memberImage: "space",
+    });
+    expect(request.model).toMatchObject({
+      id: TEXT_ONLY_MODEL,
+      modelCredentialId: "primary-credential",
+      quotaConnectionRevision: 1,
+    });
+  });
+
+  it("uses the member's thinking preference for a pinned model with copied defaults", async () => {
+    const { request } = await runWithModel("gpt-6-luna", undefined, false, false, {
+      memberImage: "account",
+      codexLevels: ["low", "high"],
+      pinned: true,
+      inheritedAccount: true,
+      thinkingDefault: "high",
+      pinnedThinking: { level: "low", copiedDefault: true },
+    });
+    expect(request.model.thinkingLevel).toBe("high");
+  });
+
+  it.each(["history outage", "shutdown"])("requeues a member turn after %s", async (failure) => {
+    const { prisma, run, executor, shutdown, runtimeRun, finalizeRun } = await runWithModel(
+      VISION_MODEL,
+      undefined,
+      false,
+      false,
+      { memberImage: "account", pinned: true },
+    );
+    if (failure === "history outage") {
+      Object.assign(prisma, {
+        $transaction: (work: (tx: typeof prisma) => Promise<unknown>) => work(prisma),
+      });
+      prisma.message.findMany.mockRejectedValueOnce(
+        Object.assign(new Error("Unavailable"), { code: "P1001" }),
+      );
+    } else {
+      runtimeRun.mockImplementationOnce(async function* () {
+        shutdown.abort();
+        yield { type: "done" as const, text: "Interrupted" };
+      });
+    }
+    Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+    await executor.continueRun(run.id, "worker-2");
+    expect(finalizeRun).toHaveBeenCalledTimes(1);
+    expect(run).toMatchObject({ status: "queued", leaseOwner: null });
+  });
+
+  it.each(["stop", "new lease"])(
+    "does not dispatch a private turn after %s during setup",
+    async (change) => {
+      const { run, prisma, executor, runtimeRun, finalizeRun } = await runWithModel(
+        VISION_MODEL,
+        undefined,
+        false,
+        false,
+        { memberImage: "account", pinned: true },
+      );
+      Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+      prisma.message.findMany.mockImplementationOnce(async () => {
+        Object.assign(
+          run,
+          change === "stop"
+            ? { status: "cancelled", leaseOwner: null }
+            : { leaseOwner: "worker-3", leaseFence: run.leaseFence + 1 },
+        );
+        return [];
+      });
+      await executor.continueRun(run.id, "worker-2");
+      expect(runtimeRun).toHaveBeenCalledTimes(1);
+      expect(finalizeRun).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["account", "space"] as const)(
+    "keeps a member image on the admitted %s model after a default change",
+    async (memberImage) => {
+      const { request, run, executor, prisma, runtimeRun, finalizeRun } = await runWithModel(
+        VISION_MODEL,
+        undefined,
+        false,
+        false,
+        {
+          memberImage,
+          pinned: true,
+          block: { kind: "image", artifactId: "art-1", mimeType: "image/png", name: "shot.png" },
+        },
+      );
+      expect(request.model).toMatchObject({
+        id: VISION_MODEL,
+        modelCredentialId: "primary-credential",
+        quotaConnectionRevision: 1,
+      });
+      expect(request.currentTurnImages).toHaveLength(1);
+
+      // A disconnected pin must not fall back to the new default or to a deployment key.
+      if (memberImage === "account") prisma.spaceModelPreference.findFirst.mockResolvedValue(null);
+      else prisma.userModelCredential.findFirst.mockResolvedValue(null);
+      Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+      await executor.continueRun(run.id, "worker-2");
+      expect(runtimeRun).toHaveBeenCalledTimes(1);
+      expect(finalizeRun).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "failed" }));
+    },
+  );
+
   it("loads current MCP retention for a saved turn when this attempt offers no MCP tools", async () => {
     const assistant = (content: AssistantMessage["content"]): AssistantMessage => ({
       role: "assistant",

@@ -1,4 +1,17 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Who can chat": "谁可以聊天",
+  "Only me": "仅自己",
+  "Space members": "空间成员",
+  "Turn off team access": "关闭团队访问",
+  "Share with Space members?": "与空间成员共享？",
+  "Turn off team access?": "关闭团队访问？",
+  "Each member gets a private chat, files and memory. Your connections and computer stay private.":
+    "每位成员都有独立的私聊、文件和记忆。你的连接和电脑仍仅供自己使用。",
+  "Members lose access. Their private chats are kept.": "成员将无法继续访问，私聊记录会保留。",
+  "Bot settings changed. Review them again.": "机器人设置已更改，请重新核对。",
+  "Share bot": "共享机器人",
+  "Turn off": "关闭",
+  Role: "角色",
   "Needs you": "等你决定",
   "computer.needsYou": "需要你接管",
   "Ready to check": "可验收",
