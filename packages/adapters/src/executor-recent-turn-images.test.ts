@@ -89,6 +89,7 @@ async function runWithModel(
     answeredSteering?: boolean;
     computerMode?: ComputerMode;
     pinned?: boolean;
+    memberImage?: "account" | "space";
     inheritedAccount?: boolean;
     thinkingDefault?: ThinkingLevel;
     pinnedThinking?: { level: ThinkingLevel; copiedDefault: boolean };
@@ -132,9 +133,10 @@ async function runWithModel(
       attachmentOptions.externalImageTrigger ??
       (attachmentOptions.answeredSteering ? "routine" : "user"),
     ...(attachmentOptions.externalImageTrigger && { sourceMessageId: "current" }),
+    ...(attachmentOptions.memberImage && { sourceMessageId: "current", memberGrant: "grant" }),
     leaseFence: attachmentOptions.answeredSteering ? 1 : 0,
     scriptedState: null,
-    requiresSpaceModelBinding: false,
+    requiresSpaceModelBinding: attachmentOptions.memberImage === "account",
     ...(attachmentOptions.pinnedThinking && {
       thinkingLevel: attachmentOptions.pinnedThinking.level,
       usesDefaultThinkingLevel: attachmentOptions.pinnedThinking.copiedDefault,
@@ -215,6 +217,13 @@ async function runWithModel(
       }),
     },
     bot: {
+      findFirstOrThrow: vi.fn(async () => ({
+        name: "Support",
+        title: "Assistant",
+        description: "",
+        instructions: "",
+        disabledBuiltinTools: [],
+      })),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         where.id === run.botId ? { spaceId: run.spaceId, disabledBuiltinTools: [] } : null,
       ),
@@ -241,6 +250,7 @@ async function runWithModel(
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     thread: {
+      findFirst: vi.fn(async () => ({ memberBotId: run.botId })),
       findUniqueOrThrow: vi.fn(async () => ({
         id: run.threadId,
         groupId: null,
@@ -264,6 +274,7 @@ async function runWithModel(
       ),
     },
     message: {
+      findFirstOrThrow: vi.fn(async () => historyMessages(undefined, attachmentOptions.block)[0]),
       findFirst: vi.fn(async () =>
         attachmentOptions.answeredSteering
           ? {
@@ -349,8 +360,17 @@ async function runWithModel(
       ]),
       findFirst: vi.fn<(...args: unknown[]) => Promise<Record<string, unknown> | null>>(
         async (query) => {
-          const where = (query as { where: { credentialId?: string } }).where;
-          return attachmentOptions.inheritedAccount && where.credentialId === primaryCredential.id
+          const where = (query as { where: { credentialId?: string; isDefault?: boolean } }).where;
+          if (attachmentOptions.memberImage && where.isDefault)
+            return {
+              credential: primaryCredential,
+              modelId: TEXT_ONLY_MODEL,
+              isDefault: true,
+              thinkingLevel: null,
+            };
+          return (attachmentOptions.inheritedAccount ||
+            attachmentOptions.memberImage === "account") &&
+            where.credentialId === primaryCredential.id
             ? { credential: primaryCredential, modelId, isDefault: true, thinkingLevel: null }
             : null;
         },
@@ -543,6 +563,7 @@ async function runWithModel(
     exportWorkspace,
     executor,
     runtimeRun,
+    finalizeRun,
     readCodex,
     setCodexLevels: (levels?: ThinkingLevel[]) => {
       codexLevels = levels;
@@ -554,6 +575,36 @@ async function runWithModel(
 }
 
 describe("recent turn images follow model vision", () => {
+  it.each(["account", "space"] as const)(
+    "keeps a member image on the admitted %s model after a default change",
+    async (memberImage) => {
+      const { request, run, executor, prisma, runtimeRun, finalizeRun } = await runWithModel(
+        VISION_MODEL,
+        undefined,
+        false,
+        false,
+        {
+          memberImage,
+          pinned: true,
+          block: { kind: "image", artifactId: "art-1", mimeType: "image/png", name: "shot.png" },
+        },
+      );
+      expect(request.model).toMatchObject({
+        id: VISION_MODEL,
+        modelCredentialId: "primary-credential",
+      });
+      expect(request.currentTurnImages).toHaveLength(1);
+
+      // A disconnected pin must not fall back to the new default or to a deployment key.
+      if (memberImage === "account") prisma.spaceModelPreference.findFirst.mockResolvedValue(null);
+      else prisma.userModelCredential.findFirst.mockResolvedValue(null);
+      Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+      await executor.continueRun(run.id, "worker-2");
+      expect(runtimeRun).toHaveBeenCalledTimes(1);
+      expect(finalizeRun).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "failed" }));
+    },
+  );
+
   it("loads current MCP retention for a saved turn when this attempt offers no MCP tools", async () => {
     const assistant = (content: AssistantMessage["content"]): AssistantMessage => ({
       role: "assistant",

@@ -510,6 +510,7 @@ import {
   findConnectedModelCredential,
   helperModelChoicesDescription,
   listHelperModelConnections,
+  type ModelChoice,
   pinnedModelCredentialError,
   routineRunModelPin,
   runModelChoice,
@@ -1206,11 +1207,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         : undefined,
     };
   };
-  async function resolveModel(scope: {
-    userId: string;
-    spaceId: string;
-    botId?: string;
-  }): Promise<AgentRunRequest["model"]> {
+  async function resolveModel(
+    scope: { userId: string; spaceId: string; botId?: string },
+    pin?: ModelChoice & { requiresSpaceModelBinding: boolean },
+  ): Promise<AgentRunRequest["model"]> {
     const override = scope.botId
       ? await deps.prisma.bot.findFirst({
           where: {
@@ -1225,18 +1225,25 @@ export function createRunExecutor(deps: ExecutorDeps) {
             thinkingLevel: true,
           },
         })
-      : null;
+      : (pin ?? null);
     const hasOverride = Boolean(override?.modelProvider && override.modelId);
     const [overrideCredential, defaultSelection, settings] = await Promise.all([
-      hasOverride
-        ? findConnectedModelCredential(
+      pin?.requiresSpaceModelBinding && pin.modelProvider
+        ? findAuthorizedSpaceModelCredential(
             deps.prisma,
             scope,
-            override!.modelProvider!,
-            override!.modelId,
-            override!.modelCredentialId ?? null,
+            pin.modelProvider,
+            pin.modelCredentialId,
           )
-        : Promise.resolve(null),
+        : hasOverride
+          ? findConnectedModelCredential(
+              deps.prisma,
+              scope,
+              override!.modelProvider!,
+              override!.modelId,
+              override!.modelCredentialId ?? null,
+            )
+          : Promise.resolve(null),
       hasOverride ? null : findEffectiveModelDefault(deps.prisma, scope),
       runAsSystem("resolve deployment defaults for a model request", () =>
         deps.prisma.deploymentSettings.findUnique({
@@ -1260,6 +1267,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
     });
     const { credential, thinkingLevel } = selected;
     let { provider, id } = selected;
+    if (pin && (!credential || provider !== pin.modelProvider || id !== pin.modelId))
+      throw new UnavailableModelForAuthError(UNAVAILABLE_PERSONAL_MODEL);
     if (!provider || !id) {
       const runtimeFallback = runtimeFallbackModel(deps.runtime);
       provider ??= runtimeFallback?.provider;
@@ -2268,7 +2277,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const result = await executeMemberTurn(
             deps,
             run,
-            resolveModel,
+            (viewer) => resolveModel(viewer, run.modelPinned ? run : undefined),
             { owner: workerId, fence },
             signal,
           ).catch((error: unknown) => {
