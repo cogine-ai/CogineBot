@@ -980,8 +980,8 @@ export interface ArtifactPut {
   name: string;
   mimeType: string;
   bytes: Uint8Array;
-  /** Keep private uploads erasable by account even if registration never commits. */
-  memberChat?: true;
+  /** For private uploads, open in the account's erasable storage and authorize before writing bytes. */
+  authorizeMemberUpload?: () => Promise<void>;
 }
 
 export interface NotificationMessage {

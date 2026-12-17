@@ -674,16 +674,6 @@ function Thread({
   const inGroup = Boolean(groupId);
   const call = useCallSession();
   const onCall = Boolean(botId) && call?.botId === botId;
-  const voiceCallEntry = useRef<{ controller: AbortController; starting: boolean } | null>(null);
-  useLayoutEffect(() => {
-    if (!focused || !botId || readOnly) return;
-    const controller = new AbortController();
-    voiceCallEntry.current = { controller, starting: false };
-    return () => {
-      controller.abort();
-      voiceCallEntry.current = null;
-    };
-  }, [focused, botId, readOnly]);
   const replyEventObserver = useRef<(event: AnnouncementEvent) => void>(() => {});
   const refreshDelegatedApprovals = useRef<() => void>(() => {});
   const scroll = useRef<FlatList<ThreadItem<MobileMessage>>>(null);
@@ -1744,6 +1734,20 @@ function Thread({
   }
 
   const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
+  const canCall = Boolean(
+    botId && !inGroup && !readOnly && !showingSaved && snap?.botId === botId && !memberChat,
+  );
+  const voiceCallEntry = useRef<{ controller: AbortController; starting: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!focused || !canCall) return;
+    const controller = new AbortController();
+    voiceCallEntry.current = { controller, starting: false };
+    return () => {
+      controller.abort();
+      voiceCallEntry.current = null;
+    };
+  }, [focused, botId, canCall]);
+
   function chooseModelFor(targetBotId: string) {
     if (
       (targetBotId === botId && memberChat) ||
@@ -2823,7 +2827,7 @@ function Thread({
 
   /** `switchedHere`: the caller asked another bot to put them through, so this bot answers. */
   async function startVoiceCall(switchedHere = false) {
-    if (readOnly) return;
+    if (!canCall) return;
     const targetBotId = botId;
     const entry = voiceCallEntry.current;
     if (!targetBotId || !entry || entry.starting) return;
@@ -2876,7 +2880,8 @@ function Thread({
         greeting: callGreeting(botName, callerName, switchedHere),
         switchBot: (text) => {
           const target = findSwitchTarget(text, mentionBotsRef.current);
-          if (!target || target.id === targetBotId) return undefined;
+          if (!target || target.id === targetBotId || target.chatAccess?.kind === "member")
+            return undefined;
           return { name: target.name, ring: () => openBotChat(target, true) };
         },
       });
@@ -2901,8 +2906,9 @@ function Thread({
   }
 
   useEffect(() => {
-    if (focused && !readOnly && botId && takeRingOnArrival(botId)) void startVoiceCall(true);
-  }, [focused, readOnly, botId]);
+    if (!focused || !botId || (!canCall && !memberChat)) return;
+    if (takeRingOnArrival(botId) && canCall) void startVoiceCall(true);
+  }, [focused, botId, canCall, memberChat]);
 
   const attachActions: MenuAction[] = [
     { id: "library", title: t("Photo library"), image: "photo.on.rectangle" },
@@ -3851,7 +3857,7 @@ function Thread({
           attachFrom={attachFrom}
           send={send}
           stop={stop}
-          startVoiceCall={snap?.memberGrant ? undefined : startVoiceCall}
+          startVoiceCall={canCall ? startVoiceCall : undefined}
           onSlashAction={runSlashAction}
         />
       </View>

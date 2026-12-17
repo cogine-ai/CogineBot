@@ -40,7 +40,7 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async put(artifact: ArtifactPut, context: AdapterContext) {
-    const id = artifact.memberChat ? `member-${randomUUID()}` : randomUUID();
+    const id = artifact.authorizeMemberUpload ? `member-${randomUUID()}` : randomUUID();
     const file = localArtifactPath(this.root, id, context);
     await mkdir(path.dirname(file), { recursive: true });
     const handle = await open(
@@ -49,7 +49,13 @@ export class LocalArtifactStore implements ArtifactStore {
       0o600,
     );
     try {
+      // Erasure revokes access before sweeping. Once authorized, writing through
+      // this handle cannot recreate a path removed by a concurrent sweep.
+      if (artifact.authorizeMemberUpload) await artifact.authorizeMemberUpload();
       await handle.writeFile(artifact.bytes);
+    } catch (error) {
+      await rm(file, { force: true }).catch(() => undefined);
+      throw error;
     } finally {
       await handle.close();
     }

@@ -8,8 +8,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ThreadRoute from "../app/thread";
 import type * as Api from "./api";
+import { ringOnArrival } from "./bot-switch";
+import * as calls from "./call-session";
 import { resetI18nForTests } from "./i18n";
 import type { MessageMenuEntry } from "./message-context-menu";
+import * as voice from "./voice-call-entry";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -394,8 +397,53 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it.each(["creator", "member"])(
+  "checks the %s chat before answering a voice handoff",
+  async (kind) => {
+    state.params.readOnly = "0";
+    const start = vi.spyOn(calls, "startCall").mockReturnValue("call");
+    vi.spyOn(voice, "resolveVoiceCallPlan").mockResolvedValue({
+      kind: "device",
+      transcribe: false,
+    });
+    const originalRpc = state.rpc.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state.rpc.mockImplementation(async (procedure, body) => {
+      const result = await originalRpc(procedure, body);
+      if (procedure === "bots/list")
+        return [
+          ...result,
+          { id: "bot-c", name: "Support", chatAccess: { kind: "member", grant: "g" } },
+        ];
+      if (procedure !== "threads/get") return result;
+      await pending;
+      return { ...result, memberGrant: kind === "member" ? "g" : undefined };
+    });
+    ringOnArrival("bot-a");
+    await act(async () => root.render(<ThreadRoute />));
+    const callButton = () => container.querySelector('[aria-label="Call"]');
+    expect(callButton()).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+    await act(async () => release());
+    if (kind === "member") {
+      expect(callButton()).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+    } else {
+      expect(callButton()).not.toBeNull();
+      expect(start).toHaveBeenCalledOnce();
+      const switchBot = start.mock.calls[0]![0].switchBot!;
+      expect(switchBot("switch to Support")).toBeUndefined();
+      expect(switchBot("switch to Research")?.name).toBe("Research");
+    }
+  },
+);
 
 it("keeps the second bot's rows in inverted list order when the first snapshot resolves late", async () => {
   const originalRpc = state.rpc.getMockImplementation()!;

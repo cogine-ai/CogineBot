@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ArtifactStore } from "@rakazo/adapter-kit";
+import type { ArtifactPut, ArtifactStore } from "@rakazo/adapter-kit";
 import type { Actor, PageTextContext } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
@@ -78,9 +78,14 @@ export async function createOwnedArtifact(
   validateAttachmentMimeType(mimeType);
   const bytes = decodeAttachmentBase64(input.contentBase64);
   const context = adapterContext(actor, input.botId, `artifact-create:${input.botId}`);
-  const upload = { name: input.name, mimeType, bytes };
-  // Private bytes must not appear after account erasure has swept the member's storage.
-  let stored = input.memberChat ? undefined : await deps.artifacts.put(upload, context);
+  const upload: ArtifactPut = { name: input.name, mimeType, bytes };
+  const { memberChat } = input;
+  if (memberChat) {
+    upload.authorizeMemberUpload = async () => {
+      await requireMemberGrant(deps.prisma, actor, memberChat.threadId, memberChat.grant);
+    };
+  }
+  const stored = await deps.artifacts.put(upload, context);
   const hash = createHash("sha256").update(bytes).digest("hex");
   const { row, replay } = await withResolvedArtifactVersion(
     deps.prisma,
@@ -89,23 +94,21 @@ export async function createOwnedArtifact(
       userId: actor.userId,
       botId: input.botId,
       groupId: input.groupId,
-      memberThreadId: input.memberChat?.threadId,
+      memberThreadId: memberChat?.threadId,
       name: input.name,
     },
     async (tx, { rootArtifactId, version }) => {
-      if (input.memberChat)
-        await lockMemberGrant(tx, actor, input.memberChat.threadId, input.memberChat.grant);
+      if (memberChat) await lockMemberGrant(tx, actor, memberChat.threadId, memberChat.grant);
       // A retry of the same upload has the same name and target, so it waits on the same lock.
       const raced = await findReplayedArtifact(tx, actor, input);
       if (raced) return { row: raced, replay: true };
-      stored ??= await deps.artifacts.put({ ...upload, memberChat: true }, context);
       const created = await tx.artifact.create({
         data: {
           spaceId: actor.spaceId,
           userId: actor.userId,
           botId: input.botId,
           groupId: input.groupId,
-          memberThreadId: input.memberChat?.threadId,
+          memberThreadId: memberChat?.threadId,
           name: input.name,
           description: input.description?.trim() || null,
           mimeType,
@@ -120,10 +123,10 @@ export async function createOwnedArtifact(
       return { row: created, replay: false };
     },
   ).catch(async (error) => {
-    if (stored) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
+    await deps.artifacts.remove(stored.id, context).catch(() => undefined);
     throw error;
   });
-  if (replay && stored) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
+  if (replay) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
   return artifactMetadata(row);
 }
 
