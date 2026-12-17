@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { ORPCError, onError } from "@orpc/server";
@@ -106,6 +107,7 @@ import type { Actor, AuthCapabilities } from "@rakazo/contracts";
 import {
   COMPUTER_DISK_USAGE_TIMEOUT_MS,
   COMPUTER_STORAGE_SELECTION_HEADER,
+  GITHUB_APP_SETUP_PATH,
   WEBSITE_LOGIN_CARD_HEADER,
 } from "@rakazo/contracts";
 import { signupAllowlistBootUpdate, signupPolicyFromEnv } from "@rakazo/core";
@@ -146,6 +148,7 @@ import { mountDeploymentTransferHttp } from "./deployment-transfer-http.js";
 import { mountDiagramScript } from "./diagram-script.js";
 import type { AppEnv } from "./env.js";
 import { loadEnv } from "./env.js";
+import { githubConnectPage } from "./github-connect.js";
 import { healthRoutes } from "./health.js";
 import { mountLocalSettings } from "./local-settings.js";
 import { createMessagingInboundHandler } from "./messaging-inbound.js";
@@ -919,12 +922,50 @@ async function buildApp(
           401,
         );
       }
-      return c.redirect(await native.oauth.launch(state, session.user.id, c.req.raw.signal));
+      const destination = await native.oauth.launch(state, session.user.id, c.req.raw.signal);
+      if (
+        /^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new\?state=[A-Za-z0-9_-]{43}$/.test(
+          destination,
+        )
+      ) {
+        const nonce = randomBytes(16).toString("base64");
+        c.header(
+          "content-security-policy",
+          `default-src 'none'; style-src 'nonce-${nonce}'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'`,
+        );
+        const zh = /^zh/i.test(c.req.header("accept-language") ?? "");
+        return c.html(githubConnectPage(destination, state, nonce, zh));
+      }
+      return c.redirect(destination);
     } catch {
       return c.text(
         "This connection attempt is unavailable. Return to CogineBot and connect again.",
         400,
       );
+    }
+  });
+  app.get(GITHUB_APP_SETUP_PATH, async (c) => {
+    c.header("referrer-policy", "no-referrer");
+
+    try {
+      const session = await auth.api.getSession({
+        headers: sessionHeaders(c.req.raw),
+      });
+      if (!session?.user.id || c.req.query("error")) throw new Error("Invalid GitHub setup");
+      if (c.req.query("setup_action") === "request")
+        return c.text(
+          "Installation requested. Connect the existing installation once approved.",
+          202,
+        );
+      const redirect = await native.oauth.githubSetup(
+        c.req.query("state") ?? "",
+        session.user.id,
+        c.req.query("installation_id"),
+        c.req.query("account"),
+      );
+      return c.redirect(redirect, 303);
+    } catch {
+      return c.text("GitHub setup unavailable. Return to CogineBot and connect again.", 400);
     }
   });
   app.get("/api/connectors/oauth/callback", async (c) => {

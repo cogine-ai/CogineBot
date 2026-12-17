@@ -8281,3 +8281,63 @@ msgstr "समय"
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Total tokens"
 msgstr "कुल टोकन"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App slug"
+msgstr "GitHub App स्लग"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Setup URL"
+msgstr "सेटअप URL"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App private key (.pem)"
+msgstr "GitHub App की निजी कुंजी (.pem)"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Invalid GitHub App private key"
+msgstr "GitHub App की निजी कुंजी अमान्य है"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect GitHub"
+msgstr "GitHub कनेक्ट करें"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manual installation"
+msgstr "मैन्युअल इंस्टॉलेशन"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Switch to GitHub App"
+msgstr "GitHub App पर जाएँ"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "To rotate credentials, replace both the secret and private key."
+msgstr "क्रेडेंशियल बदलने के लिए सीक्रेट और निजी कुंजी दोनों बदलें।"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Working repository"
+msgstr "कार्य रिपॉज़िटरी"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "All authorized repositories"
+msgstr "सभी अधिकृत रिपॉज़िटरी"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Manage access on GitHub"
+msgstr "GitHub पर पहुँच प्रबंधित करें"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "No repositories are available for this account."
+msgstr "इस खाते के लिए कोई रिपॉज़िटरी उपलब्ध नहीं है।"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "The selected repository is no longer accessible."
+msgstr "चुनी गई रिपॉज़िटरी अब उपलब्ध नहीं है।"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Ask the GitHub App owner to enable Contents read access."
+msgstr "GitHub App के मालिक से Contents पढ़ने की अनुमति माँगें।"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Could not verify repository access. Refresh to try again."
+msgstr "पहुँच सत्यापित नहीं हुई। रीफ़्रेश करके फिर कोशिश करें।"

@@ -1,4 +1,15 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Working repository": "Arbeitsrepository",
+  "All authorized repositories": "Alle autorisierten Repositorys",
+  "Manage access on GitHub": "Zugriff auf GitHub verwalten",
+  "No repositories are available for this account.":
+    "Für dieses Konto sind keine Repositorys verfügbar.",
+  "The selected repository is no longer accessible.":
+    "Das ausgewählte Repository ist nicht mehr zugänglich.",
+  "Ask the GitHub App owner to enable Contents read access.":
+    "Bitte den GitHub-App-Inhaber um Lesezugriff auf Contents.",
+  "Could not verify repository access. Refresh to try again.":
+    "Repositoryzugriff konnte nicht geprüft werden. Bitte aktualisieren.",
   "computer.needsYou": "Deine Entscheidung ist gefragt",
   "Needs you": "Deine Entscheidung ist gefragt",
   "Ready to check": "Bereit zur Prüfung",

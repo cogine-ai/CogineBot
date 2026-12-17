@@ -1,4 +1,12 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Working repository": "工作仓库",
+  "All authorized repositories": "全部已授权仓库",
+  "Manage access on GitHub": "在 GitHub 管理仓库权限",
+  "No repositories are available for this account.": "当前账号没有可用仓库。",
+  "The selected repository is no longer accessible.": "已选仓库无法访问，请重新选择。",
+  "Ask the GitHub App owner to enable Contents read access.":
+    "请联系 GitHub App 管理员开启 Contents 读取权限。",
+  "Could not verify repository access. Refresh to try again.": "无法验证仓库权限，请刷新重试。",
   "Needs you": "等你决定",
   "computer.needsYou": "需要你接管",
   "Ready to check": "可验收",

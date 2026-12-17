@@ -126,8 +126,13 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     app: "github" | "linear" | "slack",
     actor = app === "slack" ? "bot" : "user",
     kind = "oauth",
+    managed = false,
   ) {
     const control = {
+      repositories: [
+        { id: 7, full_name: "fixture-org/example" },
+        { id: 8, full_name: "fixture-org/other" },
+      ],
       tokenVersion: 0,
       tokenCalls: 0,
       refreshCalls: 0,
@@ -144,7 +149,25 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
         const url = String(input);
         control.calls.push(url);
         let body: unknown;
-        if (url === "https://api.github.com/app") body = { id: 42 };
+        if (url.startsWith("https://api.github.com/user/installations?"))
+          body = {
+            total_count: 1,
+            installations: [
+              {
+                id: 88,
+                app_id: 42,
+                app_slug: "fixture-app",
+                account: { login: "fixture-org", type: "Organization" },
+                suspended_at: null,
+              },
+            ],
+          };
+        else if (url.startsWith("https://api.github.com/user/installations/88/repositories?"))
+          body = {
+            total_count: 1,
+            repositories: control.repositories,
+          };
+        else if (url === "https://api.github.com/app") body = { id: 42 };
         else if (url === "https://api.github.com/app/installations/88")
           body = {
             id: 88,
@@ -163,7 +186,10 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
           body = {
             token: `ghs_fixture-${++control.tokenVersion}`,
             expires_at: new Date(Date.now() + 3600000).toISOString(),
-            permissions: { metadata: "read", issues: "write" },
+            permissions: managed
+              ? { metadata: "read", contents: "read" }
+              : { metadata: "read", issues: "write" },
+            ...(managed ? { repositories: [{ id: 7 }] } : {}),
           };
         } else if (
           [
@@ -267,6 +293,7 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
         credentialKind: kind,
         label: "Synthetic collaboration app",
         ...(kind === "oauth" ? { clientId: "fixture-client", clientSecret: CLIENT_SECRET } : {}),
+        ...(managed ? { githubAppSlug: "fixture-app", githubPrivateKey: privateKeyPem } : {}),
         ...(kind === "github_app_installation"
           ? { githubAppId: "42", githubInstallationId: "88" }
           : {}),
@@ -310,8 +337,94 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     return { a, b, control, config, connected, fetch };
   }
   async function expire(id: string) {
-    await db.nativeOAuthGrant.update({ where: { id }, data: { accessExpiresAt: new Date(0) } });
+    await db.nativeOAuthGrant.update({
+      where: { id },
+      data: { accessExpiresAt: new Date(0) },
+    });
   }
+  it("binds an installation only to its verified user and fences scoped issuance on disconnect", async () => {
+    const f = await fixture("github", "user", "oauth", true);
+    const start = await f.a.begin(f.config.id, ctx());
+    const state = new URL(start.authorizationUrl).searchParams.get("state")!;
+    const target = await f.a.launch(state, owner, ctx().signal);
+    assert.equal(new URL(target).pathname, "/apps/fixture-app/installations/new");
+    await assert.rejects(f.a.githubSetup(state, other, "88"), rejected);
+    const next = new URL(await f.a.githubSetup(state, owner, "88")).searchParams.get("state")!;
+    assert.notEqual(next, state);
+    await assert.rejects(f.a.githubSetup(next, owner, "88"), rejected);
+    await assert.rejects(f.a.githubSetup(state, owner, "88"), rejected);
+    await f.a.callback({ state: next, code: "fixture-code" }, ctx().signal, owner);
+    const id = start.connectionId;
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceA, other)), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceB)), rejected);
+    await assert.rejects(f.a.githubRepositories(id, ctx(spaceA, other)), rejected);
+    await assert.rejects(f.a.githubRepositories(id, ctx(spaceB), 7), rejected);
+    await assert.rejects(f.a.githubRepositories(id, ctx(), 9), rejected);
+    const initial = await f.a.githubRepositories(id, ctx());
+    assert.equal(
+      initial?.manageUrl,
+      "https://github.com/organizations/fixture-org/settings/installations/88",
+    );
+    assert.equal(initial?.repositories.length, 2);
+    assert.equal(initial?.selectedId, null);
+    await f.a.githubRepositories(id, ctx(), 7);
+    assert.equal((await f.b.githubRepositories(id, ctx()))?.selectedId, 7);
+    await assert.rejects(f.a.githubReadToken(id, 8, ctx()), rejected);
+    const scoped = await f.a.githubReadToken(id, 7, ctx());
+    assert.ok(scoped.accessToken.startsWith("ghs_"));
+    assert.deepEqual(JSON.parse(String(f.fetch.mock.calls.at(-1)![1]!.body)), {
+      repository_ids: [7],
+      permissions: { contents: "read" },
+    });
+    await expire((await f.a.authorization(id, ctx())).grant.id);
+    assert.equal((await f.a.authorization(id, ctx())).auth.identity.context.installationId, "88");
+    f.control.repositories = [{ id: 99, full_name: "fixture-org/example" }];
+    const removed = await f.a.githubRepositories(id, ctx());
+    assert.equal(removed?.selectedId, 7);
+    assert.deepEqual(
+      removed?.repositories.map((r) => r.id),
+      [99],
+    );
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx()), rejected);
+    await assert.rejects(f.a.githubRepositories(id, ctx(), 7), rejected);
+    assert.equal((await f.a.githubRepositories(id, ctx(), null))?.selectedId, null);
+    await f.a.disconnect(id, ctx());
+    await assert.rejects(f.a.githubRepositories(id, ctx()), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx()), rejected);
+  });
+  it("verifies an existing organization and keeps another member connected after revocation", async () => {
+    const f = await fixture("github", "user", "oauth", true);
+    async function connect(userId: string, account: string) {
+      const context = ctx(spaceA, userId);
+      const start = await f.a.begin(f.config.id, context);
+      const state = new URL(start.authorizationUrl).searchParams.get("state")!;
+      const next = new URL(
+        await f.a.githubSetup(state, userId, undefined, account),
+      ).searchParams.get("state")!;
+      await f.a.callback({ state: next, code: "fixture-code" }, context.signal, userId);
+      return start.connectionId;
+    }
+    await assert.rejects(connect(owner, "wrong-org"), rejected);
+    const first = await connect(owner, "Fixture-Org");
+    const second = await connect(other, "fixture-org");
+    const stored = await db.nativeAppConfig.findUniqueOrThrow({
+      where: { id: f.config.id },
+    });
+    assert.ok(!JSON.stringify(stored).includes("PRIVATE KEY"));
+    assert.ok(!JSON.stringify(stored).includes(CLIENT_SECRET));
+    await f.a.disconnect(first, ctx());
+    const { auth } = await f.a.authorization(second, ctx(spaceA, other));
+    assert.equal(auth.identity.tenant, "88");
+    assert.ok(!JSON.stringify(auth).includes("PRIVATE KEY"));
+    assert.ok(!f.control.calls.some((url) => url.includes("uninstall")));
+    const block = gate();
+    f.control.blockRefresh = block;
+    const pending = f.a.githubReadToken(second, 7, ctx(spaceA, other));
+    await block.entered;
+    await f.b.disconnect(second, ctx(spaceA, other));
+    block.release();
+    await assert.rejects(pending, rejected);
+  });
   it("GitHub installation secret stays encrypted and expired token remints without refresh_token", async () => {
     const f = await fixture("github", "installation", "github_app_installation"),
       c = await f.connected();

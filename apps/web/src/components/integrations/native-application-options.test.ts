@@ -254,3 +254,27 @@ it("enterprise callback secrets are write-only, omitted when unchanged, and scop
   expect(machine.verificationToken).toBeUndefined();
   expect(machine.encryptionKey).toBeUndefined();
 });
+
+it("preserves the managed GitHub App slug without reading back private keys", () => {
+  const payload = nativeApplicationInput({
+    ...changeNativeCredential(freshNativeApplication("github"), "oauth"),
+    label: "Fixture",
+    clientId: "fixture",
+    githubAppSlug: "fixture-app",
+  });
+  expect(NativeConfigInputSchema.safeParse(payload).success).toBe(false);
+  const edited = draftNativeApplication({
+    ...payload,
+    id: "fixture-config",
+    revision: 1,
+    hasClientSecret: true,
+    callbackUri: "https://instance.example.test/callback",
+  });
+  const saved = nativeApplicationInput(edited);
+  expect(NativeConfigInputSchema.safeParse(saved).success).toBe(true);
+  expect(saved.githubAppSlug).toBe("fixture-app");
+  expect(saved).not.toHaveProperty("githubPrivateKey");
+  expect(
+    nativeApplicationInput(changeNativeCredential(edited, "personal_token")),
+  ).not.toHaveProperty("githubAppSlug");
+});

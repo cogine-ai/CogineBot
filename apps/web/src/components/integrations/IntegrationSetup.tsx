@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { IntegrationCatalogResult, IntegrationSetupState } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input, Switch } from "@rakazo/ui-web";
-import { Check } from "lucide-react";
+import { Cable } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { newClientId } from "../../lib/client-id";
 import { connectMcpOauth } from "../../lib/mcp-connect";
@@ -155,243 +155,256 @@ export function IntegrationSetup({
   if (serverSetup && !state?.canConfigure) return error ? <p role="alert">{error}</p> : null;
 
   return (
-    <div className="space-y-6">
+    <div className="group/setup min-w-0 space-y-5">
       {!hideHeading && (
-        <h1 className="text-[32px] font-medium text-foreground">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
           {serverSetup ? t`Server integrations` : t`Add MCP server`}
         </h1>
       )}
-      {serverSetup ? (
-        <fieldset
-          aria-label={t`Integration options`}
-          className="overflow-hidden rounded-xl border border-border"
-        >
-          {choices
-            .filter(({ id }) => !managedOnly || id === "composio" || id === "pipedream")
-            .map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={choice === id}
-                disabled={busy}
-                onClick={() => {
-                  setChoice(id);
-                  setApiKey("");
-                  setError(null);
-                }}
-                className={`flex min-h-11 w-full items-center justify-between border-b border-border px-3.5 py-2.5 text-left last:border-0 ${choice === id ? "bg-muted" : "hover:bg-accent"}`}
-              >
-                <span>{label}</span>
-                {choice === id ? <Check className="size-4" aria-hidden /> : null}
-              </button>
-            ))}
-        </fieldset>
-      ) : null}
-      {choice === "composio" || choice === "pipedream" ? (
-        <>
-          {configured ? (
-            <p className="text-sm text-success">
-              <Trans>Connected</Trans>
-            </p>
-          ) : null}
-          {state?.canConfigure ? (
-            <>
-              {choice === "pipedream" ? (
-                <>
-                  <label htmlFor={`${fieldId}-client-id`} className="block text-sm">
-                    <Trans>Client ID</Trans>
-                    <Input
-                      id={`${fieldId}-client-id`}
-                      className="mt-2"
-                      value={clientId}
-                      onChange={(event) => setClientId(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label htmlFor={`${fieldId}-project-id`} className="block text-sm">
-                    <Trans>Project ID</Trans>
-                    <Input
-                      id={`${fieldId}-project-id`}
-                      className="mt-2"
-                      value={projectId}
-                      onChange={(event) => setProjectId(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                </>
-              ) : null}
-              <label htmlFor={`${fieldId}-key`} className="block text-sm">
-                {choice === "composio" ? t`API key` : t`Client secret`}
-                <Input
-                  id={`${fieldId}-key`}
-                  className="mt-2"
-                  type="password"
-                  value={apiKey}
-                  onChange={(event) => setApiKey(event.target.value)}
-                  autoComplete="new-password"
-                />
-              </label>
-              <a
-                className="text-sm text-muted-foreground underline"
-                href={
-                  choice === "composio"
-                    ? "https://dashboard.composio.dev"
-                    : "https://pipedream.com/docs/connect/mcp/developers"
-                }
-                target="_blank"
-                rel="noreferrer"
-              >
-                <Trans>Get credentials</Trans>
-              </a>
-              {!onDone ? (
-                <Button
-                  className="ml-3"
-                  disabled={busy || !credentialsReady}
-                  onClick={() => void saveProvider()}
-                >
-                  {busy ? t`Connecting…` : t`Connect`}
-                </Button>
-              ) : null}
-            </>
-          ) : state && !configured ? (
-            <p className="text-sm text-muted-foreground">
-              <Trans>Ask the server owner to configure this provider.</Trans>
-            </p>
-          ) : null}
-        </>
-      ) : null}
-      {!managed ? (
-        <Field orientation="horizontal">
-          <Switch
-            id={`${fieldId}-share-tools`}
-            checked={shareTools}
-            disabled={busy}
-            onCheckedChange={setShareTools}
-          />
-          <FieldLabel htmlFor={`${fieldId}-share-tools`}>
-            <Trans>Share all tools with this space</Trans>
-          </FieldLabel>
-        </Field>
-      ) : null}
-      {choice === "direct" ? (
-        <>
-          <form
-            className="flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(async () => {
-                const response = await rpc.capabilities.catalogSearch({
-                  query,
-                  usePublicCatalog: true,
-                });
-                setResults(response.results);
-                setSearched(true);
-              });
-            }}
+      {serverSetup && !managedOnly ? <NativeApplicationSetup /> : null}
+      <div
+        className={
+          serverSetup && !managedOnly
+            ? "space-y-4 rounded-2xl border border-border bg-card p-4 sm:p-5 group-has-[[data-app-editor]]/setup:hidden"
+            : "space-y-4"
+        }
+      >
+        {serverSetup && !managedOnly ? (
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            <Cable aria-hidden className="size-4" />
+            <Trans>Integration options</Trans>
+          </h2>
+        ) : null}
+        {serverSetup ? (
+          <fieldset
+            aria-label={t`Integration options`}
+            className="flex min-w-0 flex-wrap gap-1 rounded-xl bg-muted p-1"
           >
-            <Input
-              aria-label={t`Search apps`}
-              placeholder={t`Search apps`}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
+            {choices
+              .filter(({ id }) => !managedOnly || id === "composio" || id === "pipedream")
+              .map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={choice === id}
+                  disabled={busy}
+                  onClick={() => {
+                    setChoice(id);
+                    setApiKey("");
+                    setError(null);
+                  }}
+                  className={`min-h-9 flex-1 basis-24 rounded-lg px-2 text-sm font-medium transition-colors ${choice === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <span>{label}</span>
+                </button>
+              ))}
+          </fieldset>
+        ) : null}
+        {choice === "composio" || choice === "pipedream" ? (
+          <>
+            {configured ? (
+              <p className="text-sm text-success">
+                <Trans>Connected</Trans>
+              </p>
+            ) : null}
+            {state?.canConfigure ? (
+              <>
+                {choice === "pipedream" ? (
+                  <>
+                    <label htmlFor={`${fieldId}-client-id`} className="block text-sm">
+                      <Trans>Client ID</Trans>
+                      <Input
+                        id={`${fieldId}-client-id`}
+                        className="mt-2"
+                        value={clientId}
+                        onChange={(event) => setClientId(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </label>
+                    <label htmlFor={`${fieldId}-project-id`} className="block text-sm">
+                      <Trans>Project ID</Trans>
+                      <Input
+                        id={`${fieldId}-project-id`}
+                        className="mt-2"
+                        value={projectId}
+                        onChange={(event) => setProjectId(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </label>
+                  </>
+                ) : null}
+                <label htmlFor={`${fieldId}-key`} className="block text-sm">
+                  {choice === "composio" ? t`API key` : t`Client secret`}
+                  <Input
+                    id={`${fieldId}-key`}
+                    className="mt-2"
+                    type="password"
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    autoComplete="new-password"
+                  />
+                </label>
+                <a
+                  className="text-sm text-muted-foreground underline"
+                  href={
+                    choice === "composio"
+                      ? "https://dashboard.composio.dev"
+                      : "https://pipedream.com/docs/connect/mcp/developers"
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Trans>Get credentials</Trans>
+                </a>
+                {!onDone ? (
+                  <Button
+                    className="ml-3"
+                    disabled={busy || !credentialsReady}
+                    onClick={() => void saveProvider()}
+                  >
+                    {busy ? t`Connecting…` : t`Connect`}
+                  </Button>
+                ) : null}
+              </>
+            ) : state && !configured ? (
+              <p className="text-sm text-muted-foreground">
+                <Trans>Ask the server owner to configure this provider.</Trans>
+              </p>
+            ) : null}
+          </>
+        ) : null}
+        {!managed ? (
+          <Field orientation="horizontal">
+            <Switch
+              id={`${fieldId}-share-tools`}
+              checked={shareTools}
+              disabled={busy}
+              onCheckedChange={setShareTools}
             />
-            <Button type="submit" disabled={busy || !query.trim()}>
-              <Trans>Search integrations.sh</Trans>
-            </Button>
-          </form>
-          {remoteResults.map((result) => (
-            <div key={result.endpoint} className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <IntegrationAppIcon appId={result.appId} name={result.name} />
-                <span className="min-w-0 truncate">{result.name}</span>
-              </div>
-              <Button
-                variant="outline"
-                disabled={busy || connected.includes(result.endpoint)}
-                onClick={() => void connect(result.name, result.endpoint)}
-              >
-                {connected.includes(result.endpoint) ? t`Connected` : t`Connect`}
-              </Button>
-            </div>
-          ))}
-          {searched && !remoteResults.length ? (
-            <p className="text-sm text-muted-foreground">
-              <Trans>No remote MCP servers found</Trans>
-            </p>
-          ) : null}
-          <details className="text-sm text-muted-foreground">
-            <summary className="cursor-pointer">
-              <Trans>Add server URL</Trans>
-            </summary>
-            <div className="mt-3 space-y-3">
+            <FieldLabel htmlFor={`${fieldId}-share-tools`}>
+              <Trans>Share all tools with this space</Trans>
+            </FieldLabel>
+          </Field>
+        ) : null}
+        {choice === "direct" ? (
+          <>
+            <form
+              className="flex flex-wrap gap-2 [&_input]:min-w-0 [&_input]:flex-[1_1_12rem]"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void run(async () => {
+                  const response = await rpc.capabilities.catalogSearch({
+                    query,
+                    usePublicCatalog: true,
+                  });
+                  setResults(response.results);
+                  setSearched(true);
+                });
+              }}
+            >
               <Input
-                aria-label={t`Server URL`}
+                aria-label={t`Search apps`}
+                placeholder={t`Search apps`}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <Button type="submit" disabled={busy || !query.trim()}>
+                <Trans>Search integrations.sh</Trans>
+              </Button>
+            </form>
+            {remoteResults.map((result) => (
+              <div key={result.endpoint} className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <IntegrationAppIcon appId={result.appId} name={result.name} />
+                  <span className="min-w-0 truncate">{result.name}</span>
+                </div>
+                <Button
+                  variant="outline"
+                  disabled={busy || connected.includes(result.endpoint)}
+                  onClick={() => void connect(result.name, result.endpoint)}
+                >
+                  {connected.includes(result.endpoint) ? t`Connected` : t`Connect`}
+                </Button>
+              </div>
+            ))}
+            {searched && !remoteResults.length ? (
+              <p className="text-sm text-muted-foreground">
+                <Trans>No remote MCP servers found</Trans>
+              </p>
+            ) : null}
+            <details className="text-sm text-muted-foreground">
+              <summary className="cursor-pointer">
+                <Trans>Add server URL</Trans>
+              </summary>
+              <div className="mt-3 space-y-3">
+                <Input
+                  aria-label={t`Server URL`}
+                  value={endpoint}
+                  onChange={(event) => setEndpoint(event.target.value)}
+                  placeholder="https://example.com/mcp"
+                />
+                <Button
+                  disabled={busy || !endpoint.trim()}
+                  onClick={() => void connect("MCP server", endpoint.trim())}
+                >
+                  <Trans>Connect</Trans>
+                </Button>
+              </div>
+            </details>
+          </>
+        ) : null}
+        {choice === "executor" ? (
+          <div className="space-y-3">
+            <label htmlFor={`${fieldId}-endpoint`} className="block text-sm">
+              <Trans>Server URL</Trans>
+              <Input
+                id={`${fieldId}-endpoint`}
+                className="mt-2"
                 value={endpoint}
                 onChange={(event) => setEndpoint(event.target.value)}
-                placeholder="https://example.com/mcp"
+                placeholder="http://localhost:8000/mcp"
               />
-              <Button
-                disabled={busy || !endpoint.trim()}
-                onClick={() => void connect("MCP server", endpoint.trim())}
-              >
-                <Trans>Connect</Trans>
-              </Button>
-            </div>
-          </details>
-        </>
-      ) : null}
-      {choice === "executor" ? (
-        <div className="space-y-3">
-          <label htmlFor={`${fieldId}-endpoint`} className="block text-sm">
-            <Trans>Server URL</Trans>
-            <Input
-              id={`${fieldId}-endpoint`}
-              className="mt-2"
-              value={endpoint}
-              onChange={(event) => setEndpoint(event.target.value)}
-              placeholder="http://localhost:8000/mcp"
-            />
-          </label>
-          <label htmlFor={`${fieldId}-token`} className="block text-sm">
-            <Trans>Access token</Trans>
-            <Input
-              id={`${fieldId}-token`}
-              className="mt-2"
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-              type="password"
-              autoComplete="new-password"
-            />
-          </label>
-          <Button
-            disabled={busy || !endpoint.trim()}
-            onClick={() => void connect("Executor", endpoint.trim())}
-          >
-            <Trans>Connect</Trans>
-          </Button>
-          <details className="text-sm text-muted-foreground">
-            <summary className="cursor-pointer">
-              <Trans>Setup help</Trans>
-            </summary>
-            <a
-              href="https://executor.sh/#get-started"
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 block underline"
+            </label>
+            <label htmlFor={`${fieldId}-token`} className="block text-sm">
+              <Trans>Access token</Trans>
+              <Input
+                id={`${fieldId}-token`}
+                className="mt-2"
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                type="password"
+                autoComplete="new-password"
+              />
+            </label>
+            <Button
+              disabled={busy || !endpoint.trim()}
+              onClick={() => void connect("Executor", endpoint.trim())}
             >
-              <Trans>Download Executor</Trans>
-            </a>
-          </details>
-        </div>
-      ) : null}
-      {serverSetup && !managedOnly ? <NativeApplicationSetup /> : null}
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      ) : null}
+              <Trans>Connect</Trans>
+            </Button>
+            <details className="text-sm text-muted-foreground">
+              <summary className="cursor-pointer">
+                <Trans>Setup help</Trans>
+              </summary>
+              <a
+                href="https://executor.sh/#get-started"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 block underline"
+              >
+                <Trans>Download Executor</Trans>
+              </a>
+            </details>
+          </div>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
       {onDone ? (
-        <div className="flex gap-3">
+        <div className="flex flex-row-reverse gap-2 group-has-[[data-app-editor]]/setup:hidden">
           <Button
             disabled={
               busy ||

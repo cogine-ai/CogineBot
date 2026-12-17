@@ -5,7 +5,7 @@ import type {
   NativeConfigStatus,
   NativeSetupState,
 } from "@rakazo/contracts";
-import { NativeBeginInputSchema } from "@rakazo/contracts";
+import { initialNativeConnection, NativeBeginInputSchema } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
 import { useEffect, useId, useRef, useState } from "react";
 import { rpc } from "../../lib/rpc";
@@ -52,7 +52,9 @@ export function NativeAccountConnect({
         const ready = next.configurations.filter(
           (entry) => entry.appId === appId && entry.enabled && entry.configured,
         );
-        setSelectedId(ready.length === 1 ? ready[0]!.id : "");
+        const initial = initialNativeConnection(ready, previousConnectionId);
+        setSelectedId(initial.selectedId);
+        if (initial.begin) void begin(initial.begin);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(errorText(err, t`Could not load connection methods`));
@@ -78,6 +80,7 @@ export function NativeAccountConnect({
     !previousConnectionId &&
     selected.driveFilePickerAvailable === true;
   function methodLabel(entry: NativeConfigStatus): string {
+    if (entry.managedGithubApp) return `${entry.label} · GitHub App`;
     const kind =
       entry.credentialKind === "machine_key"
         ? ["feishu-lark", "dingtalk", "wecom"].includes(appId)
@@ -131,15 +134,17 @@ export function NativeAccountConnect({
                 : appId === "hubspot"
                   ? t`HubSpot private app token`
                   : t`Personal access token`;
-  const submitLabel = usesConfiguredCredential
-    ? t`Connect application`
-    : oauth
-      ? t`Authorize account`
-      : selected?.credentialKind === "machine_key"
-        ? t`Connect machine`
-        : selected?.credentialKind === "internal_token"
-          ? t`Connect integration`
-          : t`Connect account`;
+  const submitLabel = selected?.managedGithubApp
+    ? t`Connect GitHub`
+    : usesConfiguredCredential
+      ? t`Connect application`
+      : oauth
+        ? t`Authorize account`
+        : selected?.credentialKind === "machine_key"
+          ? t`Connect machine`
+          : selected?.credentialKind === "internal_token"
+            ? t`Connect integration`
+            : t`Connect account`;
 
   async function submit(authorizationFlow?: "drive_picker") {
     if (!selected || submitting.current) return;
@@ -154,11 +159,16 @@ export function NativeAccountConnect({
       setError(t`Enter a valid credential`);
       return;
     }
+    await begin(parsed.data);
+  }
+
+  async function begin(input: NativeBeginInput) {
+    if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(null);
     try {
-      await onSubmit(parsed.data);
+      await onSubmit(input);
       setCredential("");
     } catch (err) {
       setError(errorText(err, t`Could not connect`));
@@ -209,7 +219,9 @@ export function NativeAccountConnect({
           </div>
         </div>
       ) : null}
-      {configurations.length > 0 ? (
+      {configurations.length === 1 && selected?.managedGithubApp ? (
+        <p className="text-sm text-muted-foreground">{selected.label}</p>
+      ) : configurations.length > 0 ? (
         <Field>
           <FieldLabel htmlFor={`${id}-source`}>
             <Trans>Connection method</Trans>

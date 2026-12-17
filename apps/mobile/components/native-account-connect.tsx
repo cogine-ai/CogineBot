@@ -4,7 +4,11 @@ import type {
   NativeBeginInput,
   NativeSetupState,
 } from "@rakazo/contracts";
-import { NativeBeginInputSchema, NativeSetupStateSchema } from "@rakazo/contracts";
+import {
+  initialNativeConnection,
+  NativeBeginInputSchema,
+  NativeSetupStateSchema,
+} from "@rakazo/contracts";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, StyleSheet, Text, TextInput, View } from "react-native";
 import { captureApiRequestContext, rpc } from "../lib/api";
@@ -73,7 +77,9 @@ export function NativeAccountConnect({
       const ready = next.configurations.filter(
         (entry) => entry.appId === appId && entry.enabled && entry.configured,
       );
-      setSelectedId(ready.length === 1 ? ready[0]!.id : "");
+      const initial = initialNativeConnection(ready, previousConnectionId);
+      setSelectedId(initial.selectedId);
+      if (initial.begin) void begin(initial.begin);
     })()
       .catch((reason: unknown) => {
         if (!cancelled) setError(errorText(reason, t("Could not load connection methods")));
@@ -127,11 +133,16 @@ export function NativeAccountConnect({
       setError(t("Enter a valid credential"));
       return;
     }
+    await begin(parsed.data);
+  }
+
+  async function begin(input: NativeBeginInput) {
+    if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(null);
     try {
-      await onSubmit(parsed.data);
+      await onSubmit(input);
       setCredential("");
     } catch (reason) {
       setError(errorText(reason, t("Could not connect")));

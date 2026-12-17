@@ -1683,6 +1683,47 @@ export function createConnectionRoutes({
           });
         }
       }),
+      githubRepositories: authed.nativeConnectors.githubRepositories.handler(
+        async ({ context, input }) => {
+          if (!deps.nativeConnectors) throw new ORPCError("NOT_IMPLEMENTED");
+          try {
+            return await deps.nativeConnectors.oauth.githubRepositories(
+              input.connectionId,
+              connectionContext(
+                context.actor,
+                "nativeConnectors.githubRepositories",
+                context.signal,
+              ),
+            );
+          } catch {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Could not verify GitHub repository access.",
+            });
+          }
+        },
+      ),
+      selectGithubRepository: authed.nativeConnectors.selectGithubRepository.handler(
+        async ({ context, input }) => {
+          if (!deps.nativeConnectors) throw new ORPCError("NOT_IMPLEMENTED");
+          try {
+            const result = await deps.nativeConnectors.oauth.githubRepositories(
+              input.connectionId,
+              connectionContext(
+                context.actor,
+                "nativeConnectors.selectGithubRepository",
+                context.signal,
+              ),
+              input.repositoryId,
+            );
+            if (result) return result;
+          } catch {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Could not select this GitHub repository. Refresh access and try again.",
+            });
+          }
+          throw new ORPCError("BAD_REQUEST");
+        },
+      ),
       begin: authed.nativeConnectors.begin.handler(async ({ context, input }) => {
         if (!deps.nativeConnectors) throw new ORPCError("NOT_IMPLEMENTED");
         try {

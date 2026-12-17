@@ -57,9 +57,22 @@ import {
   TabsList,
   TabsTrigger,
 } from "@rakazo/ui-web";
-import { ChevronDown, ChevronLeft, ChevronUp, Ellipsis, Plus, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Ellipsis,
+  Pencil,
+  Plus,
+  Search,
+  UserRound,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { GithubRepositoryPicker } from "../components/integrations/GithubRepositoryPicker";
 import {
   IntegrationAppIcon,
   integrationCatalogIconId,
@@ -86,6 +99,14 @@ export type IntegrationView = "all" | "sources" | "mcp-add";
 type SourceKind = "treg" | "executor" | "mcp" | "api" | "graphql";
 
 type ConnectionTool = { name: string; description: string };
+
+function displayToolName(name: string) {
+  const native = /^native__([a-z0-9_]+?)__[a-f0-9]{10}__(.+)$/.exec(name);
+  if (!native) return humanizeToolName(name);
+  const [, app = "", action = ""] = native;
+  return humanizeToolName(action.startsWith(`${app}_`) ? action.slice(app.length + 1) : action);
+}
+
 type NativeAttempt = {
   controller: AbortController;
   connectionId: string | null;
@@ -303,6 +324,28 @@ export function PluginsOverlay({
     };
   }, []);
 
+  // The GitHub installation settings tab may outlive the initial polling window.
+  useEffect(() => {
+    if (
+      pending ||
+      !connections.some(
+        (row) =>
+          row.connectorId === "native" && row.provider === "github" && row.status === "pending",
+      )
+    )
+      return;
+    let checking = false;
+    const check = () => {
+      if (checking || connectionAttempt.current || !spaceCurrent()) return;
+      checking = true;
+      void refreshStatus().finally(() => {
+        checking = false;
+      });
+    };
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [connections, pending, spaceCurrent]);
+
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
     return (
@@ -350,7 +393,12 @@ export function PluginsOverlay({
   const visible = filterConnectionApps(apps, query).filter(
     (app) => catalogFilter === "all" || connectionAppSummary(app, connections).isConnected,
   );
-  const rendered = visible.slice(0, visibleCount);
+  const connectedApps = new Set(
+    apps.filter((app) => connectionAppSummary(app, connections).isConnected),
+  );
+  const rendered = visible
+    .sort((a, b) => Number(connectedApps.has(b)) - Number(connectedApps.has(a)))
+    .slice(0, visibleCount);
   const showLocalT3 =
     localT3 &&
     "t3".includes(query.trim().toLowerCase()) &&
@@ -1023,20 +1071,18 @@ export function PluginsOverlay({
       <div
         key={app.id}
         data-testid={`connection-tile-${app.sources[0]?.slug.toLowerCase()}`}
-        className={
-          embedded
-            ? "flex min-h-[50px] min-w-0 items-center gap-3 border-b border-border py-2"
-            : "flex min-w-0 items-center gap-3 rounded-xl border border-border p-4"
-        }
+        className="flex min-h-18 min-w-0 items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/25 hover:bg-muted/40 focus-within:border-foreground/30"
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 text-start"
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-start focus-visible:outline-ring"
           onClick={() => openApp(app)}
         >
           <IntegrationAppIcon appId={app.id} name={app.name} />
-          <span className="flex min-w-0 flex-col gap-1">
-            <span className="truncate font-medium">{app.name}</span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">
+              {app.name}
+            </span>
             {summary.status ? (
               <span
                 className={
@@ -1061,11 +1107,32 @@ export function PluginsOverlay({
                   </>
                 ) : null}
               </span>
+            ) : app.firstParty ? (
+              <span className="text-xs text-muted-foreground">
+                <Trans>By Cogine</Trans>
+              </span>
             ) : null}
           </span>
         </button>
-        <Button variant="secondary" size="sm" disabled={pending !== null} onClick={act}>
-          {label}
+        <Button
+          variant={summary.isConnected ? "secondary" : "ghost"}
+          size="sm"
+          className="shrink-0 rounded-full px-2.5 text-xs"
+          disabled={pending !== null}
+          onClick={act}
+          title={label}
+          aria-label={label}
+        >
+          {summary.isConnected ? (
+            <>
+              <span>{label}</span>
+              <ChevronRight aria-hidden className="size-3.5" />
+            </>
+          ) : waiting || old ? (
+            label
+          ) : (
+            <Plus aria-hidden className="size-4" />
+          )}
         </Button>
       </div>
     );
@@ -1078,35 +1145,49 @@ export function PluginsOverlay({
         key={row.id}
         data-testid={`connection-account-${row.id}`}
         className={
-          embedded
-            ? "flex flex-col gap-2 border-b border-border py-3"
-            : "flex flex-col gap-2 rounded-xl border border-border p-3"
+          row.status === "revoked"
+            ? "flex flex-col gap-2 border-t py-2"
+            : "flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4"
         }
       >
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            aria-hidden
+            className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
+          >
+            <UserRound className="size-4" />
+          </span>
           {editable ? (
-            <Input
-              value={labelDrafts[row.id] ?? row.displayName}
-              aria-label={t`Account label`}
-              className="min-w-0 flex-1"
-              disabled={pending !== null}
-              onChange={(event) =>
-                setLabelDrafts((current) => ({ ...current, [row.id]: event.target.value }))
-              }
-              onBlur={() => void renameAccount(row)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.currentTarget.blur();
-              }}
-            />
+            <div className="group/name relative flex min-w-24 flex-1 items-center">
+              <Input
+                value={labelDrafts[row.id] ?? row.displayName}
+                aria-label={t`Account label`}
+                className="min-w-0 flex-1 border-transparent bg-transparent ps-1 pe-1 @xl:pe-7 font-semibold shadow-none hover:border-border focus-visible:border-border dark:bg-transparent"
+                disabled={pending !== null}
+                onChange={(event) =>
+                  setLabelDrafts((current) => ({ ...current, [row.id]: event.target.value }))
+                }
+                onBlur={() => void renameAccount(row)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
+              <Pencil
+                aria-hidden
+                className="pointer-events-none absolute end-2 hidden size-3.5 text-muted-foreground group-focus-within/name:hidden @xl:block"
+              />
+            </div>
           ) : (
-            <span className="min-w-0 flex-1 truncate font-medium">{row.displayName}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+              {row.displayName}
+            </span>
           )}
           <Badge variant={row.status === "error" ? "destructive" : "secondary"}>
+            {row.status === "connected" ? (
+              <span aria-hidden className="size-1.5 rounded-full bg-success" />
+            ) : null}
             {statusLabel(row.status)}
           </Badge>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">{sourceLabel(item)}</span>
           <div className="flex flex-wrap gap-2">
             {row.status === "pending" ? (
               <Button
@@ -1181,6 +1262,9 @@ export function PluginsOverlay({
             ) : null}
           </div>
         </div>
+        {row.status === "connected" && row.connectorId === "native" && row.provider === "github" ? (
+          <GithubRepositoryPicker connectionId={row.id} />
+        ) : null}
         {row.status === "connected" && row.remoteAccountId ? (
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">
@@ -1225,39 +1309,29 @@ export function PluginsOverlay({
               ))}
             </NativeSelect>
           </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">{sourceLabel(item)}</p>
-        )}
-        <Card
-          data-testid="connection-accounts"
-          className={
-            embedded ? "gap-1 rounded-none bg-transparent py-0 shadow-none ring-0" : undefined
-          }
-        >
-          <CardHeader
-            className={
-              embedded
-                ? "flex flex-row flex-wrap items-center justify-between gap-3 px-0"
-                : "flex flex-row flex-wrap items-center justify-between gap-3"
-            }
-          >
-            <CardTitle>
-              <Trans>Accounts</Trans>
-            </CardTitle>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={pending !== null}
-              onClick={() => void connect(item)}
-            >
+        ) : null}
+        <section data-testid="connection-accounts" className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="flex items-center gap-2 text-base font-semibold">
+              <span>
+                <Trans>Accounts</Trans>
+              </span>
+              {detailApp && detailApp.sources.length > 1 ? null : (
+                <span className="border-s ps-2 text-xs font-normal text-muted-foreground">
+                  {sourceLabel(item)}
+                </span>
+              )}
+            </h3>
+            <Button size="sm" disabled={pending !== null} onClick={() => void connect(item)}>
+              <Plus aria-hidden className="size-4" />
               <Trans>Add account</Trans>
             </Button>
-          </CardHeader>
-          <CardContent className={embedded ? "flex flex-col gap-2 px-0" : "flex flex-col gap-3"}>
+          </div>
+          <div className="flex min-w-0 flex-col gap-3">
             {current.length ? (
               current.map((row) => renderAccount(row, item))
             ) : (
-              <p className="text-sm text-muted-foreground">
+              <p className="rounded-2xl border border-dashed py-7 text-center text-sm text-muted-foreground">
                 <Trans>No active accounts.</Trans>
               </p>
             )}
@@ -1271,22 +1345,21 @@ export function PluginsOverlay({
                 </div>
               </details>
             ) : null}
-          </CardContent>
-        </Card>
+          </div>
+        </section>
         <Card
           data-testid="connection-tools"
-          className={
-            embedded ? "rounded-none border-t bg-transparent py-3 shadow-none ring-0" : undefined
-          }
+          className="gap-3 rounded-2xl border py-4 shadow-none ring-0"
         >
-          <CardHeader className={embedded ? "px-0" : undefined}>
+          <CardHeader className="px-4">
             <button
               type="button"
               className="flex w-full items-center justify-between gap-3 text-left"
               aria-expanded={toolsOpen}
               onClick={() => setToolsOpen((open) => !open)}
             >
-              <CardTitle>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Wrench aria-hidden className="size-4 text-muted-foreground" />
                 {toolsLoading ? (
                   <Trans>Tools</Trans>
                 ) : (
@@ -1307,10 +1380,14 @@ export function PluginsOverlay({
                   {toolsError}
                 </p>
               ) : tools.length ? (
-                <ul className="flex flex-col gap-2">
+                <ul className="grid gap-2 @xl:grid-cols-2">
                   {tools.map((tool) => (
-                    <li key={tool.name} className="text-sm">
-                      {humanizeToolName(tool.name)}
+                    <li
+                      key={tool.name}
+                      title={tool.description}
+                      className="rounded-lg bg-muted/60 px-3 py-2 text-sm break-words"
+                    >
+                      {displayToolName(tool.name)}
                     </li>
                   ))}
                 </ul>
@@ -1328,6 +1405,7 @@ export function PluginsOverlay({
               variant="ghost"
               size="sm"
               disabled={pending !== null}
+              className="text-muted-foreground hover:text-destructive"
               onClick={() => void prepareRemoval(item)}
             >
               <Trans>Uninstall source</Trans>
@@ -1813,15 +1891,19 @@ export function PluginsOverlay({
   const content = (
     <Tabs
       value={catalogFilter}
-      className="flex min-h-0 flex-1 flex-col"
+      className="@container flex min-h-0 flex-1 flex-col gap-0"
       onValueChange={(value) => {
         setCatalogFilter(value as typeof catalogFilter);
         setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
       }}
     >
       {!detailItem && !addingMcp ? (
-        <div className="flex flex-col gap-3 border-b border-border px-6 pb-3 pt-2 sm:px-8">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-3 border-b border-border px-4 py-3 @xl:flex-row-reverse @xl:items-center @xl:justify-between @xl:px-8">
+          <div className="relative flex min-w-0 items-center gap-3 @xl:w-56">
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute start-3 size-4 text-muted-foreground"
+            />
             <Input
               value={query}
               onChange={(event) => {
@@ -1830,18 +1912,20 @@ export function PluginsOverlay({
               }}
               aria-label={t`Search apps`}
               placeholder={t`Search apps`}
-              className="h-10 rounded-lg px-4 md:text-sm"
+              className="h-9 rounded-full border-transparent bg-muted ps-9 shadow-none md:text-sm"
             />
             {embedded && !headerActions ? addMenu : null}
           </div>
-          <TabsList aria-label={t`Application filter`}>
+          <TabsList
+            variant="line"
+            className="max-w-full justify-start overflow-x-auto"
+            aria-label={t`Application filter`}
+          >
             <TabsTrigger value="all">
               <Trans>All apps</Trans> · {apps.length + Number(Boolean(localT3))}
             </TabsTrigger>
             <TabsTrigger value="connected">
-              <Trans>Connected</Trans> ·{" "}
-              {apps.filter((app) => connectionAppSummary(app, connections).isConnected).length +
-                Number(localT3 === "connected")}
+              <Trans>Connected</Trans> · {connectedApps.size + Number(localT3 === "connected")}
             </TabsTrigger>
             {embedded ? (
               <TabsTrigger value="sources">
@@ -1854,7 +1938,7 @@ export function PluginsOverlay({
 
       <div
         id="integration-list"
-        className="rk-scroll min-h-0 flex-1 overflow-y-auto px-6 py-5 sm:px-8"
+        className="rk-scroll min-h-0 flex-1 overflow-y-auto px-4 py-5 @xl:px-8"
       >
         {addingMcp ? (
           <McpServersOverlay
@@ -1946,26 +2030,17 @@ export function PluginsOverlay({
                         )}
                       </p>
                     ) : null}
-                    {rendered.some((app) => app.firstParty) ? (
-                      <section className="flex flex-col gap-3">
-                        <h2 className="text-sm font-medium text-muted-foreground">
-                          <Trans>By Cogine</Trans>
-                        </h2>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {rendered.filter((app) => app.firstParty).map(renderCatalogTile)}
-                        </div>
-                      </section>
-                    ) : null}
                     <div
                       data-testid="featured-connectors"
-                      className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                      className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-3"
                     >
+                      {rendered.filter((app) => connectedApps.has(app)).map(renderCatalogTile)}
                       {showLocalT3 ? (
                         <div className="flex min-w-0 flex-col gap-2">
                           <Button
                             type="button"
                             variant="outline"
-                            className="h-auto w-full justify-start gap-3 rounded-xl p-4"
+                            className="h-full min-h-18 w-full justify-start gap-3 rounded-2xl px-3.5 py-3 text-sm shadow-none"
                             disabled={connectingT3}
                             onClick={() => void openLocalT3()}
                           >
@@ -1984,6 +2059,10 @@ export function PluginsOverlay({
                                 </span>
                               ) : null}
                             </span>
+                            <ChevronRight
+                              aria-hidden
+                              className="ms-auto me-2 size-4 text-muted-foreground"
+                            />
                           </Button>
                           {localT3Error ? (
                             <p role="alert" className="text-sm text-destructive">
@@ -1992,7 +2071,7 @@ export function PluginsOverlay({
                           ) : null}
                         </div>
                       ) : null}
-                      {rendered.filter((app) => !app.firstParty).map(renderCatalogTile)}
+                      {rendered.filter((app) => !connectedApps.has(app)).map(renderCatalogTile)}
                     </div>
                     {rendered.length < visible.length ? (
                       <div className="flex justify-center">

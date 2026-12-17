@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
+  accounts: vi.fn(),
   preview: vi.fn(),
   confirm: vi.fn(),
   receipt: vi.fn(),
@@ -17,7 +18,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../lib/rpc", () => {
   const rpc = {
-    connections: { catalog: async () => [], list: async () => [] },
+    connections: { catalog: async () => [], list: api.accounts },
     capabilities: {
       list: api.list,
       catalogSearch: async () => ({ enabled: false, results: [] }),
@@ -121,6 +122,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   api.selection = "space-a";
   api.generation = 1;
+  api.accounts.mockReset().mockResolvedValue([]);
   api.preview.mockReset().mockResolvedValue(preview);
   api.confirm.mockReset().mockResolvedValue({ status: "installed", install, replayed: false });
   api.remove.mockReset().mockResolvedValue({ ok: true });
@@ -540,3 +542,25 @@ it.each(["kind", "actor-space"])(
     expect(api.list).toHaveBeenCalledTimes(1);
   },
 );
+
+it("refreshes a pending GitHub account on return and stops once connected", async () => {
+  const account = {
+    id: "pending-github",
+    connectorId: "native",
+    provider: "github",
+    status: "pending",
+    capabilities: [],
+  };
+  api.accounts
+    .mockResolvedValueOnce([account])
+    .mockResolvedValue([{ ...account, status: "connected" }]);
+  await render();
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+  await focus();
+  expect(api.accounts).toHaveBeenCalledTimes(2);
+  await focus();
+  expect(api.accounts).toHaveBeenCalledTimes(2);
+});

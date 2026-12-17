@@ -26,7 +26,7 @@ a hosted authorization service.
 | App | Authorization and identity |
 | --- | --- |
 | Google Calendar, Gmail, Drive, Docs, Sheets, Slides, Tasks | User OAuth. Each app has its own permission selection and account connection. Start with the displayed defaults; enable write permissions only for actions that need them. |
-| GitHub | Personal access token, user OAuth, or GitHub App installation. For an installation, the owner sets **GitHub App ID** and **Installation ID**. The member connects in the Web app with JSON containing `appId`, `installationId` and `privateKeyPem` for that installation; mobile directs this setup to Web. |
+| GitHub | [Managed GitHub App](#managed-github-app), personal access token, user OAuth, or manual GitHub App installation. For a manual installation, the owner sets **GitHub App ID** and **Installation ID**. The member connects in the Web app with JSON containing `appId`, `installationId` and `privateKeyPem` for that installation; mobile directs this setup to Web. |
 | Linear | Personal API key acts as a user. OAuth can act as **User** or **Application**; select the intended identity before connecting. |
 | Slack | Bot token, user token, or OAuth acting as **Bot** or **User**. Configure the matching bot or user scopes; one identity's permissions do not authorize the other. |
 | Notion | OAuth, internal integration token or personal access token. Match the integration's capabilities and share the required pages with it. |
@@ -76,3 +76,46 @@ real provider OAuth, event delivery, platform eligibility or distribution approv
 Validate those with your registered applications and test accounts before enabling
 the methods for other users. Saving configuration or verifying a callback alone does
 not prove that a Routine receives the intended events.
+
+## Managed GitHub App
+
+1. Register a GitHub App for the deployment. Enable expiring user access tokens.
+   Leave **Request user authorization (OAuth) during installation** off. The
+   setup redirect starts a separate authorization with PKCE. Choose the minimum
+   repository permissions needed for the enabled actions. Read-only Git access
+   requires Contents read. Restrict installation to selected repositories.
+2. In **Application credentials**, choose GitHub and **GitHub App**.
+   Enter the slug from the public App URL. Register the displayed **Setup URL**
+   and **Callback URL** in their respective GitHub settings. Enter the client ID,
+   client secret and RSA PEM file, then save. Only the deployment owner provides
+   signing material. To rotate credentials, supply both the secret and PEM again.
+   Choose **OAuth** for legacy user authorization.
+3. Each member connects from Apps. Install and choose repositories on GitHub,
+   or enter the user or organization that already installed the App. If the
+   organization requires approval, reconnect to the existing installation after
+   approval. Complete user authorization in the initiating signed-in browser.
+4. Change repository access in GitHub installation settings. Bot actions use the
+   user's authority within the selected installation. The connector scans up to
+   100 pages of 100 entries and denies access if it cannot verify the target.
+   Disconnecting removes this member's local grant. It does not uninstall the
+   App or affect another member. Remove the installation on GitHub to end its
+   access for everyone.
+
+The server can request a short-lived installation token for one authorized
+repository with read-only Contents permission. No browser, model or computer
+receives this token. Disconnect blocks further issuance. It cannot recall a
+token already issued by GitHub. This feature does not log in Git or gh.
+
+### Working repository
+
+In Integrations, open GitHub and select a working repository under the connected
+account. Save to limit that connection's repository discovery, repository
+actions and short-lived read tokens to the selected GitHub repository ID.
+The selection is per member, space and connection. Existing connections default
+to all authorized repositories. Changing the selection invalidates prior action
+approvals. If access is removed, the selection stays pinned until explicitly
+changed. Reconnecting creates a separate connection with a new selection.
+
+Use **Manage access on GitHub** to change the installation, then **Refresh**.
+An installation administrator may need to approve changes. Installation changes
+can affect other users. The picker does not grant new GitHub permissions.

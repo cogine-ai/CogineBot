@@ -1,4 +1,14 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Working repository": "Рабочий репозиторий",
+  "All authorized repositories": "Все разрешённые репозитории",
+  "Manage access on GitHub": "Настроить доступ на GitHub",
+  "No repositories are available for this account.":
+    "Для этой учётной записи нет доступных репозиториев.",
+  "The selected repository is no longer accessible.": "Выбранный репозиторий больше недоступен.",
+  "Ask the GitHub App owner to enable Contents read access.":
+    "Попросите владельца GitHub App разрешить чтение Contents.",
+  "Could not verify repository access. Refresh to try again.":
+    "Не удалось проверить доступ. Обновите страницу.",
   "computer.needsYou": "Требуется ваше участие",
   "Needs you": "Требуется ваше участие",
   "Ready to check": "Готово к проверке",

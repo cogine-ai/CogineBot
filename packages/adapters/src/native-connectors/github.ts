@@ -89,17 +89,46 @@ export function createGithubActions(): NativeAction[] {
     contract.actions,
     async (args, run) => {
       const c = run.context.principal.context;
+      const memberInstallation = c.actorType === "user" && c.installationId !== undefined;
+      if (
+        memberInstallation &&
+        (typeof c.installationId !== "string" || !/^[1-9]\d*$/.test(c.installationId))
+      )
+        throw new NativeActionError("authorization_required", "Invalid installation identity.");
+      const memberPath = `/user/installations/${String(c.installationId)}/repositories`;
       const name = `${args.owner}/${args.repo}`;
-      if (run.definition.id === "github.repositories.list") {
-        const installation = c.actorType === "installation";
-        const response = await run.request({
-          method: "GET",
-          path: installation ? "/installation/repositories" : "/user/repos",
-          headers: HEADERS,
-          query: { per_page: Number(args.per_page ?? 30), page: Number(args.page ?? 1) },
-        });
-        const body = installation ? object(response.body).repositories : response.body;
-        const items = array(body).map((value) =>
+      const listing = run.definition.id === "github.repositories.list";
+      const pinned = memberInstallation && c.githubRepositoryId != null;
+      let matched: Data | undefined;
+      if (memberInstallation && (!listing || pinned)) {
+        for (let page = 1; page <= 100; page++) {
+          const result = await run.request({
+            method: "GET",
+            path: memberPath,
+            headers: HEADERS,
+            query: { page, per_page: 100 },
+          });
+          for (const item of array(object(result.body).repositories)) {
+            const row = identity(item);
+            if (pinned && row.id !== c.githubRepositoryId) continue;
+            if (
+              typeof row.full_name === "string" &&
+              (listing || row.full_name.toLowerCase() === name.toLowerCase())
+            ) {
+              matched = row;
+              break;
+            }
+          }
+          if (matched || !/rel="next"/.test(result.headers.get("link") ?? "")) break;
+        }
+        if (!matched)
+          throw new NativeActionError(
+            "resource_unavailable",
+            "Repository unavailable for this GitHub installation.",
+          );
+      }
+      if (listing) {
+        const summarize = (value: unknown) =>
           project(value, [
             "id",
             "node_id",
@@ -114,8 +143,31 @@ export function createGithubActions(): NativeAction[] {
             "visibility",
             "updated_at",
             "pushed_at",
-          ]),
-        );
+          ]);
+        if (matched)
+          return run.finish({
+            items: Number(args.page ?? 1) === 1 ? [summarize(matched)] : [],
+            hasMore: false,
+            nextPage: null,
+            allPagesRead: Number(args.page ?? 1) === 1,
+          });
+        const installation = c.actorType === "installation";
+        const response = await run.request({
+          method: "GET",
+          path: memberInstallation
+            ? memberPath
+            : installation
+              ? "/installation/repositories"
+              : "/user/repos",
+          headers: HEADERS,
+          query: {
+            per_page: Number(args.per_page ?? 30),
+            page: Number(args.page ?? 1),
+          },
+        });
+        const body =
+          installation || memberInstallation ? object(response.body).repositories : response.body;
+        const items = array(body).map(summarize);
         if (items.some((item) => typeof item.full_name !== "string"))
           return incomplete("GitHub omitted repository names.");
         const hasMore = /rel="next"/.test(response.headers.get("link") ?? "");
