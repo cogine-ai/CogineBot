@@ -239,11 +239,14 @@ When upgrading an installation that already enforces row policies, the first
 deployment keeps the previous policies and disables member chat sharing at the
 database boundary. The old runtime can still restart if that deployment fails.
 Before enabling sharing, verify the new release is healthy and retain its API
-and worker images as the rollback target. With writers stopped, run the
-installation command above, then run `pnpm db:row-security verify` before
-restarting. The policy switch and removal of the sharing restrictions commit
-together. After activation, only roll back to a release that supports private
-member chats. Images from before that release cannot validate the new policies.
+and worker images for recovery. If you use the [updater](#updater-sidecar), upgrade
+its separately pinned image too. Older updaters can stop a healthy deployment
+before discovering that the previous release rejects the active policies.
+With writers stopped, run the installation command above, then run
+`pnpm db:row-security verify` before restarting. The policy switch and removal
+of the sharing restrictions commit together. After activation, only roll back
+to a release that supports private member chats. Earlier images cannot
+validate the new policies.
 If the connection drops during activation, check `pnpm db:row-security status`.
 With verified isolation, `pending activation` means the old policies remain and
 activation can be retried. `active` means the new rollback requirement applies.
@@ -1368,7 +1371,13 @@ follow the target release check above. Restore only cached runtime images with
 The updater sidecar has its own image and tag so an update never recreates the process performing
 it. Move it deliberately by setting `RAKAZO_UPDATER_IMAGE_TAG` to the full `sha-<commit>` tag, then
 running `docker compose … pull updater && docker compose … up -d --wait --pull never updater`.
-Sidecar `/apply` and `/rollback` stop database writers before administrator work.
+
+Before changing the tag or stopping services, `/rollback` runs a read-only
+`db:row-security verify` with the cached target image and runtime credentials.
+If that image is missing or rejects the active policies, the current deployment
+stays in place.
+
+Both `/apply` and `/rollback` stop database writers before administrator work.
 Before cached runtime recovery, they verify that the canonical migration has
 terminated and run a read-only database check using the pinned current maintenance
 image. Unverified termination or readiness keeps runtime services stopped and
