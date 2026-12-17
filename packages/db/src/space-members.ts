@@ -6,11 +6,22 @@ import { sharingPending } from "./member-chats.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { MAX_SPACES_PER_MEMBER, SpaceLimitError } from "./spaces.js";
+import { withTransactionRetry } from "./transaction-retry.js";
 
 type Viewer = Pick<Actor, "userId" | "spaceId">;
 type Tx = Prisma.TransactionClient;
 const digest = (token: string) => `space:${createHash("sha256").update(token).digest("hex")}`;
 const userName = { select: { name: true } } as const;
+
+// Enrollment and createSpaceForMember must serialize the same per-organization count.
+export function spaceMembershipTransaction<T>(
+  prisma: PrismaClient,
+  mayEnroll: boolean,
+  work: (tx: Tx) => Promise<T>,
+) {
+  if (!mayEnroll) return prisma.$transaction(work);
+  return withTransactionRetry(() => prisma.$transaction(work, { isolationLevel: "Serializable" }));
+}
 
 async function membership(tx: Tx, { spaceId, userId }: Viewer) {
   const me = await tx.spaceMember.findUnique({
@@ -210,7 +221,7 @@ export async function redeemSpaceInvitation(
   return runAsSystem(
     "validate a single-use Space link before disclosing the invitation or granting membership",
     () =>
-      prisma.$transaction(async (tx) => {
+      spaceMembershipTransaction(prisma, accept, async (tx) => {
         const id = digest(token);
         const invite = await tx.invitation.findUnique({
           where: { id },
@@ -261,7 +272,7 @@ export async function changeSpaceMember(
   action: "add" | "remove",
 ) {
   return runAsSystem("authorize membership changes and withdraw access on departure", () =>
-    prisma.$transaction(async (tx) => {
+    spaceMembershipTransaction(prisma, action === "add", async (tx) => {
       const me = await lockSpaceMember(tx, viewer);
       if (action === "add") await addColleague(tx, me, userId);
       else {

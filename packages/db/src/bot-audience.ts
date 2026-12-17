@@ -11,7 +11,7 @@ import {
 } from "./member-chats.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
-import { addColleague, lockSpaceMember } from "./space-members.js";
+import { addColleague, lockSpaceMember, spaceMembershipTransaction } from "./space-members.js";
 
 export async function botAudience(
   prisma: PrismaClient,
@@ -21,8 +21,9 @@ export async function botAudience(
   const { spaceId, userId } = viewer;
   const { botId } = input;
   if (input.spaceId !== spaceId) throw new IsolationError();
+  const mayEnroll = "change" in input && input.change.kind === "assign";
   return runAsSystem("authorize team administration without opening personal bot settings", () =>
-    prisma.$transaction(async (tx) => {
+    spaceMembershipTransaction(prisma, mayEnroll, async (tx) => {
       const me = await lockSpaceMember(tx, viewer);
       await tx.$queryRaw`SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId} FOR NO KEY UPDATE`;
       async function read(): Promise<BotAudience> {
