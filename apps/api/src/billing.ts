@@ -1,7 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import type { BillingPrice, BillingProvider } from "@rakazo/adapter-kit";
 import type { Actor, BillingStatus } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import type { BillingAccount, PrismaClient } from "@rakazo/db";
 import {
   billingAccountForOrganization,
   claimBillingStatusRefresh,
@@ -11,6 +11,7 @@ import {
   organizationForMember,
   organizationSeatCount,
   ownedBillingAccounts,
+  runAsSystem,
   syncBillingSnapshot,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -134,12 +135,28 @@ export function createBillingService(deps: {
     return found;
   }
 
-  async function sync(customerId: string): Promise<void> {
+  async function pullSnapshot(customerId: string): Promise<void> {
     const written = await syncBillingSnapshot(prisma, customerId, () =>
       provider.getCustomerSubscription(customerId),
     );
     if (!written)
       getLogger().warn("billing sync for unknown customer", { "billing.customer_id": customerId });
+  }
+
+  async function reconcileSeats(account: BillingAccount | null) {
+    if (!account?.subscriptionItemId || !hasBillingAccess(account.status)) return;
+    const seats = await runAsSystem("count every member of the billed organization", () =>
+      organizationSeatCount(prisma, account.organizationId),
+    );
+    if (account.seats === seats) return;
+    await provider.updateSeats(account.subscriptionItemId, seats);
+    await pullSnapshot(account.customerId);
+  }
+
+  async function sync(customerId: string) {
+    await pullSnapshot(customerId);
+    // A webhook or billing refresh repairs a failed post-commit membership sync.
+    await reconcileSeats(await prisma.billingAccount.findUnique({ where: { customerId } }));
   }
 
   return {
@@ -253,12 +270,7 @@ export function createBillingService(deps: {
     },
 
     async syncSeats(organizationId) {
-      const account = await billingAccountForOrganization(prisma, organizationId);
-      if (!account?.subscriptionItemId) return;
-      const seats = await organizationSeatCount(prisma, organizationId);
-      if (account.seats === seats) return;
-      await provider.updateSeats(account.subscriptionItemId, seats);
-      await sync(account.customerId);
+      await reconcileSeats(await billingAccountForOrganization(prisma, organizationId));
     },
 
     async cancelForDeletedUser(userId) {

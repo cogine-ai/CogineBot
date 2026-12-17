@@ -2,7 +2,7 @@ import { BillingEmulator } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { billingAccountForOrganization, createDb } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BILLING_RETURN_PATH, createBillingService, TRIAL_DAYS } from "./billing.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -129,10 +129,19 @@ describePostgres("billing service (PostgreSQL)", () => {
     await expect(billing.portal(member)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
-  it("pushes member count changes to the subscription", async () => {
-    await billing.syncSeats(organizationId);
-    const account = await billingAccountForOrganization(prisma, organizationId);
-    expect(account?.seats).toBe(2);
+  it("repairs a failed seat change on a later provider sync without another membership change", async () => {
+    const update = vi.spyOn(emulator, "updateSeats").mockRejectedValueOnce(new Error("Offline"));
+    try {
+      await expect(billing.syncSeats(organizationId)).rejects.toThrow("Offline");
+      const account = (await billingAccountForOrganization(prisma, organizationId))!;
+      expect(account.seats).toBe(1);
+      await billing.sync(account.customerId);
+      expect((await billingAccountForOrganization(prisma, organizationId))?.seats).toBe(2);
+      await billing.sync(account.customerId);
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it("does not offer a second trial after the subscription ends", async () => {

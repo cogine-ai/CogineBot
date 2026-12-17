@@ -166,6 +166,31 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
+  it("shares the last daily invitation across concurrent requests in different Spaces", async () => {
+    const cookie = await signup();
+    const inviter = await call<Actor>("me", {}, cookie);
+    const other = await call<{ id: string }>("spaces/create", { name: "Other" }, cookie);
+    const { organizationId } = await handles.prisma.space.findUniqueOrThrow({
+      where: { id: inviter.spaceId },
+      select: { organizationId: true },
+    });
+    await handles.prisma.invitation.createMany({
+      data: Array.from({ length: 99 }, () => ({
+        id: randomUUID(),
+        organizationId,
+        spaceId: inviter.spaceId,
+        inviterId: inviter.userId,
+        status: "pending",
+        email: "",
+        expiresAt: new Date(Date.now() + 86_400_000),
+      })),
+    });
+    const responses = await Promise.all(
+      [inviter.spaceId, other.id].map((spaceId) => request("spaces/invite", { spaceId }, cookie)),
+    );
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
+  });
+
   it("redeems a forwarded link once without adding the guest to the default Space", async () => {
     const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Studio" });
     const invite = async () =>
@@ -189,6 +214,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const guest = await call<Actor>("me", {}, cookie);
     const nav = await call<SpaceNavigation>("spaces/list", {}, cookie);
     expect(nav.spaces.map((s) => s.id).sort()).toEqual([guest.spaceId, spaceId].sort());
+    const visiting = await call<SpaceNavigation>("spaces/list", {}, cookie, spaceId);
+    expect(visiting.current.id).toBe(spaceId);
+    expect(visiting.spaces.map((s) => s.id).sort()).toEqual([guest.spaceId, spaceId].sort());
     expect((await request("spaces/members", { spaceId: owner.spaceId }, cookie)).ok).toBe(false);
     expect((await request("spaces/invite", { spaceId }, cookie, spaceId)).ok).toBe(false);
     expect((await request("spaces/create", { name: "Unexpected" }, cookie, spaceId)).ok).toBe(

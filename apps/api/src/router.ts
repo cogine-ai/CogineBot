@@ -2215,15 +2215,18 @@ async function memberSpaceNavigation(
   repos: ReturnType<typeof createRepos>,
   groupRepos: ReturnType<typeof createGroupRepos>,
 ): Promise<SpaceNavigation> {
-  const memberships = await deps.prisma.spaceMember.findMany({
+  const joined = await deps.prisma.spaceMember.findMany({
     where: { userId: actor.userId },
     select: {
       spaceId: true,
+      organizationId: true,
+      member: { select: { role: true } },
       role: true,
       space: {
         select: {
           name: true,
           isDefault: true,
+          createdByUserId: true,
           deletingAt: true,
           allowBotCollaboration: true,
           collaborationRevision: true,
@@ -2234,6 +2237,20 @@ async function memberSpaceNavigation(
     },
     orderBy: { createdAt: "asc" },
   });
+  const currentMembership = joined.find((membership) => membership.spaceId === actor.spaceId);
+  if (!currentMembership) throw new IsolationError();
+  // Invited guests can switch back home. Other organizations keep their own navigation.
+  const home = joined.find(
+    ({ space }) => space.isDefault && space.createdByUserId === actor.userId,
+  );
+  const includeGuests =
+    currentMembership.member.role === "guest" ||
+    currentMembership.organizationId === home?.organizationId;
+  const memberships = joined.filter(
+    ({ organizationId, member }) =>
+      organizationId === currentMembership.organizationId ||
+      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
+  );
   const spaceIds = memberships.map((membership) => membership.spaceId);
   const inactiveSpaceIds = spaceIds.filter((spaceId) => spaceId !== actor.spaceId);
   const [
@@ -2270,8 +2287,6 @@ async function memberSpaceNavigation(
     ...contentBots.map((row) => row.spaceId),
     ...contentGroups.map((row) => row.spaceId),
   ]);
-  const currentMembership = memberships.find((membership) => membership.spaceId === actor.spaceId);
-  if (!currentMembership) throw new IsolationError();
   const botsBySpace = partitionBySpace([...currentBots, ...inactiveBots]);
   const groupsBySpace = partitionBySpace([...currentGroups, ...inactiveGroups]);
   const sectionsBySpace = partitionBySpace(botSections);

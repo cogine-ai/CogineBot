@@ -112,6 +112,8 @@ export async function createSpaceInvitation(prisma: PrismaClient, viewer: Viewer
       const { spaceId, userId: inviterId } = viewer;
       const { owner, organizationId, space } = await lockSpaceMember(tx, viewer);
       if (!owner) throw new IsolationError();
+      // An inviter shares one daily allowance across all their Spaces.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`space-invites:${inviterId}`}, 0))::text`;
       if (
         (await tx.invitation.count({
           where: {
