@@ -87,6 +87,29 @@ it.each(["/app", "/onboarding", "/app?settings=account", "/sign-in?error=SSO_UNA
   },
 );
 
+it.each(["/", "/sign-in"])("restores the invitation in the desktop opener at %s", async (path) => {
+  vi.useFakeTimers();
+  const { location, land } = desktopWindow();
+  const token = "a".repeat(43);
+  const destination = `${path}#/join/${token}`;
+  let landing = "";
+  const flow = runSsoFlow(
+    async (_, callbackURL) => {
+      landing = callbackURL(destination);
+      return result;
+    },
+    [destination],
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(landing).not.toContain(token);
+  const error = path === "/sign-in" ? "error=access_denied" : "";
+  expect(land(error ? `${landing}&${error}` : landing)).toBe(true);
+  await expect(flow).resolves.toBe(result);
+  expect(location.assign).toHaveBeenCalledWith(
+    `https://rakazo.example.test${path}${error ? `?${error}` : ""}#/join/${token}`,
+  );
+});
+
 it("ignores spoofed messages, mismatched nonces, foreign URLs and unrelated paths", async () => {
   vi.useFakeTimers();
   const { begin, channels, callback, land, location } = desktopWindow();

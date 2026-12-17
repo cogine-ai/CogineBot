@@ -3,7 +3,7 @@ import { credentialIssue, signupRequiresEmailVerification } from "@rakazo/core";
 import { Button, Input, Label } from "@rakazo/ui-web";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { authClient } from "../lib/auth";
 import type { AuthCapabilities } from "../lib/auth-capabilities";
 import { fetchAuthCapabilities } from "../lib/auth-capabilities";
@@ -12,6 +12,7 @@ import {
   isNativeAuthDestination,
   isSlackAuthDestination,
   isTransferAuthDestination,
+  spaceInvitationToken,
 } from "../lib/auth-destination";
 import { clearSpaceSelection } from "../lib/rpc";
 import { runSsoFlow } from "../lib/sso-flow";
@@ -34,9 +35,8 @@ export function AuthPage({
   const { t } = useLingui();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const invitation = /^#\/join\/[a-zA-Z0-9_-]{43}$/.test(window.location.hash)
-    ? window.location.hash
-    : "";
+  const { hash } = useLocation();
+  const invitation = spaceInvitationToken(hash) ? hash : "";
   const [localEmail, setLocalEmail] = useState("");
   const { email, setEmail } = emailDraft ?? { email: localEmail, setEmail: setLocalEmail };
   const [password, setPassword] = useState("");
@@ -147,23 +147,24 @@ export function AuthPage({
   async function signInWithSso() {
     setError(null);
     try {
-      const destination = authDestination(searchParams.get("next"));
+      const destination = invitation ? `/${invitation}` : authDestination(searchParams.get("next"));
+      const newUserDestination = invitation ? destination : "/onboarding";
       const errorDestination =
         isNativeAuthDestination(destination) ||
         isSlackAuthDestination(destination) ||
         isTransferAuthDestination(destination)
           ? `/sign-in?next=${encodeURIComponent(destination)}`
-          : "/sign-in";
+          : `/sign-in${invitation}`;
       const result = await runSsoFlow(
         (disableRedirect, callbackURL) =>
           authClient.signIn.social({
             disableRedirect,
             provider: "oidc",
-            newUserCallbackURL: callbackURL("/onboarding"),
+            newUserCallbackURL: callbackURL(newUserDestination),
             callbackURL: callbackURL(destination),
             errorCallbackURL: callbackURL(errorDestination),
           }),
-        ["/app", "/onboarding", "/integrations/setup", "/sign-in", destination],
+        [destination, newUserDestination, errorDestination],
       );
       if (result.error) setError(authErrorText(result.error, t`Could not continue`));
     } catch {

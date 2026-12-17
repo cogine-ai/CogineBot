@@ -1,4 +1,12 @@
+import { InviteToken } from "@rakazo/contracts";
 import { parseDeploymentTransferPage } from "@rakazo/core";
+
+export function spaceInvitationToken(hash: string): string | undefined {
+  const prefix = "#/join/";
+  return hash.startsWith(prefix)
+    ? InviteToken.safeParse(hash.slice(prefix.length)).data
+    : undefined;
+}
 
 /** Allow only protected product flows or a fixed native OAuth kickoff. */
 export function authDestination(next: string | null): string {

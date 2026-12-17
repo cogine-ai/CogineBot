@@ -14,7 +14,7 @@ export function JoinSpace({ token }: { token: string }) {
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     let current = true;
-    void rpc.spaces.invitation({ token }).then(
+    void rpc.spaces.invitation({ token }, { context: { spaceId: null } }).then(
       (data) => {
         if (current) setPreview(data);
       },
@@ -29,7 +29,7 @@ export function JoinSpace({ token }: { token: string }) {
   async function join() {
     setSaving(true);
     try {
-      const { spaceId } = await rpc.spaces.join({ token });
+      const { spaceId } = await rpc.spaces.join({ token }, { context: { spaceId: null } });
       if (!selectSpace(spaceId)) throw new Error();
       window.location.replace("/app");
     } catch {

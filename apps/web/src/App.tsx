@@ -23,7 +23,11 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { JoinSpace } from "./components/SpaceMembersSettings";
 import { SubscriptionGate } from "./components/SubscriptionGate";
 import { authClient } from "./lib/auth";
-import { authDestination, isNativeAuthDestination } from "./lib/auth-destination";
+import {
+  authDestination,
+  isNativeAuthDestination,
+  spaceInvitationToken,
+} from "./lib/auth-destination";
 import {
   getTicketBoardEnabled,
   peekInitialBootstrap,
@@ -222,7 +226,7 @@ function SessionApp() {
   }
 
   const user = session.data?.user;
-  const invite = /^#\/join\/([a-zA-Z0-9_-]{43})$/.exec(location.hash)?.[1];
+  const invite = spaceInvitationToken(location.hash);
   if (invite) {
     if (user) return <JoinSpace key={user.id + invite} token={invite} />;
     if (location.pathname !== "/sign-in" && location.pathname !== "/sign-up")

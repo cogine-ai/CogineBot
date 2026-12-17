@@ -100,6 +100,28 @@ it.each([
     expect(authClient.signIn.social).toHaveBeenCalledTimes(2);
   },
 );
+it("keeps the Space invitation for returning users, new users and SSO retries", async () => {
+  vi.mocked(fetchAuthCapabilities).mockResolvedValue(capabilities);
+  vi.mocked(authClient.signIn.social).mockResolvedValue({
+    data: null,
+    error: { message: "Cancelled", status: 400, statusText: "Bad Request" },
+  });
+  const invite = `#/join/${"a".repeat(43)}`;
+  for (const path of [`/sign-in${invite}`, `/sign-in?error=access_denied${invite}`]) {
+    await render("in", path);
+    const sso = [...host.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Continue with"),
+    )!;
+    await act(async () => sso.click());
+    expect(authClient.signIn.social).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        callbackURL: `/${invite}`,
+        newUserCallbackURL: `/${invite}`,
+        errorCallbackURL: `/sign-in${invite}`,
+      }),
+    );
+  }
+});
 it("shows no credential form while capabilities load", async () => {
   vi.mocked(fetchAuthCapabilities).mockReturnValue(new Promise(() => undefined));
   await render();
