@@ -4,6 +4,7 @@ import { errors, expect, test } from "@playwright/test";
 import type {
   ActionApprovalRule,
   Bot,
+  BotAudience,
   Me,
   ModelCredential,
   ModelDefaults,
@@ -716,6 +717,8 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await members.getByRole("button", { name: "Copy invite link" }).click();
     await expect(members.getByText("Link copied")).toBeVisible();
     const link = await page.evaluate(() => navigator.clipboard.readText());
+    // Membership of the previously selected Space may already have ended.
+    await member.evaluate(() => localStorage.setItem("rakazo:space-id", "removed-space"));
     await member.goto(new URL(link).pathname + new URL(link).hash);
     await expect(member.getByText(/Bot creator invited you/)).toBeVisible();
     await captureScreenshot(member, testInfo, "space-members-join");
@@ -782,6 +785,25 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(member.getByLabel("Who can use")).toHaveCount(0);
     await expect(member.getByRole("button", { name: "Turn off team access" })).toHaveCount(0);
     await captureScreenshot(member, testInfo, "space-member-private-chat-profile");
+    const access = page.getByTestId("bot-access");
+    await access.getByRole("button", { name: "Edit team bot" }).click();
+    const title = access.getByLabel("Title", { exact: true });
+    await title.fill("My draft");
+    const target = { spaceId: owner.spaceId, botId };
+    const current = await inSpace<BotAudience>(page, owner.spaceId, "bots/audience", target);
+    await inSpace(page, owner.spaceId, "bots/changeAudience", {
+      ...target,
+      revision: current.revision,
+      change: { kind: "definition", profile: { ...current.profile, title: "Updated elsewhere" } },
+    });
+    await access.getByRole("button", { name: "Save team bot" }).click();
+    const reload = access.getByRole("button", { name: "Reload", exact: true });
+    await expect(reload).toBeVisible();
+    await expect(title).toHaveValue("My draft");
+    await captureScreenshot(page, testInfo, "space-team-bot-conflict");
+    await reload.click();
+    await expect(title).toHaveValue("Updated elsewhere");
+    await access.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Turn off team access", exact: true }).click();
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(member.locator(`[data-roster-bot-id="${botId}"]`)).toHaveCount(0);

@@ -68,8 +68,14 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
   const disabled = saving || blocked;
   const row = "flex items-center justify-between gap-2 py-1.5";
   const stale = review && review.revision !== bot.revision;
+  const staleDraft = draft && base !== bot.revision;
+  function editProfile() {
+    setError(false);
+    setBase(bot.revision);
+    setDraft(profile);
+  }
   async function save(change: Action) {
-    if (disabled || stale) return;
+    if (disabled || stale || staleDraft) return;
     setSaving(true);
     setError(false);
     try {
@@ -233,10 +239,7 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
             <Button
               variant="outline"
               disabled={disabled}
-              onClick={() => {
-                setBase(bot.revision);
-                setDraft(profile);
-              }}
+              onClick={editProfile}
             >{t`Edit team bot`}</Button>
             <Button
               variant="ghost"
@@ -256,8 +259,9 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
         </div>
       ) : null}
       {draft ? (
-        <div className="space-y-2">
+        <fieldset disabled={saving} className="space-y-2">
           <AvatarStudioPopover
+            disabled={saving}
             value={draft.color}
             identity={botId}
             size={48}
@@ -302,15 +306,27 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
             ))}
           </NativeSelect>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setDraft(undefined)}>{t`Cancel`}</Button>
             <Button
-              disabled={disabled || !draft.name.trim()}
-              onClick={() => void save({ kind: "definition", profile: draft })}
-            >{t`Save team bot`}</Button>
+              variant="outline"
+              onClick={() => {
+                setError(false);
+                setDraft(undefined);
+              }}
+            >{t`Cancel`}</Button>
+            {staleDraft ? (
+              <Button onClick={editProfile}>{t`Reload`}</Button>
+            ) : (
+              <Button
+                disabled={disabled || !draft.name.trim()}
+                onClick={() => void save({ kind: "definition", profile: draft })}
+              >{t`Save team bot`}</Button>
+            )}
           </div>
-        </div>
+        </fieldset>
       ) : null}
-      {error ? (
+      {staleDraft ? (
+        <p role="alert">{t`Bot settings changed. Review them again.`}</p>
+      ) : error ? (
         <p role="alert">{t`Could not save. Review the current settings and try again.`}</p>
       ) : null}
     </section>

@@ -460,9 +460,9 @@ export default function BotSettingsScreen() {
     }
     setPending(true);
     setError(null);
-    const changeAccess = async (revision: string) => {
+    const changeAccess = async (write: () => Promise<unknown>) => {
       try {
-        await rpc("bots/setTeamAccess", { botId, shared, revision });
+        await write();
       } catch (err) {
         // Even a lost response may have changed the audience. Preserve any private draft.
         if (current())
@@ -534,7 +534,9 @@ export default function BotSettingsScreen() {
       }
       // A draft intended to be private must never be saved while the bot is shared.
       if (changing && !shared) {
-        await changeAccess(access.revision);
+        await changeAccess(() =>
+          rpc("bots/setTeamAccess", { botId, shared, revision: access.revision }),
+        );
         if (!current()) return;
         setBot({ ...bot, chatAccess: { ...access, shared: false } });
       }
@@ -578,12 +580,17 @@ export default function BotSettingsScreen() {
             BOT_CHAT_PROFILE_FIELDS.some((field) => state.profile[field] !== reviewed[field])
           )
             throw new Error(t("Bot settings changed. Review them again."));
-          await rpc("bots/changeAudience", {
-            ...target,
-            change: { kind: "audience", audience: restricted ? "selected" : "everyone" },
-            revision: state.revision,
-          });
-        } else await changeAccess(saved.chatAccess.revision);
+          await changeAccess(() =>
+            rpc("bots/changeAudience", {
+              ...target,
+              change: { kind: "audience", audience: restricted ? "selected" : "everyone" },
+              revision: state.revision,
+            }),
+          );
+        } else {
+          const { revision } = saved.chatAccess;
+          await changeAccess(() => rpc("bots/setTeamAccess", { botId, shared, revision }));
+        }
       }
       // A successful partial save must leave the unresolved rule draft available.
       if (current() && !instructionsConflict) router.back();

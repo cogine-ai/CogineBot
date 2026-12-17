@@ -321,6 +321,7 @@ export function TeamAccessSection({
           return (
             <TextInput
               key={field}
+              editable={!busy}
               accessibilityLabel={label}
               placeholder={label}
               value={draft.profile[field]}
@@ -334,17 +335,27 @@ export function TeamAccessSection({
         })}
         <MenuPicker
           label={t("Role")}
+          disabled={busy}
           value={draft.profile.role}
           choices={BOT_ROLES.map((key) => ({ key, label: key }))}
           onChange={(role) =>
             setDraft({ ...draft, profile: { ...draft.profile, role: role as TeamProfile["role"] } })
           }
         />
-        <SettingsRow
-          title={t("Save team bot")}
-          disabled={busy || !draft.profile.name.trim()}
-          onPress={() => void act(save({ kind: "definition", profile: draft.profile }))}
-        />
+        {draft.revision !== bot.revision ? (
+          <SettingsRow
+            title={t("Reload settings")}
+            value={t("Bot settings changed. Review them again.")}
+            disabled={busy}
+            onPress={() => setDraft({ profile: bot.profile, revision: bot.revision })}
+          />
+        ) : (
+          <SettingsRow
+            title={t("Save team bot")}
+            disabled={busy || !draft.profile.name.trim()}
+            onPress={() => void act(save({ kind: "definition", profile: draft.profile }))}
+          />
+        )}
         <SettingsRow title={t("Cancel")} disabled={busy} onPress={() => setDraft(undefined)} />
       </SettingsGroup>
     );

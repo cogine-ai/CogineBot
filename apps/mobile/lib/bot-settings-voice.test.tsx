@@ -118,6 +118,9 @@ vi.mock("./i18n", () => {
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
+vi.mock("../components/space-members", () => ({
+  TeamAccessSection: () => <div data-team-access="" />,
+}));
 vi.mock("../components/deployment-transfer-tools", () => ({
   NativeDeploymentTransferTools: () => null,
 }));
@@ -237,9 +240,11 @@ describe("bot settings device voice menu", () => {
     expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(1);
   });
 
-  it.each([false, true])(
-    "reviews the selected audience and refuses a changed profile (stale %s)",
-    async (stale) => {
+  it.each(["saved", "stale profile", "lost response"])(
+    "keeps the selected audience consistent with the server (%s)",
+    async (outcome) => {
+      const stale = outcome === "stale profile";
+      let shared = false;
       const normal = mocks.rpc.getMockImplementation()!;
       const profile = {
         name: "Fixture",
@@ -256,8 +261,12 @@ describe("bot settings device voice menu", () => {
             ...profile,
             spaceId: "studio",
             computerMode: "dedicated",
-            chatAccess: { kind: "creator", shared: false, managed: false, revision: "original" },
+            chatAccess: { kind: "creator", shared, managed: shared, revision: "original" },
           };
+        if (proc === "bots/changeAudience") {
+          shared = true;
+          if (outcome === "lost response") throw new Error("Response lost");
+        }
         if (proc === "bots/audience")
           return {
             audience: "personal",
@@ -279,6 +288,10 @@ describe("bot settings device voice menu", () => {
       expect(writes()).toEqual([]);
       expect(mocks.alert.mock.calls[0]?.[1]).toContain(profile.instructions);
       await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+      if (outcome === "lost response") {
+        expect(container.querySelector("[data-team-access]")).not.toBeNull();
+        expect(container.querySelector('[data-choice="choice:private"]')).toBeNull();
+      }
       expect(writes()).toEqual(
         stale
           ? []
