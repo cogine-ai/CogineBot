@@ -36,6 +36,7 @@ import type {
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
+  BOT_CHAT_PROFILE_FIELDS,
   computerStateRequiresRecovery,
   currentComputerStatus,
   DelegatedApprovalAction,
@@ -486,7 +487,7 @@ export function ShellPage() {
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [panel, setPanelState] = useState<Panel>(null);
+  const [requestedPanel, setPanelState] = useState<Panel>(null);
   const [restoredOnHand, setRestoredOnHand] = useState(false);
   const [t3Session, setT3Session] = useState<{
     scope: string;
@@ -821,6 +822,17 @@ export function ShellPage() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [pendingChat, setPendingChat] = useState(newChatDraft);
   const inNewChat = searchParams.has("new-chat");
+  const inGroup = Boolean(groupId);
+  const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
+  const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
+  // A creator panel can outlive its route until effects run. Never mount it for a member.
+  const panel =
+    memberGrant &&
+    requestedPanel !== "settings" &&
+    requestedPanel !== "create" &&
+    requestedPanel !== "create-group"
+      ? null
+      : requestedPanel;
   const pendingChatRef = useRef(pendingChat);
   pendingChatRef.current = pendingChat;
   const inNewChatRef = useRef(inNewChat);
@@ -1122,14 +1134,11 @@ export function ShellPage() {
   const computerVisible = useRef(false);
   const computerSelection = currentSpaceSelectionGeneration();
   const [savedFilesBotId, setSavedFilesBotId] = useState<string | null>(null);
-  const watchingComputer = panel === "computer" || computerOpen;
+  const watchingComputer = !memberGrant && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
 
-  const inGroup = Boolean(groupId);
-  const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
-  const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const liveEditingRoutine =
     editingRoutine && active?.id === routinesBotId
       ? routines.find((routine) => routine.id === editingRoutine.id)
@@ -3033,7 +3042,9 @@ export function ShellPage() {
       sidebarAnnouncements.start(current.find((bot) => bot.id === sourceId)?.name ?? sourceId);
       sidebarAnnouncements.target(current.find((bot) => bot.id === targetId)?.name ?? targetId);
       pendingBotOrderAnnouncement.current = sidebarAnnouncements.accept();
-      pendingBotOrderRef.current = next.map((bot) => bot.id);
+      pendingBotOrderRef.current = next
+        .filter((bot) => bot.chatAccess?.kind !== "member")
+        .map((bot) => bot.id);
       void flushBotOrder();
     },
     [
@@ -5370,6 +5381,14 @@ export function ShellPage() {
 
   useEffect(() => {
     if (!panelStorageKey) return;
+    if (memberGrant) {
+      observedPanelKey.current = panelStorageKey;
+      pendingPanelRestore.current = null;
+      pendingExplicitPanel.current = false;
+      explicitPanelTarget.current = null;
+      if (requestedPanel !== panel) setPanelState(null);
+      return;
+    }
     if (observedPanelKey.current !== panelStorageKey) {
       observedPanelKey.current = panelStorageKey;
       if (pendingExplicitPanel.current || explicitPanelTarget.current === panelStorageKey) {
@@ -5428,6 +5447,8 @@ export function ShellPage() {
     panelStorageKey,
     active?.id,
     inGroup,
+    memberGrant,
+    requestedPanel,
     panel,
     resetRoutineEditor,
     routinesBotId,
@@ -6236,7 +6257,9 @@ export function ShellPage() {
                   previousGroup?.spaceId === group.spaceId &&
                   (previousGroup.key === "pinned" || previousGroup.key.endsWith(":pinned"));
                 const groupBotIds = group.bots.flatMap((item) =>
-                  item.kind === "bot" ? [item.chat.id] : [],
+                  item.kind === "bot" && item.chat.chatAccess?.kind !== "member"
+                    ? [item.chat.id]
+                    : [],
                 );
                 const nestedRows = nestRosterByParent(
                   group.bots,
@@ -6249,7 +6272,11 @@ export function ShellPage() {
                 // Reorder among visible siblings so keyboard and drag moves match the tree.
                 const siblingBotIds = (parentId: string | null) =>
                   nestedRows.flatMap((row) =>
-                    row.item.kind === "bot" && row.parentId === parentId ? [row.item.chat.id] : [],
+                    row.item.kind === "bot" &&
+                    row.item.chat.chatAccess?.kind !== "member" &&
+                    row.parentId === parentId
+                      ? [row.item.chat.id]
+                      : [],
                   );
                 const hasSpaceActions = group.canOpenSpaceSettings;
                 return (
@@ -6474,6 +6501,8 @@ export function ShellPage() {
                             item.kind === "bot"
                               ? formatBotHoldingSummary(holdingSummaries[item.chat.id])
                               : null;
+                          const memberChat =
+                            item.kind === "bot" && item.chat.chatAccess?.kind === "member";
                           const rosterLine = holdingLine ?? item.chat.preview ?? "";
                           const summary =
                             item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
@@ -6516,7 +6545,7 @@ export function ShellPage() {
                               <ConversationRow
                                 {...rowContextPress}
                                 data-roster-space-id={group.spaceId}
-                                draggable
+                                draggable={!memberChat}
                                 data-roster-bot-id={item.kind === "bot" ? item.chat.id : undefined}
                                 data-roster-group-id={
                                   item.kind === "group" ? item.chat.id : undefined
@@ -6525,7 +6554,9 @@ export function ShellPage() {
                                   item.kind === "bot" && treeActive ? depth : undefined
                                 }
                                 aria-keyshortcuts={
-                                  item.kind === "bot" ? "Alt+ArrowUp Alt+ArrowDown" : undefined
+                                  item.kind === "bot" && !memberChat
+                                    ? "Alt+ArrowUp Alt+ArrowDown"
+                                    : undefined
                                 }
                                 onDragStart={(event) => {
                                   sidebarAnnouncements.start(item.chat.name);
@@ -6537,6 +6568,7 @@ export function ShellPage() {
                                 onDragOver={(event) => {
                                   if (
                                     item.kind === "bot" &&
+                                    !memberChat &&
                                     draggedBotId &&
                                     groupBotIds.includes(draggedBotId) &&
                                     rosterParent.get(draggedBotId) === parentId
@@ -6583,6 +6615,7 @@ export function ShellPage() {
                                   }
                                   if (
                                     item.kind !== "bot" ||
+                                    memberChat ||
                                     !event.altKey ||
                                     (event.key !== "ArrowUp" && event.key !== "ArrowDown")
                                   )
@@ -7704,7 +7737,17 @@ export function ShellPage() {
               const options = { context: { spaceId: active.spaceId } };
               if (computerMode !== undefined) invalidateComputerBoot();
               const updated = await (computerMode === undefined
-                ? rpc.bots.update({ botId: active.id, ...patch }, options)
+                ? rpc.bots.update(
+                    {
+                      botId: active.id,
+                      ...patch,
+                      ...(!(active.chatAccess?.kind === "creator" && active.chatAccess.shared) &&
+                        BOT_CHAT_PROFILE_FIELDS.some((field) => field in patch) && {
+                          requirePrivate: true as const,
+                        }),
+                    },
+                    options,
+                  )
                 : rpc.bots.setComputer({ botId: active.id, mode: computerMode }, options)
               ).catch(async (error: unknown) => {
                 if (

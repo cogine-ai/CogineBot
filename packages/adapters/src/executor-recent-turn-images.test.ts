@@ -509,8 +509,10 @@ async function runWithModel(
     },
   };
   const finalizeRun = vi.fn(async () => ({ continuationRunId: null }));
+  const shutdown = new AbortController();
   const executor = createRunExecutor({
     prisma,
+    shutdownSignal: shutdown.signal,
     deploymentModelKey: "fake-deployment-key",
     ...(attachmentOptions.codexLevels && { codexCatalog: { read: readCodex } }),
     secretStore: { load: async (ciphertext: string) => ciphertext },
@@ -563,6 +565,7 @@ async function runWithModel(
     exportWorkspace,
     executor,
     runtimeRun,
+    shutdown,
     finalizeRun,
     readCodex,
     setCodexLevels: (levels?: ThinkingLevel[]) => {
@@ -575,6 +578,45 @@ async function runWithModel(
 }
 
 describe("recent turn images follow model vision", () => {
+  it("uses the member's thinking preference for a pinned model with copied defaults", async () => {
+    const { request } = await runWithModel("gpt-6-luna", undefined, false, false, {
+      memberImage: "account",
+      codexLevels: ["low", "high"],
+      pinned: true,
+      inheritedAccount: true,
+      thinkingDefault: "high",
+      pinnedThinking: { level: "low", copiedDefault: true },
+    });
+    expect(request.model.thinkingLevel).toBe("high");
+  });
+
+  it.each(["history outage", "shutdown"])("requeues a member turn after %s", async (failure) => {
+    const { prisma, run, executor, shutdown, runtimeRun, finalizeRun } = await runWithModel(
+      VISION_MODEL,
+      undefined,
+      false,
+      false,
+      { memberImage: "account", pinned: true },
+    );
+    if (failure === "history outage") {
+      Object.assign(prisma, {
+        $transaction: (work: (tx: typeof prisma) => Promise<unknown>) => work(prisma),
+      });
+      prisma.message.findMany.mockRejectedValueOnce(
+        Object.assign(new Error("Unavailable"), { code: "P1001" }),
+      );
+    } else {
+      runtimeRun.mockImplementationOnce(async function* () {
+        shutdown.abort();
+        yield { type: "done" as const, text: "Interrupted" };
+      });
+    }
+    Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+    await executor.continueRun(run.id, "worker-2");
+    expect(finalizeRun).toHaveBeenCalledTimes(1);
+    expect(run).toMatchObject({ status: "queued", leaseOwner: null });
+  });
+
   it.each(["account", "space"] as const)(
     "keeps a member image on the admitted %s model after a default change",
     async (memberImage) => {

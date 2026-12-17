@@ -18,6 +18,7 @@ export interface RowSecurityTableStatus {
 }
 
 export interface RowSecurityPolicyStatus {
+  memberChatPolicies: "not installed" | "pending activation" | "active" | "unverified";
   expectedTables: number;
   policyInstalled: boolean;
   policyEnabled: boolean;
@@ -822,6 +823,13 @@ function report(
   const policyEnabled = tables.every((table) => table.enabled);
   return {
     expectedTables: definitions.length,
+    memberChatPolicies: catalog.memberColumnsAbsent
+      ? "not installed"
+      : !policyInstalled || !policyEnabled
+        ? "unverified"
+        : catalog.memberChatsPending
+          ? "pending activation"
+          : "active",
     policyInstalled,
     policyEnabled,
     connectionEnforced:

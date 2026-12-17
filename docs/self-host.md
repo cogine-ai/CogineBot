@@ -244,6 +244,9 @@ installation command above, then run `pnpm db:row-security verify` before
 restarting. The policy switch and removal of the sharing restrictions commit
 together. After activation, only roll back to a release that supports private
 member chats. Images from before that release cannot validate the new policies.
+If the connection drops during activation, check `pnpm db:row-security status`.
+With verified isolation, `pending activation` means the old policies remain and
+activation can be retried. `active` means the new rollback requirement applies.
 
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them

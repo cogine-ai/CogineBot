@@ -15,6 +15,7 @@ function print(status: RowSecurityPolicyStatus): void {
   const enabled = status.tables.filter((table) => table.enabled).length;
   process.stdout.write(
     `Row-level isolation: ${status.connectionEnforced ? "verified for this connection" : "not verified"} (${enabled}/${status.expectedTables} tables enabled).\n` +
+      `Member chat policies: ${status.memberChatPolicies}.\n` +
       "Deployment isolation: not verified.\n",
   );
   const problems = [

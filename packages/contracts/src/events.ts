@@ -150,6 +150,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
     text: z.string(),
+    /** The reply was generated with attachment content in the model context. */
+    attachmentContext: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),

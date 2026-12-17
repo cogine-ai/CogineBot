@@ -676,11 +676,14 @@ export function createRepos(prisma: PrismaClient) {
 
     async listBots(
       actor: Actor,
-      options: { archived?: boolean; includeMembers?: boolean } = {},
+      options: { archived?: boolean; includeMembers?: boolean; botId?: string } = {},
     ): Promise<Bot[]> {
-      const audience = options.includeMembers ? await chatAudience(prisma, actor) : null;
+      const audience = options.includeMembers
+        ? await chatAudience(prisma, actor, options.botId)
+        : null;
       const bots = await prisma.bot.findMany({
         where: {
+          id: options.botId,
           spaceId: actor.spaceId,
           userId: actor.userId,
           archivedAt: options.archived ? { not: null } : null,
@@ -755,9 +758,22 @@ export function createRepos(prisma: PrismaClient) {
           }),
         }),
       );
+      // Preview projection can outlive a withdrawal and republication. Match the
+      // exact grant we read, without re-opening any threads during this check.
+      if (!memberThreads.size) return owned;
+      const live = await prisma.thread.findMany({
+        where: {
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          id: { in: Array.from(memberThreads.values(), (thread) => thread.id) },
+          memberGrant: { not: null },
+        },
+        select: { id: true, memberGrant: true },
+      });
+      const grants = new Map(live.map((thread) => [thread.id, thread.memberGrant]));
       for (const bot of shared) {
         const thread = memberThreads.get(bot.id);
-        if (!thread?.memberGrant) continue;
+        if (!thread?.memberGrant || thread.memberGrant !== grants.get(thread.id)) continue;
         const latest = thread.runs[0];
         owned.push({
           ...mapBot(

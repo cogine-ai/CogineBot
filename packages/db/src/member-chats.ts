@@ -51,7 +51,8 @@ async function lockParticipants(tx: Prisma.TransactionClient, viewer: Viewer, bo
     ORDER BY id FOR SHARE`;
   const viewerRow = members.find((m) => m.userId === userId);
   if (!viewerRow) throw new IsolationError();
-  await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} AND "spaceId" = ${spaceId} FOR UPDATE`;
+  // A send already holds the thread lock and takes a key-share lock on its bot.
+  await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} AND "spaceId" = ${spaceId} FOR NO KEY UPDATE`;
   const bot = await tx.bot.findFirst({
     where: { id: botId, spaceId, archivedAt: null, deletionPending: false },
     select: sharedFields,
@@ -101,7 +102,7 @@ export async function setTeamAccess(
   );
 }
 
-export async function chatAudience(prisma: PrismaClient, viewer: Viewer) {
+export async function chatAudience(prisma: PrismaClient, viewer: Viewer, botId?: string) {
   return runAsSystem("check team sharing availability for this Space", async () => {
     const { spaceId, userId } = viewer;
     const [me, other] = await Promise.all([
@@ -120,6 +121,7 @@ export async function chatAudience(prisma: PrismaClient, viewer: Viewer) {
     const shared = other
       ? await prisma.bot.findMany({
           where: {
+            id: botId,
             spaceId,
             archivedAt: null,
             userId: { not: userId },
@@ -152,6 +154,11 @@ export async function findLiveMemberChat(prisma: PrismaClient, viewer: Viewer, b
 export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
   return runAsSystem("open the caller's own chat with a published bot", () =>
     prisma.$transaction(async (tx) => {
+      // Serialize first opens and renewals with the committed erasure barrier.
+      const account = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM public."user" WHERE id = ${viewer.userId}
+          AND NOT "memberChatErasurePending" FOR SHARE`;
+      if (!account.length) throw new IsolationError();
       const { bot } = await lockParticipants(tx, viewer, botId);
       if (viewer.userId === bot.userId || !bot.teamAccessKey) throw new IsolationError();
       const where = { spaceId: viewer.spaceId, memberBotId: botId, userId: viewer.userId };
@@ -223,7 +230,7 @@ export async function prepareMemberChatsForBotDeletion(
   await runAsSystem("protect other members' retained chats during bot deletion", () =>
     prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM bots WHERE id=${botId}
-        AND "spaceId"=${viewer.spaceId} AND "userId"=${viewer.userId} FOR UPDATE`;
+        AND "spaceId"=${viewer.spaceId} AND "userId"=${viewer.userId} FOR NO KEY UPDATE`;
       if (!rows.length) throw new Error("Bot not found.");
       const where = { memberBotId: botId, spaceId: viewer.spaceId };
       await tx.$queryRaw`SELECT id FROM threads WHERE "memberBotId"=${botId} FOR UPDATE`;

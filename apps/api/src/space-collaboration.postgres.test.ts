@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -121,7 +121,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     member = await call<Actor>("me", {}, memberCookie);
     await addMember(member.userId);
   });
-  async function addMember(userId: string) {
+  async function addMember(userId: string, role = "owner") {
     const space = await handles.prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } });
     if (
       !(await handles.prisma.member.findFirst({
@@ -133,7 +133,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
           id: randomUUID(),
           organizationId: space.organizationId,
           userId,
-          role: "owner",
+          role,
           createdAt: new Date(),
         },
       });
@@ -178,6 +178,16 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(409);
     const reviewed = (await profile()).chatAccess!.revision;
     await publish(true);
+    const published = await profile();
+    for (const patch of [
+      { instructions: "Private draft", expectedInstructions: published.instructions },
+      { title: "Private draft" },
+    ]) {
+      expect((await request("bots/update", { botId, ...patch, requirePrivate: true })).status).toBe(
+        409,
+      );
+    }
+    expect((await profile()).chatAccess).toEqual(published.chatAccess);
     const [first, second] = await Promise.all([open(), open()]);
     expect(first.threadId).not.toBe(original.threadId);
     expect(first.messages).toEqual([]);
@@ -288,6 +298,17 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await memberCall("artifacts/getById", { artifactId: file.id })).toMatchObject({
       contentBase64: upload.contentBase64,
     });
+    const attachment = await memberCall<{ runId: string }>("threads/send", {
+      botId,
+      text: "Here are my notes",
+      artifactIds: [file.id],
+      clientNonce: randomUUID(),
+    });
+    await expectCompleted([attachment.runId]);
+    expect(await memberCall("search/query", { q: "notes.txt" })).toMatchObject({
+      hits: expect.arrayContaining([expect.objectContaining({ artifactId: file.id })]),
+    });
+    const beforeWithdrawal = await open();
     const query = { q: "private member preference" };
     expect(
       (await memberCall<{ hits: unknown[] }>("search/query", query)).hits.length,
@@ -296,13 +317,21 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const staleRun = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
     expect(staleRun.memberGrant).toBe(first.memberGrant);
     await handles.prisma.run.update({ where: { id: runId }, data: { status: "waiting_input" } });
+    const attempt = await handles.prisma.attempt.create({
+      data: { runId, status: "running", fence: staleRun.leaseFence },
+    });
     await publish(false);
     expect(await memberCall("artifacts/remove", { artifactId: legacy.id })).toEqual({ ok: true });
     expect(await handles.prisma.artifact.findUnique({ where: { id: legacy.id } })).toBeNull();
     expect(await handles.prisma.artifact.findUnique({ where: { id: file.id } })).not.toBeNull();
-    expect((await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe(
-      "cancelled",
-    );
+    const stopped = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+    expect(stopped.status).toBe("cancelled");
+    expect(
+      await handles.prisma.attempt.findUniqueOrThrow({ where: { id: attempt.id } }),
+    ).toMatchObject({
+      status: "cancelled",
+      finishedAt: stopped.completedAt,
+    });
     expect(await memberCall("search/query", query)).toEqual({ hits: [] });
     expect(await memberCall("memory/list", target)).toEqual([]);
     expect(await memberCall("memory/exportMarkdown", target)).toEqual("");
@@ -334,8 +363,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       memberCookie,
       owner.spaceId,
     );
-    if (reconnect.ok)
-      expect(await reconnect.text()).toMatch(/error|forbidden|not.found|unauthorized/i);
+    if (reconnect.ok) expect(await reconnect.text()).toContain('"code":"FORBIDDEN"');
+    else expect(reconnect.status).toBe(403);
     for (const path of [
       "threads/head",
       "threads/messages",
@@ -362,7 +391,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const restored = await open();
     expect(await memberCall("artifacts/list", target)).toMatchObject([{ id: file.id }]);
     expect(restored.threadId).toBe(first.threadId);
-    expect(restored.messages).toEqual(reply.messages);
+    expect(restored.messages).toEqual(beforeWithdrawal.messages);
     expect(restored.memberGrant).not.toBe(first.memberGrant);
     const key = { spaceId: owner.spaceId, userId: member.userId };
     const removed = await handles.prisma.spaceMember.delete({ where: { spaceId_userId: key } });
@@ -376,7 +405,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(rejoined.memberGrant).not.toBe(restored.memberGrant);
     await publish(false);
     expect((await request("bots/remove", { botId, deleteMemories: true })).ok).toBe(false);
-    expect(await handles.prisma.message.count({ where: { threadId: first.threadId } })).toBe(2);
+    expect(await handles.prisma.message.count({ where: { threadId: first.threadId } })).toBe(
+      beforeWithdrawal.messages.length,
+    );
   }, 30_000);
 
   it("keeps the same bot memory path separate for two non-creator accounts", async () => {
@@ -487,25 +518,16 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   it("erases a departing account's chats without cascading through teammates' private files", async () => {
     const cookie = await signup();
     const leaving = await call<Actor>("me", {}, cookie);
-    const { organizationId } = await handles.prisma.space.findUniqueOrThrow({
-      where: { id: owner.spaceId },
-    });
-    await handles.prisma.member.create({
-      data: {
-        id: randomUUID(),
-        userId: leaving.userId,
-        organizationId,
-        role: "member",
-        createdAt: new Date(),
-      },
-    });
+    await addMember(leaving.userId, "member");
     const asLeaving = <T>(procedure: string, input: unknown) =>
       call<T>(procedure, input, cookie, owner.spaceId);
     const owned = await asLeaving<Bot>("bots/create", { name: "Departing creator" });
     const mine = await createQuietBot("Surviving creator");
+    const unopened = await createQuietBot("Another shared bot");
     for (const [botId, actorCookie] of [
       [owned.id, cookie],
       [mine.id, ownerCookie],
+      [unopened.id, ownerCookie],
     ] as const) {
       const bot = await call<Bot>("bots/get", { botId }, actorCookie, owner.spaceId);
       await call(
@@ -520,16 +542,51 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       mimeType: "text/plain",
       contentBase64: Buffer.from("Personal notes").toString("base64"),
     };
+    await call("bots/get", { botId: mine.id });
+    await call("bots/update", { botId: mine.id, title: "Updated title" });
+    expect(
+      await handles.prisma.thread.count({ where: { memberBotId: owned.id, userId: owner.userId } }),
+    ).toBe(0);
     const kept = await call<{ id: string }>("artifacts/create", { ...upload, botId: owned.id });
     const erased = await asLeaving<{ id: string }>("artifacts/create", {
       ...upload,
       botId: mine.id,
     });
-    const deleted = await handles.app.request("/api/auth/delete-user", {
-      method: "POST",
-      headers: { cookie, origin, "content-type": "application/json" },
-      body: JSON.stringify({ password: "offline-password-123" }),
+    const version = await asLeaving<{ id: string }>("artifacts/create", {
+      ...upload,
+      botId: mine.id,
     });
+    const root = await handles.prisma.artifact.findUniqueOrThrow({ where: { id: erased.id } });
+    const filePath = join(dataDir, "artifacts", owner.spaceId, root.storageKey);
+    // Make the second storage operation fail after the child version is removed.
+    await rename(filePath, `${filePath}.original`);
+    await mkdir(filePath);
+    const erase = () =>
+      handles.app.request("/api/auth/delete-user", {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: JSON.stringify({ password: "offline-password-123" }),
+      });
+    expect((await erase()).ok).toBe(false);
+    expect(await handles.prisma.artifact.findUnique({ where: { id: version.id } })).toBeNull();
+    expect(await handles.prisma.artifact.findUnique({ where: { id: erased.id } })).not.toBeNull();
+    expect(
+      (await request("artifacts/getById", { artifactId: erased.id }, cookie, owner.spaceId)).ok,
+    ).toBe(false);
+    expect(
+      (await request("artifacts/create", { ...upload, botId: mine.id }, cookie, owner.spaceId)).ok,
+    ).toBe(false);
+    expect((await request("threads/get", { botId: unopened.id }, cookie, owner.spaceId)).ok).toBe(
+      false,
+    );
+    expect(
+      await handles.prisma.thread.count({
+        where: { memberBotId: unopened.id, userId: leaving.userId },
+      }),
+    ).toBe(0);
+    await rm(filePath, { recursive: true });
+    await rename(`${filePath}.original`, filePath);
+    const deleted = await erase();
     expect(deleted.status, await deleted.text()).toBe(200);
     expect(await handles.prisma.artifact.findUnique({ where: { id: erased.id } })).toBeNull();
     expect(await handles.prisma.bot.findUnique({ where: { id: owned.id } })).toBeNull();

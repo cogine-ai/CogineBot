@@ -1655,6 +1655,7 @@ export async function subscribeThread(
     throw error;
   });
   if (current()) noteServerReachable(!isUnreachableStatus(res.status));
+  if (res.status === 401 || res.status === 403) return "denied" as const;
   if (!res.ok || !res.body) throw new Error(`rpc threads/subscribe failed (${res.status})`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -1689,7 +1690,12 @@ export async function subscribeThread(
         .join("");
       if (!data || data === "[DONE]") continue;
       try {
-        const parsed = JSON.parse(data) as { json?: ThreadEvent; error?: { message?: string } };
+        const parsed = JSON.parse(data) as { json?: ThreadEvent & { code?: string } };
+        // oRPC may reject a grant after the HTTP response has started.
+        if (parsed.json?.code === "UNAUTHORIZED" || parsed.json?.code === "FORBIDDEN") {
+          void reader.cancel().catch(() => undefined);
+          return "denied" as const;
+        }
         // Heartbeats prove liveness only; forwarding one would advance the caller's cursor.
         if (parsed.json?.type === "heartbeat") onHeartbeat?.();
         else if (parsed.json?.type) onEvent(parsed.json);

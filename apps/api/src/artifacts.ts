@@ -398,6 +398,33 @@ export async function listArtifactVersions(
 
 type ArtifactMember = { id: string; storageKey: string; botId: string | null };
 
+export async function eraseMemberChats(
+  { prisma, artifacts }: { prisma: PrismaClient; artifacts: ArtifactStore },
+  userId: string,
+) {
+  const where = {
+    userId,
+    OR: [{ memberBotId: { not: null } }, { retiredMemberBotId: { not: null } }],
+  };
+  // Commit revocation before touching storage. A failed erasure can be retried
+  // without allowing new grants or showing references to already removed files.
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
+    await tx.thread.updateMany({ where, data: { memberGrant: null } });
+  });
+  const files = await prisma.artifact.findMany({
+    where: { userId, memberThreadId: { not: null } },
+    select: { id: true, spaceId: true, storageKey: true, botId: true },
+    // Removing a root cascades to its children, so consume their keys first.
+    orderBy: { rootArtifactId: { sort: "asc", nulls: "last" } },
+  });
+  for (const file of files) {
+    await removeArtifactBlob(artifacts, { userId, spaceId: file.spaceId }, file);
+    await prisma.artifact.deleteMany({ where: { id: file.id, userId } });
+  }
+  await prisma.thread.deleteMany({ where });
+}
+
 // Delete each blob before its row, and the root only while it has no versions.
 export async function deleteArtifactFamily(
   deps: { prisma: PrismaClient; artifacts: ArtifactStore },
@@ -424,7 +451,7 @@ export async function deleteArtifactFamily(
   const grant = memberThread?.memberGrant;
 
   for (;;) {
-    const members = await deps.prisma.artifact.findMany({
+    const [next] = await deps.prisma.artifact.findMany({
       where: {
         spaceId: actor.spaceId,
         userId: actor.userId,
@@ -433,13 +460,14 @@ export async function deleteArtifactFamily(
         OR: [{ id: rootId }, { rootArtifactId: rootId }],
       },
       select: { id: true, storageKey: true, botId: true },
+      orderBy: { rootArtifactId: { sort: "asc", nulls: "last" } },
+      take: 1,
     });
-    if (!members.length) {
+    if (!next) {
       if (memberThreadId && grant)
         await requireMemberGrant(deps.prisma, actor, memberThreadId, grant);
       return { ok: true as const };
     }
-    const next = members.find((row) => row.id !== rootId) ?? members[0]!;
     // Commit each version while the original grant is locked. Withdrawal must
     // not hide the row between removing the blob and deleting its record.
     const done = await deps.prisma.$transaction(async (tx) => {
@@ -469,7 +497,7 @@ export async function deleteArtifactFamily(
 
 async function removeArtifactBlob(
   artifacts: ArtifactStore,
-  actor: Actor,
+  actor: Pick<Actor, "spaceId" | "userId">,
   member: ArtifactMember,
 ): Promise<void> {
   try {

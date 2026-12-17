@@ -10,6 +10,8 @@ import { inferScript } from "../scripted-runtime.js";
 import {
   botRoleOf,
   loadCurrentTurnImages,
+  missingTurnImagesInstruction,
+  requiresConfirmedImageInput,
   runIdentityInstruction,
   userTurnInstructions,
 } from "./model-request.js";
@@ -42,6 +44,7 @@ export async function executeMemberTurn(
   resolveModel: (viewer: { spaceId: string; userId: string }) => Promise<AgentRunRequest["model"]>,
   runLease: { owner: string; fence: number },
   signal: AbortSignal,
+  onDispatch: () => void,
 ) {
   const { userId, spaceId, botId, threadId, memberGrant: grant, id: runId, sourceMessageId } = run;
   if (!grant || !sourceMessageId) throw new IsolationError();
@@ -78,9 +81,18 @@ export async function executeMemberTurn(
     take: 40,
     select: { role: true, blocks: true },
   });
-  const history: AgentRunRequest["history"] = previous.reverse().map((m) => ({
+  const prior = previous.reverse().map((m) => ({
+    role: m.role,
+    blocks: MessageBlock.array().parse(m.blocks),
+  }));
+  const attachmentHistory = prior.some((m) =>
+    m.blocks.some(
+      (b) => b.kind === "image" || b.kind === "file" || (b.kind === "text" && b.attachmentContext),
+    ),
+  );
+  const history: AgentRunRequest["history"] = prior.map((m) => ({
     role: m.role === "user" ? "user" : "assistant",
-    content: messageText(MessageBlock.array().parse(m.blocks)),
+    content: messageText(m.blocks),
   }));
   const disabled = disabledBuiltinToolSet(bot.disabledBuiltinTools);
   const tools = builtinAgentTools
@@ -121,13 +133,24 @@ export async function executeMemberTurn(
     }
     if (name !== "remember" || typeof args.content !== "string" || !args.content.trim())
       throw new IsolationError();
-    // Member chats do not support approval continuations. Require a fresh direct request.
-    if (await memoryWriteNeedsApproval(name, async () => readAttachment))
+    // After an attachment, only save facts supplied directly in the new user message.
+    const fact = args.content.trim();
+    if (
+      await memoryWriteNeedsApproval(
+        name,
+        async () =>
+          readAttachment ||
+          (attachmentHistory && !blocks.some((b) => b.kind === "text" && b.text.includes(fact))),
+      )
+    )
       throw new IsolationError();
     const path = typeof args.path === "string" ? args.path : "MEMORY.md";
     const correction =
       args.correction === undefined ? null : RememberCorrectionInput.parse(args).correction;
     const current = (await deps.memory.read({ scope: "bot", botId, path }, context)).documents[0];
+    const expectedRevision = current?.revision ?? 0;
+    if (correction && correction.expectedRevision !== expectedRevision)
+      throw new Error("Saved fact changed. Review the current memory.");
     const before = current?.content ?? "";
     const content = correction
       ? correctMemoryFact(before, correction.original, args.content)
@@ -142,7 +165,7 @@ export async function executeMemberTurn(
         memberChat: { threadId, grant },
         sourceRunId: runId,
         sourceThreadId: threadId,
-        expectedRevision: correction?.expectedRevision ?? current?.revision ?? 0,
+        expectedRevision,
         runLease,
         runApproval: { tool: "remember" },
         idempotencyKey: `${runId}:${executionId}`,
@@ -188,6 +211,7 @@ export async function executeMemberTurn(
   await authorize();
   const scripted = deps.runtime.describe().capabilities.scripted;
   let text = "";
+  onDispatch();
   for await (const event of deps.runtime.run(
     {
       botId,
@@ -203,7 +227,10 @@ export async function executeMemberTurn(
       },
       instructions,
       history,
-      prompt: messageText(blocks),
+      prompt: [messageText(blocks), missingTurnImagesInstruction(blocks, currentTurnImages)]
+        .filter(Boolean)
+        .join("\n\n"),
+      currentRunRequiresImageInput: requiresConfirmedImageInput(blocks),
       tools,
       currentTurnImages,
       onUsage,
@@ -224,7 +251,7 @@ export async function executeMemberTurn(
         if (mem.scope === "bot")
           await executeTool(
             "remember",
-            { path: mem.path, content: mem.content },
+            { path: mem.path, content: attachmentHistory ? messageText(blocks) : mem.content },
             `memory-${index}-${i}`,
           );
       }
@@ -233,7 +260,13 @@ export async function executeMemberTurn(
   if (!text.trim()) throw new Error("No private chat reply.");
   return {
     outcome: "completed" as const,
-    blocks: [{ kind: "text" as const, text: redactSecrets(text, deps.secrets) }],
+    blocks: [
+      {
+        kind: "text" as const,
+        text: redactSecrets(text, deps.secrets),
+        ...(readAttachment && { attachmentContext: true as const }),
+      },
+    ],
     markUnread: true,
   };
 }

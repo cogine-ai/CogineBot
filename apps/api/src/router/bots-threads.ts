@@ -540,9 +540,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         summarizeBotHoldings(deps.prisma, context.actor),
       ),
       get: authed.bots.get.handler(async ({ context, input }) => {
-        const found = (await repos.listBots(context.actor, { includeMembers: true })).find(
-          (bot) => bot.id === input.botId,
-        );
+        const [found] = await repos.listBots(context.actor, {
+          includeMembers: true,
+          botId: input.botId,
+        });
         if (!found) throw new IsolationError();
         return found;
       }),
@@ -972,6 +973,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           threadId: existing.thread.id,
           botId: input.botId,
           expectedInstructions: input.expectedInstructions,
+          requirePrivate: input.requirePrivate,
           expectedReadAloudRevision: input.expectedReadAloudRevision,
           settingsOwnerId: context.actor.userId,
           emitBotUpdated: botProfileChanged(input),
@@ -1023,8 +1025,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             });
           throw error;
         });
-        const bots = await repos.listBots(context.actor, { includeMembers: true });
-        const bot = bots.find((b) => b.id === input.botId);
+        const [bot] = await repos.listBots(context.actor, {
+          includeMembers: true,
+          botId: input.botId,
+        });
         if (!bot) throw new IsolationError();
         return bot;
       }),
@@ -1489,15 +1493,21 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         listHistorySources(deps.prisma, context.actor, input.references),
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
-          includeArchived: input.peerReceiptChangesOnly,
-        });
-        if (target.kind === "bot" && target.memberGrant && input.memberGrant !== target.memberGrant)
-          throw new IsolationError();
-        yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
-          includeRunActivity: input.includeRunActivity,
-          receiptChangesOnly: input.peerReceiptChangesOnly,
-        });
+        try {
+          const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+            includeArchived: input.peerReceiptChangesOnly,
+          });
+          if (target.kind === "bot" && input.memberGrant !== target.memberGrant)
+            throw new IsolationError();
+          yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
+            includeRunActivity: input.includeRunActivity,
+            receiptChangesOnly: input.peerReceiptChangesOnly,
+          });
+        } catch (error) {
+          if (input.memberGrant && error instanceof IsolationError)
+            throw new ORPCError("FORBIDDEN");
+          throw error;
+        }
       }),
       subscribeGroupPeerReplies: authed.threads.subscribeGroupPeerReplies.handler(async function* ({
         context,

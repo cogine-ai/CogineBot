@@ -33,6 +33,7 @@ model User {
   name                        String
   email                       String
   emailVerified               Boolean                      @default(false)
+  memberChatErasurePending    Boolean                      @default(false)
   image                       String?
   createdAt                   DateTime                     @default(now())
   updatedAt                   DateTime                     @updatedAt

@@ -1,4 +1,5 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
 import { IsolationError } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import type { ExecutorDeps } from "../executor.js";
@@ -19,10 +20,14 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
     async (): Promise<{ memberBotId: string } | null> => ({ memberBotId: run.botId }),
   );
   const resolve = vi.fn(async () => ({ provider: "local", id: "personal-default" }));
-  const history = vi.fn(async () => [
-    { role: "bot", blocks: [{ kind: "text", text: "Earlier private answer" }] },
-  ]);
-  const read = vi.fn(async () => ({ documents: [] }));
+  const blocks: MessageBlock[] = [{ kind: "text", text: "My question" }];
+  const history = vi.fn(
+    async (): Promise<{ role: string; blocks: MessageBlock[] }[]> => [
+      { role: "bot", blocks: [{ kind: "text", text: "Earlier private answer" }] },
+    ],
+  );
+  const documents: { path: string; content: string; revision: number }[] = [];
+  const read = vi.fn(async () => ({ documents }));
   const commit = vi.fn(async () => ({ revision: 1 }));
   const file = vi.fn(async () => ({ storageKey: "private-file", size: 4 }));
   const bot = {
@@ -45,11 +50,11 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
         message: {
           findFirstOrThrow: async () => ({
             seq: 3,
-            blocks: [{ kind: "text", text: "My question" }],
+            blocks,
           }),
           findMany: history,
         },
-        artifact: { findFirstOrThrow: file },
+        artifact: { findFirstOrThrow: file, findMany: async () => [] },
       },
       artifacts: { get: async () => Buffer.from("Text") },
       memory: { read, commit },
@@ -68,9 +73,10 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
       resolve,
       { owner: "worker", fence: 1 },
       new AbortController().signal,
+      vi.fn(),
     );
   };
-  return { execute, resolve, history, read, commit, grant, bot, file };
+  return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents };
 }
 
 describe("private member execution", () => {
@@ -78,6 +84,7 @@ describe("private member execution", () => {
     const f = fixture();
     await f.execute(async (input) => {
       expect(input.model.id).toBe("personal-default");
+      expect(input.fallbackModels).toBeUndefined();
       expect(input.instructions).toContain("Use short replies.");
       expect(input.history).toEqual([{ role: "assistant", content: "Earlier private answer" }]);
       expect(input.tools.map((t) => t.name).sort()).toEqual(["read_file", "remember"]);
@@ -137,7 +144,7 @@ describe("private member execution", () => {
   });
   it("scopes attachment reads and refuses a subsequent unapproved memory write", async () => {
     const f = fixture();
-    await f.execute(async (input) => {
+    const reply = await f.execute(async (input) => {
       expect(await input.executeTool!("read_file", { path: "notes.txt" }, "file")).toBe("Text");
       await expect(
         input.executeTool!("remember", { content: "From file" }, "write"),
@@ -149,6 +156,56 @@ describe("private member execution", () => {
       }),
     );
     expect(f.commit).not.toHaveBeenCalled();
+    f.history.mockResolvedValue([{ role: "bot", blocks: reply.blocks }]);
+    f.blocks[0] = { kind: "text", text: "Remember short answers" };
+    await f.execute(async (input) => {
+      await expect(
+        input.executeTool!("remember", { content: "From file" }, "replay"),
+      ).rejects.toThrow(IsolationError);
+      await input.executeTool!("remember", { content: "short answers" }, "direct");
+    });
+    expect(f.commit).toHaveBeenCalledTimes(1);
+  });
+  it("checks the correction against the revision used to compute the replacement", async () => {
+    const f = fixture();
+    f.documents.push({ path: "MEMORY.md", content: "Long replies", revision: 2 });
+    await f.execute(async (input) => {
+      const correct = (expectedRevision: number) =>
+        input.executeTool!(
+          "remember",
+          {
+            path: "MEMORY.md",
+            content: "Short replies",
+            correction: { original: "Long replies", expectedRevision },
+          },
+          "correct",
+        );
+      await expect(correct(3)).rejects.toThrow("Saved fact changed");
+      await correct(2);
+    });
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.commit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "Short replies",
+        expectedRevision: 2,
+      }),
+      expect.objectContaining(viewer),
+    );
+  });
+  it("keeps confirmed image intent and tells the runtime when bytes are unavailable", async () => {
+    const f = fixture();
+    f.blocks.push({
+      kind: "image",
+      name: "image.png",
+      artifactId: "image",
+      mimeType: "image/png",
+      imageHandling: "confirm",
+    });
+    await f.execute(async (input) => {
+      expect(input.currentRunRequiresImageInput).toBe(true);
+      expect(input.currentTurnImages).toBeUndefined();
+      expect(input.prompt).toContain("do not guess its contents");
+    });
   });
   it("drops late replies and tool effects after the originating grant is replaced", async () => {
     const f = fixture();

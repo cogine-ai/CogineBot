@@ -2222,6 +2222,7 @@ function Thread({
           });
       if (abort.signal.aborted || readOnly) return;
       let cursor = next?.cursor ?? -1;
+      let memberGrant = next?.memberGrant;
       let retryMs = 250;
       while (
         !abort.signal.aborted &&
@@ -2229,14 +2230,14 @@ function Thread({
         selectionGeneration === currentSpaceSelectionGeneration() &&
         liveSubscriptionGeneration.current === subscriptionGeneration
       ) {
+        memberGrant ??= snapRef.current?.memberGrant;
+        let denied = false;
         try {
           liveSubscribed.current = true;
           refreshDelegatedApprovals.current();
-          await subscribeThread(
+          const outcome = await subscribeThread(
             {
-              ...(groupId
-                ? { groupId }
-                : { botId: botId!, memberGrant: snapRef.current?.memberGrant }),
+              ...(groupId ? { groupId } : { botId: botId!, memberGrant }),
               includeRunActivity: true,
             },
             cursor,
@@ -2380,8 +2381,9 @@ function Thread({
             abort.signal,
             () => refreshDelegatedApprovals.current(),
           );
+          denied = outcome === "denied";
         } catch {
-          // A full refresh reconciles visible state; the event cursor still resumes without gaps.
+          // Transport errors resume from the last event with the original grant.
         } finally {
           if (liveSubscriptionGeneration.current === subscriptionGeneration) {
             liveSubscribed.current = false;
@@ -2394,12 +2396,12 @@ function Thread({
           liveSubscriptionGeneration.current !== subscriptionGeneration
         )
           break;
-        if (snapRef.current?.memberGrant) {
+        if (memberGrant && denied) {
           commitSnap(null);
           router.replace("/");
           break;
         }
-        if (!jumpScrollTarget.current && !expandedHistoryThread.current) {
+        if (!memberGrant && !jumpScrollTarget.current && !expandedHistoryThread.current) {
           await refresh().catch(() => undefined);
         }
         await abortableDelay(retryMs, abort.signal);

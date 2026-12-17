@@ -1209,7 +1209,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
   };
   async function resolveModel(
     scope: { userId: string; spaceId: string; botId?: string },
-    pin?: ModelChoice & { requiresSpaceModelBinding: boolean },
+    pin?: ModelChoice & { requiresSpaceModelBinding: boolean; usesDefaultThinkingLevel: boolean },
   ): Promise<AgentRunRequest["model"]> {
     const override = scope.botId
       ? await deps.prisma.bot.findFirst({
@@ -1278,7 +1278,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
     const preferences = await thinkingPreferencesForModel(
       deps.prisma,
       scope,
-      credential && !override?.thinkingLevel ? { provider, modelId: id } : null,
+      credential && (pin?.usesDefaultThinkingLevel || !override?.thinkingLevel)
+        ? { provider, modelId: id }
+        : null,
     );
     // The key is resolved for the provider that won above, not before it is known.
     const resolved = await resolveModelKey(
@@ -1292,10 +1294,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
       hasOverride || defaultSelection?.source === "account",
       preferences ? "wait" : undefined,
     );
+    const selectedEffort =
+      pin?.usesDefaultThinkingLevel && preferences
+        ? credential?.defaultModel === id
+          ? ThinkingLevelSchema.safeParse(credential.thinkingLevel).data
+          : null
+        : thinkingLevel;
     const effort = applyThinkingDefault(
       effortModelFromResolved(provider, id, resolved),
       preferences,
-      thinkingLevel ?? resolved.thinkingLevel ?? null,
+      selectedEffort ?? resolved.thinkingLevel ?? null,
       resolved.thinkingLevels,
     );
     return {
@@ -2280,7 +2288,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (viewer) => resolveModel(viewer, run.modelPinned ? run : undefined),
             { owner: workerId, fence },
             signal,
+            () => {
+              openedModelStream = true;
+            },
           ).catch((error: unknown) => {
+            if (!openedModelStream && isDatabaseUnavailable(error)) throw error;
             if (
               error instanceof UnavailableModelForAuthError ||
               (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
@@ -2295,6 +2307,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             return { outcome: "failed" as const, error: "Could not complete this private chat." };
           });
+          if (signal.aborted || !leaseValid) return;
           const finished = await deps.events.finalizeRun({
             spaceId: run.spaceId,
             threadId: run.threadId,
@@ -2373,7 +2386,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           task,
           storedConnections,
           settings,
-          configuredMemory,
+          resolvedMemory,
           savedSkills,
           agentSkills,
           agentSecretRows,
@@ -2416,7 +2429,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               select: { defaultModelProvider: true, defaultModelId: true },
             }),
           ),
-          run.thread?.groupId ? null : deps.memoryProviders.resolve(run.spaceId),
+          deps.memoryProviders.resolve(run.spaceId),
           deps.prisma.taughtSkill.findMany({
             where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
           }),
@@ -2667,6 +2680,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // A previous waiting attempt kept its screen. Track that debt before a
         // handback can race with setup; current user control still fences cleanup.
         registerRetainedScreen();
+        // Existing multi-bot groups are personal. Keep the owner's memory only
+        // when the thread, bot and sender belong to that same account.
+        const ownerMemory =
+          !thread.groupId || (thread.userId === run.userId && bot.userId === run.userId);
+        const configuredMemory = ownerMemory ? resolvedMemory : null;
         const memoryScope = configuredMemory
           ? effectiveMemoryScope(bot.memoryScope, configuredMemory.defaultScope)
           : null;
@@ -2819,7 +2837,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ] = await Promise.all([
           discoveredPromise,
           loadCurrentTurnImages(deps, turnBlocks, context),
-          messagingChannelRun || run.thread?.groupId
+          messagingChannelRun || !ownerMemory
             ? Promise.resolve([])
             : loadAgentMemoryDocuments(deps.memory, bot.id, context),
           // A turn about one item opens with that item's record instead of the list.
@@ -11866,10 +11884,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           setupError instanceof Error && setupError.cause instanceof Error
             ? `: ${setupError.cause.message}`
             : "";
-        const setupMessage = sanitizeConnectorError(
-          setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
-          runSecrets,
-        );
+        const setupMessage = run.memberGrant
+          ? "Private chat setup failed"
+          : sanitizeConnectorError(
+              setupError instanceof Error ? `${setupError.message}${causeMessage}` : setupError,
+              runSecrets,
+            );
         if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
             retryRoutine: true,

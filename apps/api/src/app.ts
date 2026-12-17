@@ -138,6 +138,7 @@ import { requestLogging } from "@rakazo/logging/hono";
 import { MarkdownMemoryStore } from "@rakazo/memory";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { eraseMemberChats } from "./artifacts.js";
 import { createBillingService } from "./billing.js";
 import { mountBillingRoutes } from "./billing-webhook.js";
 import { createAuditRequestIpReader } from "./client-ip.js";
@@ -570,6 +571,7 @@ async function buildApp(
     beforeDeleteUser: async (userId) => {
       // First, so a provider failure aborts deletion before anything is destroyed.
       await billing?.cancelForDeletedUser(userId);
+      await eraseMemberChats({ prisma, artifacts }, userId);
       const bots = await prisma.bot.findMany({
         where: { userId },
         select: { id: true, userId: true, spaceId: true, name: true, archivedAt: true },
@@ -591,28 +593,6 @@ async function buildApp(
           ),
         ),
       );
-      await prisma.$transaction(async (tx) => {
-        const where = {
-          userId,
-          OR: [{ memberBotId: { not: null } }, { retiredMemberBotId: { not: null } }],
-        };
-        await tx.thread.updateMany({ where, data: { memberGrant: null } });
-        const files = await tx.artifact.findMany({
-          where: { userId, memberThreadId: { not: null } },
-          select: { spaceId: true, storageKey: true },
-        });
-        // Retain the storage keys for a retry if physical removal fails.
-        for (const file of files) {
-          await artifacts.remove(file.storageKey, {
-            spaceId: file.spaceId,
-            userId,
-            operationId: "erase-private-file",
-            traceId: "erase-private-file",
-            signal: new AbortController().signal,
-          });
-        }
-        await tx.thread.deleteMany({ where });
-      });
       await removePiUserSessions(env.dataDir, userId);
       await deletePushToken(env.dataDir, userId).catch((error) =>
         getLogger().error("push token removal failed", error),

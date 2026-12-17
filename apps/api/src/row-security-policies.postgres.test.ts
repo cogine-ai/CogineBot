@@ -3128,6 +3128,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(await catalog()).toEqual(predecessor);
       await expect(verifyRuntimeDatabase(runtime!.prisma)).resolves.toMatchObject({
         connectionEnforced: true,
+        memberChatPolicies: "pending activation",
       });
       await expect(
         verifyRuntimeDatabase(runtime!.prisma, { allowPreMemberChats: true }),
@@ -3147,6 +3148,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(await catalog()).toEqual(expected);
       await expect(verifyRuntimeDatabase(runtime!.prisma)).resolves.toMatchObject({
         connectionEnforced: true,
+        memberChatPolicies: "active",
       });
     } finally {
       await connection.query("ROLLBACK");

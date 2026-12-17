@@ -416,6 +416,34 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+test("member chats stay outside creator ordering and computer panels", async ({ page }) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  state.computer = suspendedComputer();
+  state.bots[2]!.chatAccess = {
+    kind: "member",
+    grant: "private",
+    revision: "r1",
+    canWithdraw: false,
+  };
+  state.thread = (route, data) =>
+    json(route, data.botId === "research-two" ? { ...data, memberGrant: "private" } : data);
+  state.reorder = (route) => json(route, { ok: true });
+  await ready(page);
+  const sidebar = page.getByTestId("bots-sidebar");
+  await sidebar.locator('[data-roster-bot-id="research-one"]').focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(() => state.orders).toEqual([["research-one", "chief"]]);
+  await page.getByTitle("Agent computer", { exact: true }).click();
+  await expect(page.getByTestId("computer-preview")).toBeVisible();
+  const member = sidebar.locator('[data-roster-bot-id="research-two"]');
+  await expect(member).toHaveAttribute("draggable", "false");
+  await member.click();
+  await expect.poll(stream.activeTargets).toEqual(["bot:research-two"]);
+  await expect(page.getByTestId("computer-preview")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 for (const transition of ["completed switch", "pending switch", "grant change"] as const) {
   test(`a private member chat never paints stale text after a ${transition}`, async ({ page }) => {
     const { state, errors } = await mockChat(page);

@@ -529,6 +529,7 @@ export const UpdateBotInput = z
     description: z.string().trim().max(BOT_DESCRIPTION_MAX_LENGTH).optional(),
     instructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
     expectedInstructions: z.string().max(BOT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    requirePrivate: z.literal(true).optional(),
     notifyOnFinish: z.boolean().optional(),
     role: BotRoleSchema.optional(),
     color: BotAvatarValueSchema.optional(),

@@ -6,6 +6,8 @@ Studio uses Support to onboard new hires. People can work in one **shared chat**
 
 This branch supports private chats for existing members of the same Space. A creator can share the bot definition. A Space owner can turn sharing off. The creator keeps the original thread. Each other member gets a private thread, files and Markdown memory. The [member executor](../packages/adapters/src/executor/member-chat.ts) uses the sender’s model access. The [chat resolver](../apps/api/src/thread-target.ts) returns `computer: null`. When the creator leaves, the [departure trigger](../packages/db/prisma/migrations/20261212010000_member_chats/migration.sql) turns off sharing. [Organization invitations](../packages/auth/src/index.test.ts) are disabled.
 
+Account deletion revokes the departing member’s grants before removing private files. If storage cleanup fails, retry account deletion to finish it. Private chats remain unavailable during cleanup. Deleting a creator’s account also removes their bots. Other members’ private records stay separate, but they cannot reopen or export those chats once the bot is gone.
+
 **The rest of this document and all seven figures are a proposal.** [Editable design boards](images/member-private-workspaces.html)
 
 ![Studio owns Support. Each turn uses the sender’s authority. One shared thread or separate private sessions read the same team memory.](images/member-private-architecture.png)

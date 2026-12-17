@@ -143,6 +143,7 @@ export default function BotSettingsScreen() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const botLifetime = useRef(0);
+  const accessUnknown = useRef(false);
   useLayoutEffect(() => {
     botLifetime.current += 1;
     return () => {
@@ -151,6 +152,7 @@ export default function BotSettingsScreen() {
   }, [botId]);
 
   const loadSettings = useCallback((next: BotSettingsRecord) => {
+    accessUnknown.current = false;
     setBot(next);
     setModelRevision(undefined);
     setName(next.name);
@@ -402,6 +404,26 @@ export default function BotSettingsScreen() {
     }
     const lifetime = botLifetime.current;
     const current = () => lifetime === botLifetime.current;
+    const refreshAccess = async (reviewProfile: boolean) => {
+      accessUnknown.current = true;
+      const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+      if (!current() || latest?.id !== botId) return;
+      accessUnknown.current = false;
+      if (reviewProfile) loadSettings(latest);
+      else
+        setBot((previous) =>
+          previous?.id === botId ? { ...previous, chatAccess: latest.chatAccess } : previous,
+        );
+    };
+    if (accessUnknown.current) {
+      setPending(true);
+      await refreshAccess(false);
+      if (current()) {
+        setPending(false);
+        setError(t("Bot settings changed. Review them again."));
+      }
+      return;
+    }
     const access = bot.chatAccess;
     const changing =
       access?.kind === "creator" && access.shared !== shared && (!shared || !instructionsConflict);
@@ -441,19 +463,11 @@ export default function BotSettingsScreen() {
       try {
         await rpc("bots/setTeamAccess", { botId, shared, revision });
       } catch (err) {
-        if (!current() || !(err instanceof Error && "code" in err && err.code === "CONFLICT"))
-          throw err;
-        const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
-        if (current() && latest?.id === botId) {
-          if (shared) loadSettings(latest);
-          else if (access?.kind === "creator") {
-            // Keep the private draft. Only adopt a new revision for retrying withdrawal.
-            const next = latest.chatAccess;
-            const chatAccess =
-              next?.kind === "creator" && !next.shared ? { ...access, shared: false } : next;
-            setBot({ ...bot, chatAccess });
-          }
-        }
+        // Even a lost response may have changed the audience. Preserve any private draft.
+        if (current())
+          await refreshAccess(
+            shared && err instanceof Error && "code" in err && err.code === "CONFLICT",
+          );
         throw err;
       }
     };
@@ -466,6 +480,7 @@ export default function BotSettingsScreen() {
         description?: string;
         instructions?: string;
         expectedInstructions?: string;
+        requirePrivate?: true;
         color?: string;
         modelProvider?: string | null;
         modelId?: string | null;
@@ -487,6 +502,11 @@ export default function BotSettingsScreen() {
         input.expectedInstructions = bot.instructions ?? "";
       }
       if (color !== bot.color) input.color = color;
+      if (
+        (!shared || access?.kind !== "creator" || !access.shared) &&
+        BOT_CHAT_PROFILE_FIELDS.some((field) => field in input)
+      )
+        input.requirePrivate = true;
       const modelChanged =
         (selected?.provider ?? null) !== (bot.modelProvider ?? null) ||
         (selected?.modelId ?? null) !== (bot.modelId ?? null) ||
@@ -559,7 +579,10 @@ export default function BotSettingsScreen() {
           ? t("Settings changed elsewhere.")
           : errorText(err, t("Could not save bot")),
       );
-      if (isBotInstructionsConflict(err)) setInstructionsConflict(true);
+      if (isBotInstructionsConflict(err)) {
+        setInstructionsConflict(true);
+        await refreshAccess(false);
+      }
       if (isReadAloudConflict(err)) {
         const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
         if (current() && latest?.id === botId) {

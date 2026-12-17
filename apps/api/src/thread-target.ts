@@ -1064,7 +1064,7 @@ export async function threadImageInputStatus(
           explicitMentions: splitMentionTargets(input.mentions).botMentionIds,
         });
   const runs =
-    target.kind === "draftGroup"
+    target.kind === "draftGroup" || (target.kind === "bot" && target.memberGrant)
       ? []
       : await deps.prisma.run.findMany({
           where: {
@@ -1265,15 +1265,19 @@ export async function sendThreadMessage(
           actor,
           mentionTargets.connectorMentionIds,
         );
+        // A private member send always starts a new turn. An earlier run cannot
+        // receive steering, answer a question or lend this turn its model pin.
         const loadActiveRuns = () =>
-          tx.run.findMany({
-            where: {
-              threadId: target.threadId,
-              botId: target.botId,
-              status: { in: [...ACTIVE_RUN_STATUSES] },
-            },
-            select: imageAdmissionRunSelect,
-          });
+          target.memberGrant
+            ? Promise.resolve([])
+            : tx.run.findMany({
+                where: {
+                  threadId: target.threadId,
+                  botId: target.botId,
+                  status: { in: [...ACTIVE_RUN_STATUSES] },
+                },
+                select: imageAdmissionRunSelect,
+              });
         const needsImageAdmission =
           !modelRequired &&
           input.imageHandling !== "file" &&

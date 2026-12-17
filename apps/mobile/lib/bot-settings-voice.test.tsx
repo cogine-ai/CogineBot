@@ -313,6 +313,7 @@ describe("bot settings device voice menu", () => {
           expect(input).toMatchObject({
             expectedInstructions: "Original",
             instructions: "New draft",
+            requirePrivate: true,
           });
           profile.instructions = "New draft";
           profile.chatAccess = { ...profile.chatAccess, revision: "r2" };
@@ -368,11 +369,43 @@ describe("bot settings device voice menu", () => {
       });
       expect(profile.instructions).toBe("New draft");
       expect(profile.chatAccess.shared).toBe(!shared);
-      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(
-        conflict ? 2 : 1,
-      );
+      expect(mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/get")).toHaveLength(2);
     },
   );
+
+  it("withdraws a share that committed before its response was lost", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    const profile = {
+      ...(await normal("bots/get")),
+      role: "general",
+      description: "Support",
+      instructions: "Original",
+      chatAccess: { kind: "creator", shared: false, revision: "r1" },
+    };
+    mocks.rpc.mockImplementation(async (proc: string, input) => {
+      if (proc === "bots/get") return { ...profile };
+      if (proc === "bots/setTeamAccess") {
+        profile.chatAccess = { ...profile.chatAccess, shared: input.shared, revision: "r2" };
+        if (input.shared) throw new Error("Response lost");
+        return { ok: true };
+      }
+      return normal(proc, input);
+    });
+    await render();
+    for (const choice of ["team", "private"]) {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>(`[data-choice="choice:${choice}"]`)!.click(),
+      );
+      const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => save.click());
+      await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
+      expect(profile.chatAccess.shared).toBe(choice === "team");
+    }
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/setTeamAccess",
+      expect.objectContaining({ revision: "r2", shared: false }),
+    );
+  });
 
   it("clears a hosted voice through the Bot save while preserving device settings", async () => {
     mocks.deviceEnabled = false;
