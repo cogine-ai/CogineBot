@@ -11,7 +11,6 @@ import {
   organizationForMember,
   organizationSeatCount,
   ownedBillingAccounts,
-  runAsSystem,
   syncBillingSnapshot,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -29,9 +28,9 @@ export interface BillingService {
   assertAccess(actor: Actor): Promise<void>;
   checkout(actor: Actor): Promise<{ url: string }>;
   portal(actor: Actor): Promise<{ url: string }>;
-  /** Re-fetches the customer's subscription from the provider and overwrites the stored snapshot. */
+  /** Refreshes the subscription and reconciles seats after a verified provider event. */
   sync(customerId: string): Promise<void>;
-  /** Syncs the actor's organization, e.g. on return from checkout before the webhook lands. */
+  /** Reads the subscription on return from checkout without changing it at the provider. */
   syncForActor(actor: Actor): Promise<void>;
   /** Pushes the organization's member count to the provider. Call when members change. */
   syncSeats(organizationId: string): Promise<void>;
@@ -77,7 +76,7 @@ export function createBillingService(deps: {
       const promise = (async () => {
         const claim = await claimBillingStatusRefresh(prisma, organizationId).catch(reportFailure);
         if (claim.state === "busy") throw unavailable(claim.retryAfterSeconds);
-        if (claim.state === "claimed") await sync(claim.customerId).catch(reportFailure);
+        if (claim.state === "claimed") await pullSnapshot(claim.customerId).catch(reportFailure);
       })().finally(() => {
         if (statusRefreshes.get(organizationId)?.promise === promise)
           statusRefreshes.delete(organizationId);
@@ -145,18 +144,10 @@ export function createBillingService(deps: {
 
   async function reconcileSeats(account: BillingAccount | null) {
     if (!account?.subscriptionItemId || !hasBillingAccess(account.status)) return;
-    const seats = await runAsSystem("count every member of the billed organization", () =>
-      organizationSeatCount(prisma, account.organizationId),
-    );
+    const seats = await organizationSeatCount(prisma, account.organizationId);
     if (account.seats === seats) return;
     await provider.updateSeats(account.subscriptionItemId, seats);
     await pullSnapshot(account.customerId);
-  }
-
-  async function sync(customerId: string) {
-    await pullSnapshot(customerId);
-    // A webhook or billing refresh repairs a failed post-commit membership sync.
-    await reconcileSeats(await prisma.billingAccount.findUnique({ where: { customerId } }));
   }
 
   return {
@@ -225,7 +216,7 @@ export function createBillingService(deps: {
       let account = await billingAccountForOrganization(prisma, organizationId);
       if (account) {
         // Decide from the provider, not a snapshot a missed webhook may have left stale.
-        await sync(account.customerId);
+        await pullSnapshot(account.customerId);
         account = await billingAccountForOrganization(prisma, organizationId);
       }
       if (hasBillingAccess(account?.status ?? null)) {
@@ -261,12 +252,16 @@ export function createBillingService(deps: {
       return result;
     },
 
-    sync,
+    async sync(customerId) {
+      await pullSnapshot(customerId);
+      // A verified webhook retries a failed post-commit membership sync.
+      await reconcileSeats(await prisma.billingAccount.findUnique({ where: { customerId } }));
+    },
 
     async syncForActor(actor) {
       const { organizationId } = await organization(actor);
       const account = await billingAccountForOrganization(prisma, organizationId);
-      if (account) await sync(account.customerId);
+      if (account) await pullSnapshot(account.customerId);
     },
 
     async syncSeats(organizationId) {
@@ -276,7 +271,7 @@ export function createBillingService(deps: {
     async cancelForDeletedUser(userId) {
       for (const account of await ownedBillingAccounts(prisma, userId)) {
         await provider.cancelCustomerSubscriptions(account.customerId);
-        await sync(account.customerId);
+        await pullSnapshot(account.customerId);
       }
     },
   };
