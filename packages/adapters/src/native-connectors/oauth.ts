@@ -1370,9 +1370,20 @@ export class NativeOAuthStore {
   }
 
   /** Server-only. Never expose an installation token to model tools, RPC or the browser. */
-  async githubReadToken(connectionId: string, repositoryId: number, context: AdapterContext) {
+  async githubReadToken(
+    connectionId: string,
+    repositoryId: number,
+    context: AdapterContext,
+    expectedRevision?: string,
+  ) {
     const { config, grant, auth, connection } = await this.authorization(connectionId, context);
     const selected = asRecord(connection.metadata)?.githubRepositoryId;
+    if (
+      expectedRevision !== undefined &&
+      (selected !== repositoryId ||
+        asRecord(connection.metadata)?.authRevision !== expectedRevision)
+    )
+      throw unavailable();
     if (selected != null && selected !== repositoryId) throw unavailable();
     if (config.appId !== "github" || !NativeConfigSettingsSchema.parse(config.config).githubAppSlug)
       throw unavailable();

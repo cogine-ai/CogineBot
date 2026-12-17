@@ -101,10 +101,32 @@ not prove that a Routine receives the intended events.
    App or affect another member. Remove the installation on GitHub to end its
    access for everyone.
 
-The server can request a short-lived installation token for one authorized
-repository with read-only Contents permission. No browser, model or computer
-receives this token. Disconnect blocks further issuance. It cannot recall a
-token already issued by GitHub. This feature does not log in Git or gh.
+### Git in Docker projects
+
+In a direct chat, select one GitHub App account and a working repository.
+Use these standalone shell commands from the project root, substituting the
+selected owner and repository name. The destination must be new for clone.
+
+```sh
+git clone https://github.com/OWNER/REPO.git
+git -C REPO fetch origin
+git -C REPO pull --ff-only
+```
+
+Each read rechecks the member's task account and repository selection. The
+server issues a short-lived installation token for that repository with
+read-only Contents permission. The trusted Docker supervisor receives it
+over its authenticated internal connection. Use a private network or TLS
+for that connection. A disposable Git process uses a path-scoped credential
+helper in memory-backed storage without mounting the project. Only the bare
+repository crosses into the offline project, where checkout and fast-forward
+updates run. Each read transfers the full history and must fit in 512 MiB of
+temporary storage. Disconnect prevents future issuance but does not erase
+files already copied to the project or revoke an outstanding token.
+
+This does not sign a desktop terminal or `gh` in, enable push, or give
+ordinary project commands network access. Other providers keep their
+existing shell behavior.
 
 ### Working repository
 

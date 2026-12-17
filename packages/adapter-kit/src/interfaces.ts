@@ -95,6 +95,14 @@ import type {
   WorkspaceExportLimits,
 } from "./types.js";
 
+export interface ProjectCommandRequest {
+  command: string;
+  cwd?: string;
+  timeoutMs: number;
+  /** Internal only. Never serialize this field into a tool event or shell environment. */
+  git?: { operation: "clone" | "fetch" | "pull"; fullName: string; accessToken: string };
+}
+
 export interface SandboxProvider {
   describe(): AdapterDescriptor<SandboxCapabilities>;
   /** Inspect an existing workspace without starting, extending, or creating a computer. */
@@ -148,7 +156,7 @@ export interface SandboxProvider {
   /** Execute with only project files mounted, independently of desktop sessions and credentials. */
   executeProject?(
     computer: ComputerRef,
-    request: { command: string; cwd?: string; timeoutMs: number },
+    request: ProjectCommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent>;
   inspectBackgroundWork?(

@@ -9,6 +9,7 @@ import type {
   ControlLeaseRef,
   PortableFile,
   ProcessEvent,
+  ProjectCommandRequest,
   SandboxPowerState,
   SandboxProvider,
   ScreenRequest,
@@ -182,7 +183,7 @@ export class HostAwareSandbox implements SandboxProvider {
 
   async *executeProject(
     computer: ComputerRef,
-    request: { command: string; cwd?: string; timeoutMs: number },
+    request: ProjectCommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent> {
     const provider = this.route(computer);

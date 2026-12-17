@@ -12,6 +12,7 @@ import type {
   PageBrowserResult,
   PortableFile,
   ProcessEvent,
+  ProjectCommandRequest,
   SandboxPowerState,
   SandboxProvider,
   ScreenRequest,
@@ -242,7 +243,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async *executeProject(
     computer: ComputerRef,
-    request: { command: string; cwd?: string; timeoutMs: number },
+    request: ProjectCommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent> {
     if (computer.kind !== "docker") throw new Error("A Docker project computer is required");
@@ -251,7 +252,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/project-exec`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ command: request.command, cwd: request.cwd, timeoutMs }),
+      body: JSON.stringify(
+        request.git
+          ? { git: request.git, timeoutMs }
+          : { command: request.command, cwd: request.cwd, timeoutMs },
+      ),
       redirect: "error",
       signal,
     });

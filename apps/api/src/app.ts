@@ -655,6 +655,7 @@ async function buildApp(
       allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
       network: remoteConnectors,
     }),
+    projectGitAuth: native.oauth,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
