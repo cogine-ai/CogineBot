@@ -299,6 +299,7 @@ async function main() {
       allowPrivateEndpoint,
     }),
     projectGitAuth: native.oauth,
+    cloudT3: { mode: process.env.CLOUD_T3_MODE, botId: process.env.CLOUD_T3_BOT_ID },
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");

@@ -328,6 +328,7 @@ import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import { executeCloudAgentTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
+import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -956,6 +957,7 @@ const pendingRunConnection = {
 
 export interface ExecutorDeps {
   projectGitAuth?: ProjectGitAuth;
+  cloudT3?: { mode: string | undefined; botId: string | undefined };
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
   /** Routine schedule and model-visible current time. Leases use wall time. */
@@ -3767,9 +3769,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerInstruction = dockerToolInstruction
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
+        const cloudMode = cloudT3Mode(deps.cloudT3?.mode, {
+          selected: deps.cloudT3?.botId === bot.id,
+          kind: computerKind,
+          mode: computerMode,
+          owner: bot.userId === run.userId,
+          direct: directOwnedChat,
+          held: heldForTakeover,
+        });
+        const cloudInstruction = cloudMode
+          ? "Cloud T3 runs on this dedicated desktop. Use shell at root: cloud-t3 list REPO creates a separate writable checkout from the project's committed HEAD under t3-projects/REPO once, then lists threads. It never syncs back automatically. Use cloud-t3 show REPO THREAD_ID for mcp: threads. " +
+            (cloudMode === "full-access"
+              ? "Only on explicit user request: cloud-t3 start REPO PROVIDER MODEL MESSAGE or cloud-t3 send REPO THREAD_ID MESSAGE. These run with full desktop access. Pass literal single-line text, no shell quoting. Check the result with show. "
+              : "")
+          : "";
         const workspaceInstruction =
           computerKind === "docker"
-            ? (directOwnedChat && deps.projectGitAuth
+            ? cloudInstruction +
+              (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
                 : "") +
               "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
@@ -7729,6 +7746,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
                 throw new Error("Isolated project execution is unavailable on this computer");
               }
+              const t3Args = projectComputer
+                ? cloudT3Command(command, bot.id, cloudMode)
+                : undefined;
+              if (t3Args && cwd && cwd !== "." && cwd !== "/workspace")
+                throw new Error("Run cloud-t3 from the project root.");
               const gitRequest =
                 projectComputer && directOwnedChat && deps.projectGitAuth
                   ? parseProjectGit(command, cwd)
@@ -7747,37 +7769,48 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   git.accessToken,
                   Buffer.from(`x-access-token:${git.accessToken}`).toString("base64"),
                 ]);
-              const events = projectComputer
-                ? deps.sandbox.executeProject!(
+              const events = t3Args
+                ? deps.sandbox.execute(
                     computer,
-                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs(), ...(git ? { git } : {}) },
+                    { argv: t3Args, timeoutMs: sandboxCommandTimeoutMs() },
                     context,
                   )
-                : deps.sandbox.execute(
-                    computer,
-                    {
-                      argv: [
-                        "bash",
-                        "-c",
-                        BACKGROUND_WORK_LAUNCH,
-                        "rakazo-background-launch",
-                        // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
-                        // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
-                        storedComputer.id,
-                        runId,
-                        commandId,
+                : projectComputer
+                  ? deps.sandbox.executeProject!(
+                      computer,
+                      {
                         command,
-                      ],
-                      cwd,
-                      env:
-                        commandEnvironment && Object.keys(commandEnvironment.env).length > 0
-                          ? commandEnvironment.env
-                          : undefined,
-                      unsetEnv: commandEnvironment?.unsetEnv,
-                      timeoutMs: sandboxCommandTimeoutMs(),
-                    },
-                    context,
-                  );
+                        cwd,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                        ...(git ? { git } : {}),
+                      },
+                      context,
+                    )
+                  : deps.sandbox.execute(
+                      computer,
+                      {
+                        argv: [
+                          "bash",
+                          "-c",
+                          BACKGROUND_WORK_LAUNCH,
+                          "rakazo-background-launch",
+                          // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
+                          // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
+                          storedComputer.id,
+                          runId,
+                          commandId,
+                          command,
+                        ],
+                        cwd,
+                        env:
+                          commandEnvironment && Object.keys(commandEnvironment.env).length > 0
+                            ? commandEnvironment.env
+                            : undefined,
+                        unsetEnv: commandEnvironment?.unsetEnv,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                      },
+                      context,
+                    );
               const observed = await observeShellCommand(events, {
                 secrets: runSecrets,
                 onVerifiedExit: (code) => {

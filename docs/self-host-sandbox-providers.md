@@ -72,6 +72,42 @@ docker run --rm --network none --read-only --cap-drop ALL \
   -i PATH=/usr/local/bin:/usr/bin:/bin /opt/rakazo-project/check-dev-tools
 ```
 
+### T3 Code on a dedicated development computer
+
+The development image includes T3 Code 0.1.15 and Codex CLI. The desktop starts
+T3 on demand on its own loopback interface. No desktop port or MCP token is
+published. The existing personal T3 connector works independently.
+
+1. Select a dedicated Docker computer with the development image. Keep team
+   computers and member chats outside this flow.
+2. Set `CLOUD_T3_BOT_ID` to the one Bot ID and `CLOUD_T3_MODE=inspect` on the API
+   and worker. Restart both. Omit these settings to disable the bridge.
+3. In an owner direct chat, clone the selected repository with project Git.
+   Ask the Bot to run `cloud-t3 list REPO` at the project root. The first call
+   copies the local committed HEAD to `~/t3-projects/REPO` and removes origin.
+   The copy persists independently. Later pulls, uncommitted project edits and
+   changes in T3 do not sync. Do not reuse a name for a different repository.
+4. For a trusted private machine only, sign into the provider inside the
+   desktop, for example with `codex login --device-auth`. T3 CLI launches with
+   full access to this computer, including its network, credentials and files.
+   Enable `CLOUD_T3_MODE=full-access` only if this is acceptable. This opt-in
+   permits the selected Bot to start and send tasks without a separate T3
+   approval. Keep it disabled for untrusted projects.
+5. Use `cloud-t3 start REPO PROVIDER MODEL MESSAGE` with a literal one-line
+   message. Use `cloud-t3 show REPO THREAD_ID` to check the result and
+   `cloud-t3 send REPO THREAD_ID MESSAGE` to continue. Only MCP thread IDs
+   listed for the project are accepted. A launch receipt is not a completed
+   turn. Check status before retrying. There is no automatic wake or sleep
+   lease for these threads. Keep the desktop awake during a task.
+
+No GitHub write credential is passed to T3. Disabling the bridge prevents new
+calls but does not stop existing threads or revoke a provider login. Stop the
+thread and sign out on the desktop before repurposing a computer.
+
+Run `infra/sandboxes/computer-dev/test-t3.sh rakazo/computer:dev` to exercise
+local checkout, launch, read, follow-up, project separation and recovery with
+network access disabled. The smoke test does not require a paid model.
+
 ## `none`
 
 Runs API/web without provisioning bot computers.

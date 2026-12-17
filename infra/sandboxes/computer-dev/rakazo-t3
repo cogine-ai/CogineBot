@@ -1,0 +1,94 @@
+#!/usr/bin/python3 -I
+"""Private desktop bridge. The executor passes fixed argv, never a shell program."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+os.umask(0o077)
+os.environ.pop("RAKAZO_COMPUTER_CONTROL_TOKEN", None)
+os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+home = Path.home()
+state = home / ".rakazo-t3"
+state.mkdir(exist_ok=True)
+os.environ["T3CODE_HOME"] = str(state)
+bot, action, repo, *args = sys.argv[1:]
+if not re.fullmatch(r"[\w-]+", bot) or not re.fullmatch(r"\w[\w.-]*", repo):
+    sys.exit("Invalid project")
+projects = home / "t3-projects"
+projects.mkdir(exist_ok=True)
+target = projects / repo
+source = Path("/workspace") / bot / repo
+
+
+def threads():
+    result = subprocess.run(["t3", "thread", "list", "--json"], cwd=target,
+                            capture_output=True, text=True, timeout=10)
+    return json.loads(result.stdout) if result.returncode == 0 else None
+
+
+with (state / "startup.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if not target.exists():
+        if source.resolve() != source or not (source / ".git").is_dir() or (source / ".git").is_symlink():
+            sys.exit("Clone a project repository before using cloud T3.")
+        with tempfile.TemporaryDirectory(dir=projects) as stage:
+            checkout = Path(stage) / "checkout"
+            subprocess.run(["git", "clone", "--no-local", "--quiet", str(source), str(checkout)], check=True)
+            subprocess.run(["git", "remote", "remove", "origin"], cwd=checkout, check=True)
+            checkout.rename(target)
+    if target.resolve() != target or not (target / ".git").is_dir():
+        sys.exit("Invalid T3 worktree")
+    pidfile = state / "server.pid"
+    pid = pidfile.read_text().strip() if pidfile.exists() else ""
+    def running():
+        return pid.isdigit() and Path(f"/proc/{pid}/exe").resolve() == Path("/opt/t3/t3")
+
+    if running() and threads() is None:
+        # The previous process may still be flushing its database on shutdown.
+        for _ in range(10):
+            if not running():
+                break
+            time.sleep(0.4)
+    if not running():
+        with (state / "server.log").open("ab") as log:
+            server = subprocess.Popen(["t3", "--host", "127.0.0.1", "--port", "3773",
+                                       "--no-browser", "--auto-bootstrap-project-from-cwd"],
+                                      cwd=target, stdin=subprocess.DEVNULL, stdout=log,
+                                      stderr=log, start_new_session=True)
+        pidfile.write_text(str(server.pid))
+        for _ in range(30):
+            time.sleep(0.4)
+            if server.poll() is not None:
+                sys.exit("T3 startup failed. Check the private desktop server log.")
+            if threads() is not None:
+                break
+    rows = threads()
+    if rows is None:
+        subprocess.run(["t3", "project", "add", str(target)], capture_output=True, timeout=10)
+        rows = threads()
+    if rows is None:
+        sys.exit("T3 project unavailable")
+
+if action == "list":
+    print(json.dumps([{k: t.get(k) for k in ("threadId", "title", "status", "model")}
+                      for t in rows if t["threadId"].startswith("mcp:")]))
+    sys.exit(0)
+if action in ("show", "send"):
+    if not args[0].startswith("mcp:") or not any(t["threadId"] == args[0] for t in rows):
+        sys.exit("Unknown thread for this project")
+    command = ["t3", "thread", action, "--json", args[0]]
+    if action == "show":
+        os.chdir(target)
+        os.execvp("t3", command)
+elif action == "start":
+    command = ["t3", "thread", "start", "--json", "--provider", args[0], "--model", args[1], "."]
+else:
+    sys.exit("Unknown operation")
+result = subprocess.run(command + ["-"], input=args[-1], text=True, cwd=target)
+sys.exit(result.returncode)
