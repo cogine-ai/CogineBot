@@ -80,7 +80,7 @@ export const ChatAccessSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("creator"), shared: z.boolean(), revision: z.string() }),
   z.object({
     kind: z.literal("member"),
-    grant: Id,
+    grant: Id.nullable(),
     canWithdraw: z.boolean(),
     revision: z.string(),
   }),
@@ -103,7 +103,8 @@ export const BotSchema = z.object({
   attentionMessageId: Id.nullable().optional(),
   parentBotId: Id.nullable(),
   memoryScope: MemoryScopeSchema.nullable(),
-  threadId: Id,
+  /** A shared bot has no active member thread until this user opens it. */
+  threadId: Id.nullable(),
   preview: z.string(),
   status: z.string(),
   runErrorId: Id.nullable().default(null),

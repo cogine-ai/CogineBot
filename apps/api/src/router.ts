@@ -520,12 +520,16 @@ export function createRouter(deps: RouterDeps) {
       const active = bots.find((bot) => bot.id === input.botId) ?? bots[0];
       const [thread, routines] = active
         ? await Promise.all([
-            resolveChatTarget(deps.prisma, actor, { botId: active.id }).then((target) =>
-              threadSnapshot(deps, target, input.includeRunActivity),
+            resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: true }).then(
+              (target) => threadSnapshot(deps, target, input.includeRunActivity),
             ),
             active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
           ])
         : [null, []];
+      if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
+        active.threadId = thread.threadId;
+        active.chatAccess.grant = thread.memberGrant;
+      }
       return {
         me,
         bots,

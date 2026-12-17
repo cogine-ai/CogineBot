@@ -420,9 +420,10 @@ test("member chats stay outside creator ordering and computer panels", async ({ 
   const { state, errors } = await mockChat(page);
   const stream = await controlledStream(page);
   state.computer = suspendedComputer();
+  state.bots[2]!.threadId = null;
   state.bots[2]!.chatAccess = {
     kind: "member",
-    grant: "private",
+    grant: null,
     revision: "r1",
     canWithdraw: false,
   };
@@ -440,6 +441,8 @@ test("member chats stay outside creator ordering and computer panels", async ({ 
   await expect(member).toHaveAttribute("draggable", "false");
   await member.click();
   await expect.poll(stream.activeTargets).toEqual(["bot:research-two"]);
+  await expect(page.getByTestId("thread-loading")).toHaveCount(0);
+  expect(state.threadReads.filter(({ botId }) => botId === "research-two")).toHaveLength(1);
   await expect(page.getByTestId("computer-preview")).toHaveCount(0);
   expect(errors).toEqual([]);
 });

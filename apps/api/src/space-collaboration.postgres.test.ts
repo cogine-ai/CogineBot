@@ -189,6 +189,20 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       );
     }
     expect((await profile()).chatAccess).toEqual(published.chatAccess);
+    const discover = async () => {
+      const list = await call<Bot[]>("bots/list", {}, memberCookie, owner.spaceId);
+      const details = await call<Bot>("bots/get", target, memberCookie, owner.spaceId);
+      expect(list.find((bot) => bot.id === botId)).toEqual(details);
+      expect(details).toMatchObject({
+        threadId: null,
+        preview: "",
+        chatAccess: { kind: "member", grant: null },
+      });
+    };
+    await discover();
+    expect(
+      await handles.prisma.thread.count({ where: { memberBotId: botId, userId: member.userId } }),
+    ).toBe(0);
     const [first, second] = await Promise.all([open(), open()]);
     expect(first.threadId).not.toBe(original.threadId);
     expect(first.messages).toEqual([]);
@@ -356,8 +370,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(
       (await request("artifacts/listVersions", versions, memberCookie, owner.spaceId)).ok,
     ).toBe(false);
-    expect((await request("threads/get", target, memberCookie, owner.spaceId)).ok).toBe(false);
+    expect((await request("threads/get", target, memberCookie, owner.spaceId)).status).toBe(404);
     await publish(true);
+    await discover();
     const reconnect = await request(
       "threads/subscribe",
       { botId, cursor: 0, memberGrant: first.memberGrant },
@@ -389,7 +404,15 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       (await request("artifacts/get", { botId, artifactId: file.id }, memberCookie, owner.spaceId))
         .ok,
     ).toBe(false);
-    const restored = await open();
+    const bootstrap = await memberCall<{ thread: ThreadSnapshot; bots: Bot[] }>(
+      "bootstrap",
+      target,
+    );
+    const restored = bootstrap.thread;
+    expect(bootstrap.bots.find((bot) => bot.id === botId)).toMatchObject({
+      threadId: restored.threadId,
+      chatAccess: { kind: "member", grant: restored.memberGrant },
+    });
     expect(await memberCall("artifacts/list", target)).toMatchObject([{ id: file.id }]);
     expect(restored.threadId).toBe(first.threadId);
     expect(restored.messages).toEqual(beforeWithdrawal.messages);

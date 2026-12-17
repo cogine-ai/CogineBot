@@ -825,9 +825,10 @@ export function ShellPage() {
   const inGroup = Boolean(groupId);
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
+  const isMemberChat = memberGrant !== undefined;
   // A creator panel can outlive its route until effects run. Never mount it for a member.
   const panel =
-    memberGrant &&
+    isMemberChat &&
     requestedPanel !== "settings" &&
     requestedPanel !== "create" &&
     requestedPanel !== "create-group"
@@ -1134,7 +1135,7 @@ export function ShellPage() {
   const computerVisible = useRef(false);
   const computerSelection = currentSpaceSelectionGeneration();
   const [savedFilesBotId, setSavedFilesBotId] = useState<string | null>(null);
-  const watchingComputer = !memberGrant && (panel === "computer" || computerOpen);
+  const watchingComputer = !isMemberChat && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
@@ -2608,7 +2609,7 @@ export function ShellPage() {
   ]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || memberGrant === null) return;
     // Opening a bot clears the manual unread flag so it can auto-read again.
     manuallyUnread.current.delete(active.id);
     const markVisibleBotRead = () => {
@@ -2621,7 +2622,7 @@ export function ShellPage() {
       window.removeEventListener("focus", markVisibleBotRead);
       document.removeEventListener("visibilitychange", markVisibleBotRead);
     };
-  }, [active?.id, markBotReadIfVisible]);
+  }, [active?.id, memberGrant, markBotReadIfVisible]);
 
   // Entering a conversation resets its history window; retrying the same reader does not.
   useEffect(() => {
@@ -2658,7 +2659,7 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
-        if (status === "recovering" && memberGrant && reader.ownsReader()) {
+        if (status === "recovering" && isMemberChat && reader.ownsReader()) {
           commitSnapshot(null);
           setPanel(null);
           void refreshBots().catch(() => undefined);
@@ -2671,7 +2672,7 @@ export function ShellPage() {
         bootstrappedThread.current = null;
         // Pending search jumps load the around-page separately; avoid replacing it with latest.
         const initial = await reader.read(
-          primed?.botId === active.id
+          primed?.botId === active.id && primed.memberGrant === memberGrant
             ? Promise.resolve(primed)
             : pendingJump
               ? readThreadSnapshot(abort.signal, (signal) =>
@@ -2679,6 +2680,23 @@ export function ShellPage() {
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
+        // A first open supplies the grant. Hand this snapshot to the reader bound
+        // to it, without another GET or a subscription with a missing grant.
+        if (memberGrant === null && initial.memberGrant && reader.ownsReader()) {
+          const grant = initial.memberGrant;
+          abort.abort();
+          bootstrappedThread.current = initial;
+          setBots((current) =>
+            current.map((bot) =>
+              bot.id === active.id &&
+              bot.chatAccess?.kind === "member" &&
+              bot.chatAccess.grant === null
+                ? { ...bot, threadId: initial.threadId, chatAccess: { ...bot.chatAccess, grant } }
+                : bot,
+            ),
+          );
+          return initial;
+        }
         const committed = snapshotRef.current;
         if (
           reader.ownsReader() &&
@@ -2702,7 +2720,7 @@ export function ShellPage() {
             botId: active.id,
             cursor,
             includeRunActivity: true,
-            memberGrant,
+            memberGrant: memberGrant ?? undefined,
           },
           { signal: abort.signal },
         ),
@@ -2801,6 +2819,7 @@ export function ShellPage() {
   }, [
     active?.id,
     memberGrant,
+    isMemberChat,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
@@ -3875,7 +3894,7 @@ export function ShellPage() {
   const transcriptCache = botTranscriptCache.current;
   const cachedThread =
     !activeSnapshot &&
-    !memberGrant &&
+    !isMemberChat &&
     !messageDeepLink &&
     active &&
     bootstrapMe?.userId === userId &&
@@ -5381,7 +5400,7 @@ export function ShellPage() {
 
   useEffect(() => {
     if (!panelStorageKey) return;
-    if (memberGrant) {
+    if (isMemberChat) {
       observedPanelKey.current = panelStorageKey;
       pendingPanelRestore.current = null;
       pendingExplicitPanel.current = false;
@@ -5447,7 +5466,7 @@ export function ShellPage() {
     panelStorageKey,
     active?.id,
     inGroup,
-    memberGrant,
+    isMemberChat,
     requestedPanel,
     panel,
     resetRoutineEditor,

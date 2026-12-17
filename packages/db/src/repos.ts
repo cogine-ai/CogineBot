@@ -18,7 +18,7 @@ import {
 import type { Prisma, PrismaClient } from "./client.js";
 import type { ComputerMode } from "./computers.js";
 import { ComputerLimitError, ensureComputerRecord, parseComputerMode } from "./computers.js";
-import { chatAudience, chatRevision, ensureMemberChat } from "./member-chats.js";
+import { chatAudience, chatRevision } from "./member-chats.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
 import { BotSectionNameConflictError, IsolationError } from "./scope.js";
@@ -250,7 +250,7 @@ function rosterRunErrorId(
   return latestRun.id;
 }
 
-function mapBot(
+function mapBot<T extends string | null>(
   bot: {
     id: string;
     spaceId: string;
@@ -267,7 +267,7 @@ function mapBot(
     memoryScope: string | null;
     createdAt: Date;
     updatedAt: Date;
-    thread: { id: string; unread: boolean } | null;
+    thread: { id: T; unread: boolean } | null;
     computer: { scope: string } | null;
     voiceId?: string | null;
     autoSpeak?: boolean;
@@ -288,7 +288,7 @@ function mapBot(
   status = "idle",
   attentionMessageId: string | null = null,
   runErrorId: string | null = null,
-): Bot {
+): Bot & { threadId: T } {
   if (!bot.thread) {
     throw new IsolationError("Bot is missing its thread");
   }
@@ -707,37 +707,24 @@ export function createRepos(prisma: PrismaClient) {
         orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
       });
       const shared = options.archived ? [] : (audience?.shared ?? []);
-      const loadMemberThreads = (ids: string[]) =>
-        prisma.thread.findMany({
-          where: {
-            spaceId: actor.spaceId,
-            userId: actor.userId,
-            memberBotId: { in: ids },
-            memberGrant: { not: null },
-          },
-          include: {
-            messages: { orderBy: { seq: "desc" }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
-            runs: latestBotRunSelection,
-          },
-        });
-      const opened = shared.length ? await loadMemberThreads(shared.map((b) => b.id)) : [];
+      // Discovering a shared bot never creates a chat or renews a withdrawn grant.
+      const opened = shared.length
+        ? await prisma.thread.findMany({
+            where: {
+              spaceId: actor.spaceId,
+              userId: actor.userId,
+              memberBotId: { in: shared.map((bot) => bot.id) },
+              memberGrant: { not: null },
+            },
+            include: {
+              messages: { orderBy: { seq: "desc" }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
+              runs: latestBotRunSelection,
+            },
+          })
+        : [];
       const memberThreads = new Map(opened.map((t) => [t.memberBotId, t]));
-      const missing = shared.filter((bot) => !memberThreads.has(bot.id));
-      for (const bot of missing) {
-        try {
-          await ensureMemberChat(prisma, actor, bot.id);
-        } catch (error) {
-          // Sharing may have ended since discovery. Omit that bot without losing the roster.
-          if (!(error instanceof IsolationError)) throw error;
-        }
-      }
-      if (missing.length) {
-        for (const thread of await loadMemberThreads(missing.map((b) => b.id))) {
-          memberThreads.set(thread.memberBotId, thread);
-        }
-      }
       const [previews, attention] = await Promise.all([
-        loadThreadPreviews(prisma, [...bots.map((bot) => bot.thread), ...memberThreads.values()]),
+        loadThreadPreviews(prisma, [...bots.map((bot) => bot.thread), ...opened]),
         loadThreadAttention(
           prisma,
           bots.flatMap((bot) => (bot.thread ? [bot.thread.id] : [])),
@@ -763,26 +750,27 @@ export function createRepos(prisma: PrismaClient) {
       );
       // Preview projection can outlive a withdrawal and republication. Match the
       // exact grant we read, without re-opening any threads during this check.
-      if (!memberThreads.size) return owned;
-      const live = await prisma.thread.findMany({
-        where: {
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-          id: { in: Array.from(memberThreads.values(), (thread) => thread.id) },
-          memberGrant: { not: null },
-        },
-        select: { id: true, memberGrant: true },
-      });
+      const live = opened.length
+        ? await prisma.thread.findMany({
+            where: {
+              spaceId: actor.spaceId,
+              userId: actor.userId,
+              id: { in: opened.map((thread) => thread.id) },
+              memberGrant: { not: null },
+            },
+            select: { id: true, memberGrant: true },
+          })
+        : [];
       const grants = new Map(live.map((thread) => [thread.id, thread.memberGrant]));
       for (const bot of shared) {
         const thread = memberThreads.get(bot.id);
-        if (!thread?.memberGrant || thread.memberGrant !== grants.get(thread.id)) continue;
-        const latest = thread.runs[0];
+        if (thread && thread.memberGrant !== grants.get(thread.id)) continue;
+        const latest = thread?.runs[0];
         owned.push({
           ...mapBot(
             {
               ...bot,
-              thread,
+              thread: thread ?? { id: null, unread: false },
               computer: null,
               notifyOnFinish: false,
               pinned: false,
@@ -790,7 +778,7 @@ export function createRepos(prisma: PrismaClient) {
               parentBotId: null,
               memoryScope: "isolated",
             },
-            previews.get(thread.id) ?? "",
+            thread ? (previews.get(thread.id) ?? "") : "",
             latest && activeRunSelection.where.status.in.some((status) => status === latest.status)
               ? latest.status
               : "idle",
@@ -799,7 +787,7 @@ export function createRepos(prisma: PrismaClient) {
           ),
           chatAccess: {
             kind: "member",
-            grant: thread.memberGrant,
+            grant: thread?.memberGrant ?? null,
             canWithdraw: audience?.owner ?? false,
             revision: chatRevision(bot),
           },
@@ -852,7 +840,7 @@ export function createRepos(prisma: PrismaClient) {
           runId?: string;
         };
       },
-    ): Promise<Bot> {
+    ): Promise<Bot & { threadId: string }> {
       let color = input.color;
       if (color === undefined) {
         const count = await prisma.bot.count({

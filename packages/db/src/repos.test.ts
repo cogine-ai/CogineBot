@@ -56,6 +56,44 @@ function reposFor(memoryScope: string | null) {
 }
 
 describe("createRepos.listBots", () => {
+  it("drops the private preview if its grant changes while resolving message visibility", async () => {
+    let grant = "first";
+    const prisma = {
+      $queryRaw: async () => [],
+      spaceMember: {
+        findUnique: async () => ({ role: "member" }),
+        findFirst: async () => ({ id: "other" }),
+      },
+      bot: {
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([{ ...baseBot, userId: "other" }])
+          .mockResolvedValue([]),
+      },
+      thread: {
+        findMany: async () => [
+          {
+            ...baseBot.thread,
+            memberBotId: baseBot.id,
+            memberGrant: grant,
+            messages: [
+              { seq: 1, runId: "run", blocks: [{ kind: "text", text: "Private preview" }] },
+            ],
+          },
+        ],
+      },
+      run: {
+        findMany: async () => {
+          grant = "replacement";
+          return [];
+        },
+      },
+    } as unknown as PrismaClient;
+    const bots = await createRepos(prisma).listBots(actor, { includeMembers: true });
+    expect(grant).toBe("replacement");
+    expect(bots).toEqual([]);
+  });
+
   it("maps the same current approval target into full and cross-space navigation rows", async () => {
     vi.mocked(loadThreadAttention).mockResolvedValue(
       new Map([

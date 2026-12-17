@@ -111,7 +111,7 @@ export async function spawnBot(
     isDeploymentOwner: false,
   };
   let duplicate = false;
-  let created: Pick<Bot, "id" | "name" | "title" | "threadId">;
+  let created: Pick<Bot, "id" | "name" | "title"> & { threadId: string };
   try {
     const parent = await deps.prisma.bot.findFirst({
       where: { id: input.spawnedBy.id, userId: actor.userId, spaceId: actor.spaceId },

@@ -1181,7 +1181,7 @@ function Thread({
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
-  activeThreadId.current = notificationThreadId;
+  activeThreadId.current = notificationThreadId ?? undefined;
   const currentBotStatus = snap ? snap.run?.status : currentBot?.status;
   const runs = snap?.activeRuns ?? (snap?.run ? [snap.run] : []);
   const workStatus = selectRunStatus(snap ?? null, runs, false);
@@ -2157,7 +2157,7 @@ function Thread({
       }
       void refreshMentionBots();
       setMentionConnectionsRevision((revision) => revision + 1);
-      markReadIfVisible();
+      if (!botId || snapRef.current?.botId === botId) markReadIfVisible();
       if (!readOnly) speakFinishedReplyRef.current();
     }, [botId, readOnly, markReadIfVisible, refreshMentionBots]),
   );
@@ -2236,6 +2236,7 @@ function Thread({
             return null;
           });
       if (abort.signal.aborted || readOnly) return;
+      if (next && botId) markReadIfVisible();
       let cursor = next?.cursor ?? -1;
       let memberGrant = next?.memberGrant;
       let retryMs = 250;

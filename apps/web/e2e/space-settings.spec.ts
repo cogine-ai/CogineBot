@@ -740,7 +740,10 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
       (spaceId) => localStorage.setItem("rakazo:space-id", spaceId),
       owner.spaceId,
     );
-    await member.goto(new URL(page.url()).pathname);
+    const peer = await inSpace<Bot>(member, owner.spaceId, "bots/create", { name: "Research" });
+    await member.goto(new URL(page.url()).pathname.replace(botId, peer.id));
+    await expect(member.getByTestId("bot-settings-trigger")).toContainText("Research");
+    await member.locator(`[data-roster-bot-id="${botId}"]`).click();
     const composer = member.getByRole("combobox", { name: "Message Support", exact: true });
     await expect(composer).toBeVisible();
     await composer.fill("Remember that I prefer short answers.");
@@ -756,7 +759,6 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(member.locator(`[data-roster-bot-id="${botId}"]`)).toHaveCount(0);
     await expect(member.getByText("Remember that I prefer short answers.")).toHaveCount(0);
-    const peer = await inSpace<Bot>(member, owner.spaceId, "bots/create", { name: "Research" });
     const profile = await inSpace<Bot>(member, owner.spaceId, "bots/get", { botId: peer.id });
     await inSpace(member, owner.spaceId, "bots/setTeamAccess", {
       botId: peer.id,

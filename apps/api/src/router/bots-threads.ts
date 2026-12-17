@@ -1445,14 +1445,19 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return threadHead(deps.prisma, target);
       }),
       get: authed.threads.get.handler(async ({ context, input }) => {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
-          openMember: true,
-          includeArchived: true,
-        });
-        return projectThreadPageFallbacks(
-          await threadSnapshot(deps, target, input.includeRunActivity),
-          context.supportsWebsiteLoginCard,
-        );
+        try {
+          const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+            openMember: true,
+            includeArchived: true,
+          });
+          return projectThreadPageFallbacks(
+            await threadSnapshot(deps, target, input.includeRunActivity),
+            context.supportsWebsiteLoginCard,
+          );
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
       }),
       messages: authed.threads.messages.handler(async ({ context, input }) => {
         const target = await resolveChatTarget(deps.prisma, context.actor, input, {
