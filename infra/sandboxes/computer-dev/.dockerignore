@@ -1,0 +1,5 @@
+*
+!package.json
+!package-lock.json
+!smoke.sh
+!rustdoc
