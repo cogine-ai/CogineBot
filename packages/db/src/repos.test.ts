@@ -493,6 +493,7 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
     expect(query.where).toEqual(
       expect.objectContaining({ spaceId: { in: ["ws-2"] }, userId: actor.userId }),
     );
+    expect(query.select.runs).toMatchObject({ where: { userId: actor.userId } });
     expect(query.select).not.toHaveProperty("description");
     expect(query.select).not.toHaveProperty("instructions");
     expect(query.select).not.toHaveProperty("computer");

@@ -248,6 +248,14 @@ If the connection drops during activation, check `pnpm db:row-security status`.
 With verified isolation, `pending activation` means the old policies remain and
 activation can be retried. `active` means the new rollback requirement applies.
 
+Without row policies, sharing is available after migration. An older runtime
+cannot enforce withdrawn access. Once the database contains member chats,
+including retired chats, automatic rollback to an unverified image stops.
+For manual recovery, keep writers stopped and run
+`pnpm db:row-security verify --member-chat-rollback` **with the target release's
+maintenance image**. This also checks computer state. Use matching cached API
+and worker images only if that check passes. Older releases reject the option.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and
@@ -1352,8 +1360,9 @@ The canonical migration service explicitly runs `pnpm --filter @rakazo/api run
 db:migrate`; a missing script or failed migration must exit nonzero. API and worker
 never run administrator DDL. Keep them stopped after a failed migration or readiness
 check. The maintenance check authenticates roles and keys but does not reverse
-schema changes. A manual rollback must use the reviewed current maintenance image
-to run `db:row-security verify --computer-rollback` first, then restore only cached runtime images with
+schema changes. Before a manual rollback, run `db:row-security verify --computer-rollback`
+with the reviewed current maintenance image. If it reports retained private chats,
+follow the target release check above. Restore only cached runtime images with
 `--no-deps --no-build --pull never`.
 
 The updater sidecar has its own image and tag so an update never recreates the process performing

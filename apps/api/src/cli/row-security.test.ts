@@ -136,6 +136,26 @@ describe("row-security maintenance command", () => {
     });
   });
 
+  it.each([
+    ["not installed", false, "--computer-rollback", false],
+    ["unverified", false, "--computer-rollback", false],
+    ["unverified", true, "--computer-rollback", true],
+    ["unverified", true, "--member-chat-rollback", false],
+  ] as const)(
+    "checks %s member data (retained=%s) for %s",
+    async (memberChatPolicies, present, flag, blocked) => {
+      mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies });
+      mocks.queryRaw
+        .mockResolvedValueOnce([{ present: true }])
+        .mockResolvedValueOnce([{ pending: false }])
+        .mockResolvedValueOnce([{ present }]);
+      await run("verify", flag);
+      expect(process.exitCode).toBe(blocked ? 1 : undefined);
+      if (blocked) expect(output(stderr)).toContain("compatible rollback target");
+      if (memberChatPolicies === "not installed") expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("requires the audit schema during regular runtime verification", async () => {
     await run("verify");
     expect(mocks.verify).toHaveBeenCalledExactlyOnceWith(prisma, {

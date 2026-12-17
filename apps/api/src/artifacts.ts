@@ -78,7 +78,9 @@ export async function createOwnedArtifact(
   validateAttachmentMimeType(mimeType);
   const bytes = decodeAttachmentBase64(input.contentBase64);
   const context = adapterContext(actor, input.botId, `artifact-create:${input.botId}`);
-  const stored = await deps.artifacts.put({ name: input.name, mimeType, bytes }, context);
+  const upload = { name: input.name, mimeType, bytes };
+  // Private bytes must not appear after account erasure has swept the member's storage.
+  let stored = input.memberChat ? undefined : await deps.artifacts.put(upload, context);
   const hash = createHash("sha256").update(bytes).digest("hex");
   const { row, replay } = await withResolvedArtifactVersion(
     deps.prisma,
@@ -96,6 +98,7 @@ export async function createOwnedArtifact(
       // A retry of the same upload has the same name and target, so it waits on the same lock.
       const raced = await findReplayedArtifact(tx, actor, input);
       if (raced) return { row: raced, replay: true };
+      stored ??= await deps.artifacts.put({ ...upload, memberChat: true }, context);
       const created = await tx.artifact.create({
         data: {
           spaceId: actor.spaceId,
@@ -117,10 +120,10 @@ export async function createOwnedArtifact(
       return { row: created, replay: false };
     },
   ).catch(async (error) => {
-    await deps.artifacts.remove(stored.id, context).catch(() => undefined);
+    if (stored) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
     throw error;
   });
-  if (replay) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
+  if (replay && stored) await deps.artifacts.remove(stored.id, context).catch(() => undefined);
   return artifactMetadata(row);
 }
 
@@ -422,6 +425,8 @@ export async function eraseMemberChats(
     await removeArtifactBlob(artifacts, { userId, spaceId: file.spaceId }, file);
     await prisma.artifact.deleteMany({ where: { id: file.id, userId } });
   }
+  // A process can exit after writing private bytes but before committing their file row.
+  await artifacts.removeMemberUploads(userId);
   await prisma.thread.deleteMany({ where });
 }
 

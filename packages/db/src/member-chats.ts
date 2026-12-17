@@ -223,7 +223,6 @@ export async function prepareMemberChatsForBotDeletion(
   prisma: PrismaClient,
   viewer: Viewer,
   botId: string,
-  erasingAccount = false,
 ) {
   // Lock in first-open order. An accepted deletion closes sharing before any
   // irreversible cleanup. A rejection rolls back without cancelling any work.
@@ -245,23 +244,33 @@ export async function prepareMemberChatsForBotDeletion(
         },
         select: { id: true },
       });
-      if (retained && !erasingAccount) throw new RetainedChatError();
+      if (retained) throw new RetainedChatError();
       await tx.bot.update({
         where: { id: botId },
         data: { deletionPending: true, teamAccessKey: null },
       });
-      if (retained) {
-        const privateRows = { botId, memberThreadId: { not: null } };
-        await tx.artifact.updateMany({ where: privateRows, data: { botId: null } });
-        await tx.memoryDocument.updateMany({
-          where: privateRows,
-          data: { botId: null, scope: "retained" },
-        });
-        await tx.thread.updateMany({
-          where,
-          data: { memberBotId: null, retiredMemberBotId: botId },
-        });
-      } else await tx.thread.deleteMany({ where });
+      await tx.thread.deleteMany({ where });
     }),
   );
+}
+
+// Account erasure can retain teammates' data. Only detach it in the transaction
+// that actually deletes the creator's bot, after fallible transcript cleanup.
+export async function retireMemberChatsForAccountDeletion(
+  tx: Prisma.TransactionClient,
+  viewer: Viewer,
+  botId: string,
+) {
+  const { spaceId, userId } = viewer;
+  await tx.bot.update({ where: { id: botId, spaceId, userId }, data: { teamAccessKey: null } });
+  const privateRows = { spaceId, botId, memberThreadId: { not: null } };
+  await tx.artifact.updateMany({ where: privateRows, data: { botId: null } });
+  await tx.memoryDocument.updateMany({
+    where: privateRows,
+    data: { botId: null, scope: "retained" },
+  });
+  await tx.thread.updateMany({
+    where: { spaceId, memberBotId: botId },
+    data: { memberBotId: null, retiredMemberBotId: botId },
+  });
 }

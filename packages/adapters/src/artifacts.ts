@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
@@ -11,6 +11,21 @@ import type {
 } from "@rakazo/adapter-kit";
 
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
+function memberUploads(root: string, userId: string) {
+  return path.join(root, "artifacts", "members", createHash("sha256").update(userId).digest("hex"));
+}
+
+export function localArtifactPath(
+  root: string,
+  id: string,
+  context: Pick<AdapterContext, "spaceId" | "userId">,
+) {
+  const base = id.startsWith("member-")
+    ? memberUploads(root, context.userId)
+    : path.join(root, "artifacts");
+  return path.join(base, context.spaceId, id);
+}
 
 export class LocalArtifactStore implements ArtifactStore {
   constructor(private readonly root: string) {}
@@ -25,10 +40,9 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async put(artifact: ArtifactPut, context: AdapterContext) {
-    const id = randomUUID();
-    const dir = path.join(this.root, "artifacts", context.spaceId);
-    await mkdir(dir, { recursive: true });
-    const file = path.join(dir, id);
+    const id = artifact.memberChat ? `member-${randomUUID()}` : randomUUID();
+    const file = localArtifactPath(this.root, id, context);
+    await mkdir(path.dirname(file), { recursive: true });
     const handle = await open(
       file,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW,
@@ -44,7 +58,7 @@ export class LocalArtifactStore implements ArtifactStore {
 
   async get(id: string, context: AdapterContext) {
     const handle = await open(
-      path.join(this.root, "artifacts", context.spaceId, id),
+      localArtifactPath(this.root, id, context),
       constants.O_RDONLY | O_NOFOLLOW,
     );
     try {
@@ -55,7 +69,11 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async remove(id: string, context: AdapterContext) {
-    await rm(path.join(this.root, "artifacts", context.spaceId, id), { force: true });
+    await rm(localArtifactPath(this.root, id, context), { force: true });
+  }
+
+  async removeMemberUploads(userId: string) {
+    await rm(memberUploads(this.root, userId), { recursive: true, force: true });
   }
 }
 

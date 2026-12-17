@@ -422,7 +422,10 @@ export function createRepos(prisma: PrismaClient) {
             runs: latestBotRunSelection,
           },
         },
-        runs: activeRunSelection,
+        runs: {
+          ...activeRunSelection,
+          where: { ...activeRunSelection.where, userId: actor.userId },
+        },
       },
       orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
     });

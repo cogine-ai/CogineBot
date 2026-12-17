@@ -617,6 +617,32 @@ describe("recent turn images follow model vision", () => {
     expect(run).toMatchObject({ status: "queued", leaseOwner: null });
   });
 
+  it.each(["stop", "new lease"])(
+    "does not dispatch a private turn after %s during setup",
+    async (change) => {
+      const { run, prisma, executor, runtimeRun, finalizeRun } = await runWithModel(
+        VISION_MODEL,
+        undefined,
+        false,
+        false,
+        { memberImage: "account", pinned: true },
+      );
+      Object.assign(run, { status: "queued", leaseOwner: null, leaseExpiresAt: null });
+      prisma.message.findMany.mockImplementationOnce(async () => {
+        Object.assign(
+          run,
+          change === "stop"
+            ? { status: "cancelled", leaseOwner: null }
+            : { leaseOwner: "worker-3", leaseFence: run.leaseFence + 1 },
+        );
+        return [];
+      });
+      await executor.continueRun(run.id, "worker-2");
+      expect(runtimeRun).toHaveBeenCalledTimes(1);
+      expect(finalizeRun).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(["account", "space"] as const)(
     "keeps a member image on the admitted %s model after a default change",
     async (memberImage) => {
@@ -634,6 +660,7 @@ describe("recent turn images follow model vision", () => {
       expect(request.model).toMatchObject({
         id: VISION_MODEL,
         modelCredentialId: "primary-credential",
+        quotaConnectionRevision: 1,
       });
       expect(request.currentTurnImages).toHaveLength(1);
 

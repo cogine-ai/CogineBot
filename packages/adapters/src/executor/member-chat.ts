@@ -44,7 +44,11 @@ export async function executeMemberTurn(
   resolveModel: (viewer: { spaceId: string; userId: string }) => Promise<AgentRunRequest["model"]>,
   runLease: { owner: string; fence: number },
   signal: AbortSignal,
-  onDispatch: () => void,
+  control: {
+    beforeDispatch: () => Promise<boolean>;
+    onWork: () => void;
+    quotaResume?: AgentRunRequest["quotaResume"];
+  },
 ) {
   const { userId, spaceId, botId, threadId, memberGrant: grant, id: runId, sourceMessageId } = run;
   if (!grant || !sourceMessageId) throw new IsolationError();
@@ -119,6 +123,7 @@ export async function executeMemberTurn(
   ) => {
     await authorize();
     if (!offered.has(name)) throw new IsolationError();
+    control.onWork();
     if (name === "read_file" && deps.artifacts && typeof args.path === "string") {
       const file = await deps.prisma.artifact.findFirstOrThrow({
         where: { spaceId, userId, botId, memberThreadId: threadId, name: args.path },
@@ -211,13 +216,14 @@ export async function executeMemberTurn(
   await authorize();
   const scripted = deps.runtime.describe().capabilities.scripted;
   let text = "";
-  onDispatch();
+  if (!(await control.beforeDispatch())) return null;
   for await (const event of deps.runtime.run(
     {
       botId,
       threadId,
       runId,
       sourceMessageId,
+      quotaResume: control.quotaResume,
       model: {
         ...model,
         authorize: async () => {
@@ -240,6 +246,7 @@ export async function executeMemberTurn(
   )) {
     if (event.type === "text") text += event.text;
     if (event.type === "done" && event.text) text = event.text;
+    if (text) control.onWork();
     if (scripted && event.type === "tool")
       await executeTool(event.name, event.args, event.executionId);
     if (event.type === "usage" && !event.accounted) await onUsage(event);

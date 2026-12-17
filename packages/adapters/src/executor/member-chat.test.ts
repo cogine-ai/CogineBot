@@ -73,7 +73,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
       resolve,
       { owner: "worker", fence: 1 },
       new AbortController().signal,
-      vi.fn(),
+      { beforeDispatch: async () => true, onWork: vi.fn() },
     );
   };
   return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents };
@@ -156,7 +156,7 @@ describe("private member execution", () => {
       }),
     );
     expect(f.commit).not.toHaveBeenCalled();
-    f.history.mockResolvedValue([{ role: "bot", blocks: reply.blocks }]);
+    f.history.mockResolvedValue([{ role: "bot", blocks: reply!.blocks }]);
     f.blocks[0] = { kind: "text", text: "Remember short answers" };
     await f.execute(async (input) => {
       await expect(

@@ -980,6 +980,8 @@ export interface ArtifactPut {
   name: string;
   mimeType: string;
   bytes: Uint8Array;
+  /** Keep private uploads erasable by account even if registration never commits. */
+  memberChat?: true;
 }
 
 export interface NotificationMessage {

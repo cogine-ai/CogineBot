@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { localArtifactPath, piSessionsRoot, piSessionUserRoot } from "@rakazo/adapters";
 import type {
   Actor,
   Bot,
@@ -557,7 +558,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       botId: mine.id,
     });
     const root = await handles.prisma.artifact.findUniqueOrThrow({ where: { id: erased.id } });
-    const filePath = join(dataDir, "artifacts", owner.spaceId, root.storageKey);
+    const filePath = localArtifactPath(dataDir, root.storageKey, root);
+    // Simulate a process stopping after put and before the artifact insert.
+    const unregistered = localArtifactPath(dataDir, `member-${randomUUID()}`, root);
+    await writeFile(unregistered, "Unregistered private upload");
     // Make the second storage operation fail after the child version is removed.
     await rename(filePath, `${filePath}.original`);
     await mkdir(filePath);
@@ -586,6 +590,20 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(0);
     await rm(filePath, { recursive: true });
     await rename(`${filePath}.original`, filePath);
+    // A creator-side transcript failure must not retire a surviving teammate's chat.
+    const sessions = piSessionsRoot(dataDir);
+    const blocked = piSessionUserRoot(sessions, leaving.userId);
+    await mkdir(sessions, { recursive: true });
+    await writeFile(blocked, "Not a session directory");
+    const before = await call<ThreadSnapshot>("threads/get", { botId: owned.id });
+    expect((await erase()).ok).toBe(false);
+    await expect(stat(unregistered)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await call<ThreadSnapshot>("threads/get", { botId: owned.id })).toMatchObject({
+      threadId: before.threadId,
+      memberGrant: before.memberGrant,
+    });
+    expect((await request("artifacts/getById", { artifactId: kept.id })).ok).toBe(true);
+    await rm(blocked);
     const deleted = await erase();
     expect(deleted.status, await deleted.text()).toBe(200);
     expect(await handles.prisma.artifact.findUnique({ where: { id: erased.id } })).toBeNull();

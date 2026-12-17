@@ -1743,58 +1743,69 @@ function Thread({
       });
   }
 
-  const botActions =
-    snap?.memberGrant || currentBot?.chatAccess?.kind === "member"
-      ? [{ text: t("Profile"), onPress: openBotProfile, destructive: false }]
-      : [
-          { text: t("Profile"), onPress: openBotProfile },
-          {
-            text: t("Chat settings"),
-            onPress: () =>
-              router.push({
-                pathname: "/bot-settings",
-                params: { botId: botId ?? "" },
-              }),
-          },
-          {
-            text: t("Open computer"),
-            onPress: () =>
-              router.push({
-                pathname: "/computer",
-                params: { botId: botId ?? "", name: displayName ?? t("Bot") },
-              }),
-          },
-          {
-            text: t("Clear conversation"),
-            destructive: true,
-            onPress: () =>
-              Alert.alert(
-                t("Clear conversation?"),
-                t(
-                  "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
-                ),
-                [
-                  { text: t("Cancel"), style: "cancel" },
-                  { text: t("Clear"), style: "destructive", onPress: clearConversation },
-                ],
+  const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
+  function chooseModelFor(targetBotId: string) {
+    if (
+      (targetBotId === botId && memberChat) ||
+      mentionBots.some((bot) => bot.id === targetBotId && bot.chatAccess?.kind === "member")
+    ) {
+      router.push("/(settings)/models");
+    } else {
+      router.push({ pathname: "/bot-settings", params: { botId: targetBotId } });
+    }
+  }
+
+  const botActions = memberChat
+    ? [{ text: t("Profile"), onPress: openBotProfile, destructive: false }]
+    : [
+        { text: t("Profile"), onPress: openBotProfile },
+        {
+          text: t("Chat settings"),
+          onPress: () =>
+            router.push({
+              pathname: "/bot-settings",
+              params: { botId: botId ?? "" },
+            }),
+        },
+        {
+          text: t("Open computer"),
+          onPress: () =>
+            router.push({
+              pathname: "/computer",
+              params: { botId: botId ?? "", name: displayName ?? t("Bot") },
+            }),
+        },
+        {
+          text: t("Clear conversation"),
+          destructive: true,
+          onPress: () =>
+            Alert.alert(
+              t("Clear conversation?"),
+              t(
+                "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
               ),
-          },
-          {
-            text: t("Archive"),
-            onPress: () =>
-              void rpc("bots/archive", { botId })
-                .then(leaveBot)
-                .catch((error) =>
-                  Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
-                ),
-          },
-          {
-            text: t("Delete…"),
-            destructive: true,
-            onPress: () =>
-              confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
-          },
-        ];
+              [
+                { text: t("Cancel"), style: "cancel" },
+                { text: t("Clear"), style: "destructive", onPress: clearConversation },
+              ],
+            ),
+        },
+        {
+          text: t("Archive"),
+          onPress: () =>
+            void rpc("bots/archive", { botId })
+              .then(leaveBot)
+              .catch((error) =>
+                Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
+              ),
+        },
+        {
+          text: t("Delete…"),
+          destructive: true,
+          onPress: () =>
+            confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
+        },
+      ];
 
   function showBotActions() {
     if (!botId) return;
@@ -2502,6 +2513,8 @@ function Thread({
     if (action === "chat-settings") {
       if (inGroup && groupId) {
         router.push({ pathname: "/group-settings", params: { groupId } });
+      } else if (memberChat) {
+        openBotProfile();
       } else if (botId) {
         router.push({ pathname: "/bot-settings", params: { botId } });
       }
@@ -3447,11 +3460,7 @@ function Thread({
         key={attempt.clientNonce}
         attempt={attempt}
         onRetry={() => void deliver(attempt, true)}
-        onChooseModel={
-          targetBot
-            ? () => router.push({ pathname: "/bot-settings", params: { botId: targetBot } })
-            : undefined
-        }
+        onChooseModel={targetBot ? () => chooseModelFor(targetBot) : undefined}
         onRetryAsFile={
           readOnly
             ? undefined
@@ -3818,12 +3827,7 @@ function Thread({
             value={imageHandling}
             status={imageAdmission?.key === imageAdmissionKey ? imageAdmission.status : "unknown"}
             onChange={(value) => setImageChoice({ thread: threadKey, value })}
-            onChooseModel={
-              previewModelBotId
-                ? () =>
-                    router.push({ pathname: "/bot-settings", params: { botId: previewModelBotId } })
-                : undefined
-            }
+            onChooseModel={previewModelBotId ? () => chooseModelFor(previewModelBotId) : undefined}
           />
         ) : null}
         <ThreadComposer
