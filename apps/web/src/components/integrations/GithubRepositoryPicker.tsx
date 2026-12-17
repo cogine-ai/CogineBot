@@ -54,17 +54,20 @@ export function GithubRepositoryPicker({ connectionId }: { connectionId: string 
   const dirty = data && draft !== String(data.selectedId ?? "");
   const filter = query.trim().toLowerCase();
   return (
-    <section
-      aria-labelledby={id}
-      aria-busy={busy}
-      className="min-w-0 space-y-3 rounded-xl bg-muted/60 px-3.5 py-3"
-    >
+    <section aria-labelledby={id} aria-busy={busy} className="min-w-0 space-y-2 @md:ms-10">
       <div className="flex items-center justify-between gap-2">
         <h4 id={id} className="flex items-center gap-2 text-sm font-medium">
           <GitFork aria-hidden className="size-4" />
           <Trans>Working repository</Trans>
         </h4>
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="text-muted-foreground"
+          disabled={busy}
+          onClick={() => void load()}
+        >
           <RefreshCw aria-hidden className={busy ? "size-3.5 animate-spin" : "size-3.5"} />
           <Trans>Refresh</Trans>
         </Button>
@@ -105,7 +108,7 @@ export function GithubRepositoryPicker({ connectionId }: { connectionId: string 
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-[1_1_12rem]">
                   <NativeSelect
-                    className="h-10 w-full rounded-lg bg-background"
+                    className="w-full [&>select]:border-transparent [&>select]:bg-muted/70 [&>select]:focus-visible:ring-ring"
                     aria-labelledby={id}
                     value={draft}
                     disabled={busy}

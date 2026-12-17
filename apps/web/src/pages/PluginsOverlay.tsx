@@ -34,7 +34,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Badge,
   Button,
   Card,
   CardContent,
@@ -61,7 +60,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Ellipsis,
   Pencil,
   Plus,
@@ -1071,7 +1069,7 @@ export function PluginsOverlay({
       <div
         key={app.id}
         data-testid={`connection-tile-${app.sources[0]?.slug.toLowerCase()}`}
-        className="flex min-h-18 min-w-0 items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/25 hover:bg-muted/40 focus-within:border-foreground/30"
+        className="flex min-h-16 min-w-0 items-center gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-muted/60 focus-within:bg-muted/60"
       >
         <button
           type="button"
@@ -1115,9 +1113,9 @@ export function PluginsOverlay({
           </span>
         </button>
         <Button
-          variant={summary.isConnected ? "secondary" : "ghost"}
+          variant="ghost"
           size="sm"
-          className="shrink-0 rounded-full px-2.5 text-xs"
+          className="shrink-0 gap-1 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
           disabled={pending !== null}
           onClick={act}
           title={label}
@@ -1144,16 +1142,12 @@ export function PluginsOverlay({
       <div
         key={row.id}
         data-testid={`connection-account-${row.id}`}
-        className={
-          row.status === "revoked"
-            ? "flex flex-col gap-2 border-t py-2"
-            : "flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4"
-        }
+        className="flex min-w-0 flex-col gap-3 py-1.5"
       >
         <div className="flex flex-wrap items-center gap-2">
           <span
             aria-hidden
-            className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
+            className="grid size-7 shrink-0 place-items-center text-muted-foreground"
           >
             <UserRound className="size-4" />
           </span>
@@ -1162,7 +1156,7 @@ export function PluginsOverlay({
               <Input
                 value={labelDrafts[row.id] ?? row.displayName}
                 aria-label={t`Account label`}
-                className="min-w-0 flex-1 border-transparent bg-transparent ps-1 pe-1 @xl:pe-7 font-semibold shadow-none hover:border-border focus-visible:border-border dark:bg-transparent"
+                className="min-w-0 flex-1 border-transparent bg-transparent ps-1 pe-1 @xl:pe-7 font-semibold shadow-none hover:bg-muted focus-visible:border-ring dark:bg-transparent"
                 disabled={pending !== null}
                 onChange={(event) =>
                   setLabelDrafts((current) => ({ ...current, [row.id]: event.target.value }))
@@ -1182,12 +1176,18 @@ export function PluginsOverlay({
               {row.displayName}
             </span>
           )}
-          <Badge variant={row.status === "error" ? "destructive" : "secondary"}>
+          <span
+            className={
+              row.status === "error"
+                ? "text-xs text-destructive"
+                : "inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            }
+          >
             {row.status === "connected" ? (
               <span aria-hidden className="size-1.5 rounded-full bg-success" />
             ) : null}
             {statusLabel(row.status)}
-          </Badge>
+          </span>
           <div className="flex flex-wrap gap-2">
             {row.status === "pending" ? (
               <Button
@@ -1266,9 +1266,10 @@ export function PluginsOverlay({
           <GithubRepositoryPicker connectionId={row.id} />
         ) : null}
         {row.status === "connected" && row.remoteAccountId ? (
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">
+          <details className="group/record text-xs text-muted-foreground @md:ms-10">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-foreground">
               <Trans>Account details</Trans>
+              <ChevronRight aria-hidden className="size-3.5 group-open/record:rotate-90" />
             </summary>
             <p className="mt-2 break-all">
               <Trans>Authorization record: {row.remoteAccountId}</Trans>
@@ -1317,7 +1318,7 @@ export function PluginsOverlay({
                 <Trans>Accounts</Trans>
               </span>
               {detailApp && detailApp.sources.length > 1 ? null : (
-                <span className="border-s ps-2 text-xs font-normal text-muted-foreground">
+                <span className="text-xs font-normal text-muted-foreground">
                   {sourceLabel(item)}
                 </span>
               )}
@@ -1327,18 +1328,19 @@ export function PluginsOverlay({
               <Trans>Add account</Trans>
             </Button>
           </div>
-          <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-3 [&>div+div]:border-t [&>div+div]:pt-4">
             {current.length ? (
               current.map((row) => renderAccount(row, item))
             ) : (
-              <p className="rounded-2xl border border-dashed py-7 text-center text-sm text-muted-foreground">
+              <p className="py-4 text-sm text-muted-foreground">
                 <Trans>No active accounts.</Trans>
               </p>
             )}
             {history.length ? (
-              <details>
-                <summary className="cursor-pointer text-sm text-muted-foreground">
+              <details className="group/history pt-2">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm text-muted-foreground hover:text-foreground">
                   <Trans>Disconnected accounts ({history.length})</Trans>
+                  <ChevronDown aria-hidden className="size-4 group-open/history:rotate-180" />
                 </summary>
                 <div className="mt-3 flex flex-col gap-3">
                   {history.map((row) => renderAccount(row, item))}
@@ -1347,30 +1349,25 @@ export function PluginsOverlay({
             ) : null}
           </div>
         </section>
-        <Card
-          data-testid="connection-tools"
-          className="gap-3 rounded-2xl border py-4 shadow-none ring-0"
-        >
-          <CardHeader className="px-4">
-            <button
-              type="button"
-              className="flex w-full items-center justify-between gap-3 text-left"
-              aria-expanded={toolsOpen}
-              onClick={() => setToolsOpen((open) => !open)}
-            >
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <Wrench aria-hidden className="size-4 text-muted-foreground" />
-                {toolsLoading ? (
-                  <Trans>Tools</Trans>
-                ) : (
-                  <Plural value={tools.length} one="# tool" other="# tools" />
-                )}
-              </CardTitle>
-              {toolsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-            </button>
-          </CardHeader>
+        <section data-testid="connection-tools" className="border-t border-border/60 pt-4">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 text-left"
+            aria-expanded={toolsOpen}
+            onClick={() => setToolsOpen((open) => !open)}
+          >
+            <span className="flex items-center gap-2 text-sm font-semibold">
+              <Wrench aria-hidden className="size-4 text-muted-foreground" />
+              {toolsLoading ? (
+                <Trans>Tools</Trans>
+              ) : (
+                <Plural value={tools.length} one="# tool" other="# tools" />
+              )}
+            </span>
+            <ChevronDown aria-hidden className={toolsOpen ? "size-4 rotate-180" : "size-4"} />
+          </button>
           {toolsOpen ? (
-            <CardContent>
+            <div className="mt-3">
               {toolsLoading ? (
                 <p className="text-sm text-muted-foreground">
                   <Trans>Loading tools…</Trans>
@@ -1385,7 +1382,7 @@ export function PluginsOverlay({
                     <li
                       key={tool.name}
                       title={tool.description}
-                      className="rounded-lg bg-muted/60 px-3 py-2 text-sm break-words"
+                      className="ps-6 py-1 text-sm break-words text-muted-foreground"
                     >
                       {displayToolName(tool.name)}
                     </li>
@@ -1396,9 +1393,9 @@ export function PluginsOverlay({
                   <Trans>No tools available.</Trans>
                 </p>
               )}
-            </CardContent>
+            </div>
           ) : null}
-        </Card>
+        </section>
         {uninstallable.length ? (
           <div className="flex justify-end">
             <Button
@@ -2032,15 +2029,15 @@ export function PluginsOverlay({
                     ) : null}
                     <div
                       data-testid="featured-connectors"
-                      className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-3"
+                      className="-mx-2 grid grid-cols-1 gap-x-9 gap-y-1 @xl:grid-cols-2 @5xl:grid-cols-3"
                     >
                       {rendered.filter((app) => connectedApps.has(app)).map(renderCatalogTile)}
                       {showLocalT3 ? (
                         <div className="flex min-w-0 flex-col gap-2">
                           <Button
                             type="button"
-                            variant="outline"
-                            className="h-full min-h-18 w-full justify-start gap-3 rounded-2xl px-3.5 py-3 text-sm shadow-none"
+                            variant="ghost"
+                            className="h-full min-h-16 w-full justify-start gap-3 rounded-lg px-2 py-2 text-sm font-semibold hover:bg-muted/60"
                             disabled={connectingT3}
                             onClick={() => void openLocalT3()}
                           >
