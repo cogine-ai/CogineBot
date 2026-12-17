@@ -26,6 +26,7 @@ import {
   deletePageShareSecrets,
   expireComputerExecutionLeases,
   lockBotCreationIntro,
+  lockTeamBotManager,
   memberTeamKey,
   pauseGroupRoutines,
   prepareMemberChatsForBotDeletion,
@@ -429,6 +430,7 @@ type LifecycleBot = {
   name: string;
   userId?: string;
   archivedAt: Date | null;
+  teamMaintainerId?: string | null;
   computerId?: string | null;
   webhookSecretId?: string | null;
 };
@@ -495,6 +497,7 @@ export async function archiveBot(
     // Creation-intent intros take this same transaction mutex. Avoid holding
     // a Bot row ahead of existing Computer/Run writers' locks.
     await lockBotCreationIntro(tx, bot.id);
+    if (bot.teamMaintainerId) await lockTeamBotManager(tx, context, bot.id);
     const activeRuns = await tx.run.findMany({
       where: { botId: bot.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
       select: { id: true, taskId: true },
@@ -510,11 +513,15 @@ export async function archiveBot(
       data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
     });
     await expireComputerExecutionLeases(tx, { botId: bot.id });
+    // An execution lease can outlive a member's access. Do not erase a pending
+    // provider revocation or another bot's control on the same computer.
     await tx.computer.updateMany({
-      where: {
-        OR: [{ controlBotId: bot.id }, { executionBotId: bot.id }],
-      },
-      data: releasedComputerLease(),
+      where: { executionBotId: bot.id },
+      data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
+    });
+    await tx.computer.updateMany({
+      where: { controlBotId: bot.id },
+      data: stoppedComputerControl,
     });
     if (dedicated) {
       await tx.computer.updateMany({

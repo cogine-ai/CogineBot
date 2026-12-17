@@ -1,4 +1,5 @@
 import { ORPCError } from "@orpc/server";
+import { expireComputerControl } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import {
   ChatRevisionConflict,
@@ -28,6 +29,29 @@ export async function membershipAction<T>(
       throw new ORPCError("BAD_REQUEST", { message: error.message });
     throw error;
   }
+}
+
+// Start revocation after commit. The expiry reconciler also sees these leases after a restart.
+export async function revokeDepartedControl(deps: RouterDeps, spaceId: string, userId: string) {
+  await runAsSystem("release the departing member's expired screen leases", async () => {
+    const computers = await deps.prisma.computer.findMany({
+      where: {
+        spaceId,
+        userId,
+        controlHolder: "none",
+        controlBotId: null,
+        controlLeaseId: { not: null },
+        controlLeaseExpiresAt: null,
+      },
+      select: { id: true, controlLeaseId: true },
+    });
+    await Promise.all(
+      computers.map(
+        ({ id, controlLeaseId }) =>
+          controlLeaseId && expireComputerControl(deps, id, controlLeaseId),
+      ),
+    );
+  }).catch((error) => getLogger().error("departed member screen release", error));
 }
 
 // The membership transaction is final even if the optional billing provider is offline.

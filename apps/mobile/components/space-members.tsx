@@ -256,19 +256,37 @@ export function SpaceMembersSection({ spaceId }: { spaceId: string }) {
             <SettingsRow
               key={b.botId}
               title={b.name}
-              value={b.paused ? t("Paused") : undefined}
-              chevron={botId === b.botId ? "down" : "right"}
-              onPress={() => setBotId(b.botId === botId ? "" : b.botId)}
+              value={b.archived ? t("Restore") : b.paused ? t("Paused") : undefined}
+              disabled={busy}
+              chevron={b.archived ? undefined : botId === b.botId ? "down" : "right"}
+              onPress={() => {
+                if (b.archived) {
+                  void act(async () => {
+                    await rpc("bots/restore", { botId: b.botId });
+                  });
+                } else setBotId(b.botId === botId ? "" : b.botId);
+              }}
             />
           ))}
         </SettingsGroup>
       ) : null}
-      {botId ? (
+      {botId && managedBots.some((b) => b.botId === botId && !b.archived) ? (
         <TeamAccessSection
           key={botId}
           spaceId={spaceId}
           botId={botId}
           onChange={() => void load()}
+          onArchive={(name) =>
+            confirm(
+              t("Archive {name}?", { name }),
+              t("Active runs will stop and routines will be disabled."),
+              async () => {
+                await rpc("bots/archive", { botId });
+                if (isCurrent()) setBotId("");
+              },
+              true,
+            )
+          }
         />
       ) : null}
     </>
@@ -279,10 +297,12 @@ export function TeamAccessSection({
   spaceId,
   botId,
   onChange,
+  onArchive,
 }: {
   spaceId: string;
   botId: string;
   onChange?: () => void;
+  onArchive?: (name: string) => void;
 }) {
   const { t } = useI18n(),
     tokens = useMobileTokens();
@@ -466,6 +486,13 @@ export function TeamAccessSection({
           )
         }
       />
+      {onArchive ? (
+        <SettingsRow
+          title={t("Archive")}
+          disabled={busy}
+          onPress={() => onArchive(bot.profile.name)}
+        />
+      ) : null}
     </SettingsGroup>
   );
 }

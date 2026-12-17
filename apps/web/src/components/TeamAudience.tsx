@@ -18,11 +18,12 @@ type Props = {
   spaceId: string;
   botId: string;
   onChange?: () => Promise<void>;
+  onArchive?: () => void;
   blocked?: boolean;
   revision?: string;
 };
 
-export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Props) {
+export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, revision }: Props) {
   const { t } = useLingui();
   const fields = useId();
   const [base, setBase] = useState("");
@@ -235,13 +236,14 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
                 </div>
               ))
             : null}
-          <div className={row}>
+          <div className="flex flex-wrap items-center gap-2 py-1.5">
             <Button
               variant="outline"
               disabled={disabled}
               onClick={editProfile}
             >{t`Edit team bot`}</Button>
             <Button
+              className="ml-auto"
               variant="ghost"
               disabled={disabled}
               onClick={() =>
@@ -255,6 +257,9 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
             >
               {bot.paused ? t`Resume access` : t`Turn off team access`}
             </Button>
+            {onArchive ? (
+              <Button variant="ghost" disabled={disabled} onClick={onArchive}>{t`Archive`}</Button>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -313,19 +318,18 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, revision }: Pr
                 setDraft(undefined);
               }}
             >{t`Cancel`}</Button>
-            {staleDraft ? (
-              <Button onClick={editProfile}>{t`Reload`}</Button>
-            ) : (
-              <Button
-                disabled={disabled || !draft.name.trim()}
-                onClick={() => void save({ kind: "definition", profile: draft })}
-              >{t`Save team bot`}</Button>
-            )}
+            <Button
+              disabled={disabled || !!staleDraft || !draft.name.trim()}
+              onClick={() => void save({ kind: "definition", profile: draft })}
+            >{t`Save team bot`}</Button>
           </div>
         </fieldset>
       ) : null}
       {staleDraft ? (
-        <p role="alert">{t`Bot settings changed. Review them again.`}</p>
+        <div className={row}>
+          <p role="alert">{t`Bot settings changed. Review them again.`}</p>
+          <Button variant="outline" disabled={disabled} onClick={editProfile}>{t`Reload`}</Button>
+        </div>
       ) : error ? (
         <p role="alert">{t`Could not save. Review the current settings and try again.`}</p>
       ) : null}

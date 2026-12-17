@@ -125,7 +125,12 @@ import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js"
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
 import { createHoldingRoutes } from "./router/holdings.js";
-import { membershipAction, sendSpaceInvitation, syncSpaceSeats } from "./router/members.js";
+import {
+  membershipAction,
+  revokeDepartedControl,
+  sendSpaceInvitation,
+  syncSpaceSeats,
+} from "./router/members.js";
 import { createModelRoutes } from "./router/models.js";
 import type { RouterDeps } from "./router/shared.js";
 import {
@@ -307,7 +312,10 @@ export function createRouter(deps: RouterDeps) {
             input.userId,
             "remove",
           );
-          await syncSpaceSeats(deps, input.spaceId);
+          await Promise.all([
+            revokeDepartedControl(deps, input.spaceId, input.userId),
+            syncSpaceSeats(deps, input.spaceId),
+          ]);
           return result;
         }),
       ),

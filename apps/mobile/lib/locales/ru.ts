@@ -1,4 +1,7 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Archive {name}?": "Архивировать {name}?",
+  "Active runs will stop and routines will be disabled.":
+    "Текущие задачи остановятся, а регулярные задачи будут отключены.",
   "Active runs will stop. The Space owner takes over team bots.":
     "Текущие задачи остановятся. Боты команды перейдут владельцу пространства.",
   "Add to Space": "Добавить в пространство",

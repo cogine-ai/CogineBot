@@ -84,10 +84,15 @@ export async function spaceMembers(
           where: {
             spaceId,
             teamMaintainerId: owner ? { not: null } : userId,
-            archivedAt: null,
             deletionPending: false,
           },
-          select: { id: true, name: true, teamProfile: true, teamAccessKey: true },
+          select: {
+            id: true,
+            name: true,
+            teamProfile: true,
+            teamAccessKey: true,
+            archivedAt: true,
+          },
           orderBy: { createdAt: "asc" },
         }),
       ]);
@@ -109,6 +114,7 @@ export async function spaceMembers(
           botId: b.id,
           name: TeamProfileSchema.safeParse(b.teamProfile).data?.name ?? b.name,
           paused: b.teamAccessKey === null,
+          archived: b.archivedAt !== null,
         })),
       };
     }),

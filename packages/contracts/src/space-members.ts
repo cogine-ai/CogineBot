@@ -20,7 +20,14 @@ export const SpaceMembersSchema = z.object({
   openInvites: z.number().int(),
   canEmail: z.boolean(),
   canShare: z.boolean(),
-  managedBots: z.array(z.object({ botId: Id, name: z.string(), paused: z.boolean() })),
+  managedBots: z.array(
+    z.object({
+      botId: Id,
+      name: z.string(),
+      paused: z.boolean(),
+      archived: z.boolean().optional(),
+    }),
+  ),
 });
 export type SpaceMembers = z.infer<typeof SpaceMembersSchema>;
 export const InviteToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);

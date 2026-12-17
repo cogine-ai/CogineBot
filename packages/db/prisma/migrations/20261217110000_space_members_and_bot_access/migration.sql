@@ -46,9 +46,11 @@ BEGIN
     UPDATE public.attempts SET status='cancelled',"finishedAt"=now() WHERE "runId" IN (SELECT id FROM stopped) AND status='running'
   )
   UPDATE public.tasks SET status='cancelled',"updatedAt"=now() WHERE id IN (SELECT "taskId" FROM stopped);
-  UPDATE public.computers SET "controlHolder"='none', "controlLeaseId"=NULL, "controlLeaseExpiresAt"=NULL,
+  -- Deny input now. Keep the expired lease id until the provider releases its session.
+  UPDATE public.computers SET "controlHolder"='none', "controlLeaseExpiresAt"=NULL,
     "controlBotId"=NULL, "controlRunId"=NULL, "controlFence"="controlFence"+1
-    WHERE "spaceId"=OLD."spaceId" AND "userId"=OLD."userId" AND "controlHolder" <> 'none';
+    WHERE "spaceId"=OLD."spaceId" AND "userId"=OLD."userId"
+      AND ("controlHolder" <> 'none' OR "controlLeaseId" IS NOT NULL);
   RETURN OLD;
 END $$;
 REVOKE ALL ON FUNCTION public.depart_space_member() FROM PUBLIC;
@@ -65,10 +67,6 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF OLD."teamMaintainerId" IS NOT NULL AND OLD."teamMaintainerId" <> OLD."userId"
-    AND NEW."archivedAt" IS DISTINCT FROM OLD."archivedAt" THEN
-    RAISE EXCEPTION 'Only a current maintainer can archive this team bot';
-  END IF;
   IF NEW."teamRestricted" AND (NEW."computerSwitching" OR
      EXISTS (SELECT FROM public.computers WHERE id=NEW."computerId" AND scope='team') OR
      EXISTS (SELECT FROM public.chat_group_members WHERE "botId"=NEW.id)) THEN
@@ -83,7 +81,7 @@ BEGIN
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION public.check_team_audience() FROM PUBLIC;
-CREATE TRIGGER check_team_audience BEFORE UPDATE OF "teamRestricted", "teamMemberIds", "computerId", "computerSwitching", "archivedAt"
+CREATE TRIGGER check_team_audience BEFORE UPDATE OF "teamRestricted", "teamMemberIds", "computerId", "computerSwitching"
   ON bots FOR EACH ROW EXECUTE FUNCTION public.check_team_audience();
 CREATE TRIGGER check_group_audience BEFORE INSERT OR UPDATE OF "botId" ON chat_group_members
   FOR EACH ROW EXECUTE FUNCTION public.check_team_audience();

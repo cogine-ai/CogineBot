@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { localArtifactPath, piSessionsRoot, piSessionUserRoot } from "@rakazo/adapters";
+import {
+  expireComputerControl,
+  localArtifactPath,
+  piSessionsRoot,
+  piSessionUserRoot,
+} from "@rakazo/adapters";
 import type {
   Actor,
   Bot,
@@ -15,8 +20,8 @@ import type {
   SpaceNavigation,
   ThreadSnapshot,
 } from "@rakazo/contracts";
-import { requiresTeamAccess } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createThreadEvents, requiresTeamAccess } from "@rakazo/db";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -191,6 +196,61 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
   });
 
+  it("revokes a departing member's screen and retains a failed provider release for retry", async () => {
+    const cookie = await signup();
+    const { userId } = await call<Actor>("me", {}, cookie);
+    const { spaceId } = owner;
+    await addMember(userId, "member");
+    const { id: botId } = await call<Bot>(
+      "bots/create",
+      { name: "Planner", audience: "everyone" },
+      cookie,
+      spaceId,
+    );
+    const { computerId } = await handles.prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+    const lease = randomUUID();
+    const computer = await handles.prisma.computer.update({
+      where: { id: computerId! },
+      data: {
+        kind: "fake",
+        providerRef: randomUUID(),
+        state: "running",
+        controlHolder: "user",
+        controlLeaseId: lease,
+        controlBotId: botId,
+        executionBotId: botId,
+        controlLeaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const control = vi
+      .spyOn(handles.sandbox, "setScreenControl")
+      .mockRejectedValueOnce(new Error("offline"));
+    try {
+      await call("spaces/removeMember", { spaceId, userId });
+      expect(control).toHaveBeenCalledWith(
+        expect.objectContaining({ providerRef: computer.providerRef }),
+        false,
+        expect.objectContaining({ spaceId, userId }),
+        lease,
+      );
+      const read = () => handles.prisma.computer.findUniqueOrThrow({ where: { id: computer.id } });
+      expect(await read()).toMatchObject({
+        controlHolder: "none",
+        controlBotId: null,
+        controlLeaseExpiresAt: null,
+        controlLeaseId: lease,
+        controlFence: computer.controlFence + 1,
+      });
+      await call("bots/archive", { botId });
+      expect(await read()).toMatchObject({ executionBotId: null, controlLeaseId: lease });
+      const deps = { ...handles, events: createThreadEvents(handles.prisma) };
+      expect(await expireComputerControl(deps, computer.id, lease)).toBe(true);
+      expect((await read()).controlLeaseId).toBeNull();
+    } finally {
+      control.mockRestore();
+    }
+  });
+
   it("redeems a forwarded link once without adding the guest to the default Space", async () => {
     const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Studio" });
     const invite = async () =>
@@ -217,7 +277,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const visiting = await call<SpaceNavigation>("spaces/list", {}, cookie, spaceId);
     expect(visiting.current.id).toBe(spaceId);
     expect(visiting.spaces.map((s) => s.id).sort()).toEqual([guest.spaceId, spaceId].sort());
-    expect((await request("spaces/members", { spaceId: owner.spaceId }, cookie)).ok).toBe(false);
+    expect((await request("spaces/members", { spaceId: owner.spaceId }, cookie)).status).toBe(404);
     expect((await request("spaces/invite", { spaceId }, cookie, spaceId)).ok).toBe(false);
     expect((await request("spaces/create", { name: "Unexpected" }, cookie, spaceId)).ok).toBe(
       false,
@@ -297,8 +357,19 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, ownerCookie, spaceId))
         .threadId,
     ).toBe(shared.threadId);
+    const botId = target.botId;
+    await call("bots/archive", { botId }, ownerCookie, spaceId);
+    expect(
+      (await call<SpaceMembers>("spaces/members", { spaceId }, ownerCookie, spaceId)).managedBots,
+    ).toContainEqual(expect.objectContaining({ botId, archived: true, name: "New team name" }));
     const next = await invite();
     await call("spaces/join", { token: next }, cookie);
+    expect((await request("bots/restore", { botId }, cookie, spaceId)).status).toBe(403);
+    await call("bots/restore", { botId }, ownerCookie, spaceId);
+    expect(await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)).toMatchObject({
+      paused: true,
+      maintainerId: owner.userId,
+    });
     expect((await request("bots/audience", target, cookie, spaceId)).status).toBe(404);
     expect((await request("bots/archive", { botId: target.botId }, cookie, spaceId)).status).toBe(
       403,

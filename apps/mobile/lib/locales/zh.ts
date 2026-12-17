@@ -1,4 +1,6 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Archive {name}?": "归档 {name}？",
+  "Active runs will stop and routines will be disabled.": "正在运行的任务将停止，例行任务将停用。",
   "Active runs will stop. The Space owner takes over team bots.":
     "正在运行的任务将停止，空间所有者会接管团队机器人。",
   "Add to Space": "添加到空间",

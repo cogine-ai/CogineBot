@@ -243,22 +243,55 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
         </div>
       ))}
       {managedBots.length ? <h3 className="pt-3 font-medium">{t`Team bots`}</h3> : null}
-      {managedBots.map((bot) => (
-        <div key={bot.botId}>
-          <Button
-            variant="ghost"
-            className="w-full justify-between"
-            aria-expanded={botId === bot.botId}
-            onClick={() => setBotId(botId === bot.botId ? "" : bot.botId)}
-          >
-            {bot.name}
-            <span className="text-muted-foreground">{bot.paused ? t`Paused` : t`Manage`}</span>
-          </Button>
-          {botId === bot.botId ? (
-            <TeamAudience spaceId={spaceId} botId={botId} onChange={refresh} />
-          ) : null}
-        </div>
-      ))}
+      {managedBots.map((bot) =>
+        bot.archived ? (
+          <div key={bot.botId} className={row}>
+            <span className="truncate">{bot.name}</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await client.bots.restore({ botId: bot.botId });
+                })
+              }
+            >{t`Restore`}</Button>
+          </div>
+        ) : (
+          <div key={bot.botId}>
+            <Button
+              variant="ghost"
+              className="w-full justify-between"
+              aria-expanded={botId === bot.botId}
+              onClick={() => setBotId(botId === bot.botId ? "" : bot.botId)}
+            >
+              {bot.name}
+              <span className="text-muted-foreground">{bot.paused ? t`Paused` : t`Manage`}</span>
+            </Button>
+            {botId === bot.botId ? (
+              <TeamAudience
+                spaceId={spaceId}
+                botId={botId}
+                blocked={busy}
+                onChange={refresh}
+                onArchive={() => {
+                  if (
+                    !window.confirm(
+                      t`Archive ${bot.name}? Active runs will stop and routines will be disabled.`,
+                    )
+                  )
+                    return;
+                  void act(async () => {
+                    await client.bots.archive({ botId: bot.botId });
+                    if (current()) setBotId("");
+                  });
+                }}
+              />
+            ) : null}
+          </div>
+        ),
+      )}
       <Button variant="ghost" onClick={() => setPaste(!paste)}>{t`Join by link`}</Button>
       {paste ? (
         <form

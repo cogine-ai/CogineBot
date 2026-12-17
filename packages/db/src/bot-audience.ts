@@ -13,6 +13,22 @@ import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { addColleague, lockSpaceMember, spaceMembershipTransaction } from "./space-members.js";
 
+// Hold the caller's membership through archive or restore. Departure transfers
+// the team definition without changing the owner of the original computer.
+export async function lockTeamBotManager(
+  tx: Prisma.TransactionClient,
+  actor: Pick<Actor, "spaceId" | "userId">,
+  botId: string,
+) {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT m.id FROM space_members m JOIN bots b ON b."spaceId" = m."spaceId"
+    WHERE m."spaceId" = ${actor.spaceId} AND m."userId" = ${actor.userId}
+      AND b.id = ${botId} AND b."teamMaintainerId" IS NOT NULL AND NOT b."deletionPending"
+      AND (b."teamMaintainerId" = m."userId" OR m.role = 'owner')
+    FOR SHARE OF m`;
+  if (!rows.length) throw new IsolationError();
+}
+
 export async function botAudience(
   prisma: PrismaClient,
   viewer: Pick<Actor, "spaceId" | "userId">,

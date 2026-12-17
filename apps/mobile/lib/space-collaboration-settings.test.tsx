@@ -10,6 +10,7 @@ import { resetI18nForTests } from "./i18n";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  alert: vi.fn(),
   params: { spaceId: "space-b", name: "Research" },
   selectedSpace: "space-a",
   sessionGeneration: 0,
@@ -43,9 +44,11 @@ vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("../components/menu-picker", () => ({ MenuPicker: () => null }));
 vi.mock("react-native", () => {
   const view = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   return {
+    Alert: { alert: state.alert },
     View: view,
     ScrollView: view,
     Text: view,
@@ -179,6 +182,50 @@ it("loads people and invitation actions for the Space opened in native settings"
   await act(async () => button("Invite").click());
   expect(container.textContent).toContain("Copy invite link");
   expect(container.textContent).not.toContain("Invite by email");
+});
+
+it("archives and restores a managed bot in the selected settings Space", async () => {
+  const initial = state.rpc.getMockImplementation()!;
+  const botId = "team-bot";
+  let archived = false;
+  state.rpc.mockImplementation(async (name: string) => {
+    if (name === "spaces/members")
+      return {
+        ...(await initial(name)),
+        managedBots: [{ botId, name: "Support", archived, paused: archived }],
+      };
+    if (name === "bots/audience")
+      return {
+        botId,
+        maintainerId: "user-1",
+        audience: "everyone",
+        selected: [],
+        profile: { name: "Support" },
+      };
+    if (name === "bots/archive" || name === "bots/restore") {
+      archived = name === "bots/archive";
+      return { ok: true };
+    }
+    return initial(name);
+  });
+  await render();
+  await act(async () => button("Support").click());
+  await act(async () => button("Archive").click());
+  expect(archived).toBe(false);
+  await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+  await act(async () => button("SupportRestore").click());
+  expect(archived).toBe(false);
+  for (const action of ["bots/archive", "bots/restore"]) {
+    expect(state.rpc).toHaveBeenCalledWith(
+      action,
+      { botId },
+      expect.objectContaining({
+        requestContext: expect.objectContaining({
+          headers: expect.objectContaining({ "x-rakazo-space-id": "space-b" }),
+        }),
+      }),
+    );
+  }
 });
 
 it("updates website access in the Space opened in native settings", async () => {

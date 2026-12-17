@@ -69,6 +69,7 @@ import {
   lockDefaultVoiceCredential,
   lockOwnedGroup,
   lockSpaceModelSelection,
+  lockTeamBotManager,
   Prisma,
   RetainedChatError,
   readAloudForBot,
@@ -76,8 +77,10 @@ import {
   recordCredentialAudit,
   requireMemberGrant,
   restoreBotUnderComputerQuota,
+  runAsSystem,
   setTeamAccess,
   touchGroupUpdatedAt,
+  withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -405,6 +408,37 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     stopCancelledGroupRuns,
     procedures: { authed, newWork },
   } = bindings;
+
+  // A manager can stop a team bot without loading the creator's thread, settings or computer.
+  async function lifecycleBot(context: { actor: Actor; sessionId?: string | null }, botId: string) {
+    const { spaceId, userId } = context.actor;
+    const bot = await deps.prisma.bot.findFirst({
+      where: {
+        id: botId,
+        spaceId,
+        deletionPending: false,
+        OR: [
+          { userId, teamMaintainerId: null },
+          { teamMaintainerId: userId },
+          {
+            teamMaintainerId: { not: null },
+            space: { memberships: { some: { userId, role: "owner" } } },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        spaceId: true,
+        userId: true,
+        teamMaintainerId: true,
+        archivedAt: true,
+        computerId: true,
+        name: true,
+      },
+    });
+    if (!bot || (bot.userId !== userId && !context.sessionId)) throw new ORPCError("FORBIDDEN");
+    return bot;
+  }
 
   async function* followFrames(
     context: Pick<
@@ -1172,36 +1206,48 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         }
       }),
       archive: authed.bots.archive.handler(async ({ context, input }) => {
-        const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
-        if (bot.teamMaintainerId && bot.teamMaintainerId !== context.actor.userId)
-          throw new ORPCError("FORBIDDEN");
-        await archiveBot(
-          {
-            prisma: deps.prisma,
-            sandbox: deps.sandbox,
-            home: deps.home,
-            jobs: deps.jobs,
-            artifacts: deps.artifacts,
-            dataDir: deps.dataDir,
-          },
-          bot,
-          computerContext(context.actor, bot.id, "archive"),
-        );
+        const bot = await lifecycleBot(context, input.botId);
+        const archive = () =>
+          archiveBot(
+            {
+              prisma: deps.prisma,
+              sandbox: deps.sandbox,
+              home: deps.home,
+              jobs: deps.jobs,
+              artifacts: deps.artifacts,
+              dataDir: deps.dataDir,
+            },
+            bot,
+            computerContext(context.actor, bot.id, "archive"),
+          );
+        if (bot.teamMaintainerId)
+          await runAsSystem("stop all work for a team bot after verifying its manager", archive);
+        else await archive();
         return { ok: true as const };
       }),
       restore: authed.bots.restore.handler(async ({ context, input }) => {
-        const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
+        const bot = await lifecycleBot(context, input.botId);
         if (!bot.archivedAt) return { ok: true as const };
         try {
-          if (bot.computer) {
-            await restoreBotUnderComputerQuota(deps.prisma, {
-              userId: context.actor.userId,
-              botId: bot.id,
-              computerId: bot.computer.id,
-            });
-          } else {
-            await deps.prisma.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
-          }
+          const restore = async (tx: Prisma.TransactionClient) => {
+            if (bot.computerId) {
+              await restoreBotUnderComputerQuota(tx, {
+                userId: bot.userId,
+                botId: bot.id,
+                computerId: bot.computerId,
+              });
+            } else {
+              await tx.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
+            }
+          };
+          if (bot.teamMaintainerId) {
+            await withTransactionRetry(() =>
+              deps.prisma.$transaction(async (tx) => {
+                await lockTeamBotManager(tx, context.actor, bot.id);
+                await restore(tx);
+              }),
+            );
+          } else await restore(deps.prisma);
         } catch (error) {
           throw mapSpaceLifecycleError(error);
         }
