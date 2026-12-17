@@ -674,16 +674,6 @@ function Thread({
   const inGroup = Boolean(groupId);
   const call = useCallSession();
   const onCall = Boolean(botId) && call?.botId === botId;
-  const voiceCallEntry = useRef<{ controller: AbortController; starting: boolean } | null>(null);
-  useLayoutEffect(() => {
-    if (!focused || !botId || readOnly) return;
-    const controller = new AbortController();
-    voiceCallEntry.current = { controller, starting: false };
-    return () => {
-      controller.abort();
-      voiceCallEntry.current = null;
-    };
-  }, [focused, botId, readOnly]);
   const replyEventObserver = useRef<(event: AnnouncementEvent) => void>(() => {});
   const refreshDelegatedApprovals = useRef<() => void>(() => {});
   const scroll = useRef<FlatList<ThreadItem<MobileMessage>>>(null);
@@ -1154,11 +1144,13 @@ function Thread({
         query: "",
         includeEveryone: inGroup,
         currentGroupId: groupId,
-        bots: mentionBots.map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          color: bot.color,
-        })),
+        bots: mentionBots
+          .filter((bot) => bot.chatAccess?.kind !== "member")
+          .map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            color: bot.color,
+          })),
         groups: mentionGroups.map((group) => ({
           id: group.id,
           name: group.name,
@@ -1186,10 +1178,12 @@ function Thread({
     })),
   );
   const currentBot = botId ? mentionBots.find((bot) => bot.id === botId) : undefined;
+  const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
+  const canManageBot = !memberChat && Boolean(botId && (currentBot || snap?.botId === botId));
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
-  activeThreadId.current = notificationThreadId;
+  activeThreadId.current = notificationThreadId ?? undefined;
   const currentBotStatus = snap ? snap.run?.status : currentBot?.status;
   const runs = snap?.activeRuns ?? (snap?.run ? [snap.run] : []);
   const workStatus = selectRunStatus(snap ?? null, runs, false);
@@ -1258,7 +1252,8 @@ function Thread({
     };
   }, [botId, inGroup, readOnly, showingSaved, call?.botId]);
   const speakFinishedReply = useCallback(() => {
-    if (!botId || inGroup || readOnly || !currentBot) return;
+    if (!botId || inGroup || readOnly || !currentBot || currentBot.chatAccess?.kind === "member")
+      return;
     const legacyServer = currentBot.autoSpeakInherited === undefined;
     const decision = nextAutoSpeakAction({
       botId: currentBot.id,
@@ -1408,16 +1403,18 @@ function Thread({
     let cancelled = false;
     const botNameById = new Map(mentionBots.map((bot) => [bot.id, bot.name]));
     void Promise.all(
-      mentionBots.map((bot) =>
-        rpc<Routine[]>("routines/list", { botId: bot.id })
-          .then((rows) =>
-            rows.map((routine) => ({
-              ...routine,
-              botName: botNameById.get(bot.id) ?? bot.name,
-            })),
-          )
-          .catch(() => [] as Array<Routine & { botName?: string }>),
-      ),
+      mentionBots
+        .filter((bot) => bot.chatAccess?.kind !== "member")
+        .map((bot) =>
+          rpc<Routine[]>("routines/list", { botId: bot.id })
+            .then((rows) =>
+              rows.map((routine) => ({
+                ...routine,
+                botName: botNameById.get(bot.id) ?? bot.name,
+              })),
+            )
+            .catch(() => [] as Array<Routine & { botName?: string }>),
+        ),
     ).then((lists) => {
       if (!cancelled) setMentionRoutines(lists.flat());
     });
@@ -1561,6 +1558,7 @@ function Thread({
     readOnly,
     restoring,
     botId,
+    canManageBot,
     currentBot,
     currentBotStatus,
     displayName,
@@ -1738,54 +1736,82 @@ function Thread({
       });
   }
 
-  const botActions = [
-    { text: t("Profile"), onPress: openBotProfile },
-    {
-      text: t("Chat settings"),
-      onPress: () =>
-        router.push({
-          pathname: "/bot-settings",
-          params: { botId: botId ?? "" },
-        }),
-    },
-    {
-      text: t("Open computer"),
-      onPress: () =>
-        router.push({
-          pathname: "/computer",
-          params: { botId: botId ?? "", name: displayName ?? t("Bot") },
-        }),
-    },
-    {
-      text: t("Clear conversation"),
-      destructive: true,
-      onPress: () =>
-        Alert.alert(
-          t("Clear conversation?"),
-          t(
-            "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
-          ),
-          [
-            { text: t("Cancel"), style: "cancel" },
-            { text: t("Clear"), style: "destructive", onPress: clearConversation },
-          ],
-        ),
-    },
-    {
-      text: t("Archive"),
-      onPress: () =>
-        void rpc("bots/archive", { botId })
-          .then(leaveBot)
-          .catch((error) =>
-            Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
-          ),
-    },
-    {
-      text: t("Delete…"),
-      destructive: true,
-      onPress: () => confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
-    },
-  ];
+  const canCall = Boolean(
+    botId && !inGroup && !readOnly && !showingSaved && snap?.botId === botId && !memberChat,
+  );
+  const voiceCallEntry = useRef<{ controller: AbortController; starting: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!focused || !canCall) return;
+    const controller = new AbortController();
+    voiceCallEntry.current = { controller, starting: false };
+    return () => {
+      controller.abort();
+      voiceCallEntry.current = null;
+    };
+  }, [focused, botId, canCall]);
+
+  function chooseModelFor(targetBotId: string) {
+    if (
+      (targetBotId === botId && memberChat) ||
+      mentionBots.some((bot) => bot.id === targetBotId && bot.chatAccess?.kind === "member")
+    ) {
+      router.push("/(settings)/models");
+    } else {
+      router.push({ pathname: "/bot-settings", params: { botId: targetBotId } });
+    }
+  }
+
+  const botActions = !canManageBot
+    ? [{ text: t("Profile"), onPress: openBotProfile, destructive: false }]
+    : [
+        { text: t("Profile"), onPress: openBotProfile },
+        {
+          text: t("Chat settings"),
+          onPress: () =>
+            router.push({
+              pathname: "/bot-settings",
+              params: { botId: botId ?? "" },
+            }),
+        },
+        {
+          text: t("Open computer"),
+          onPress: () =>
+            router.push({
+              pathname: "/computer",
+              params: { botId: botId ?? "", name: displayName ?? t("Bot") },
+            }),
+        },
+        {
+          text: t("Clear conversation"),
+          destructive: true,
+          onPress: () =>
+            Alert.alert(
+              t("Clear conversation?"),
+              t(
+                "This removes every message and stops current work. The bot, computer, memory, and routines are kept.",
+              ),
+              [
+                { text: t("Cancel"), style: "cancel" },
+                { text: t("Clear"), style: "destructive", onPress: clearConversation },
+              ],
+            ),
+        },
+        {
+          text: t("Archive"),
+          onPress: () =>
+            void rpc("bots/archive", { botId })
+              .then(leaveBot)
+              .catch((error) =>
+                Alert.alert(t("Could not archive bot"), errorText(error, t("Try again."))),
+              ),
+        },
+        {
+          text: t("Delete…"),
+          destructive: true,
+          onPress: () =>
+            confirmDeleteBot({ id: botId ?? "", name: displayName || t("Bot") }, leaveBot),
+        },
+      ];
 
   function showBotActions() {
     if (!botId) return;
@@ -2133,7 +2159,7 @@ function Thread({
       }
       void refreshMentionBots();
       setMentionConnectionsRevision((revision) => revision + 1);
-      markReadIfVisible();
+      if (!botId || snapRef.current?.botId === botId) markReadIfVisible();
       if (!readOnly) speakFinishedReplyRef.current();
     }, [botId, readOnly, markReadIfVisible, refreshMentionBots]),
   );
@@ -2212,7 +2238,9 @@ function Thread({
             return null;
           });
       if (abort.signal.aborted || readOnly) return;
+      if (next && botId) markReadIfVisible();
       let cursor = next?.cursor ?? -1;
+      let memberGrant = next?.memberGrant;
       let retryMs = 250;
       while (
         !abort.signal.aborted &&
@@ -2220,11 +2248,16 @@ function Thread({
         selectionGeneration === currentSpaceSelectionGeneration() &&
         liveSubscriptionGeneration.current === subscriptionGeneration
       ) {
+        memberGrant ??= snapRef.current?.memberGrant;
+        let denied = false;
         try {
           liveSubscribed.current = true;
           refreshDelegatedApprovals.current();
-          await subscribeThread(
-            { ...(groupId ? { groupId } : { botId: botId! }), includeRunActivity: true },
+          const outcome = await subscribeThread(
+            {
+              ...(groupId ? { groupId } : { botId: botId!, memberGrant }),
+              includeRunActivity: true,
+            },
             cursor,
             (event) => {
               if (
@@ -2366,8 +2399,9 @@ function Thread({
             abort.signal,
             () => refreshDelegatedApprovals.current(),
           );
+          denied = outcome === "denied";
         } catch {
-          // A full refresh reconciles visible state; the event cursor still resumes without gaps.
+          // Transport errors resume from the last event with the original grant.
         } finally {
           if (liveSubscriptionGeneration.current === subscriptionGeneration) {
             liveSubscribed.current = false;
@@ -2380,7 +2414,12 @@ function Thread({
           liveSubscriptionGeneration.current !== subscriptionGeneration
         )
           break;
-        if (!jumpScrollTarget.current && !expandedHistoryThread.current) {
+        if (memberGrant && denied) {
+          commitSnap(null);
+          router.replace("/");
+          break;
+        }
+        if (!memberGrant && !jumpScrollTarget.current && !expandedHistoryThread.current) {
           await refresh().catch(() => undefined);
         }
         await abortableDelay(retryMs, abort.signal);
@@ -2398,6 +2437,7 @@ function Thread({
   useEffect(() => {
     if (
       !snap ||
+      snap.memberGrant ||
       showingSaved ||
       jumpScrollTarget.current ||
       pinnedAroundRef.current ||
@@ -2480,6 +2520,8 @@ function Thread({
     if (action === "chat-settings") {
       if (inGroup && groupId) {
         router.push({ pathname: "/group-settings", params: { groupId } });
+      } else if (memberChat) {
+        openBotProfile();
       } else if (botId) {
         router.push({ pathname: "/bot-settings", params: { botId } });
       }
@@ -2788,7 +2830,7 @@ function Thread({
 
   /** `switchedHere`: the caller asked another bot to put them through, so this bot answers. */
   async function startVoiceCall(switchedHere = false) {
-    if (readOnly) return;
+    if (!canCall) return;
     const targetBotId = botId;
     const entry = voiceCallEntry.current;
     if (!targetBotId || !entry || entry.starting) return;
@@ -2841,7 +2883,8 @@ function Thread({
         greeting: callGreeting(botName, callerName, switchedHere),
         switchBot: (text) => {
           const target = findSwitchTarget(text, mentionBotsRef.current);
-          if (!target || target.id === targetBotId) return undefined;
+          if (!target || target.id === targetBotId || target.chatAccess?.kind === "member")
+            return undefined;
           return { name: target.name, ring: () => openBotChat(target, true) };
         },
       });
@@ -2866,8 +2909,9 @@ function Thread({
   }
 
   useEffect(() => {
-    if (focused && !readOnly && botId && takeRingOnArrival(botId)) void startVoiceCall(true);
-  }, [focused, readOnly, botId]);
+    if (!focused || !botId || (!canCall && !memberChat)) return;
+    if (takeRingOnArrival(botId) && canCall) void startVoiceCall(true);
+  }, [focused, botId, canCall, memberChat]);
 
   const attachActions: MenuAction[] = [
     { id: "library", title: t("Photo library"), image: "photo.on.rectangle" },
@@ -3425,11 +3469,7 @@ function Thread({
         key={attempt.clientNonce}
         attempt={attempt}
         onRetry={() => void deliver(attempt, true)}
-        onChooseModel={
-          targetBot
-            ? () => router.push({ pathname: "/bot-settings", params: { botId: targetBot } })
-            : undefined
-        }
+        onChooseModel={targetBot ? () => chooseModelFor(targetBot) : undefined}
         onRetryAsFile={
           readOnly
             ? undefined
@@ -3796,12 +3836,7 @@ function Thread({
             value={imageHandling}
             status={imageAdmission?.key === imageAdmissionKey ? imageAdmission.status : "unknown"}
             onChange={(value) => setImageChoice({ thread: threadKey, value })}
-            onChooseModel={
-              previewModelBotId
-                ? () =>
-                    router.push({ pathname: "/bot-settings", params: { botId: previewModelBotId } })
-                : undefined
-            }
+            onChooseModel={previewModelBotId ? () => chooseModelFor(previewModelBotId) : undefined}
           />
         ) : null}
         <ThreadComposer
@@ -3810,8 +3845,8 @@ function Thread({
           onEmptied={composerEmptied}
           key={threadKey}
           ref={composerRef}
-          agentSkills={agentSkills}
-          composerMentionTargets={composerMentionTargets}
+          agentSkills={snap?.memberGrant ? [] : agentSkills}
+          composerMentionTargets={snap?.memberGrant ? [] : composerMentionTargets}
           composerPrompt={composerPrompt}
           replyTargetId={replyTarget?.id}
           replyQuote={replyQuote}
@@ -3825,7 +3860,7 @@ function Thread({
           attachFrom={attachFrom}
           send={send}
           stop={stop}
-          startVoiceCall={startVoiceCall}
+          startVoiceCall={canCall ? startVoiceCall : undefined}
           onSlashAction={runSlashAction}
         />
       </View>

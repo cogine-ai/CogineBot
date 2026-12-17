@@ -24,6 +24,7 @@ export async function checkMemoryWritePolicy(
     userId: string;
     botId: string;
     tool: string;
+    memberThreadId?: string;
     approved?: true;
     requireAlwaysAllow?: true;
   },
@@ -43,7 +44,18 @@ export async function checkMemoryWritePolicy(
   )
     return "revoked";
   const bot = await tx.bot.findUnique({
-    where: { id: input.botId, spaceId: input.spaceId, userId: input.userId, archivedAt: null },
+    where: {
+      id: input.botId,
+      spaceId: input.spaceId,
+      archivedAt: null,
+      ...(input.memberThreadId && input.tool === "remember"
+        ? {
+            memberThreads: {
+              some: { id: input.memberThreadId, userId: input.userId, memberGrant: { not: null } },
+            },
+          }
+        : { userId: input.userId }),
+    },
     select: { disabledBuiltinTools: true },
   });
   if (!bot || disabledBuiltinToolSet(bot.disabledBuiltinTools).has(input.tool)) return "revoked";
@@ -67,7 +79,7 @@ export async function lockMemoryWritePolicyRows(
 ): Promise<void> {
   await tx.$queryRaw`
     SELECT id FROM bots WHERE id = ${input.botId}
-      AND "spaceId" = ${input.spaceId} AND "userId" = ${input.userId} FOR SHARE
+      AND "spaceId" = ${input.spaceId} FOR SHARE
   `;
   await tx.$queryRaw`
     SELECT id FROM space_members

@@ -5,7 +5,11 @@ import { parsePlatformModelAllowlist } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./thread-target.js", () => ({
-  resolveThreadTarget: async () => ({ kind: "bot", botId: "bot" }),
+  resolveChatTarget: async (_db: unknown, _actor: Actor, { botId }: { botId: string }) => ({
+    kind: "bot",
+    botId,
+    ...(botId === "shared" && { memberGrant: "grant" }),
+  }),
 }));
 
 import { aiConsentStatus, allowAiConsent } from "./ai-consent.js";
@@ -417,6 +421,26 @@ describe("platform model consent policy", () => {
     expect(result.recipients).toEqual([
       expect.objectContaining({ name: "OpenAI", detail: "shared-model", use: "model" }),
     ]);
+  });
+
+  it("discloses a member's default model on first use and after consent is revoked", async () => {
+    const { deps, actor } = policyConsent(undefined, "member@example.test", true);
+    const query = { botId: "shared", uses: ["model", "memory"] as ("model" | "memory")[] };
+    const first = await aiConsentStatus(deps, actor, query);
+    expect(first.recipients).toEqual([
+      expect.objectContaining({ detail: "shared-model", allowed: false, use: "model" }),
+    ]);
+    expect(deps.prisma.bot.findMany).not.toHaveBeenCalled();
+    expect(deps.prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+    const key = first.recipients[0]!.key;
+    await allowAiConsent(deps, actor, { scope: first.scope, version: first.version, keys: [key] });
+    vi.mocked(deps.prisma.aiDataConsent.findMany).mockResolvedValueOnce([
+      { recipientKey: key },
+    ] as never);
+    expect((await aiConsentStatus(deps, actor, query)).recipients).toEqual([
+      { ...first.recipients[0], allowed: true },
+    ]);
+    expect((await aiConsentStatus(deps, actor, query)).recipients).toEqual(first.recipients);
   });
 
   it("keeps BYOK disclosure while excluding the denied deployment model", async () => {

@@ -394,6 +394,7 @@ export interface ArtifactStore {
   put(artifact: ArtifactPut, context: AdapterContext): Promise<{ id: string; hash: string }>;
   get(id: string, context: AdapterContext): Promise<Uint8Array>;
   remove(id: string, context: AdapterContext): Promise<void>;
+  removeMemberUploads(userId: string): Promise<void>;
 }
 
 export interface SecretStore {

@@ -103,7 +103,7 @@ function GroupSettingsForm({ scope, groupId }: { scope: MobileScope; groupId: st
       setGroup(nextGroup);
       setName(nextGroup.name);
       setSelected(nextGroup.members.map((member) => member.botId));
-      setBots(nextBots.filter((bot) => !bot.archivedAt));
+      setBots(nextBots.filter((bot) => !bot.archivedAt && bot.chatAccess?.kind !== "member"));
     })().catch((err) => {
       if (eligible()) setError(errorText(err, t("Could not load group")));
     });

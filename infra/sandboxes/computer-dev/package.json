@@ -1,0 +1,7 @@
+{
+  "name": "computer-dev-tools",
+  "private": true,
+  "dependencies": {
+    "tsx": "4.23.16"
+  }
+}

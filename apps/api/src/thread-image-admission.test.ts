@@ -17,7 +17,7 @@ import { sendThreadMessage, threadImageInputStatus } from "./thread-target.js";
 
 // Exercise the shared production send entrypoint with an owned stored image.
 // No model transport or credential material is needed to reject known text-only input.
-function fixture(group = false) {
+function fixture(group = false, memberGrant?: string) {
   const model = { modelProvider: "openrouter", modelId: "deepseek/deepseek-v4-pro" };
   const tx = {
     secret: { findFirst: vi.fn().mockResolvedValue({ id: "secret-1", ciphertext: "synthetic" }) },
@@ -31,6 +31,7 @@ function fixture(group = false) {
       }),
     },
     thread: {
+      findFirst: vi.fn(async () => ({ id: "thread-1" })),
       update: vi.fn(async ({ data }: { data: { nextMessageSeq?: unknown } }) =>
         data.nextMessageSeq ? { nextMessageSeq: 1 } : { nextEventSeq: 1 },
       ),
@@ -106,6 +107,7 @@ function fixture(group = false) {
             kind: "bot",
             botId: "bot-1",
             threadId: "thread-1",
+            memberGrant,
             bot: { id: "bot-1", ...model, computer: null },
           }) as ThreadTarget,
       {
@@ -121,6 +123,49 @@ function fixture(group = false) {
 }
 
 describe("current image send admission", () => {
+  it("checks a member's next turn independently of the queued image recipient", async () => {
+    const { tx, send } = fixture(false, "grant");
+    tx.bot.findFirst.mockResolvedValue(null);
+    tx.run.findMany.mockResolvedValue([
+      {
+        id: "queued",
+        botId: "bot-1",
+        trigger: "user",
+        status: "queued",
+        modelPinned: true,
+        modelProvider: "openrouter",
+        modelId: "openai/gpt-4o",
+        modelCredentialId: "credential-1",
+      },
+    ]);
+    const status = () =>
+      threadImageInputStatus(
+        { prisma: tx as unknown as PrismaClient },
+        { userId: "user-1", spaceId: "space-1" } as Actor,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1", memberGrant: "grant" } as ThreadTarget,
+        {},
+      );
+    await expect(status()).resolves.toMatchObject({ status: "unsupported" });
+    await expect(send()).rejects.toMatchObject({
+      code: "CONFLICT",
+      data: { imageInputStatus: "unsupported" },
+    });
+    tx.spaceModelPreference.findFirst.mockResolvedValue({
+      modelId: "openai/gpt-4o",
+      isDefault: true,
+      credential: { id: "new-credential", provider: "openrouter", secretId: "fixture-secret" },
+    });
+    await expect(status()).resolves.toMatchObject({ status: "supported" });
+    await send();
+    expect(tx.run.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        modelPinned: true,
+        modelCredentialId: "new-credential",
+        memberGrant: "grant",
+      }),
+    });
+  });
+
   it("pins an admitted image's model without elevating a copied Space level into a Bot choice", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({ id: "bot-1", modelProvider: null, modelId: null });

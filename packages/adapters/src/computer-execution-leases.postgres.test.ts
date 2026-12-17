@@ -600,13 +600,13 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
       try {
         await host.start({
           "run.continue": async ({ runId }) => {
-            entered.push(runId);
             if (runId === sentinel.id || runId === queued.id) {
               await prisma.run.update({
                 where: { id: runId },
                 data: { status: "completed" },
               });
             }
+            entered.push(runId);
           },
         } as BackgroundJobHandlers);
         await wait(() => {

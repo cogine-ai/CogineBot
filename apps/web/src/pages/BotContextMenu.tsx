@@ -28,7 +28,7 @@ import { useRef } from "react";
 
 export type ContextMenuPosition = { x: number; y: number };
 
-type ChatMenuTarget = Pick<Bot, "name" | "pinned" | "sectionId" | "unread">;
+type ChatMenuTarget = Pick<Bot, "name" | "pinned" | "sectionId" | "unread" | "chatAccess">;
 
 export function BotContextMenu({
   bot,
@@ -92,71 +92,79 @@ export function BotContextMenu({
         sideOffset={0}
         className="max-h-[min(420px,calc(100vh-16px))] w-[264px] overflow-y-auto"
       >
-        <DropdownMenuItem onClick={onTogglePinned}>
-          <Pin />
-          {bot.pinned ? t`Unpin` : t`Pin`}
-        </DropdownMenuItem>
-        {sections.length === 0 ? (
-          <DropdownMenuItem onClick={startSection}>
-            <Folder />
-            {t({ message: "Group", context: "sidebar grouping" })}
-          </DropdownMenuItem>
-        ) : (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <Folder />
-              {t`Move to`}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              finalFocus={() => !namingSection.current}
-              className="max-h-[min(420px,calc(100vh-16px))] min-w-[180px] overflow-y-auto"
-            >
-              {sections.map((section) => (
-                <DropdownMenuItem key={section.id} onClick={() => onMoveToSection(section.id)}>
-                  <Folder />
-                  <span dir="auto">{section.name}</span>
-                  {bot.sectionId === section.id ? <Check className="ms-auto" /> : null}
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuItem onClick={() => onMoveToSection(null)}>
-                <Folder />
-                {t`Unassigned`}
-                {bot.sectionId === null ? <Check className="ms-auto" /> : null}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
+        {bot.chatAccess?.kind !== "member" ? (
+          <>
+            <DropdownMenuItem onClick={onTogglePinned}>
+              <Pin />
+              {bot.pinned ? t`Unpin` : t`Pin`}
+            </DropdownMenuItem>
+            {sections.length === 0 ? (
               <DropdownMenuItem onClick={startSection}>
-                <FolderPlus />
-                {t`New section`}
+                <Folder />
+                {t({ message: "Group", context: "sidebar grouping" })}
               </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )}
+            ) : (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <Folder />
+                  {t`Move to`}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  finalFocus={() => !namingSection.current}
+                  className="max-h-[min(420px,calc(100vh-16px))] min-w-[180px] overflow-y-auto"
+                >
+                  {sections.map((section) => (
+                    <DropdownMenuItem key={section.id} onClick={() => onMoveToSection(section.id)}>
+                      <Folder />
+                      <span dir="auto">{section.name}</span>
+                      {bot.sectionId === section.id ? <Check className="ms-auto" /> : null}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuItem onClick={() => onMoveToSection(null)}>
+                    <Folder />
+                    {t`Unassigned`}
+                    {bot.sectionId === null ? <Check className="ms-auto" /> : null}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={startSection}>
+                    <FolderPlus />
+                    {t`New section`}
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+          </>
+        ) : null}
         <DropdownMenuItem onClick={onToggleUnread}>
           {bot.unread ? <BellDot /> : <Bell />}
           {bot.unread ? t`Mark as Read` : t`Mark as Unread`}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onEdit}>
-          <Pencil />
-          {t`Edit Profile`}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={onDuplicate}>
-          <Copy />
-          {t`Duplicate`}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onClear}>
-          <Eraser />
-          {t`Clear conversation`}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={onArchive}>
-          <Archive />
-          {t`Archive`}
-        </DropdownMenuItem>
-        <DropdownMenuItem variant="destructive" onClick={onDelete}>
-          <Trash2 />
-          {t`Delete`}
-        </DropdownMenuItem>
+        {bot.chatAccess?.kind !== "member" ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onEdit}>
+              <Pencil />
+              {t`Edit Profile`}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onDuplicate}>
+              <Copy />
+              {t`Duplicate`}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onClear}>
+              <Eraser />
+              {t`Clear conversation`}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onArchive}>
+              <Archive />
+              {t`Archive`}
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+              <Trash2 />
+              {t`Delete`}
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

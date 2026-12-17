@@ -69,7 +69,8 @@ function NewGroupForm({ scope }: { scope: MobileScope }) {
       const requestContext = await spaceRequestContext(scope, eligible);
       if (!eligible()) return;
       const nextBots = await rpc<MobileBot[]>("bots/list", {}, { requestContext });
-      if (eligible()) setBots(nextBots.filter((bot) => !bot.archivedAt));
+      if (eligible())
+        setBots(nextBots.filter((bot) => !bot.archivedAt && bot.chatAccess?.kind !== "member"));
     })().catch((err) => {
       if (eligible()) setError(errorText(err, t("Could not load bots")));
     });

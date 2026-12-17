@@ -423,8 +423,8 @@ test("retries an individual bot setting and applies avatar colors to the panel",
   await settings.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(settings.getByRole("status")).toHaveText("Saved");
   expect(patches).toEqual([
-    { botId, name: "Builder" },
-    { botId, name: "Builder" },
+    { botId, name: "Builder", requirePrivate: true },
+    { botId, name: "Builder", requirePrivate: true },
   ]);
   await captureScreenshot(page, testInfo, "bot-settings-saved");
   await page.unroute("**/rpc/bots/update");

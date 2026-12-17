@@ -112,7 +112,7 @@ export async function lockOwnedBotSettings(
       AND "archivedAt" IS NULL FOR NO KEY UPDATE`;
   return tx.bot.findFirst({
     where: { id: botId, spaceId: actor.spaceId, userId: actor.userId, archivedAt: null },
-    select: botSettingsSelect,
+    select: { ...botSettingsSelect, teamAccessKey: true },
   });
 }
 

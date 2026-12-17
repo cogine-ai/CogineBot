@@ -99,10 +99,20 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
     await database?.pool.end();
   });
 
-  async function rpc<T>(cookie: string, procedure: string, input: unknown): Promise<T> {
+  async function rpc<T>(
+    cookie: string,
+    procedure: string,
+    input: unknown,
+    spaceId?: string,
+  ): Promise<T> {
     const response = await handles.app.request(`/rpc/${procedure}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin, cookie },
+      headers: {
+        "content-type": "application/json",
+        origin,
+        cookie,
+        ...(spaceId && { "x-rakazo-space-id": spaceId }),
+      },
       body: JSON.stringify({ json: input }),
     });
     const body = await response.text();
@@ -115,7 +125,7 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
     );
   }
 
-  async function parkChat() {
+  async function signup() {
     const response = await handles.app.request("/api/auth/sign-up/email", {
       method: "POST",
       headers: { "content-type": "application/json", origin },
@@ -126,17 +136,46 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
       }),
     });
     expect(response.ok).toBe(true);
-    const cookie = sessionCookieHeader(response);
-    const bot = await rpc<Bot>(cookie, "bots/create", { name: "Waiting fixture" });
+    return sessionCookieHeader(response);
+  }
+
+  async function parkChat(asMember = false) {
+    const creator = await signup();
+    const bot = await rpc<Bot>(creator, "bots/create", { name: "Waiting fixture" });
+    const cookie = asMember ? await signup() : creator;
+    if (asMember) {
+      const { userId } = await rpc<{ userId: string }>(cookie, "me", {});
+      const { organizationId } = await database.prisma.space.findUniqueOrThrow({
+        where: { id: bot.spaceId },
+      });
+      await database.prisma.member.create({
+        data: { id: randomUUID(), organizationId, userId, role: "member", createdAt: new Date() },
+      });
+      await database.prisma.session.updateMany({
+        where: { userId },
+        data: { activeOrganizationId: organizationId },
+      });
+      const profile = await rpc<Bot>(creator, "bots/get", { botId: bot.id });
+      await rpc(creator, "bots/setTeamAccess", {
+        botId: bot.id,
+        revision: profile.chatAccess!.revision,
+        shared: true,
+      });
+    }
     await handles.awaitIdle!();
 
     vi.useFakeTimers({ toFake: ["Date"] });
     const until = new Date(Date.now() + 60_000);
     runtime.resetAt = until;
-    const { runId } = await rpc<{ runId: string }>(cookie, "threads/send", {
-      botId: bot.id,
-      text: "Answer when the model is available.",
-    });
+    const { runId } = await rpc<{ runId: string }>(
+      cookie,
+      "threads/send",
+      {
+        botId: bot.id,
+        text: "Answer when the model is available.",
+      },
+      bot.spaceId,
+    );
     await handles.awaitIdle!();
     const run = await database.prisma.run.findUniqueOrThrow({ where: { id: runId } });
     expect(run).toMatchObject({
@@ -144,15 +183,50 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
       wakeAt: until,
       quotaWait: { revision: 1, dispatchedFence: null },
     });
-    const snapshot = await rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id });
+    const snapshot = await rpc<ThreadSnapshot>(
+      cookie,
+      "threads/get",
+      { botId: bot.id },
+      bot.spaceId,
+    );
     expect(snapshot.run).toMatchObject({
       id: runId,
       status: "waiting_limit",
       quotaWaitUntil: until.toISOString(),
     });
     expect(snapshot.run?.quotaWaitForComputer).toBeUndefined();
-    return { cookie, bot, run, until };
+    return { cookie, creator, bot, run, until };
   }
+
+  it.each([false, true])(
+    "rechecks member access before a quota wake (withdrawn=%s)",
+    async (withdraw) => {
+      const { creator, bot, run, until } = await parkChat(true);
+      expect(run.memberGrant).toBeTruthy();
+      await handles.jobs.cancel(`run:${run.id}:quota:1`);
+      if (withdraw) {
+        const profile = await rpc<Bot>(creator, "bots/get", { botId: bot.id });
+        await rpc(creator, "bots/setTeamAccess", {
+          botId: bot.id,
+          revision: profile.chatAccess!.revision,
+          shared: false,
+        });
+      }
+      vi.setSystemTime(until);
+      await handles.jobs.enqueue(runQuotaResumeJob(run.id, 1, until));
+      await handles.awaitIdle!();
+      expect(runtime.resumed).toEqual(withdraw ? [] : [run.id]);
+      expect(await database.prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+        status: withdraw ? "cancelled" : "completed",
+        memberGrant: run.memberGrant,
+      });
+      expect(
+        await database.prisma.message.count({
+          where: { runId: run.id, threadId: run.threadId, role: "bot" },
+        }),
+      ).toBe(withdraw ? 0 : 1);
+    },
+  );
 
   it("restores the same Run after a restart and keeps accepted input without waking early", async () => {
     const { cookie, bot, run, until } = await parkChat();

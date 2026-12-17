@@ -3764,6 +3764,27 @@ describe("mobile thread subscription", () => {
     );
   });
 
+  it("distinguishes a rejected private subscription from an interrupted transport", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response('event: error\ndata: {"json":{"code":"FORBIDDEN","status":403}}\n\n'),
+      )
+      .mockResolvedValueOnce(new Response(": disconnected\n\n"));
+    vi.stubGlobal("fetch", fetch);
+    const subscribe = () =>
+      subscribeThread(
+        { botId: "bot-1", memberGrant: "original" },
+        3,
+        vi.fn(),
+        new AbortController().signal,
+      );
+    await expect(subscribe()).resolves.toBe("denied");
+    await expect(subscribe()).resolves.toBe("denied");
+    await expect(subscribe()).resolves.toBeUndefined();
+  });
+
   it("gives up on a silent stream after the idle timeout so the caller reconnects", async () => {
     vi.useFakeTimers();
     let cancelled = false;

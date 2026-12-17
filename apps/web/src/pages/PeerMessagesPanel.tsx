@@ -10,7 +10,16 @@ import {
 } from "@rakazo/core";
 import { BotAvatar, Button } from "@rakazo/ui-web";
 import { ArrowDown, ArrowRight, ChevronLeft, ExternalLink, TriangleAlert, X } from "lucide-react";
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { LoadingState } from "../components/ai/primitives";
 import { botThreadAccentStyle } from "../lib/bot-accent";
 import { loadPeerHistory, mergePeerHistory } from "../lib/peer-history";
@@ -236,32 +245,30 @@ function PeerMessagesContent({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  useLayoutEffect(() => {
+  const restoreScrollPosition = useCallback(() => {
     const element = transcript.current;
     if (!element) return;
     if (following.current) element.scrollTop = element.scrollHeight;
     else if (reading.current && !restoreReadingAnchor(element, reading.current)) {
       reading.current = captureReadingAnchor(element);
     }
-  }, [peerMessages]);
+    // Its scroll event can arrive after reflow, when this offset is no longer the bottom.
+    layoutScrollTop.current = element.scrollTop;
+    setAtLatest(isAtLatest(element));
+  }, []);
+
+  useLayoutEffect(restoreScrollPosition, [peerMessages, restoreScrollPosition]);
 
   useLayoutEffect(() => {
     const viewport = transcript.current;
     const content = transcriptContent.current;
     if (!viewport || !content || typeof ResizeObserver === "undefined") return;
 
-    const observer = new ResizeObserver(() => {
-      if (following.current) viewport.scrollTop = viewport.scrollHeight;
-      else if (reading.current && !restoreReadingAnchor(viewport, reading.current)) {
-        reading.current = captureReadingAnchor(viewport);
-      }
-      layoutScrollTop.current = viewport.scrollTop;
-      setAtLatest(isAtLatest(viewport));
-    });
+    const observer = new ResizeObserver(restoreScrollPosition);
     observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-  }, []);
+  }, [restoreScrollPosition]);
 
   useLayoutEffect(() => {
     if (fullPage) backButton.current?.focus();
@@ -270,9 +277,7 @@ function PeerMessagesContent({
   function jumpToLatest() {
     following.current = true;
     reading.current = null;
-    const element = transcript.current;
-    if (element) element.scrollTop = element.scrollHeight;
-    setAtLatest(true);
+    restoreScrollPosition();
   }
 
   return (
@@ -371,11 +376,11 @@ function PeerMessagesContent({
           }}
           onScroll={(event) => {
             const element = event.currentTarget;
-            const atBottom = isAtLatest(element);
-            setAtLatest(atBottom);
             const fromLayout = layoutScrollTop.current === element.scrollTop;
             layoutScrollTop.current = null;
             if (fromLayout) return;
+            const atBottom = isAtLatest(element);
+            setAtLatest(atBottom);
             following.current = atBottom;
             reading.current = atBottom ? null : captureReadingAnchor(element);
           }}

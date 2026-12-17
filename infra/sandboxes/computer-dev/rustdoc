@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+# rustdoc executes doctest binaries in its temporary directory. Project
+# containers mount /tmp noexec, so use a private directory on the project mount.
+case " $* " in
+  *" --test "*) ;;
+  *) exec /opt/rust/bin/rustdoc "$@" ;;
+esac
+if [ -n "${TMPDIR:-}" ]; then
+  exec /opt/rust/bin/rustdoc "$@"
+fi
+tmp=$(mktemp -d "$PWD/.rustdoc.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+TMPDIR="$tmp" /opt/rust/bin/rustdoc "$@"

@@ -1803,7 +1803,11 @@ test("keeps enabled models and exact connection bindings across two model server
     );
     await name.fill("Builder");
     await name.blur();
-    expect((await nameSaved).request().postDataJSON().json).toEqual({ botId, name: "Builder" });
+    expect((await nameSaved).request().postDataJSON().json).toEqual({
+      botId,
+      name: "Builder",
+      requirePrivate: true,
+    });
 
     await page.reload();
     await page.locator("main").getByRole("button", { name: "Builder", exact: true }).click();

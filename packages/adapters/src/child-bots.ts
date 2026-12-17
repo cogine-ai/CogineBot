@@ -27,6 +27,8 @@ import {
   expireComputerExecutionLeases,
   lockBotCreationIntro,
   pauseGroupRoutines,
+  prepareMemberChatsForBotDeletion,
+  retireMemberChatsForAccountDeletion,
   runAsSystemInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -109,7 +111,7 @@ export async function spawnBot(
     isDeploymentOwner: false,
   };
   let duplicate = false;
-  let created: Pick<Bot, "id" | "name" | "title" | "threadId">;
+  let created: Pick<Bot, "id" | "name" | "title"> & { threadId: string };
   try {
     const parent = await deps.prisma.bot.findFirst({
       where: { id: input.spawnedBy.id, userId: actor.userId, spaceId: actor.spaceId },
@@ -627,14 +629,16 @@ export async function destroyBot(
   deps: BotLifecycleDeps,
   bot: LifecycleBot,
   context: AdapterContext,
-  options: { deleteMemories: boolean },
+  options: { deleteMemories: boolean; erasingAccount?: boolean },
 ) {
+  if (!options.erasingAccount) await prepareMemberChatsForBotDeletion(deps.prisma, context, bot.id);
   const [dedicated, activeRuns, routines] = await Promise.all([
     deps.prisma.computer.findUnique({
       where: { scopeKey: computerScopeKey("dedicated", bot.spaceId, bot.id) },
     }),
     deps.prisma.run.findMany({
-      where: { botId: bot.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
+      // The withdrawal trigger cancels teammates' work when the deletion commits.
+      where: { botId: bot.id, memberGrant: null, status: { in: [...ACTIVE_RUN_STATUSES] } },
       select: { id: true, taskId: true },
     }),
     deps.prisma.routine.findMany({ where: { botId: bot.id }, select: { id: true } }),
@@ -655,6 +659,12 @@ export async function destroyBot(
   const deletion = await withTransactionRetry(() =>
     deps.prisma.$transaction(async (tx) => {
       await lockBotCreationIntro(tx, bot.id);
+      if (options.erasingAccount)
+        await runAsSystemInTransaction(
+          tx,
+          "retain teammates' private chats during account erasure",
+          () => retireMemberChatsForAccountDeletion(tx, context, bot.id),
+        );
       const locked = await tx.$queryRaw<Array<{ id: string; webhookSecretId: string | null }>>`
         SELECT id, "webhookSecretId"
         FROM bots

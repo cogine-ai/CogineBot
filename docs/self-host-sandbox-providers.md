@@ -39,6 +39,39 @@ Missing supervisor token is a **setup failure**: do not treat `sandbox: "none"` 
 
 Signup and local Docker computers work **without** an E2B (or other remote) account.
 
+### Optional Docker development image
+
+For a deployment that builds code, extend the standard computer with Rust and
+Cargo, a C/C++ toolchain, OpenSSL headers, Python venv support, Node.js 22, npm
+and tsx. The standard computer stays unchanged. Build from the repository root
+with the same base image as your deployment.
+
+```sh
+docker build -t rakazo/computer:local infra/sandboxes/computer
+docker build --build-arg COMPUTER_IMAGE=rakazo/computer:local \
+  -t rakazo/computer:dev infra/sandboxes/computer-dev
+```
+
+For a prebuilt base, skip the first command and pass its full image reference
+as `COMPUTER_IMAGE`. On the Docker host, set `RAKAZO_COMPUTER_IMAGE=rakazo/computer:dev`
+for a standalone supervisor. With the published-images Compose file, set
+`RAKAZO_COMPUTER_IMAGE=rakazo/computer` and `RAKAZO_COMPUTER_IMAGE_TAG=dev` instead.
+Recreate the supervisor and start a new computer to verify the change. This
+image selection applies to the whole supervisor.
+
+Project commands still run offline. Supply third-party dependencies separately,
+for example with a vendored Cargo project. The built-in smoke test uses no
+external packages. Run it with the same clean environment and read-only
+filesystem as a project command.
+
+```sh
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+  --tmpfs /workspace:rw,exec,nosuid,nodev,size=128m,mode=1777 -w /workspace \
+  -e LD_PRELOAD= --entrypoint /usr/bin/env rakazo/computer:dev \
+  -i PATH=/usr/local/bin:/usr/bin:/bin /opt/rakazo-project/check-dev-tools
+```
+
 ## `none`
 
 Runs API/web without provisioning bot computers.

@@ -416,6 +416,106 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+test("member chats stay outside creator ordering and computer panels", async ({ page }) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  state.computer = suspendedComputer();
+  state.bots[2]!.threadId = null;
+  state.bots[2]!.chatAccess = {
+    kind: "member",
+    grant: null,
+    revision: "r1",
+    canWithdraw: false,
+  };
+  state.thread = (route, data) =>
+    json(route, data.botId === "research-two" ? { ...data, memberGrant: "private" } : data);
+  state.reorder = (route) => json(route, { ok: true });
+  await ready(page);
+  const sidebar = page.getByTestId("bots-sidebar");
+  await sidebar.locator('[data-roster-bot-id="research-one"]').focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(() => state.orders).toEqual([["research-one", "chief"]]);
+  await page.getByTitle("Agent computer", { exact: true }).click();
+  await expect(page.getByTestId("computer-preview")).toBeVisible();
+  const member = sidebar.locator('[data-roster-bot-id="research-two"]');
+  await expect(member).toHaveAttribute("draggable", "false");
+  await member.click();
+  await expect.poll(stream.activeTargets).toEqual(["bot:research-two"]);
+  await expect(page.getByTestId("thread-loading")).toHaveCount(0);
+  expect(state.threadReads.filter(({ botId }) => botId === "research-two")).toHaveLength(1);
+  await expect(page.getByTestId("computer-preview")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+for (const transition of ["completed switch", "pending switch", "grant change"] as const) {
+  test(`a private member chat never paints stale text after a ${transition}`, async ({ page }) => {
+    const { state, errors } = await mockChat(page);
+    const stream = await controlledStream(page);
+    const access = {
+      kind: "member" as const,
+      grant: "grant",
+      revision: "r1",
+      canWithdraw: false,
+    };
+    state.bots[0]!.chatAccess = access;
+    const privateThread = (snapshot: ThreadSnapshot): ThreadSnapshot => ({
+      ...snapshot,
+      memberGrant: access.grant,
+      messages: [
+        {
+          id: "member-message",
+          threadId: snapshot.threadId,
+          botId: snapshot.botId,
+          seq: 0,
+          role: "bot",
+          blocks: [{ kind: "text", text: "Private member text" }],
+          createdAt: stamp,
+        },
+      ],
+    });
+    state.bootstrap = (route, data) =>
+      json(route, { ...data, thread: privateThread(data.thread!) });
+    const read = deferred();
+    state.thread = async (route, data) => {
+      if (data.botId !== "chief") {
+        if (transition === "pending switch") await read.promise;
+        return json(route, data);
+      }
+      await read.promise;
+      return json(route, privateThread(data));
+    };
+    const notes = page.getByTestId("transcript").getByText("Private member text");
+    const sidebar = page.getByTestId("bots-sidebar");
+    try {
+      await ready(page);
+      await expect(notes).toBeVisible();
+      await expect.poll(stream.activeTargets).toEqual(["bot:chief"]);
+      if (transition === "grant change") {
+        access.grant = "renewed";
+        await refresh(page, state);
+      } else {
+        await sidebar.locator('[data-roster-bot-id="research-one"]').click();
+        if (transition === "pending switch")
+          await expect.poll(() => state.threadReads.at(-1)?.botId).toBe("research-one");
+        else await expect.poll(stream.activeTargets).toEqual(["bot:research-one"]);
+        await sidebar.locator('[data-roster-bot-id="chief"]').click();
+      }
+      await expect.poll(() => state.threadReads.at(-1)?.botId).toBe("chief");
+      await painted(page);
+      expect(await notes.count()).toBe(0);
+      await expect(page.getByTestId("thread-loading")).toBeVisible();
+      // Deny the very first subscribe after this GET, without an intervening network error.
+      await stream(403);
+      read.resolve();
+      await expect(page.getByTestId("connection-status")).toContainText("Chat access interrupted");
+      await expect(notes).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      read.resolve();
+    }
+  });
+}
+
 for (const colorScheme of ["light", "dark"] as const) {
   test(`switching bots keeps the chat layout and shows visited transcripts in ${colorScheme} mode`, async ({
     page,

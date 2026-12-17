@@ -243,17 +243,17 @@ describe("deleteArtifactFamily", () => {
     const prisma = {
       artifact: {
         findFirst: vi.fn(async () => ({ id: "root", rootArtifactId: null, botId: "bot-1" })),
-        findMany: vi.fn(async () => {
+        findMany: vi.fn(async (query: { take: number }) => {
           const page = listings[Math.min(read, listings.length - 1)] ?? [];
           read += 1;
-          return page;
+          return page.slice(0, query.take);
         }),
         delete: vi.fn(async ({ where }: { where: { id: string } }) => {
           calls.push(`delete:${where.id}`);
         }),
       },
-      $transaction: vi.fn(async (run: (tx: unknown) => Promise<void>) => {
-        await run({
+      $transaction: vi.fn(async (run: (tx: unknown) => Promise<boolean>) => {
+        return run({
           $queryRaw: vi.fn(async () => [{ id: "root" }]),
           artifact: {
             findFirst: vi.fn(async () => {
@@ -272,10 +272,7 @@ describe("deleteArtifactFamily", () => {
 
   it("removes each blob before its row and versions before the root", async () => {
     const client = familyClient([
-      [
-        { id: "root", storageKey: "blob-root", botId: "bot-1" },
-        { id: "v2", storageKey: "blob-v2", botId: "bot-1" },
-      ],
+      [{ id: "v2", storageKey: "blob-v2", botId: "bot-1" }],
       [{ id: "root", storageKey: "blob-root", botId: "bot-1" }],
       [],
     ]);
@@ -324,10 +321,7 @@ describe("deleteArtifactFamily", () => {
   it("does not remove the root blob when a version appears before the root is deleted", async () => {
     const client = familyClient([
       [{ id: "root", storageKey: "blob-root", botId: "bot-1" }],
-      [
-        { id: "root", storageKey: "blob-root", botId: "bot-1" },
-        { id: "v2", storageKey: "blob-v2", botId: "bot-1" },
-      ],
+      [{ id: "v2", storageKey: "blob-v2", botId: "bot-1" }],
       [{ id: "root", storageKey: "blob-root", botId: "bot-1" }],
       [],
     ]);

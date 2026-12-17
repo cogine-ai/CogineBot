@@ -53,7 +53,7 @@ function fixture() {
     deploymentSettings: { findUnique: vi.fn(async () => null) },
     $queryRaw: vi.fn(async () => []),
     message: { findMany: findMessages },
-    thread: { findMany: vi.fn(async () => []) },
+    thread: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
     event: { findFirst: vi.fn(async () => null) },
     run: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(prisma)),
@@ -91,19 +91,20 @@ describe("archived thread read authorization", () => {
       );
     },
   );
-  it.each(["threads/get", "threads/messages"])(
-    "%s keeps user and space isolation",
-    async (proc) => {
-      const { actor, call, findMessages } = fixture();
-      expect(
-        (await call(proc, { botId: "bot-1" }, { ...actor, userId: "other-user" })).status,
-      ).toBe(500);
-      expect(
-        (await call(proc, { botId: "bot-1" }, { ...actor, spaceId: "other-space" })).status,
-      ).toBe(500);
-      expect(findMessages).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ["threads/get", 404],
+    ["threads/messages", 500],
+  ] as const)("%s keeps user and space isolation", async (proc, status) => {
+    const { actor, call, findMessages } = fixture();
+    for (const other of [
+      { ...actor, userId: "other-user" },
+      { ...actor, spaceId: "other-space" },
+    ]) {
+      const denied = await call(proc, { botId: "bot-1" }, other);
+      expect(denied.status).toBe(status);
+    }
+    expect(findMessages).not.toHaveBeenCalled();
+  });
   it.each([
     ["threads/send", { botId: "bot-1", text: "Cannot send" }],
     [
