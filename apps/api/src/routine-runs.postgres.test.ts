@@ -222,20 +222,19 @@ describePostgres("routine failure history HTTP acceptance", () => {
       const space = await rpc<{ id: string }>(owner.cookie, "spaces/create", {
         name: "Other diagnostic Space",
       });
-      // Thread target isolation uses the existing opaque RPC error boundary.
-      // Routine history above has its own explicit not-found response.
+      // A different account or Space must learn nothing about the thread or its diagnostics.
       for (const denied of [
         await raw(other.cookie, "threads/get", target),
         await raw(owner.cookie, "threads/get", target, space.id),
       ]) {
         const body = await denied.text();
-        expect(denied.status).toBe(500);
+        expect(denied.status).toBe(404);
         expect(JSON.parse(body)).toEqual({
           json: {
             defined: false,
-            code: "INTERNAL_SERVER_ERROR",
-            status: 500,
-            message: "Internal server error",
+            code: "NOT_FOUND",
+            status: 404,
+            message: "Not Found",
           },
         });
         expect(body).not.toMatch(
