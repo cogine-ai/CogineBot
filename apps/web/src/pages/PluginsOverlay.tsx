@@ -187,7 +187,12 @@ export function PluginsOverlay({
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(CONNECTION_CATALOG_PAGE_SIZE);
   const [catalog, setCatalog] = useState<ConnectionCatalogItem[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
+  const [connections, applyConnections] = useState<Connection[]>([]);
+  const connectionGeneration = useRef(0);
+  function setConnections(rows: Parameters<typeof applyConnections>[0]) {
+    connectionGeneration.current++;
+    applyConnections(rows);
+  }
   const [labelDrafts, setLabelDrafts] = useState<Record<string, string>>({});
   const [sources, setSources] = useState<CapabilityInstall[]>([]);
   const sourceListGeneration = useRef(0);
@@ -275,15 +280,20 @@ export function PluginsOverlay({
   const initialSelection = useRef(initialNativeApp);
 
   async function refresh() {
+    const generation = ++connectionGeneration.current;
     const spaceId = connectionSpace();
     const sourceGeneration = ++sourceListGeneration.current;
-    const [items, installs, rows, catalogFeed] = await Promise.all([
+    const result = await Promise.all([
       rpc.connections.catalog({}),
       rpc.capabilities.list(),
       rpc.connections.list(),
       optionalCatalogFeedProbe(rpc.capabilities.catalogSearch({ query: "" })),
-    ]);
-    if (!spaceCurrent()) return { items, rows };
+    ]).catch((error: unknown) => {
+      if (spaceCurrent() && generation === connectionGeneration.current) throw error;
+      return null;
+    });
+    if (!result || !spaceCurrent() || generation !== connectionGeneration.current) return;
+    const [items, installs, rows, catalogFeed] = result;
     if (initialSelection.current) {
       const item = items.find(
         (entry) => entry.connectorId === "native" && entry.slug === initialSelection.current,
@@ -292,7 +302,7 @@ export function PluginsOverlay({
       if (item) setDetailKey({ connectorId: item.connectorId, slug: item.slug });
     }
     setCatalog(items);
-    setConnections(rows);
+    applyConnections(rows);
     setLabelDrafts((current) => {
       const next: Record<string, string> = {};
       for (const row of rows) {
@@ -816,7 +826,9 @@ export function PluginsOverlay({
 
   async function refreshStatus() {
     try {
-      const { rows } = await refresh();
+      const result = await refresh();
+      if (!result) return;
+      const { rows } = result;
       setCatalogError(
         unconfirmedRemovalId && connectionRemovalState(rows, unconfirmedRemovalId) === "revoked"
           ? t`Local access stopped · Provider confirmation pending`

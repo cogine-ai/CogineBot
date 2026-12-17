@@ -62,16 +62,23 @@ repo=$(basename "$1")
 url="https://github.com/$1.git"
 if [ "$2" = clone ]; then
   test ! -e "$repo" && test ! -L "$repo" || exit 1
-  git clone --no-local --quiet /tmp/source.git "$repo"
-  git -C "$repo" remote set-url origin "$url"
+  stage=$(mktemp -d ./.git-import.XXXXXXXX)
+  trap 'rm -rf -- "$stage"' EXIT
+  git clone --no-local --quiet /tmp/source.git "$stage/checkout"
+  git -C "$stage/checkout" remote set-url origin "$url"
+  mv -nT "$stage/checkout" "$repo"
+  test ! -d "$stage/checkout"
 else
   cd "$repo"
   test "$(git remote get-url origin)" = "$url" || exit 1
   git fetch --quiet /tmp/source.git '+refs/heads/*:refs/remotes/origin/*'
   if [ "$2" = pull ]; then
-    branch=$(git symbolic-ref --short HEAD)
-    git --git-dir=/tmp/source.git show-ref --verify --quiet "refs/heads/$branch"
-    git merge --ff-only "refs/remotes/origin/$branch"
+    branch=$(git symbolic-ref --quiet HEAD)
+    test "$(git for-each-ref --format='%(upstream:remotename)' "$branch")" = origin
+    upstream=$(git for-each-ref --format='%(upstream:remoteref)' "$branch")
+    case "$upstream" in refs/heads/*) ;; *) exit 1 ;; esac
+    commit=$(git --git-dir=/tmp/source.git show-ref --verify --hash "$upstream")
+    git merge --ff-only "$commit"
   fi
 fi
 `;

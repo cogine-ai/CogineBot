@@ -53,7 +53,7 @@ export async function authorizeProjectGit(
   if (
     !repo ||
     (request.fullName && repo.fullName.toLowerCase() !== request.fullName.toLowerCase()) ||
-    repo.fullName.split("/")[1] !== request.directory
+    (request.operation !== "clone" && repo.fullName.split("/")[1] !== request.directory)
   )
     throw new Error("Select the matching working repository in GitHub integrations.");
   const token = await auth.githubReadToken(account.id, repo.id, current, account.revision);

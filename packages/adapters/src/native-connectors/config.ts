@@ -35,7 +35,7 @@ export const CALENDAR_SCOPES = [
   `${CALENDAR_SCOPE_PREFIX}calendar.events.freebusy`,
 ] as const;
 
-export const NativeConfigSettingsSchema = z.object({
+const settingsSchema = z.object({
   endpoint: z.string().optional(),
   clientId: z.string().optional(),
   scopes: z.array(z.string()),
@@ -53,7 +53,23 @@ export const NativeConfigSettingsSchema = z.object({
   githubInstallationId: z.string().optional(),
   googleWatch: NativeGoogleWatchConfigSchema.optional(),
 });
-export type NativeConfigSettings = z.infer<typeof NativeConfigSettingsSchema>;
+export type NativeConfigSettings = z.infer<typeof settingsSchema>;
+
+// Older API and worker builds require a top-level OAuth client ID. Keep managed
+// credentials unavailable to those builds before they can load the signing key
+// or execute a grant without enforcing its repository selection.
+function storedSettings(settings: NativeConfigSettings) {
+  if (!settings.githubAppSlug || !settings.clientId) return settings;
+  const { clientId, ...rest } = settings;
+  return { ...rest, githubAppV1: { clientId } };
+}
+export const NativeConfigSettingsSchema = z.preprocess((value) => {
+  if (!value || typeof value !== "object" || !("githubAppV1" in value)) return value;
+  const managed = z
+    .object({ githubAppSlug: z.string(), githubAppV1: z.object({ clientId: z.string().min(1) }) })
+    .safeParse(value);
+  return managed.success ? { ...value, clientId: managed.data.githubAppV1.clientId } : null;
+}, settingsSchema);
 
 export type NativeSystemStep = <T>(reason: string, work: () => Promise<T>) => Promise<T>;
 
@@ -598,7 +614,7 @@ export class NativeConfigStore {
               ownership: input.ownership,
               credentialKind: input.credentialKind,
               enabled: input.enabled,
-              config,
+              config: storedSettings(config),
               callbackUri: this.callbackUri,
               ciphertext: material?.ciphertext ?? previous?.ciphertext ?? null,
               secretRecordId: material?.id ?? previous?.secretRecordId ?? null,

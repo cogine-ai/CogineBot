@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { serve } from "@hono/node-server";
+import { getRequestListener, serve } from "@hono/node-server";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
@@ -1453,6 +1453,22 @@ function startSupervisor() {
   void reclaimIdleComputerNetworks().catch((error) => {
     logger.error("computer network reclaim failed", error);
   });
+  const socket = process.env.SANDBOX_GIT_SOCKET;
+  let gitServer: http.Server | undefined;
+  if (socket) {
+    if (!path.isAbsolute(socket)) throw new Error("Expected an absolute supervisor socket path");
+    if (lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) unlinkSync(socket);
+    // Only the supervisor can write this volume. Clients mount it read-only.
+    gitServer = http.createServer(
+      getRequestListener((request) =>
+        request.method === "POST" &&
+        /^\/computers\/[^/]+\/project-exec$/.test(new URL(request.url).pathname)
+          ? app.fetch(request)
+          : new Response(null, { status: 404 }),
+      ),
+    );
+    gitServer.listen({ path: socket, writableAll: true });
+  }
   const port = Number(process.env.SUPERVISOR_PORT ?? 7091);
   const hostname = process.env.SUPERVISOR_HOST ?? "127.0.0.1";
   const server = serve({ fetch: app.fetch, hostname, port }, () => {
@@ -1462,6 +1478,7 @@ function startSupervisor() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
+    if (gitServer) await closeListeningServer(gitServer);
     await closeListeningServer(server);
     await logger.flush({ timeoutMs: 2_000 });
     process.exit(0);

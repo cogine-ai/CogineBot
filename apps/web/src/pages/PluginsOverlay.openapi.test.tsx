@@ -564,3 +564,30 @@ it("refreshes a pending GitHub account on return and stops once connected", asyn
   await focus();
   expect(api.accounts).toHaveBeenCalledTimes(2);
 });
+
+it("does not restore a stale pending account after a newer refresh", async () => {
+  const account = {
+    id: "pending",
+    connectorId: "native",
+    provider: "github",
+    status: "pending",
+    capabilities: [],
+  };
+  const stale = deferred<(typeof account)[]>();
+  api.accounts
+    .mockResolvedValueOnce([account])
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValue([]);
+  await render();
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+  await focus();
+  await openManual("mcp");
+  await press("Verify and add");
+  expect(api.accounts).toHaveBeenCalledTimes(3);
+  await act(async () => stale.resolve([account]));
+  await focus();
+  expect(api.accounts).toHaveBeenCalledTimes(3);
+});

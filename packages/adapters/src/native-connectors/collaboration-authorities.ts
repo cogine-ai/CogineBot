@@ -636,15 +636,17 @@ export class CollaborationOAuthAuthorities {
     if (!Number.isSafeInteger(repositoryId) || repositoryId < 1) return mismatch();
     const { installationId } = await this.verifyGithubInstallation(config, auth, signal);
     const appId = String(auth.identity.context.appId);
+    const issued = await this.installation(
+      config,
+      { appId, installationId, privateKeyPem },
+      signal,
+      repositoryId,
+    );
+    // The project authorization already listed member access. Check again
+    // after minting, since installation tokens outlive member revocation.
     for await (const page of this.githubRepositoryPages(auth, installationId, signal)) {
-      if (!page.some((r) => asRecord(r)?.id === repositoryId)) continue;
-      const issued = await this.installation(
-        config,
-        { appId, installationId, privateKeyPem },
-        signal,
-        repositoryId,
-      );
-      return { accessToken: issued.tokens.accessToken, expiresAt: issued.expiresAt! };
+      if (page.some((r) => asRecord(r)?.id === repositoryId))
+        return { accessToken: issued.tokens.accessToken, expiresAt: issued.expiresAt! };
     }
     return mismatch();
   }

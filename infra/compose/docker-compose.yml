@@ -197,6 +197,7 @@ services:
       DATA_DIR: /data
       SUPERVISOR_HOST: "0.0.0.0"
       SUPERVISOR_PORT: "7091"
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       DOCKER_SOCKET: /var/run/docker.sock
       RAKAZO_COMPUTER_IMAGE: rakazo/computer:local
       RAKAZO_COMPUTER_MEMORY: ${RAKAZO_COMPUTER_MEMORY:-2g}
@@ -215,6 +216,7 @@ services:
       AXIOM_EDGE: ${AXIOM_EDGE:-}
       AXIOM_EDGE_URL: ${AXIOM_EDGE_URL:-}
     volumes:
+      - git-bridge:/run/git-bridge
       - /var/run/docker.sock:/var/run/docker.sock
       - ../../data:/data
     depends_on:
@@ -309,6 +311,7 @@ services:
       INFISICAL_ENVIRONMENT: ${INFISICAL_ENVIRONMENT:-}
       INFISICAL_FOLDER: ${INFISICAL_FOLDER:-}
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       SANDBOX_PROVIDER: docker
       CLOUD_AGENT_PROVIDER: ${CLOUD_AGENT_PROVIDER:-none}
       CLOUD_AGENT_SPACE_ID: ${CLOUD_AGENT_SPACE_ID:-}
@@ -317,6 +320,7 @@ services:
     ports:
       - "127.0.0.1:3100:3100"
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - ../../data:/data
     depends_on:
       migrate:
@@ -341,12 +345,14 @@ services:
       INFISICAL_ENVIRONMENT: ${INFISICAL_ENVIRONMENT:-}
       INFISICAL_FOLDER: ${INFISICAL_FOLDER:-}
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       SANDBOX_PROVIDER: docker
       CLOUD_AGENT_PROVIDER: ${CLOUD_AGENT_PROVIDER:-none}
       CLOUD_AGENT_SPACE_ID: ${CLOUD_AGENT_SPACE_ID:-}
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       DB_POOL_MAX: ${DB_POOL_MAX:-8}
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - ../../data:/data
     depends_on:
       migrate:
@@ -371,4 +377,5 @@ services:
       - api
 
 volumes:
+  git-bridge:
   pgdata:

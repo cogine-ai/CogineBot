@@ -140,6 +140,7 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
       rejectRefreshes: 0,
       identitySubject:
         app === "github" ? "123" : app === "linear" ? "fixture-viewer" : "UBOTFIXTURE",
+      blockList: undefined as ReturnType<typeof gate> | undefined,
       blockRefresh: undefined as ReturnType<typeof gate> | undefined,
       lastRefreshToken: "",
       calls: [] as string[],
@@ -162,12 +163,18 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
               },
             ],
           };
-        else if (url.startsWith("https://api.github.com/user/installations/88/repositories?"))
+        else if (url.startsWith("https://api.github.com/user/installations/88/repositories?")) {
+          const blocker = control.blockList;
+          if (blocker) {
+            control.blockList = undefined;
+            blocker.enter();
+            await blocker.wait;
+          }
           body = {
             total_count: 1,
             repositories: control.repositories,
           };
-        else if (url === "https://api.github.com/app") body = { id: 42 };
+        } else if (url === "https://api.github.com/app") body = { id: 42 };
         else if (url === "https://api.github.com/app/installations/88")
           body = {
             id: 88,
@@ -355,8 +362,8 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     await assert.rejects(f.a.githubSetup(state, owner, "88"), rejected);
     await f.a.callback({ state: next, code: "fixture-code" }, ctx().signal, owner);
     const id = start.connectionId;
-    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceA, other)), rejected);
-    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceB)), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceA, other), "unrelated"), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(spaceB), "unrelated"), rejected);
     await assert.rejects(f.a.githubRepositories(id, ctx(spaceA, other)), rejected);
     await assert.rejects(f.a.githubRepositories(id, ctx(spaceB), 7), rejected);
     await assert.rejects(f.a.githubRepositories(id, ctx(), 9), rejected);
@@ -367,15 +374,44 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     );
     assert.equal(initial?.repositories.length, 2);
     assert.equal(initial?.selectedId, null);
-    await f.a.githubRepositories(id, ctx(), 7);
+    const listing = gate();
+    f.control.blockList = listing;
+    const stale = f.b.githubRepositories(id, ctx());
+    await listing.entered;
+    try {
+      await f.a.githubRepositories(id, ctx(), 7);
+    } finally {
+      listing.release();
+    }
+    await assert.rejects(stale, rejected);
     assert.equal((await f.b.githubRepositories(id, ctx()))?.selectedId, 7);
-    await assert.rejects(f.a.githubReadToken(id, 8, ctx()), rejected);
-    const scoped = await f.a.githubReadToken(id, 7, ctx());
+    const revision = (
+      (await f.a.authorization(id, ctx())).connection.metadata as { authRevision: string }
+    ).authRevision;
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(), "stale"), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 8, ctx(), revision), rejected);
+    const access = f.control.repositories;
+    const mint = gate();
+    f.control.blockRefresh = mint;
+    const raced = f.a.githubReadToken(id, 7, ctx(), revision);
+    await mint.entered;
+    f.control.repositories = [];
+    mint.release();
+    await assert.rejects(raced, rejected);
+    f.control.repositories = access;
+    const scoped = await f.a.githubReadToken(id, 7, ctx(), revision);
     assert.ok(scoped.accessToken.startsWith("ghs_"));
-    assert.deepEqual(JSON.parse(String(f.fetch.mock.calls.at(-1)![1]!.body)), {
-      repository_ids: [7],
-      permissions: { contents: "read" },
-    });
+    assert.deepEqual(
+      JSON.parse(
+        String(
+          f.fetch.mock.calls.findLast(([url]) => String(url).endsWith("/access_tokens"))![1]!.body,
+        ),
+      ),
+      {
+        repository_ids: [7],
+        permissions: { contents: "read" },
+      },
+    );
     await expire((await f.a.authorization(id, ctx())).grant.id);
     assert.equal((await f.a.authorization(id, ctx())).auth.identity.context.installationId, "88");
     f.control.repositories = [{ id: 99, full_name: "fixture-org/example" }];
@@ -385,12 +421,12 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
       removed?.repositories.map((r) => r.id),
       [99],
     );
-    await assert.rejects(f.a.githubReadToken(id, 7, ctx()), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(), revision), rejected);
     await assert.rejects(f.a.githubRepositories(id, ctx(), 7), rejected);
     assert.equal((await f.a.githubRepositories(id, ctx(), null))?.selectedId, null);
     await f.a.disconnect(id, ctx());
     await assert.rejects(f.a.githubRepositories(id, ctx()), rejected);
-    await assert.rejects(f.a.githubReadToken(id, 7, ctx()), rejected);
+    await assert.rejects(f.a.githubReadToken(id, 7, ctx(), revision), rejected);
   });
   it("verifies an existing organization and keeps another member connected after revocation", async () => {
     const f = await fixture("github", "user", "oauth", true);
@@ -410,6 +446,7 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     const stored = await db.nativeAppConfig.findUniqueOrThrow({
       where: { id: f.config.id },
     });
+    assert.equal(Object.hasOwn(stored.config as object, "clientId"), false);
     assert.ok(!JSON.stringify(stored).includes("PRIVATE KEY"));
     assert.ok(!JSON.stringify(stored).includes(CLIENT_SECRET));
     await f.a.disconnect(first, ctx());
@@ -419,7 +456,13 @@ describePostgres("Collaboration OAuth actual protocol with PostgreSQL fences", (
     assert.ok(!f.control.calls.some((url) => url.includes("uninstall")));
     const block = gate();
     f.control.blockRefresh = block;
-    const pending = f.a.githubReadToken(second, 7, ctx(spaceA, other));
+    await f.a.githubRepositories(second, ctx(spaceA, other), 7);
+    const revision = (
+      (await f.a.authorization(second, ctx(spaceA, other))).connection.metadata as {
+        authRevision: string;
+      }
+    ).authRevision;
+    const pending = f.a.githubReadToken(second, 7, ctx(spaceA, other), revision);
     await block.entered;
     await f.b.disconnect(second, ctx(spaceA, other));
     block.release();

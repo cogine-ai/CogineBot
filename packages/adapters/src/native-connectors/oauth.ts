@@ -146,6 +146,15 @@ export class NativeOAuthStore {
 
   /** The browser must belong to the same signed-in user before leaving this API. */
   async launch(state: string, actorUserId: string, signal: AbortSignal): Promise<string> {
+    const destination = await this.launchDestination(state, actorUserId, signal);
+    return typeof destination === "string" ? destination : destination.githubInstall;
+  }
+
+  async launchDestination(
+    state: string,
+    actorUserId: string,
+    signal: AbortSignal,
+  ): Promise<string | { githubInstall: string }> {
     if (!actorUserId || !/^[A-Za-z0-9_-]{43}$/.test(state)) throw unavailable();
     const session = await this.prisma.nativeOAuthSession.findFirst({
       where: {
@@ -259,12 +268,12 @@ export class NativeOAuthStore {
           return true;
         }),
       );
-      if (!committed) return this.launch(state, actorUserId, signal);
+      if (!committed) return this.launchDestination(state, actorUserId, signal);
       return pending.authorizationUrl;
     }
     const slug = NativeConfigSettingsSchema.parse(config.config).githubAppSlug;
     if (config.appId === "github" && slug) {
-      return `https://github.com/apps/${slug}/installations/new?state=${state}`;
+      return { githubInstall: `https://github.com/apps/${slug}/installations/new?state=${state}` };
     }
     return this.authorities.authorizationUrl(config, state, value.verifier);
   }
@@ -323,7 +332,7 @@ export class NativeOAuthStore {
     await this.prisma.$transaction(async (tx) => {
       await this.lockConnections(tx, [session.connectionId], session);
       const rotated = await tx.nativeOAuthSession.updateMany({
-        where: { ...where, id: session.id },
+        where: { ...where, id: session.id, expiresAt: { gt: new Date() } },
         data: { stateHash: hash(next) },
       });
       if (rotated.count !== 1) throw unavailable();
@@ -1341,9 +1350,8 @@ export class NativeOAuthStore {
     const saved = metadata?.githubRepositoryId;
     if (saved != null && (typeof saved !== "number" || !Number.isSafeInteger(saved) || saved < 1))
       throw unavailable();
+    if (metadata?.authRevision !== asRecord(connection.metadata)?.authRevision) throw unavailable();
     if (repositoryId !== undefined && repositoryId !== (saved ?? null)) {
-      if (metadata?.authRevision !== asRecord(connection.metadata)?.authRevision)
-        throw unavailable();
       await this.prisma.$transaction(async (tx) => {
         await this.fenceConfig(tx, config);
         await this.lockConnections(tx, [connectionId], context);
@@ -1374,17 +1382,16 @@ export class NativeOAuthStore {
     connectionId: string,
     repositoryId: number,
     context: AdapterContext,
-    expectedRevision?: string,
+    expectedRevision: string,
   ) {
     const { config, grant, auth, connection } = await this.authorization(connectionId, context);
     const selected = asRecord(connection.metadata)?.githubRepositoryId;
     if (
-      expectedRevision !== undefined &&
-      (selected !== repositoryId ||
-        asRecord(connection.metadata)?.authRevision !== expectedRevision)
+      !expectedRevision ||
+      selected !== repositoryId ||
+      asRecord(connection.metadata)?.authRevision !== expectedRevision
     )
       throw unavailable();
-    if (selected != null && selected !== repositoryId) throw unavailable();
     if (config.appId !== "github" || !NativeConfigSettingsSchema.parse(config.config).githubAppSlug)
       throw unavailable();
     const { privateKeyPem } = await this.githubCredentials(config);

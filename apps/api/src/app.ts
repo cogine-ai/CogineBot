@@ -925,19 +925,19 @@ async function buildApp(
           401,
         );
       }
-      const destination = await native.oauth.launch(state, session.user.id, c.req.raw.signal);
-      if (
-        /^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new\?state=[A-Za-z0-9_-]{43}$/.test(
-          destination,
-        )
-      ) {
+      const destination = await native.oauth.launchDestination(
+        state,
+        session.user.id,
+        c.req.raw.signal,
+      );
+      if (typeof destination !== "string") {
         const nonce = randomBytes(16).toString("base64");
         c.header(
           "content-security-policy",
           `default-src 'none'; style-src 'nonce-${nonce}'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'`,
         );
         const zh = /^zh/i.test(c.req.header("accept-language") ?? "");
-        return c.html(githubConnectPage(destination, state, nonce, zh));
+        return c.html(githubConnectPage(destination.githubInstall, state, nonce, zh));
       }
       return c.redirect(destination);
     } catch {

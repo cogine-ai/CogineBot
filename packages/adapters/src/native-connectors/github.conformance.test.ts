@@ -159,3 +159,16 @@ test("a pinned repository on the second installation page is the only discovery 
   assert.ok(result.includes("fixture-owner/chosen"));
   assert.ok(!result.includes("fixture-owner/other"));
 });
+
+test("a pinned write dispatches to the verified ID even if the name is reassigned", async () => {
+  const paths: string[] = [];
+  const ctx = context("github", async (req) => {
+    paths.push(req.path);
+    return req.method === "GET"
+      ? response({ repositories: [{ id: 7, full_name: "fixture-owner/fixture-repo" }] })
+      : response({ id: 22, number: 3 }, 201);
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88", githubRepositoryId: 7 };
+  await action("github.issues.create").execute({ ...repo, title: "Fixture" }, ctx);
+  assert.deepEqual(paths, ["/user/installations/88/repositories", "/repositories/7/issues"]);
+});

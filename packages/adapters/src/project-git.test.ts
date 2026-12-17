@@ -68,7 +68,14 @@ it("requires a single unchanged task account and the pinned repository before mi
   await expect(authorizeProjectGit(clone, auth, context, context)).rejects.toThrow();
   expect(auth.githubReadToken).not.toHaveBeenCalled();
   listing.selectedId = 7;
-  expect(await authorizeProjectGit(clone, auth, context, context)).toEqual({
+  expect(
+    await authorizeProjectGit(
+      parseProjectGit("git clone https://github.com/EXAMPLE/Demo.git")!,
+      auth,
+      context,
+      context,
+    ),
+  ).toEqual({
     operation: "clone",
     fullName: "example/demo",
     accessToken: "fixture",

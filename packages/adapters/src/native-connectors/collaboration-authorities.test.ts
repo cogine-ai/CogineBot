@@ -610,7 +610,6 @@ test("managed GitHub grants refuse unverified installations, suspended installs 
     const { authority } = setup([
       verified,
       verified,
-      { repositories: [{ id: 7 }] },
       { id: 42 },
       installBody,
       {

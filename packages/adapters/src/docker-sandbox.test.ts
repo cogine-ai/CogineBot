@@ -1,3 +1,8 @@
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProcessEvent } from "@rakazo/adapter-kit";
 import { SandboxUnresponsiveError } from "@rakazo/adapter-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +28,64 @@ describe("Docker sandbox", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
+
+  it("fails closed before sending Git credentials to a plaintext network supervisor", async () => {
+    vi.stubEnv("SANDBOX_GIT_SOCKET", undefined);
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+    const events = provider.executeProject(
+      { kind: "docker", id: "id", botId: "bot", providerRef: "id" },
+      {
+        command: "git fetch",
+        timeoutMs: 2000,
+        git: { operation: "fetch", fullName: "org/repo", accessToken: "fixture" },
+      },
+      context,
+    );
+    await expect(events[Symbol.asyncIterator]().next()).rejects.toThrow(/HTTPS/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "sends Git over the local socket even when the supervisor hostname cannot resolve",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "git-"));
+      const socket = join(dir, "s");
+      let path: string | undefined;
+      const server = createServer((req, res) => {
+        path = req.url;
+        req.resume();
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ code: 0, stdout: "", stderr: "" }));
+      });
+      try {
+        server.listen(socket);
+        await once(server, "listening");
+        vi.stubEnv("SANDBOX_GIT_SOCKET", socket);
+        const provider = new DockerSandboxProvider("http://supervisor.invalid", "fixture");
+        const events = provider.executeProject(
+          { kind: "docker", id: "id", botId: "bot", providerRef: "id" },
+          {
+            command: "git fetch",
+            timeoutMs: 2000,
+            git: { operation: "fetch", fullName: "org/repo", accessToken: "fixture" },
+          },
+          context,
+        );
+        expect((await events[Symbol.asyncIterator]().next()).value).toEqual({
+          type: "exit",
+          code: 0,
+        });
+        expect(path).toBe("/computers/id/project-exec");
+      } finally {
+        server.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("requires the isolated route and preserves project command arguments", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));

@@ -188,7 +188,11 @@ export function createGithubActions(): NativeAction[] {
           "resource_unavailable",
           "This repository is outside the selected installation grant.",
         );
-      const root = `/repos/${segment(args.owner)}/${segment(args.repo)}`;
+      // Names can be reassigned after the membership check. Never retry a
+      // pinned operation by name if GitHub refuses the numeric route.
+      const root = pinned
+        ? `/repositories/${segment(c.githubRepositoryId)}`
+        : `/repos/${segment(args.owner)}/${segment(args.repo)}`;
       const page = {
         per_page: args.per_page === undefined ? 30 : Number(args.per_page),
         page: args.page === undefined ? 1 : Number(args.page),

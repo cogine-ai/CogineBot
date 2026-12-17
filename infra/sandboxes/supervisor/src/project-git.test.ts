@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -32,12 +32,14 @@ it.skipIf(process.platform === "win32")(
     };
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-    const run = (action: string) =>
+    const run = (action: string, script = importGit) =>
       spawnSync(
         "sh",
         [
           "-c",
-          importGit.replaceAll("/tmp/source.git", '"$HOME/source.git"'),
+          script
+            .replace("mv -nT", process.platform === "darwin" ? "mv -n" : "mv -nT")
+            .replaceAll("/tmp/source.git", '"$HOME/source.git"'),
           "import",
           "org/repo",
           action,
@@ -63,18 +65,32 @@ it.skipIf(process.platform === "win32")(
       };
       commit("first");
       git("clone", "-q", "--bare", "source", "source.git");
+      const interrupted = importGit.replace(
+        'git -C "$stage/checkout" remote',
+        'exit 42; git -C "$stage/checkout" remote',
+      );
+      expect(run("clone", interrupted).status).toBe(42);
+      expect(existsSync(join(cwd, "repo"))).toBe(false);
       expect(run("clone").status).toBe(0);
       expect(run("clone").status).not.toBe(0);
       expect(git("-C", "repo", "remote", "get-url", "origin")).toBe(
         "https://github.com/org/repo.git",
       );
       const initial = git("-C", "repo", "rev-parse", "HEAD");
+      git("-C", "repo", "checkout", "-q", "-b", "work", "--track", "origin/main");
       commit("second");
       git("-C", "source.git", "fetch", "-q", "../source", "main:main");
       expect(run("fetch").status).toBe(0);
       expect(git("-C", "repo", "rev-parse", "HEAD")).toBe(initial);
-      expect(run("pull").status).toBe(0);
+      const concurrent = importGit.replace(
+        "git merge --ff-only",
+        "git update-ref refs/remotes/origin/main HEAD; git merge --ff-only",
+      );
+      expect(run("pull", concurrent).status).toBe(0);
       expect(git("-C", "repo", "rev-parse", "HEAD")).toBe(git("-C", "source", "rev-parse", "HEAD"));
+      git("-C", "repo", "config", "branch.work.remote", "other");
+      expect(run("pull").status).not.toBe(0);
+      git("-C", "repo", "config", "branch.work.remote", "origin");
       git("-C", "repo", "remote", "set-url", "origin", "https://github.com/other/repo.git");
       expect(run("pull").status).not.toBe(0);
     } finally {

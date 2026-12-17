@@ -1715,13 +1715,13 @@ export function createConnectionRoutes({
               ),
               input.repositoryId,
             );
-            if (result) return result;
+            if (!result) throw new Error("Repository selection unavailable");
+            return result;
           } catch {
             throw new ORPCError("BAD_REQUEST", {
               message: "Could not select this GitHub repository. Refresh access and try again.",
             });
           }
-          throw new ORPCError("BAD_REQUEST");
         },
       ),
       begin: authed.nativeConnectors.begin.handler(async ({ context, input }) => {
