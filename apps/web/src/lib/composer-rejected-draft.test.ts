@@ -69,6 +69,23 @@ afterEach(() => {
 });
 
 describe("explicit rejected-session editable draft recovery", () => {
+  it("recovers shared text and files only for the shared conversation", () => {
+    const shared = { ...target, sharedChat: true, threadId: "team-thread" };
+    const sharedKey = makeComposerDraftKey(shared);
+    rememberVerifiedComposerRecoveryTarget(shared, sharedKey, false);
+    writeComposerDraft(sharedKey, {
+      text: "Draft for the team",
+      attachments: [{ id: "file", threadKey: sharedKey, file: new File(["plan"], "plan.txt") }],
+    });
+    expect(prepare()).toBe(false);
+    expect(prepareRejectedComposerDraft(shared, preview)).toBe(true);
+    signInAgain();
+    expect(restore({ ...shared, sessionId: renewed.sessionId })).toBe(true);
+    expect(readComposerDraft(sharedKey).text).toBe("Draft for the team");
+    expect(readComposerDraft(sharedKey).attachments[0]?.file.name).toBe("plan.txt");
+    expect(readComposerDraft(key).text).toBe("");
+  });
+
   it("cancels the failed copy but allows an explicit retry to capture the current editable draft", () => {
     writeComposerDraft(key, { text: "Old prepared text" });
     expect(prepare()).toBe(true);

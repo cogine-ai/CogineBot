@@ -46,7 +46,7 @@ const baseBot = {
 function reposFor(memoryScope: string | null) {
   const prisma = {
     bot: {
-      findMany: vi.fn(async () => [{ ...baseBot, memoryScope }]),
+      findMany: vi.fn(async ({ where }) => (where.sharedChat ? [] : [{ ...baseBot, memoryScope }])),
     },
     run: {
       findMany: vi.fn(async () => []),
@@ -487,26 +487,31 @@ describe("createRepos.listBots", () => {
 
 describe("createRepos.listSpaceBotsForSpaces", () => {
   it("loads and maps only the compact cross-space sidebar fields", async () => {
-    const findMany = vi.fn(async (_query: { where: unknown; select: Record<string, unknown> }) => [
-      {
-        id: "bot-2",
-        spaceId: "ws-2",
-        name: "Support",
-        title: "Customer support",
-        color: "#123456",
-        notifyOnFinish: false,
-        pinned: true,
-        sectionId: null,
-        updatedAt: new Date("2026-08-20T00:00:00.000Z"),
-        parentBotId: null,
-        thread: {
-          unread: true,
-          messages: [{ blocks: [{ kind: "text", text: "Waiting for a reply" }] }],
-          runs: [{ id: "run-failed", status: "failed" }],
-        },
-        runs: [{ status: "running" }],
-      },
-    ]);
+    const findMany = vi.fn(
+      async ({ where }: { where: { sharedChat?: boolean }; select: Record<string, unknown> }) =>
+        where.sharedChat
+          ? []
+          : [
+              {
+                id: "bot-2",
+                spaceId: "ws-2",
+                name: "Support",
+                title: "Customer support",
+                color: "#123456",
+                notifyOnFinish: false,
+                pinned: true,
+                sectionId: null,
+                updatedAt: new Date("2026-08-20T00:00:00.000Z"),
+                parentBotId: null,
+                thread: {
+                  unread: true,
+                  messages: [{ blocks: [{ kind: "text", text: "Waiting for a reply" }] }],
+                  runs: [{ id: "run-failed", status: "failed" }],
+                },
+                runs: [{ status: "running" }],
+              },
+            ],
+    );
     const repos = createRepos({ bot: { findMany } } as unknown as PrismaClient);
 
     await expect(repos.listSpaceBotsForSpaces(actor, ["ws-2"])).resolves.toEqual([

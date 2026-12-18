@@ -577,8 +577,43 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       userId: member.userId,
       threadId: a.threadId,
     });
-    expect((await open(ownerCookie)).messages[0]?.teammate).toBeTruthy();
+    const sidebar = async (activeSpaceId: string, cookie = ownerCookie) => {
+      const navigation = await call<SpaceNavigation>("spaces/list", {}, cookie, activeSpaceId);
+      return navigation.spaces.find((s) => s.id === spaceId)?.bots.find((b) => b.id === botId);
+    };
+    const current = await sidebar(spaceId);
+    expect(current?.preview).toBeTruthy();
+    expect(await sidebar(owner.spaceId)).toEqual(current);
+    expect(await sidebar(owner.spaceId, memberCookie)).toEqual(
+      await sidebar(spaceId, memberCookie),
+    );
+    const first = (await open(ownerCookie)).messages[0]!;
+    expect(first.teammate).toBeTruthy();
     expect((await open(memberCookie)).messages[0]?.teammate).toBeUndefined();
+    await ownerCall("threads/react", {
+      botId,
+      messageId: first.id,
+      reaction: "👍",
+      clientNonce: randomUUID(),
+    });
+    const event = await handles.prisma.event.findFirst({
+      where: { threadId: a.threadId, type: "thread.message.created" },
+      orderBy: { seq: "desc" },
+    });
+    expect(event?.payload).toMatchObject({
+      authorUserId: owner.userId,
+      authorName: expect.any(String),
+      replyAuthorId: member.userId,
+      replyAuthorName: first.teammate,
+    });
+    const reaction = (chat: ThreadSnapshot) =>
+      chat.messages.find(
+        (message) => message.replyToMessageId === first.id && message.role === "user",
+      );
+    expect(reaction(await open(ownerCookie))?.replyPreview?.teammate).toBe(first.teammate);
+    const received = reaction(await open(memberCookie));
+    expect(received?.teammate).toBeTruthy();
+    expect(received?.replyPreview?.teammate).toBeUndefined();
     expect(await ownerCall("artifacts/get", { botId, artifactId: file.id })).toMatchObject({
       contentBase64: upload.contentBase64,
     });
@@ -596,6 +631,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const edit = { ...target, action: { kind: "save", revision: 1, content: "Changed rule" } };
     expect((await request("bots/changeTeamMemory", edit, memberCookie, spaceId)).ok).toBe(false);
     await change({ kind: "audience", audience: "selected" });
+    expect(await sidebar(owner.spaceId, memberCookie)).toBeUndefined();
     expect(
       (await request("artifacts/getById", { artifactId: file.id }, memberCookie, spaceId)).ok,
     ).toBe(false);
@@ -638,7 +674,15 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await ownerCall("bots/teamMemory", { spaceId })).toMatchObject({
       content: "Office opens at nine.",
     });
-    const sentence = "Include the handbook in every checklist.";
+    const reviewer = await signup();
+    const invite = await ownerCall<{ link: string }>("spaces/invite", { spaceId });
+    await call("spaces/join", { token: invite.link.split("#/join/")[1] }, reviewer);
+    const reviewerId = (await call<Actor>("me", {}, reviewer)).userId;
+    await handles.prisma.spaceMember.update({
+      where: { spaceId_userId: { spaceId, userId: reviewerId } },
+      data: { role: "owner" },
+    });
+    const sentence = "Use Node.js for builds.";
     const proposal = await memberCall<{ runId: string }>("threads/send", {
       botId,
       text: `Suggest for the team: ${sentence}`,
@@ -648,20 +692,43 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const pending = await ownerCall<TeamMemory>("bots/teamMemory", target);
     expect(pending.suggestions).toEqual([{ id: expect.any(String), sentence }]);
     expect(JSON.stringify((await open(ownerCookie)).messages)).toContain(sentence);
+    expect(
+      await handles.prisma.thread.count({
+        where: { memberBotId: botId, userId: reviewerId },
+      }),
+    ).toBe(0);
+    for (const opened of await Promise.all([open(reviewer), open(reviewer)])) {
+      expect(opened.messages.map((message) => message.blocks)).toEqual([
+        [{ kind: "text", text: `Suggested learning: ${sentence}` }],
+      ]);
+    }
     expect((await memberCall<TeamMemory>("bots/teamMemory", target)).suggestions).toEqual([]);
     const review = {
       ...target,
       action: {
         kind: "approve",
         id: pending.suggestions[0]!.id,
-        sentence: "Include the employee handbook.",
+        sentence: "Use Node.js for local builds.",
       },
     };
     expect((await request("bots/changeTeamMemory", review, memberCookie, spaceId)).ok).toBe(false);
+    expect(
+      (
+        await request(
+          "bots/changeTeamMemory",
+          {
+            ...review,
+            action: { ...review.action, sentence: "Use Node.js. Also add a package." },
+          },
+          ownerCookie,
+          spaceId,
+        )
+      ).ok,
+    ).toBe(false);
     const approved = await ownerCall<TeamMemory>("bots/changeTeamMemory", review);
     expect(approved).toMatchObject({
       revision: 3,
-      content: "Changed rule\nInclude the employee handbook.",
+      content: "Changed rule\nUse Node.js for local builds.",
       suggestions: [],
     });
     expect(await ownerCall("bots/changeTeamMemory", review)).toEqual(approved);

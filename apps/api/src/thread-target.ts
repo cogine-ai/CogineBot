@@ -68,6 +68,7 @@ import {
   Prisma,
   resolveOwnerMessageWork,
   revokePendingRoutineRetries,
+  runAsSystemInTransaction,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
   writeWorkPoolConclusionInTransaction,
@@ -1154,6 +1155,30 @@ export async function threadImageInputStatus(
   return unknownBotId ? { status: "unknown", botId: unknownBotId } : { status: "supported" };
 }
 
+async function sharedSender(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  replyAuthorId?: string | null,
+) {
+  const read = () =>
+    tx.user.findMany({
+      where: { id: { in: replyAuthorId ? [userId, replyAuthorId] : [userId] } },
+      select: { id: true, name: true },
+    });
+  const names =
+    replyAuthorId && replyAuthorId !== userId
+      ? await runAsSystemInTransaction(tx, "label the quoted teammate in a shared chat", read)
+      : await read();
+  return {
+    authorUserId: userId,
+    authorName: names.find((person) => person.id === userId)?.name,
+    ...(replyAuthorId && {
+      replyAuthorId,
+      replyAuthorName: names.find((person) => person.id === replyAuthorId)?.name,
+    }),
+  };
+}
+
 export async function sendThreadMessage(
   deps: {
     prisma: PrismaClient;
@@ -1246,10 +1271,18 @@ export async function sendThreadMessage(
       let replyQuestionRunId: string | null = null;
       let replyRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
+      let replyAuthorId: string | null | undefined;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
-          select: { id: true, blocks: true, role: true, botId: true, runId: true },
+          select: {
+            id: true,
+            blocks: true,
+            role: true,
+            botId: true,
+            runId: true,
+            ...(target.kind === "bot" && target.sharedChat && { authorUserId: true }),
+          },
         });
         // A missing target must not lose the send or retain an unverified id.
         // The empty server-owned quote preserves the unavailable state after reload.
@@ -1259,6 +1292,7 @@ export async function sendThreadMessage(
         } else {
           replyToMessageId = input.replyToMessageId;
           replyRunId = reply.runId;
+          replyAuthorId = reply.authorUserId;
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
@@ -1392,23 +1426,24 @@ export async function sendThreadMessage(
           replyQuote,
           clientNonce: input.clientNonce,
         });
+        const userEvent = {
+          messageId: message.id,
+          messageSeq: message.seq,
+          role: "user",
+          ...(target.sharedChat && (await sharedSender(tx, actor.userId, replyAuthorId))),
+          blocks,
+          callId,
+          replyToMessageId,
+          replyQuote,
+          replyPreview,
+        };
         if (modelRequired) {
           const receipt = await appendEventInTransaction(tx, {
             spaceId: actor.spaceId,
             threadId: target.threadId,
             botId: target.botId,
             type: "thread.message.created",
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-              modelRequired: true,
-            },
+            payload: { ...userEvent, modelRequired: true },
           });
           const guidance = await createThreadMessageInTransaction(tx, {
             threadId: target.threadId,
@@ -1478,17 +1513,7 @@ export async function sendThreadMessage(
             botId: target.botId,
             type: "thread.message.created",
             runId: primary.id,
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              runIds: answered.map((run) => run.id),
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-            },
+            payload: { ...userEvent, runIds: answered.map((run) => run.id) },
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
@@ -1527,16 +1552,7 @@ export async function sendThreadMessage(
             botId: target.botId,
             type: "thread.message.created",
             runId: active.id,
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-            },
+            payload: userEvent,
           });
           return { message, runs: [active], eventSeq: event.seq, routineRuns };
         }
@@ -1582,23 +1598,7 @@ export async function sendThreadMessage(
           botId: target.botId,
           type: "thread.message.created",
           runId: run.id,
-          payload: {
-            messageId: message.id,
-            messageSeq: message.seq,
-            role: "user",
-            ...(target.sharedChat && {
-              authorUserId: actor.userId,
-              authorName: (
-                await tx.user.findUnique({ where: { id: actor.userId }, select: { name: true } })
-              )?.name,
-            }),
-            blocks,
-            callId,
-            runIds: [run.id],
-            replyToMessageId,
-            replyQuote,
-            replyPreview,
-          },
+          payload: { ...userEvent, runIds: [run.id] },
         });
         return { message, runs: [run], eventSeq: event.seq, routineRuns };
       }
@@ -1856,9 +1856,13 @@ export async function reactToThreadMessage(
     if (target.kind === "bot" && target.memberGrant)
       await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
     else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+    const shared = target.kind === "bot" && target.sharedChat;
     const parent = await tx.message.findFirst({
       where: { id: input.messageId, threadId: target.threadId },
-      select: { id: true },
+      select: {
+        id: true,
+        ...(shared && { authorUserId: true, role: true, blocks: true, botId: true }),
+      },
     });
     if (!parent) throw new IsolationError();
     const existing = await tx.message.findUnique({
@@ -1870,10 +1874,12 @@ export async function reactToThreadMessage(
     if (existing) return { eventSeq: null };
     const botId = target.kind === "bot" ? target.botId : target.memberBotIds[0];
     if (!botId) throw new IsolationError();
+    const parsed = shared ? MessageBlockSchema.array().safeParse(parent.blocks) : undefined;
     const blocks: MessageBlock[] = [{ kind: "text", text: input.reaction }];
     const message = await createThreadMessageInTransaction(tx, {
       threadId: target.threadId,
       role: "user",
+      ...(shared && { authorUserId: actor.userId }),
       blocks,
       replyToMessageId: parent.id,
       clientNonce: input.clientNonce,
@@ -1888,6 +1894,14 @@ export async function reactToThreadMessage(
         messageId: message.id,
         messageSeq: message.seq,
         role: "user",
+        ...(shared && (await sharedSender(tx, actor.userId, parent.authorUserId))),
+        ...(parsed?.success && {
+          replyPreview: messageReplyPreview(
+            parsed.data,
+            parent.role as ReplyPreview["role"],
+            parent.botId ?? undefined,
+          ),
+        }),
         blocks,
         replyToMessageId: parent.id,
       },

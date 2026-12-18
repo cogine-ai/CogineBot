@@ -350,7 +350,7 @@ function Profile({
       ) : null}
       {bot && member && !readOnly && bot.spaceId ? (
         <TeamMemorySection
-          key={bot.id}
+          key={`${bot.id}:${member.sharedChat ? "shared" : "private"}:${Boolean(member.canEdit)}`}
           botId={bot.id}
           spaceId={bot.spaceId}
           privateChat={!member.sharedChat}

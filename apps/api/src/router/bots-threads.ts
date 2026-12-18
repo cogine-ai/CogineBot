@@ -554,13 +554,23 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             anchor.kind === "bot" &&
             anchor.sharedChat &&
             visible.type === "thread.message.created" &&
-            visible.payload.authorUserId &&
-            visible.payload.authorUserId !== context.actor.userId
+            visible.payload.authorUserId
           ) {
-            return {
-              ...visible,
-              payload: { ...visible.payload, teammate: visible.payload.authorName || "Teammate" },
-            };
+            const { authorUserId, authorName, replyAuthorId, replyAuthorName, ...payload } =
+              visible.payload;
+            if (authorUserId !== context.actor.userId) payload.teammate = authorName || "Teammate";
+            if (
+              replyAuthorId &&
+              replyAuthorId !== context.actor.userId &&
+              payload.replyPreview &&
+              typeof payload.replyPreview === "object"
+            ) {
+              payload.replyPreview = {
+                ...payload.replyPreview,
+                teammate: replyAuthorName || "Teammate",
+              };
+            }
+            return { ...visible, payload };
           }
           if (!receiptChangesOnly)
             return projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);

@@ -728,10 +728,13 @@ function Thread({
   }, []);
   useLayoutEffect(() => {
     scrollBehavior.current.openThread(threadKey ?? "");
-    expandedHistoryThread.current = null;
-    pinnedAroundRef.current = null;
-    jumpScrollTarget.current = null;
-    jumpAnchor.current.release();
+    // A cold jump can open its window in the same commit that resolves the shared thread key.
+    if (!threadKey || expandedHistoryThread.current !== threadKey) {
+      expandedHistoryThread.current = null;
+      pinnedAroundRef.current = null;
+      jumpScrollTarget.current = null;
+      jumpAnchor.current.release();
+    }
     joinPinnedAfterLayout.current = null;
     loadingOlderContent.current = false;
     publishThreadScrollState(scrollBehavior.current.state());
@@ -3299,7 +3302,7 @@ function Thread({
       const replyBotId = message.replyPreview?.botId ?? parent?.botId;
       const replyAuthor =
         (message.replyPreview?.role ?? parent?.role) === "user"
-          ? t("You")
+          ? (message.replyPreview?.teammate ?? parent?.teammate ?? t("You"))
           : (memberName(snap?.members, replyBotId) ??
             mentionBots.find((bot) => bot.id === replyBotId)?.name ??
             displayName ??

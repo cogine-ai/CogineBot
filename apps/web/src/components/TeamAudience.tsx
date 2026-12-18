@@ -227,7 +227,13 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
               <p>
                 {bot.hasHistory
                   ? t`New members can see bot memory and shared history, including files, when shared chat is active.`
-                  : t`New members can see bot memory.`}
+                  : [
+                      t`New members can see bot memory.`,
+                      bot.sharedChat &&
+                        t`The shared chat starts empty. Private chats stay private.`,
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
               </p>
             )}
           {personal ? (

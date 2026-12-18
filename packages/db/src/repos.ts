@@ -19,7 +19,13 @@ import {
 import type { Prisma, PrismaClient } from "./client.js";
 import type { ComputerMode } from "./computers.js";
 import { ComputerLimitError, ensureComputerRecord, parseComputerMode } from "./computers.js";
-import { chatAudience, chatRevision, sharingPending, teamPermissions } from "./member-chats.js";
+import {
+  chatAudience,
+  chatRevision,
+  sharingPending,
+  teamDefinition,
+  teamPermissions,
+} from "./member-chats.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
 import { BotSectionNameConflictError, IsolationError } from "./scope.js";
@@ -412,29 +418,36 @@ export function createRepos(prisma: PrismaClient) {
     }));
   }
 
-  async function listSpaceBotsForSpaces(actor: Actor, spaceIds: string[]): Promise<SpaceBot[]> {
-    if (spaceIds.length === 0) return [];
-    const bots = await prisma.bot.findMany({
-      where: {
-        spaceId: { in: spaceIds },
-        userId: actor.userId,
-        archivedAt: null,
-      },
-      select: {
-        id: true,
-        spaceId: true,
-        name: true,
-        title: true,
-        color: true,
-        notifyOnFinish: true,
-        pinned: true,
-        sectionId: true,
-        updatedAt: true,
-        parentBotId: true,
-        thread: {
+  async function loadBotActivity(
+    actor: Actor,
+    spaceIds: string[],
+    personal: Parameters<typeof loadThreadPreviews>[1],
+    shared: { id: string; sharedChat: boolean }[],
+  ) {
+    // Discovering a shared bot never creates a chat or renews a withdrawn grant.
+    const opened = shared.length
+      ? await prisma.thread.findMany({
+          where: {
+            spaceId: { in: spaceIds },
+            OR: [
+              {
+                userId: actor.userId,
+                memberBotId: { in: shared.filter((b) => !b.sharedChat).map((b) => b.id) },
+                memberGrant: { not: null },
+              },
+              {
+                teamBotId: { in: shared.filter((b) => b.sharedChat).map((b) => b.id) },
+                teamReaders: { some: { userId: actor.userId } },
+              },
+            ],
+          },
           select: {
             id: true,
+            teamBotId: true,
+            memberBotId: true,
+            memberGrant: true,
             unread: true,
+            teamReaders: { where: { userId: actor.userId } },
             messages: {
               orderBy: { seq: "desc" },
               take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
@@ -442,25 +455,139 @@ export function createRepos(prisma: PrismaClient) {
             },
             runs: latestBotRunSelection,
           },
+        })
+      : [];
+    const memberThreads = new Map(
+      opened.map((t) => [
+        t.teamBotId ?? t.memberBotId,
+        {
+          ...t,
+          memberGrant: t.teamReaders[0]?.grant ?? t.memberGrant,
+          unread: t.teamReaders[0]?.unread ?? t.unread,
         },
-        runs: {
-          ...activeRunSelection,
-          where: { ...activeRunSelection.where, userId: actor.userId },
-        },
-      },
-      orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
-    });
+      ]),
+    );
     const [previews, attention] = await Promise.all([
-      loadThreadPreviews(
-        prisma,
-        bots.map((bot) => bot.thread),
-      ),
+      loadThreadPreviews(prisma, [...personal, ...opened]),
       loadThreadAttention(
         prisma,
-        bots.flatMap((bot) => (bot.thread ? [bot.thread.id] : [])),
+        personal.flatMap((thread) => (thread ? [thread.id] : [])),
       ),
     ]);
-    return bots.map((bot) => {
+    // Preview projection can outlive a withdrawal and republication. Match the
+    // exact grant we read, without re-opening any threads during this check.
+    const live = opened.length
+      ? await prisma.thread.findMany({
+          where: {
+            spaceId: { in: spaceIds },
+            id: { in: opened.map((thread) => thread.id) },
+            OR: [
+              { userId: actor.userId, memberGrant: { not: null } },
+              { teamReaders: { some: { userId: actor.userId } } },
+            ],
+          },
+          select: {
+            id: true,
+            memberGrant: true,
+            teamReaders: { where: { userId: actor.userId }, select: { grant: true } },
+          },
+        })
+      : [];
+    const grants = new Map(
+      live.map((thread) => [thread.id, thread.teamReaders[0]?.grant ?? thread.memberGrant]),
+    );
+
+    function sharedSummary(id: string) {
+      const thread = memberThreads.get(id);
+      if (thread && thread.memberGrant !== grants.get(thread.id)) return null;
+      const latest = thread?.runs[0];
+      return {
+        thread,
+        preview: thread ? (previews.get(thread.id) ?? "") : "",
+        status:
+          latest && activeRunSelection.where.status.in.some((status) => status === latest.status)
+            ? latest.status
+            : "idle",
+        runErrorId: latest?.status === "failed" ? latest.id : null,
+      };
+    }
+    return { previews, attention, sharedSummary };
+  }
+
+  async function listSpaceBotsForSpaces(actor: Actor, spaceIds: string[]): Promise<SpaceBot[]> {
+    if (spaceIds.length === 0) return [];
+    const [bots, shared] = await Promise.all([
+      prisma.bot.findMany({
+        where: {
+          spaceId: { in: spaceIds },
+          userId: actor.userId,
+          NOT: { sharedChat: true, teamAccessKey: { not: null } },
+          archivedAt: null,
+        },
+        select: {
+          id: true,
+          spaceId: true,
+          name: true,
+          title: true,
+          color: true,
+          notifyOnFinish: true,
+          pinned: true,
+          sectionId: true,
+          updatedAt: true,
+          parentBotId: true,
+          thread: {
+            select: {
+              id: true,
+              unread: true,
+              messages: {
+                orderBy: { seq: "desc" },
+                take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
+                select: { blocks: true, runId: true, seq: true },
+              },
+              runs: latestBotRunSelection,
+            },
+          },
+          runs: {
+            ...activeRunSelection,
+            where: { ...activeRunSelection.where, userId: actor.userId },
+          },
+        },
+        orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
+      }),
+      prisma.bot.findMany({
+        where: {
+          spaceId: { in: spaceIds },
+          space: { memberships: { some: { userId: actor.userId } } },
+          archivedAt: null,
+          sharedChat: true,
+          teamAccessKey: { not: null },
+          OR: [
+            { teamRestricted: false },
+            { teamMaintainerId: actor.userId },
+            { teamMemberIds: { has: actor.userId } },
+            { space: { memberships: { some: { userId: actor.userId, role: "owner" } } } },
+          ],
+        },
+        select: {
+          id: true,
+          spaceId: true,
+          name: true,
+          title: true,
+          color: true,
+          teamProfile: true,
+          sharedChat: true,
+          updatedAt: true,
+        },
+        orderBy: { createdAt: "asc" },
+      }),
+    ]);
+    const { previews, attention, sharedSummary } = await loadBotActivity(
+      actor,
+      spaceIds,
+      bots.map((bot) => bot.thread),
+      shared,
+    );
+    const summaries: SpaceBot[] = bots.map((bot) => {
       if (!bot.thread) throw new IsolationError("Bot is missing its thread");
       return {
         id: bot.id,
@@ -480,6 +607,29 @@ export function createRepos(prisma: PrismaClient) {
         updatedAt: bot.updatedAt.toISOString(),
       };
     });
+    for (const bot of shared) {
+      const summary = sharedSummary(bot.id);
+      if (!summary) continue;
+      const { name, title, color } = teamDefinition(bot);
+      summaries.push({
+        id: bot.id,
+        spaceId: bot.spaceId,
+        name,
+        title,
+        color,
+        notifyOnFinish: false,
+        pinned: false,
+        sectionId: null,
+        parentBotId: null,
+        unread: summary.thread?.unread ?? false,
+        attentionMessageId: null,
+        preview: summary.preview,
+        status: summary.status,
+        runErrorId: summary.runErrorId,
+        updatedAt: bot.updatedAt.toISOString(),
+      });
+    }
+    return summaries;
   }
 
   return {
@@ -730,47 +880,12 @@ export function createRepos(prisma: PrismaClient) {
         orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
       });
       const shared = options.archived ? [] : (audience?.shared ?? []);
-      // Discovering a shared bot never creates a chat or renews a withdrawn grant.
-      const opened = shared.length
-        ? await prisma.thread.findMany({
-            where: {
-              spaceId: actor.spaceId,
-              OR: [
-                {
-                  userId: actor.userId,
-                  memberBotId: { in: shared.filter((b) => !b.sharedChat).map((b) => b.id) },
-                  memberGrant: { not: null },
-                },
-                {
-                  teamBotId: { in: shared.filter((b) => b.sharedChat).map((b) => b.id) },
-                  teamReaders: { some: { userId: actor.userId } },
-                },
-              ],
-            },
-            include: {
-              teamReaders: { where: { userId: actor.userId } },
-              messages: { orderBy: { seq: "desc" }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
-              runs: latestBotRunSelection,
-            },
-          })
-        : [];
-      const memberThreads = new Map(
-        opened.map((t) => [
-          t.teamBotId ?? t.memberBotId,
-          {
-            ...t,
-            memberGrant: t.teamReaders[0]?.grant ?? t.memberGrant,
-            unread: t.teamReaders[0]?.unread ?? t.unread,
-          },
-        ]),
+      const { previews, attention, sharedSummary } = await loadBotActivity(
+        actor,
+        [actor.spaceId],
+        bots.map((bot) => bot.thread),
+        shared,
       );
-      const [previews, attention] = await Promise.all([
-        loadThreadPreviews(prisma, [...bots.map((bot) => bot.thread), ...opened]),
-        loadThreadAttention(
-          prisma,
-          bots.flatMap((bot) => (bot.thread ? [bot.thread.id] : [])),
-        ),
-      ]);
       const owned = bots.map(
         (bot): Bot => ({
           ...mapBot(
@@ -792,32 +907,10 @@ export function createRepos(prisma: PrismaClient) {
           }),
         }),
       );
-      // Preview projection can outlive a withdrawal and republication. Match the
-      // exact grant we read, without re-opening any threads during this check.
-      const live = opened.length
-        ? await prisma.thread.findMany({
-            where: {
-              spaceId: actor.spaceId,
-              id: { in: opened.map((thread) => thread.id) },
-              OR: [
-                { userId: actor.userId, memberGrant: { not: null } },
-                { teamReaders: { some: { userId: actor.userId } } },
-              ],
-            },
-            select: {
-              id: true,
-              memberGrant: true,
-              teamReaders: { where: { userId: actor.userId }, select: { grant: true } },
-            },
-          })
-        : [];
-      const grants = new Map(
-        live.map((thread) => [thread.id, thread.teamReaders[0]?.grant ?? thread.memberGrant]),
-      );
       for (const bot of shared) {
-        const thread = memberThreads.get(bot.id);
-        if (thread && thread.memberGrant !== grants.get(thread.id)) continue;
-        const latest = thread?.runs[0];
+        const summary = sharedSummary(bot.id);
+        if (!summary) continue;
+        const { thread, preview, status, runErrorId } = summary;
         owned.push({
           ...mapBot(
             {
@@ -830,12 +923,10 @@ export function createRepos(prisma: PrismaClient) {
               parentBotId: null,
               memoryScope: "isolated",
             },
-            thread ? (previews.get(thread.id) ?? "") : "",
-            latest && activeRunSelection.where.status.in.some((status) => status === latest.status)
-              ? latest.status
-              : "idle",
+            preview,
+            status,
             null,
-            latest?.status === "failed" ? latest.id : null,
+            runErrorId,
           ),
           chatAccess: {
             kind: "member",

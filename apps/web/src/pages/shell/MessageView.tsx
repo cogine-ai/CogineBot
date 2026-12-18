@@ -473,7 +473,7 @@ export const MessageView = memo(function MessageView({
       fallbackText={replyParent ? previewMessageText(replyParent) : undefined}
       author={
         (message.replyPreview?.role ?? replyParent?.role) === "user"
-          ? t`You`
+          ? (message.replyPreview?.teammate ?? replyParent?.teammate ?? t`You`)
           : ((replyBotId ? peerBot(replyBotId)?.name : undefined) ??
             memberName?.(replyBotId) ??
             t`Bot`)

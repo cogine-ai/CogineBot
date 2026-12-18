@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { Actor, TeamMemory, TeamMemoryChange } from "@rakazo/contracts";
 import { redactSecrets } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
-import { appendEventInTransaction } from "./events/stream.js";
 import {
   ChatRevisionConflict,
   lockMemberGrant,
@@ -10,10 +9,11 @@ import {
   teamPermissions,
 } from "./member-chats.js";
 import type { RunLease } from "./messages.js";
-import { assertRunCanWriteHistory, createThreadMessageInTransaction } from "./messages.js";
+import { assertRunCanWriteHistory } from "./messages.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { lockSpaceMember } from "./space-members.js";
+import { notifyReviewer } from "./team-suggestion-notices.js";
 
 type Viewer = Pick<Actor, "spaceId" | "userId">;
 type Target = { spaceId: string; botId?: string };
@@ -85,7 +85,7 @@ function checkSuggestion(sentence: string) {
   if (
     !sentence.trim() ||
     sentence.length > 300 ||
-    /[\n\r@]|https?:\/\/|[.!?。！？]\s*\S|\b(?:password|token|secret|api[_ -]?key)\b|\d[\d ()+-]{6,}\d/i.test(
+    /[\n\r@]|https?:\/\/|(?:[!?。！？]|\.(?![\p{L}\p{N}]))\s*\S|\b(?:password|token|secret|api[_ -]?key)\b|\d[\d ()+-]{6,}\d/iu.test(
       sentence,
     ) ||
     redactSecrets(sentence, []) !== sentence
@@ -223,10 +223,6 @@ export async function learnFromTurn(
         return;
       if ((await tx.teamSuggestion.count({ where: { spaceId, botId, proposerId: userId } })) >= 10)
         throw new IsolationError();
-      await tx.teamSuggestion.create({
-        data: { spaceId, botId, proposerId: userId, sentence, operation },
-      });
-      // Only notify in already accessible private chats. Never open a reader as a side effect.
       const owners = await tx.spaceMember.findMany({
         where: { spaceId, role: "owner" },
         select: { userId: true },
@@ -243,24 +239,15 @@ export async function learnFromTurn(
             { botId, userId: rights.maintainer },
           ],
         },
-        select: { id: true },
+        select: { id: true, userId: true },
       });
-      for (const { id: threadId } of threads) {
-        const blocks = [{ kind: "text" as const, text: `Suggested learning: ${sentence}` }];
-        const msg = await createThreadMessageInTransaction(tx, {
-          threadId,
-          role: "bot",
-          botId,
-          blocks,
-        });
-        await appendEventInTransaction(tx, {
-          threadId,
-          spaceId,
-          botId,
-          type: "thread.message.created",
-          payload: { messageId: msg.id, messageSeq: msg.seq, role: "bot", blocks },
-        });
-      }
+      // A reviewer who has not opened a private chat yet must not get a grant here.
+      const pendingReviewerIds = recipients.filter((id) => !threads.some((t) => t.userId === id));
+      await tx.teamSuggestion.create({
+        data: { spaceId, botId, proposerId: userId, sentence, operation, pendingReviewerIds },
+      });
+      for (const { id: threadId } of threads)
+        await notifyReviewer(tx, { spaceId, botId, threadId, sentence });
     }),
   );
 }

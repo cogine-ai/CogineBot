@@ -851,6 +851,7 @@ model TeamSuggestion {
   botId      String
   bot        Bot      @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
   proposerId String
+  pendingReviewerIds String[] @default([])
   sentence   String
   operation  String   @unique
   createdAt  DateTime @default(now())

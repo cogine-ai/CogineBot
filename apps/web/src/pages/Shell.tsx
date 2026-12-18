@@ -3718,6 +3718,7 @@ export function ShellPage() {
       selectionGeneration,
       targetKind: groupId ? ("group" as const) : ("bot" as const),
       targetId,
+      sharedChat,
       threadId: activeSnapshot.threadId,
     };
     const isCurrent = () =>
@@ -3738,6 +3739,7 @@ export function ShellPage() {
     session.data?.session.id,
     userId,
     draftScopeKey,
+    sharedChat,
     botId,
     groupId,
     inNewChat,
@@ -7354,6 +7356,7 @@ export function ShellPage() {
                       selectionGeneration: currentSpaceSelectionGeneration(),
                       targetKind: groupId ? "group" : "bot",
                       targetId,
+                      sharedChat,
                     },
                     previewMessageText,
                   );

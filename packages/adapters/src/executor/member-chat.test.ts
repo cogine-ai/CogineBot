@@ -114,6 +114,20 @@ describe("private member execution", () => {
       expect(input.instructions).toContain("Use detailed answers.");
     });
   });
+  it("retains both the beginning and the latest decisions in a bounded team note", async () => {
+    const f = fixture();
+    Object.assign(f.bot, {
+      teamNotes: [{ content: `Handbook\n${"例".repeat(7000)}\nUse the new form.`, revision: 2 }],
+    });
+    await f.execute(async (input) => {
+      const note =
+        input.instructions.match(/<bot_memory revision="2">\n([\s\S]*?)\n<\/bot_memory>/)?.[1] ??
+        "";
+      expect(note).toMatch(/^Handbook[\s\S]*omitted[\s\S]*Use the new form\.$/);
+      expect(Buffer.byteLength(note)).toBeLessThanOrEqual(16384);
+      expect(note).not.toContain("\uFFFD");
+    });
+  });
   it("keeps private preferences out of shared turns and applies the sender's effective role", async () => {
     const f = fixture();
     f.history.mockResolvedValue([]);

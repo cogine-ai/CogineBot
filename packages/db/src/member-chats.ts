@@ -5,6 +5,7 @@ import { BOT_CHAT_PROFILE_FIELDS, TeamProfileSchema } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
+import { notifyReviewer } from "./team-suggestion-notices.js";
 
 export class ChatRevisionConflict extends Error {}
 
@@ -270,6 +271,24 @@ export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, bot
             update: { memberGrant: randomUUID() },
           });
       if (!thread.memberGrant) throw new IsolationError();
+      if (!existing?.memberGrant && (owner || bot.teamMaintainerId === viewer.userId)) {
+        // Claim only pending suggestions for this reviewer in the same transaction as the grant.
+        const notices = await tx.$queryRaw<{ sentence: string }[]>`
+          WITH claimed AS (
+            UPDATE team_suggestions
+            SET "pendingReviewerIds" = array_remove("pendingReviewerIds", ${viewer.userId})
+            WHERE "spaceId" = ${viewer.spaceId} AND "botId" = ${botId}
+              AND ${viewer.userId} = ANY("pendingReviewerIds")
+            RETURNING sentence, "createdAt"
+          ) SELECT sentence FROM claimed ORDER BY "createdAt"`;
+        for (const { sentence } of notices)
+          await notifyReviewer(tx, {
+            spaceId: viewer.spaceId,
+            botId,
+            threadId: thread.id,
+            sentence,
+          });
+      }
       return { bot: teamDefinition(bot), thread, memberGrant: thread.memberGrant };
     }),
   );

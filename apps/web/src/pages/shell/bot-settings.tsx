@@ -295,6 +295,7 @@ function TeamAccess({
 
 function MemberProfile({ bot, onClose, onAudienceChange, onFiles }: Props) {
   const { t } = useLingui();
+  const member = bot.chatAccess?.kind === "member" ? bot.chatAccess : undefined;
   return (
     <section className="min-h-0 flex-1 overflow-y-auto p-5">
       <div className="flex items-center justify-between gap-3 pb-4">
@@ -304,18 +305,16 @@ function MemberProfile({ bot, onClose, onAudienceChange, onFiles }: Props) {
         </Button>
       </div>
       <p className="mb-4 text-sm">{bot.description}</p>
-      <SettingRow
-        label={
-          bot.chatAccess?.kind === "member" && bot.chatAccess.sharedChat
-            ? t`Shared chat`
-            : t`My chat`
-        }
-      >
+      <SettingRow label={member?.sharedChat ? t`Shared chat` : t`My chat`}>
         <Button variant="outline" onClick={onFiles}>{t`Files`}</Button>
       </SettingRow>
       <TeamAccess bot={bot} onAudienceChange={onAudienceChange} />
-      <TeamMemorySection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
-      {bot.chatAccess?.kind === "member" && !bot.chatAccess.sharedChat && (
+      <TeamMemorySection
+        key={`${bot.id}:${member?.sharedChat ? "shared" : "private"}:${Boolean(member?.canEdit)}`}
+        spaceId={bot.spaceId}
+        botId={bot.id}
+      />
+      {member && !member.sharedChat && (
         <Suspense fallback={null}>
           <PersonalMemory botId={bot.id} />
         </Suspense>

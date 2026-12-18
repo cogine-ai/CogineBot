@@ -439,6 +439,7 @@ export type ProductEvent = z.infer<typeof ProductEventSchema>;
 
 export const ReplyPreviewSchema = z.object({
   role: MessageRole,
+  teammate: z.string().optional(),
   /** The parent is a page card. */
   page: z.literal(true).optional(),
   botId: Id.optional(),

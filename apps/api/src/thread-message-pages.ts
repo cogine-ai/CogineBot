@@ -86,13 +86,6 @@ export function projectThreadEventPageFallback<
     : { ...event, payload: { ...event.payload, blocks: projected } };
 }
 
-const replySelection = {
-  threadId: true,
-  role: true,
-  botId: true,
-  blocks: true,
-} as const;
-
 /** Return reply times only for identifiable sends in the authorized group transcript. */
 export async function loadGroupPeerReplies(
   prisma: MessageDb,
@@ -165,6 +158,13 @@ export async function loadMessagePage(
   includePeerReceipts = false,
   sharedViewer?: string,
 ): Promise<ThreadMessagePage> {
+  const replySelection = {
+    threadId: true,
+    ...(sharedViewer && { authorUserId: true }),
+    role: true,
+    botId: true,
+    blocks: true,
+  } as const;
   async function present(
     rows: Array<Parameters<typeof toThreadMessage>[0] & { authorUserId: string | null }>,
   ) {
@@ -172,9 +172,12 @@ export async function loadMessagePage(
     if (sharedViewer) {
       const ids = Array.from(
         new Set(
-          rows.flatMap((r) =>
-            r.authorUserId && r.authorUserId !== sharedViewer ? [r.authorUserId] : [],
-          ),
+          rows
+            .flatMap((row) => [
+              row.authorUserId,
+              row.replyTo?.threadId === row.threadId ? row.replyTo.authorUserId : null,
+            ])
+            .filter((id): id is string => !!id && id !== sharedViewer),
         ),
       );
       if (ids.length) {
@@ -185,9 +188,14 @@ export async function loadMessagePage(
           ? await runAsSystemInTransaction(prisma, reason, read)
           : await runAsSystem(reason, read);
         const names = new Map(people.map((p) => [p.id, p.name]));
-        for (const [i, row] of rows.entries())
+        for (const [i, row] of rows.entries()) {
+          const message = messages[i]!;
           if (row.authorUserId && row.authorUserId !== sharedViewer)
-            messages[i]!.teammate = names.get(row.authorUserId) || "Teammate";
+            message.teammate = names.get(row.authorUserId) || "Teammate";
+          const parentId = row.replyTo?.authorUserId;
+          if (message.replyPreview && parentId && parentId !== sharedViewer)
+            message.replyPreview.teammate = names.get(parentId) || "Teammate";
+        }
       }
     }
     return projectMessagingDelivery(prisma, messages);
@@ -452,6 +460,7 @@ function toThreadMessage(row: {
   replyQuote: string | null;
   replyTo?: {
     threadId: string;
+    authorUserId?: string | null;
     role: string;
     botId: string | null;
     blocks: Prisma.JsonValue;

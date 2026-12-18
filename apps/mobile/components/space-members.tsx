@@ -317,9 +317,16 @@ export function TeamAccessSection({
         "New members can see bot memory and shared history, including files, when shared chat is active.",
       )
     : bot.hasMemory
-      ? t("New members can see bot memory.")
+      ? [
+          t("New members can see bot memory."),
+          bot.sharedChat && t("The shared chat starts empty. Private chats stay private."),
+        ]
+          .filter(Boolean)
+          .join(" ")
       : "";
   const selected = bot.audience === "selected";
+  const roleFor = (userId: string) =>
+    bot.sharedChat && bot.editors?.includes(userId) ? "editor" : "user";
   const save = (change: ChangeAudience["change"]) => async () => {
     await rpc("bots/changeAudience", {
       botId,
@@ -487,13 +494,14 @@ export function TeamAccessSection({
                     key={p.userId}
                     label={p.name}
                     disabled={busy}
-                    value={bot.sharedChat && bot.editors?.includes(p.userId) ? "editor" : "user"}
+                    value={roleFor(p.userId)}
                     choices={[
                       { key: "user", label: t("Can use") },
                       ...(bot.sharedChat ? [{ key: "editor", label: t("Can edit") }] : []),
                       { key: "remove", label: t("Remove") },
                     ]}
                     onChange={(key) => {
+                      if (key === roleFor(p.userId)) return;
                       if (key !== "remove") {
                         void act(
                           save({

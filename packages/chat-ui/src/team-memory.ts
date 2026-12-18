@@ -1,5 +1,5 @@
 import type { TeamMemory, TeamMemoryChange } from "@rakazo/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Action = TeamMemoryChange["action"];
 
@@ -10,36 +10,40 @@ export function useTeamMemory(request: (action?: Action) => Promise<TeamMemory>)
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const generation = useRef(0);
   useEffect(() => {
-    let current = true;
+    const current = ++generation.current;
     setData(undefined);
     setDraft(undefined);
     setFailed(false);
     setBusy(false);
     void request().then(
       (value) => {
-        if (current) setData(value);
+        if (generation.current === current) setData(value);
       },
       () => {
-        if (current) setFailed(true);
+        if (generation.current === current) setFailed(true);
       },
     );
     return () => {
-      current = false;
+      generation.current++;
     };
   }, [request, reload]);
 
   async function commit(action: Action) {
     if (busy) return;
+    const current = ++generation.current;
     setBusy(true);
+    setFailed(false);
     try {
-      setData(await request(action));
-      setFailed(false);
+      const saved = await request(action);
+      if (generation.current !== current) return;
+      setData(saved);
       setDraft(undefined);
     } catch {
-      setFailed(true);
+      if (generation.current === current) setFailed(true);
     } finally {
-      setBusy(false);
+      if (generation.current === current) setBusy(false);
     }
   }
   function save() {
@@ -58,6 +62,9 @@ export function useTeamMemory(request: (action?: Action) => Promise<TeamMemory>)
     failed,
     commit,
     save,
-    reload: () => setReload((n) => n + 1),
+    reload: () => {
+      generation.current++;
+      setReload((n) => n + 1);
+    },
   };
 }
