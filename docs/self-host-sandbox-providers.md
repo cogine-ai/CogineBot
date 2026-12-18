@@ -78,6 +78,13 @@ The development image includes T3 Code 0.1.15 and Codex CLI. The desktop starts
 T3 on demand on its own loopback interface. No desktop port or MCP token is
 published. The existing personal T3 connector works independently.
 
+To open T3, right-click the cloud desktop background and select **T3 Code**.
+The development image opens a dedicated Firefox profile and pairs it with the
+same local T3 server using a one-minute link. Choose **Start without an agent**
+to browse projects without signing in. Provider setup, if needed, belongs
+inside this desktop. The bridge settings below control Bot access, not the
+desktop user's local programs.
+
 1. Select a dedicated Docker computer with the development image. Keep team
    computers and member chats outside this flow.
 2. Set `CLOUD_T3_BOT_ID` to the one Bot ID and `CLOUD_T3_MODE=inspect` on the API
@@ -106,7 +113,11 @@ thread and sign out on the desktop before repurposing a computer.
 
 Run `infra/sandboxes/computer-dev/test-t3.sh rakazo/computer:dev` to exercise
 local checkout, launch, read, follow-up, project separation and recovery with
-network access disabled. The smoke test does not require a paid model.
+network access disabled. Run `infra/sandboxes/computer-dev/test-t3-edit.sh
+rakazo/computer:dev` for an offline edit and test using the bundled Codex CLI
+with a simulated Responses API. Neither check uses a paid model. A working
+CogineBot model connection does not automatically configure Codex. Keep
+long-lived provider keys out of the desktop and project files.
 
 ## `none`
 

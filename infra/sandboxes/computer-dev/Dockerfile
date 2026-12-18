@@ -39,6 +39,10 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && ln -s /opt/tsx/node_modules/.bin/tsx /usr/local/bin/tsx \
     && for tool in rustc rustdoc cargo; do ln -s "/opt/rust/bin/$tool" "/usr/local/bin/$tool"; done
+# Use a separate profile for the local T3 UI. Keep the automation browser unchanged.
+RUN apt-get update && apt-get install -y --no-install-recommends firefox-esr \
+    && rm -rf /var/lib/apt/lists/* \
+    && sed -i '/^\[end\]/i\  [exec] (T3 Code) {rakazo-t3 --desktop}' /etc/rakazo/fluxbox/menu
 USER 1000:1000
 COPY --chmod=555 rustdoc /opt/rakazo-project/bin/rustdoc
 COPY --chmod=555 smoke.sh /opt/rakazo-project/check-dev-tools
