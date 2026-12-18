@@ -259,6 +259,22 @@ For manual recovery, keep writers stopped and run
 maintenance image**. This also checks computer state. Use matching cached API
 and worker images only if that check passes. Older releases reject the option.
 
+Before upgrading, check whether bots owned by different people use the same
+Team Computer. Its owner keeps the original computer and files. The upgrade
+moves each other person's bots to that person's own Team Computer, creating
+an empty, stopped one if needed. It does not copy files or browser sessions.
+Deleting a moved bot does not start or control the original owner's computer.
+When that computer next starts, it removes the deleted bot's folder and browser
+profile. Subsequent workspace saves also exclude both. Files outside those
+directories remain with the original owner.
+
+For installations using Space guests, separate Team Computers, selected members
+or team definitions that differ from the creator’s settings, use
+`pnpm db:row-security verify --team-access-rollback` on the target maintenance
+image instead. Stop all writers first. Keep the API and workers on the same
+release. Older versions can show a restricted bot to the entire Space or use
+the creator’s private instructions, even with row policies enabled.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and

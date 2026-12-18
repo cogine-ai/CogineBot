@@ -63,6 +63,7 @@ async function fixture() {
     getCustomerSubscription: vi
       .fn<() => Promise<BillingSubscriptionSnapshot | null>>()
       .mockResolvedValue(active),
+    updateSeats: vi.fn().mockRejectedValue(new Error("Seat updates unavailable")),
     createCheckout: vi.fn().mockResolvedValue({ url: "https://billing.example.test/checkout" }),
   };
   const service = () =>
@@ -89,6 +90,28 @@ async function fixture() {
 }
 
 describe.skipIf(!enabled)("bounded recovery billing pulls (PostgreSQL)", () => {
+  it.each(["refresh", "return"])(
+    "stores the provider's seat count on member %s without changing the subscription",
+    async (source) => {
+      const f = await fixture();
+      try {
+        f.provider.getCustomerSubscription.mockResolvedValue({ ...active, seats: 2 });
+        const billing = f.service();
+        if (source === "return") await billing.syncForActor(f.actor);
+        else
+          await expect(billing.status(f.actor, { refresh: true })).resolves.toMatchObject({
+            access: true,
+            canManage: false,
+            seats: 2,
+          });
+        expect((await f.account()).seats).toBe(2);
+        expect(f.provider.updateSeats).not.toHaveBeenCalled();
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
   it("coalesces member bursts across service instances, releases the DB claim before I/O and uses only a short success window", async () => {
     const f = await fixture();
     const pending = deferred<BillingSubscriptionSnapshot>();
@@ -124,8 +147,8 @@ describe.skipIf(!enabled)("bounded recovery billing pulls (PostgreSQL)", () => {
       expect(f.provider.getCustomerSubscription).toHaveBeenCalledOnce();
       // A successful claim is limited by two seconds, never its 15-second attempt window.
       await f.prisma.$executeRaw(Prisma.sql`UPDATE billing_accounts SET
-        "statusRefreshStartedAt" = clock_timestamp() - interval '4 seconds',
-        "syncedAt" = clock_timestamp() - interval '3 seconds'
+        "statusRefreshStartedAt" = (clock_timestamp() AT TIME ZONE 'UTC') - interval '4 seconds',
+        "syncedAt" = (clock_timestamp() AT TIME ZONE 'UTC') - interval '3 seconds'
         WHERE "organizationId" = ${f.organizationId}`);
       await second.status(f.actor, { refresh: true });
       expect(f.provider.getCustomerSubscription).toHaveBeenCalledTimes(2);
@@ -149,7 +172,7 @@ describe.skipIf(!enabled)("bounded recovery billing pulls (PostgreSQL)", () => {
       });
       expect(f.provider.getCustomerSubscription).toHaveBeenCalledOnce();
       await f.prisma.$executeRaw(Prisma.sql`UPDATE billing_accounts SET
-        "statusRefreshStartedAt" = clock_timestamp() - interval '16 seconds'
+        "statusRefreshStartedAt" = (clock_timestamp() AT TIME ZONE 'UTC') - interval '16 seconds'
         WHERE "organizationId" = ${f.organizationId}`);
       f.provider.getCustomerSubscription.mockResolvedValue(active);
       await expect(f.service().status(f.actor, { refresh: true })).resolves.toMatchObject({

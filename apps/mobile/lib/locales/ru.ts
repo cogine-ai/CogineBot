@@ -1,4 +1,58 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Archive {name}?": "Архивировать {name}?",
+  "Active runs will stop and routines will be disabled.":
+    "Текущие задачи остановятся, а регулярные задачи будут отключены.",
+  "Active runs will stop. The Space owner takes over team bots.":
+    "Текущие задачи остановятся. Боты команды перейдут владельцу пространства.",
+  "Add to Space": "Добавить в пространство",
+  "Add {name}?": "Добавить {name}?",
+  "Anyone with the link can join once. It expires in seven days.":
+    "Присоединиться может любой, у кого есть ссылка. Она одноразовая и действует семь дней.",
+  "Can use": "Может использовать",
+  "Cancel open invites": "Отозвать открытые приглашения",
+  "Copy invite link": "Скопировать ссылку-приглашение",
+  "Could not load members": "Не удалось загрузить участников",
+  "Each member gets a private chat, files and memory. Only you and the Space owner can edit the team bot. Your connections and computer stay private.":
+    "У каждого участника будет личный чат со своими файлами и памятью. Изменять бота команды можете только вы и владелец пространства. Ваши подключения и компьютер останутся доступны только вам.",
+  "Each member gets a private chat.": "У каждого участника будет личный чат.",
+  "Edit team bot": "Изменить бота команды",
+  "Everyone in Space": "Все в пространстве",
+  "Invalid invite link": "Недействительная ссылка-приглашение",
+  "Invitation sent": "Приглашение отправлено",
+  Invite: "Пригласить",
+  "Invite by email": "Пригласить по электронной почте",
+  Join: "Присоединиться",
+  "Join with copied link": "Войти по скопированной ссылке",
+  "Join {space}?": "Присоединиться к пространству «{space}»?",
+  "Leave Space": "Покинуть пространство",
+  "Leave {space}?": "Покинуть пространство «{space}»?",
+  "Limit access to the maintainer and Space owner?":
+    "Оставить доступ только ответственному за бота и владельцу пространства?",
+  "Link copied": "Ссылка скопирована",
+  Maintainer: "Ответственный за бота",
+  "Open Space": "Открыть пространство",
+  "Other members’ runs will stop.": "Текущие задачи других участников остановятся.",
+  "Private chats are kept.": "Личные чаты сохранятся.",
+  "Private chats · Only you and the Space owner can edit":
+    "Личные чаты · Изменять бота можете только вы и владелец пространства",
+  "Restore access for the current audience?": "Восстановить доступ для выбранных участников?",
+  "Resume access": "Восстановить доступ",
+  "Save team bot": "Сохранить бота команды",
+  "Selected people": "Выбранные участники",
+  "Share with everyone in this Space?": "Поделиться со всеми в этом пространстве?",
+  "Share with the Space owner?": "Поделиться с владельцем пространства?",
+  "Space owner": "Владелец пространства",
+  "Team bots": "Боты команды",
+  "Their runs will stop.": "Текущие задачи этого участника остановятся.",
+  "They’ll see shared content in this Space.":
+    "Участник увидит общие материалы этого пространства.",
+  "They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone.":
+    "Участник увидит общие материалы. Роль для всех у этого бота изменится с «Может редактировать» на «Может использовать».",
+  "Use a private computer and remove the bot from groups to limit access.":
+    "Чтобы ограничить доступ, выберите личный компьютер и удалите бота из групповых чатов.",
+  "Who can use": "Кто может использовать",
+  "{name} invited you. You’ll have access to shared content in this Space.":
+    "Вас приглашает {name}. Вы получите доступ к общим материалам этого пространства.",
   "Who can chat": "Кто может общаться",
   "Only me": "Только я",
   "Space members": "Участники пространства",

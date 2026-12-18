@@ -5,7 +5,7 @@ import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 /** Per member, per organization: one person cannot fan out unbounded boundaries. */
-const MAX_SPACES_PER_MEMBER = 32;
+export const MAX_SPACES_PER_MEMBER = 32;
 
 export class SpaceLimitError extends Error {
   constructor() {
@@ -223,9 +223,10 @@ export async function createSpaceForMember(
               userId: input.userId,
             },
           },
-          select: { organizationId: true },
+          select: { organizationId: true, member: { select: { role: true } } },
         });
-        if (!currentMembership) throw new IsolationError();
+        if (!currentMembership || currentMembership.member.role === "guest")
+          throw new IsolationError();
         const count = await tx.spaceMember.count({
           where: {
             userId: input.userId,

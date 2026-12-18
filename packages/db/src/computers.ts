@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ComputerMode } from "@rakazo/contracts";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
@@ -15,6 +16,25 @@ export function computerScopeKey(mode: ComputerMode, spaceId: string, botId?: st
   if (mode === "team") return `team:${spaceId}`;
   if (!botId) throw new Error("Dedicated computers require a bot id");
   return `bot:${botId}`;
+}
+
+/** Serialize a deferred archive stop with restore, without holding a lock during provider I/O. */
+export async function lockDedicatedComputer(tx: Prisma.TransactionClient, computerId: string) {
+  const [computer] = await tx.$queryRaw<{ state: string; stopRequestedAt: Date | null }[]>`
+    SELECT state, "stopRequestedAt" FROM computers
+    WHERE id = ${computerId} AND scope = 'dedicated' FOR UPDATE
+  `;
+  return computer;
+}
+
+export function memberTeamKey(spaceId: string, userId: string) {
+  return (
+    "team:member:" +
+    createHash("sha256")
+      .update(JSON.stringify([spaceId, userId]))
+      .digest("hex")
+      .slice(0, 32)
+  );
 }
 
 export function computerHomeKey(mode: ComputerMode, spaceId: string, botId?: string) {
@@ -189,11 +209,29 @@ function upsertComputerRecord(
       userId: input.userId,
       scope: input.mode,
       scopeKey,
-      homeKey: computerHomeKey(input.mode, input.spaceId, input.botId),
+      homeKey: scopeKey.startsWith("team:member:")
+        ? `team-${scopeKey.slice("team:member:".length)}`
+        : computerHomeKey(input.mode, input.spaceId, input.botId),
       kind: input.kind,
     },
     update: {},
   });
+}
+
+async function existingTeamKey(
+  prisma: ComputerDb,
+  input: Parameters<typeof upsertComputerRecord>[1],
+  scopeKey: string,
+) {
+  if (input.mode !== "team" || scopeKey !== computerScopeKey("team", input.spaceId))
+    return scopeKey;
+  const alternate = memberTeamKey(input.spaceId, input.userId);
+  return (await prisma.computer.findUnique({
+    where: { scopeKey: alternate },
+    select: { id: true },
+  }))
+    ? alternate
+    : scopeKey;
 }
 
 async function ensureComputerRecordWithQuota(
@@ -209,6 +247,7 @@ async function ensureComputerRecordWithQuota(
   scopeKey: string,
 ) {
   await lockUserForComputerQuota(tx, input.userId);
+  scopeKey = await existingTeamKey(tx, input, scopeKey);
   // Only a new row consumes quota: the upsert below reuses the existing team
   // computer on every bot created in that space, and reusing it with the count
   // already at the cap would wrongly refuse a second bot on a shared computer.
@@ -249,7 +288,25 @@ export async function ensureComputerRecord(
 ) {
   const limit = resolveMaxComputersPerUser();
   const scopeKey = computerScopeKey(input.mode, input.spaceId, input.botId);
-  if (limit <= 0) return upsertComputerRecord(prisma, input, scopeKey);
+  const ensure = (key: string) => ensureScopedComputer(prisma, input, limit, key);
+  if (input.mode !== "team") return ensure(scopeKey);
+  // Preserve an existing owner's disk. A teammate's bots share only that teammate's disk.
+  const memberKey = memberTeamKey(input.spaceId, input.userId);
+  const computer = await ensure(scopeKey);
+  if (computer.userId && computer.userId !== input.userId) return ensure(memberKey);
+  return computer;
+}
+
+async function ensureScopedComputer(
+  prisma: ComputerClient,
+  input: Parameters<typeof upsertComputerRecord>[1],
+  limit: number,
+  scopeKey: string,
+) {
+  if (limit <= 0) {
+    const key = await existingTeamKey(prisma, input, scopeKey);
+    return upsertComputerRecord(prisma, input, key);
+  }
 
   // Cap is set: hold a per-user advisory lock across find + count + create so
   // concurrent creates for different spaces cannot both pass the check.

@@ -127,6 +127,7 @@ async function main() {
     "apps/api/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration.postgres.test.ts",
     "packages/db/src/space-collaboration-migration.postgres.test.ts",
+    "packages/db/src/member-team-computers-migration.postgres.test.ts",
     "packages/adapters/src/space-collaboration-adapters.postgres.test.ts",
     "apps/api/src/chatgpt-plan-finalization.postgres.test.ts",
     "apps/api/src/chatgpt-plan-registration.postgres.test.ts",

@@ -77,11 +77,17 @@ export const AgentSecretInputSchema = z.object({
 export type AgentSecretInput = z.infer<typeof AgentSecretInputSchema>;
 
 export const ChatAccessSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("creator"), shared: z.boolean(), revision: z.string() }),
+  z.object({
+    kind: z.literal("creator"),
+    shared: z.boolean(),
+    revision: z.string(),
+    managed: z.boolean().optional(),
+  }),
   z.object({
     kind: z.literal("member"),
     grant: Id.nullable(),
     canWithdraw: z.boolean(),
+    canManage: z.boolean().optional(),
     revision: z.string(),
   }),
 ]);
@@ -446,6 +452,7 @@ export function isBotCreationNotWritten(error: unknown): boolean {
 }
 
 export const CreateBotInput = z.object({
+  audience: z.enum(["personal", "everyone", "selected"]).optional(),
   name: z.string().trim().min(1).max(BOT_NAME_MAX_LENGTH),
   title: z.string().max(BOT_TITLE_MAX_LENGTH).default(""),
   description: z.string().max(BOT_DESCRIPTION_MAX_LENGTH).default(""),
@@ -1980,6 +1987,7 @@ export const ServerUpdateRequestSchema = z.object({
 export type ServerUpdateRequest = z.infer<typeof ServerUpdateRequestSchema>;
 
 export const MeSchema = z.object({
+  canCreateTeamBots: z.boolean().optional(),
   ticketBoardEnabled: z.boolean(),
   userId: Id,
   email: z.string().email(),

@@ -1,4 +1,59 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Archive {name}?": "{name} archivieren?",
+  "Active runs will stop and routines will be disabled.":
+    "Laufende Aufgaben werden gestoppt und Routinen deaktiviert.",
+  "Active runs will stop. The Space owner takes over team bots.":
+    "Laufende Aufgaben werden gestoppt. Der Space-Inhaber übernimmt die Team-Bots.",
+  "Add to Space": "Zum Space hinzufügen",
+  "Add {name}?": "{name} hinzufügen?",
+  "Anyone with the link can join once. It expires in seven days.":
+    "Jeder mit dem Link kann beitreten. Der Link gilt einmal und läuft nach sieben Tagen ab.",
+  "Can use": "Kann verwenden",
+  "Cancel open invites": "Offene Einladungen widerrufen",
+  "Copy invite link": "Einladungslink kopieren",
+  "Could not load members": "Mitglieder konnten nicht geladen werden",
+  "Each member gets a private chat, files and memory. Only you and the Space owner can edit the team bot. Your connections and computer stay private.":
+    "Jedes Mitglied erhält einen privaten Chat mit eigenen Dateien und eigenem Gedächtnis. Nur du und der Space-Inhaber können den Team-Bot bearbeiten. Deine Verbindungen und dein Computer bleiben privat.",
+  "Each member gets a private chat.": "Jedes Mitglied erhält einen privaten Chat.",
+  "Edit team bot": "Team-Bot bearbeiten",
+  "Everyone in Space": "Alle im Space",
+  "Invalid invite link": "Ungültiger Einladungslink",
+  "Invitation sent": "Einladung gesendet",
+  Invite: "Einladen",
+  "Invite by email": "Per E-Mail einladen",
+  Join: "Beitreten",
+  "Join with copied link": "Mit kopiertem Link beitreten",
+  "Join {space}?": "{space} beitreten?",
+  "Leave Space": "Space verlassen",
+  "Leave {space}?": "{space} verlassen?",
+  "Limit access to the maintainer and Space owner?":
+    "Zugriff auf Betreuer und Space-Inhaber beschränken?",
+  "Link copied": "Link kopiert",
+  Maintainer: "Betreuer",
+  "Open Space": "Space öffnen",
+  "Other members’ runs will stop.": "Laufende Aufgaben anderer Mitglieder werden gestoppt.",
+  "Private chats are kept.": "Private Chats bleiben erhalten.",
+  "Private chats · Only you and the Space owner can edit":
+    "Private Chats · Nur du und der Space-Inhaber können den Bot bearbeiten",
+  "Restore access for the current audience?":
+    "Zugriff für den aktuellen Personenkreis wiederherstellen?",
+  "Resume access": "Zugriff wiederherstellen",
+  "Save team bot": "Team-Bot speichern",
+  "Selected people": "Ausgewählte Personen",
+  "Share with everyone in this Space?": "Mit allen in diesem Space teilen?",
+  "Share with the Space owner?": "Mit dem Space-Inhaber teilen?",
+  "Space owner": "Space-Inhaber",
+  "Team bots": "Team-Bots",
+  "Their runs will stop.": "Die laufenden Aufgaben dieser Person werden gestoppt.",
+  "They’ll see shared content in this Space.":
+    "Diese Person sieht die geteilten Inhalte in diesem Space.",
+  "They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone.":
+    "Diese Person sieht die geteilten Inhalte. Die Rolle für alle wechselt bei diesem Bot von „Kann bearbeiten“ zu „Kann verwenden“.",
+  "Use a private computer and remove the bot from groups to limit access.":
+    "Verwende einen privaten Computer und entferne den Bot aus Gruppenchats, um den Zugriff einzuschränken.",
+  "Who can use": "Wer kann den Bot verwenden?",
+  "{name} invited you. You’ll have access to shared content in this Space.":
+    "{name} hat dich eingeladen. Du erhältst Zugriff auf die geteilten Inhalte in diesem Space.",
   "Who can chat": "Wer darf chatten?",
   "Only me": "Nur ich",
   "Space members": "Mitglieder des Space",

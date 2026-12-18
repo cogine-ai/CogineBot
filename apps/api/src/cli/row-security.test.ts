@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   disconnect: vi.fn(),
   end: vi.fn(),
   queryRaw: vi.fn(),
+  requiresTeamAccess: vi.fn(),
   verify: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ vi.mock("@rakazo/db", () => ({
   describeRowSecurityPolicies: mocks.describe,
   applyRowSecurityPolicies: mocks.apply,
   verifyRuntimeDatabase: mocks.verify,
+  requiresTeamAccess: mocks.requiresTeamAccess,
   runAsSystem: (_reason: string, work: () => unknown) => work(),
 }));
 
@@ -121,6 +123,23 @@ describe("row-security maintenance command", () => {
     expect(output(stderr)).toContain("Resolve unconfirmed computer stops");
     expect(mocks.disconnect).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["--computer-rollback", true],
+    ["--member-chat-rollback", true],
+    ["--team-access-rollback", false],
+  ] as const)(
+    "protects restricted bots even with row policies during %s",
+    async (flag, blocked) => {
+      mocks.queryRaw
+        .mockResolvedValueOnce([{ present: true, teams: true }])
+        .mockResolvedValueOnce([{ pending: false }]);
+      mocks.requiresTeamAccess.mockResolvedValue(true);
+      await run("verify", flag);
+      expect(process.exitCode).toBe(blocked ? 1 : undefined);
+      if (blocked) expect(output(stderr)).toContain("--team-access-rollback");
+    },
+  );
 
   it("allows verification before the computer stop migration", async () => {
     mocks.queryRaw.mockResolvedValueOnce([{ present: false }]);

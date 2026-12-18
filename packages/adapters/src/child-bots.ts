@@ -26,6 +26,9 @@ import {
   deletePageShareSecrets,
   expireComputerExecutionLeases,
   lockBotCreationIntro,
+  lockDedicatedComputer,
+  lockTeamBotManager,
+  memberTeamKey,
   pauseGroupRoutines,
   prepareMemberChatsForBotDeletion,
   retireMemberChatsForAccountDeletion,
@@ -484,16 +487,17 @@ export async function archiveSpawnedBot(
 
 export async function archiveBot(
   deps: BotLifecycleDeps,
-  bot: LifecycleBot,
+  bot: LifecycleBot & { teamMaintainerId: string | null },
   context: AdapterContext,
 ) {
   const dedicated = await deps.prisma.computer.findUnique({
     where: { scopeKey: computerScopeKey("dedicated", bot.spaceId, bot.id) },
   });
-  const { activeRuns, activeRoutines, outcome } = await deps.prisma.$transaction(async (tx) => {
+  const archive = await deps.prisma.$transaction(async (tx) => {
     // Creation-intent intros take this same transaction mutex. Avoid holding
     // a Bot row ahead of existing Computer/Run writers' locks.
     await lockBotCreationIntro(tx, bot.id);
+    if (bot.teamMaintainerId) await lockTeamBotManager(tx, context, bot.id);
     const activeRuns = await tx.run.findMany({
       where: { botId: bot.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
       select: { id: true, taskId: true },
@@ -509,11 +513,15 @@ export async function archiveBot(
       data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
     });
     await expireComputerExecutionLeases(tx, { botId: bot.id });
+    // An execution lease can outlive a member's access. Do not erase a pending
+    // provider revocation or another bot's control on the same computer.
     await tx.computer.updateMany({
-      where: {
-        OR: [{ controlBotId: bot.id }, { executionBotId: bot.id }],
-      },
-      data: releasedComputerLease(),
+      where: { executionBotId: bot.id },
+      data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
+    });
+    await tx.computer.updateMany({
+      where: { controlBotId: bot.id },
+      data: stoppedComputerControl,
     });
     if (dedicated) {
       await tx.computer.updateMany({
@@ -543,8 +551,22 @@ export async function archiveBot(
         outcome = "restored";
       }
     }
-    return { activeRuns: cancelledRuns, activeRoutines, outcome };
+    // Restore and re-archive both advance this generation, even in the same millisecond.
+    const archivedBot =
+      dedicated && outcome !== "restored"
+        ? await tx.bot.findUniqueOrThrow({
+            where: { id: bot.id },
+            select: { screenGeneration: true },
+          })
+        : null;
+    return {
+      activeRuns: cancelledRuns,
+      activeRoutines,
+      outcome,
+      archiveGeneration: archivedBot?.screenGeneration,
+    };
   });
+  const { activeRuns, activeRoutines, outcome, archiveGeneration } = archive;
   await Promise.allSettled([
     ...activeRuns.map((run) => deps.jobs.cancel(runJobKey(run.id))),
     ...activeRoutines.map((routine) => deps.jobs.cancel(routineJobKey(routine.id))),
@@ -555,6 +577,7 @@ export async function archiveBot(
     ? await deps.prisma.computer.findUnique({ where: { id: dedicated.id } })
     : null;
   if (
+    archiveGeneration !== undefined &&
     currentDedicated?.providerRef &&
     (currentDedicated.state === "running" ||
       (currentDedicated.state === "error" && currentDedicated.restorePending))
@@ -582,11 +605,20 @@ export async function archiveBot(
       screenGeneration: observed.screenGeneration + 1,
       updatedAt: new Date(Math.max(Date.now(), observed.updatedAt.getTime() + 1)),
     };
-    const claimed = await deps.prisma.computer.updateMany({
-      where: observed,
-      data: { state: claim.state, updatedAt: claim.updatedAt },
+    const claimed = await deps.prisma.$transaction(async (tx) => {
+      await lockDedicatedComputer(tx, observed.id);
+      const archived = await tx.bot.findUnique({
+        where: { id: bot.id, archivedAt: { not: null }, screenGeneration: archiveGeneration },
+        select: { id: true },
+      });
+      if (!archived) return false;
+      const updated = await tx.computer.updateMany({
+        where: observed,
+        data: { state: claim.state, updatedAt: claim.updatedAt },
+      });
+      return updated.count === 1;
     });
-    if (claimed.count !== 1) return outcome;
+    if (!claimed) return outcome;
     let requested = false;
     try {
       const evidence = await saveComputerBeforeStop(
@@ -705,9 +737,13 @@ export async function destroyBot(
           WHERE "botId" = ${bot.id}
         `;
       }
-      // Serialize the deletion marker with a Team Computer's final workspace publication.
+      // A moved bot can still have files on the original Team Computer. Both computers
+      // check the deletion marker before publishing a checkpoint.
       await tx.$queryRaw`
-        SELECT id FROM computers WHERE "scopeKey" = ${computerScopeKey("team", bot.spaceId)} FOR UPDATE
+        SELECT id FROM computers
+        WHERE "spaceId" = ${bot.spaceId} AND scope = 'team'
+          AND ("userId" = ${bot.userId ?? context.userId} OR "scopeKey" = ${computerScopeKey("team", bot.spaceId)})
+        ORDER BY id FOR UPDATE
       `;
       await tx.botDeletion.create({
         data: {
@@ -993,10 +1029,16 @@ async function removeTeamBotWorkspace(
   context: AdapterContext,
 ) {
   if (!isTeamBotFolderName(bot.id)) return;
-  // Look the computer up by space: a bot moved to its own computer can still have a folder here.
-  const computer = await deps.prisma.computer.findUnique({
-    where: { scopeKey: computerScopeKey("team", bot.spaceId) },
-  });
+  // Only clean the bot owner's Team Computer directly. Other owners' computers
+  // apply the Space deletion marker on their own next boot or checkpoint.
+  const userId = bot.userId ?? context.userId;
+  const computer =
+    (await deps.prisma.computer.findUnique({
+      where: { scopeKey: computerScopeKey("team", bot.spaceId), userId },
+    })) ??
+    (await deps.prisma.computer.findUnique({
+      where: { scopeKey: memberTeamKey(bot.spaceId, userId), userId },
+    }));
   if (!computer) return;
   // Remote providers keep a stored copy that only the server writes, and replacement computers
   // restore from it. Any other home may be mounted by a running computer, where a bot could

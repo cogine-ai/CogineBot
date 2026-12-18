@@ -4,6 +4,7 @@ import { errors, expect, test } from "@playwright/test";
 import type {
   ActionApprovalRule,
   Bot,
+  BotAudience,
   Me,
   ModelCredential,
   ModelDefaults,
@@ -696,24 +697,35 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     const member = await other.newPage();
     await signup(member, `viewer-${stamp}@example.test`, "password12", "Member");
     await completeOnboarding(member);
-    const viewer = await rpc<Me>(member, "me", {});
-    const { createDb } = await import("../../../packages/db/src/client");
-    const db = createDb(process.env.DATABASE_URL!, { poolMax: 2 });
-    try {
-      const space = await db.prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } });
-      await db.prisma.member.create({
-        data: {
-          id: randomUUID(),
-          userId: viewer.userId,
-          organizationId: space.organizationId,
-          role: "member",
-          createdAt: new Date(),
+    // Keep this single-use link local to the test, even with parallel browser workers.
+    await page.evaluate(() => {
+      let text = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (value: string) => {
+            text = value;
+          },
+          readText: async () => text,
         },
       });
-    } finally {
-      await db.prisma.$disconnect();
-      await db.pool.end();
-    }
+    });
+    const settings = await openUserSettings(page);
+    await settings.getByTestId("settings-nav-members").click();
+    const members = settings.getByTestId("space-members");
+    await members.getByRole("button", { name: "Invite", exact: true }).click();
+    await captureScreenshot(page, testInfo, "space-members-invite");
+    await members.getByRole("button", { name: "Copy invite link" }).click();
+    await expect(members.getByText("Link copied")).toBeVisible();
+    const link = await page.evaluate(() => navigator.clipboard.readText());
+    // Membership of the previously selected Space may already have ended.
+    await member.evaluate(() => localStorage.setItem("rakazo:space-id", "removed-space"));
+    await member.goto(new URL(link).pathname + new URL(link).hash);
+    await expect(member.getByText(/Bot creator invited you/)).toBeVisible();
+    await captureScreenshot(member, testInfo, "space-members-join");
+    await member.getByRole("button", { name: "Join", exact: true }).click();
+    await expect
+      .poll(() => member.evaluate(() => localStorage.getItem("rakazo:space-id")))
+      .toBe(owner.spaceId);
     await inSpace(page, owner.spaceId, "bots/update", {
       botId,
       name: "Support",
@@ -724,22 +736,18 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     });
     await page.reload();
     await page.getByTestId("bot-settings-trigger").click();
-    const who = page.getByLabel("Who can chat");
-    await who.selectOption("team");
-    await expect(page.getByText("Share with Space members?")).toBeVisible();
+    const who = page.getByLabel("Who can use");
+    await who.selectOption("everyone");
+    await expect(page.getByText(/^Share with .*\?$/)).toBeVisible();
     await captureScreenshot(page, testInfo, "space-member-private-chat-review");
     await page
       .getByTestId("bot-settings")
       .getByRole("button", { name: "Cancel", exact: true })
       .click();
-    await expect(who).toHaveValue("private");
-    await who.selectOption("team");
+    await expect(who).toHaveValue("personal");
+    await who.selectOption("everyone");
     await page.getByRole("button", { name: "Share bot", exact: true }).click();
-    await expect(page.getByText("Share with Space members?")).toBeHidden();
-    await member.evaluate(
-      (spaceId) => localStorage.setItem("rakazo:space-id", spaceId),
-      owner.spaceId,
-    );
+    await expect(page.getByText(/^Share with .*\?$/)).toBeHidden();
     const peer = await inSpace<Bot>(member, owner.spaceId, "bots/create", { name: "Research" });
     await member.goto(new URL(page.url()).pathname.replace(botId, peer.id));
     await expect(member.getByTestId("bot-settings-trigger")).toContainText("Research");
@@ -774,10 +782,41 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
     await member.getByTestId("bot-settings-trigger").click();
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
-    await expect(member.getByLabel("Who can chat")).toHaveCount(0);
+    await expect(member.getByLabel("Who can use")).toHaveCount(0);
     await expect(member.getByRole("button", { name: "Turn off team access" })).toHaveCount(0);
     await captureScreenshot(member, testInfo, "space-member-private-chat-profile");
-    await who.selectOption("private");
+    const access = page.getByTestId("bot-access");
+    await access.getByRole("button", { name: "Edit team bot" }).click();
+    const title = access.getByLabel("Title", { exact: true });
+    await title.fill("My draft");
+    const target = { spaceId: owner.spaceId, botId };
+    const current = await inSpace<BotAudience>(page, owner.spaceId, "bots/audience", target);
+    // Commit the other manager's edit after the local save starts, before it reaches the server.
+    await page.route(
+      "**/rpc/bots/changeAudience",
+      async (route) => {
+        await inSpace(page, owner.spaceId, "bots/changeAudience", {
+          ...target,
+          revision: current.revision,
+          change: {
+            kind: "definition",
+            profile: { ...current.profile, title: "Updated elsewhere" },
+          },
+        });
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await access.getByRole("button", { name: "Save team bot" }).click();
+    const reload = access.getByRole("button", { name: "Reload", exact: true });
+    await expect(reload).toBeVisible();
+    await expect(access.getByRole("button", { name: "Save team bot" })).toBeDisabled();
+    await expect(title).toHaveValue("My draft");
+    await captureScreenshot(page, testInfo, "space-team-bot-conflict");
+    await reload.click();
+    await expect(title).toHaveValue("Updated elsewhere");
+    await access.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Turn off team access", exact: true }).click();
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(member.locator(`[data-roster-bot-id="${botId}"]`)).toHaveCount(0);
     await expect(member.getByText("Remember that I prefer short answers.")).toHaveCount(0);
@@ -794,6 +833,106 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await captureScreenshot(page, testInfo, "space-member-private-chat-owner-withdrawal");
     await page.getByRole("button", { name: "Turn off", exact: true }).click();
     await expect(page.locator(`[data-roster-bot-id="${peer.id}"]`)).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+});
+
+test("email verification in another tab returns an invitee to the Space join prompt", async ({
+  page,
+  browser,
+  request,
+}, testInfo) => {
+  const stamp = randomUUID();
+  await signup(page, `owner-${stamp}@example.test`, "password12", "Alex");
+  await completeOnboarding(page);
+  const { id: spaceId } = await rpc<{ id: string }>(page, "spaces/create", { name: "Studio" });
+  const { link } = await rpc<{ link: string }>(page, "spaces/invite", { spaceId });
+  const { origin, hash } = new URL(link);
+  const guest = await browser.newContext({ baseURL: origin });
+  try {
+    const email = `invitee-${stamp}@example.test`;
+    const tab = await guest.newPage();
+    await tab.route("**/api/auth/sign-up/email", (route) =>
+      route.fulfill({ json: { token: null, user: { emailVerified: false } } }),
+    );
+    await tab.goto(link);
+    await tab.getByRole("link", { name: "Sign up", exact: true }).click();
+    await tab.getByLabel("Name").fill("Guest");
+    await tab.getByLabel("Email").fill(email);
+    await tab.getByLabel("Password", { exact: true }).fill("password12");
+    const submitted = tab.waitForRequest("**/api/auth/sign-up/email");
+    await tab.getByRole("button", { name: "Create account" }).click();
+    const registration = (await submitted).postDataJSON();
+    expect(registration.callbackURL).toBe(`/${hash}`);
+    await expect(tab.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    await tab.reload();
+    await expect(tab.getByRole("link", { name: "Back to sign in" })).toHaveAttribute(
+      "href",
+      `/sign-in${hash}`,
+    );
+
+    // Simulate mailbox proof in a separate session, then follow the server's fixed redirect.
+    expect(
+      (
+        await request.post("/api/auth/sign-up/email", { data: registration, headers: { origin } })
+      ).ok(),
+    ).toBe(true);
+    const verified = await guest.newPage();
+    await verified.route("**/api/auth/verify-email?*", (route) =>
+      route.fulfill({ status: 302, headers: { location: `${origin}/sign-in` } }),
+    );
+    await verified.goto(`/api/auth/verify-email?token=fixture${hash}`);
+    await expect(verified).toHaveURL(`${origin}/sign-in${hash}`);
+    await verified.getByLabel("Email").fill(email);
+    await verified.getByLabel("Password", { exact: true }).fill("password12");
+    await verified.getByRole("button", { name: "Continue with email" }).click();
+    await expect(verified.getByRole("heading", { name: "Join Studio?" })).toBeVisible();
+    await captureScreenshot(verified, testInfo, "space-invite-after-verification");
+    await verified.getByRole("button", { name: "Join", exact: true }).click();
+    await expect
+      .poll(() => verified.evaluate(() => localStorage.getItem("rakazo:space-id")))
+      .toBe(spaceId);
+  } finally {
+    await guest.close();
+  }
+});
+
+test("a Space owner can archive and restore a team bot after handover", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const stamp = randomUUID();
+  await signup(page, `owner-${stamp}@example.test`, "password12", "Alex");
+  await completeOnboarding(page);
+  const { spaceId } = await rpc<Me>(page, "me", {});
+  const { link } = await rpc<{ link: string }>(page, "spaces/invite", { spaceId });
+  const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const member = await other.newPage();
+    await signup(member, `member-${stamp}@example.test`, "password12", "Maintainer");
+    await completeOnboarding(member);
+    const { userId } = await rpc<Me>(member, "me", {});
+    await rpc(member, "spaces/join", { token: link.split("#/join/")[1] });
+    const bot = await inSpace<Bot>(member, spaceId, "bots/create", {
+      name: "Support",
+      audience: "everyone",
+    });
+    await rpc(page, "spaces/removeMember", { spaceId, userId });
+    const settings = await openUserSettings(page);
+    await settings.getByTestId("settings-nav-members").click();
+    const members = settings.getByTestId("space-members");
+    await members.getByRole("button", { name: /Support.*Manage/ }).click();
+    const archive = members.getByRole("button", { name: "Archive", exact: true });
+    await expect(archive).toBeVisible();
+    await captureScreenshot(page, testInfo, "space-team-bot-handover");
+    page.once("dialog", (dialog) => dialog.accept());
+    await archive.click();
+    await members.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(members.getByRole("button", { name: /Support.*Paused/ })).toBeVisible();
+    expect(await rpc<BotAudience>(page, "bots/audience", { spaceId, botId: bot.id })).toMatchObject(
+      { paused: true },
+    );
   } finally {
     await other.close();
   }

@@ -16,7 +16,16 @@ import {
 } from "@rakazo/contracts";
 import type { BotCreationReceipt, createBotCreation } from "@rakazo/core";
 import { BotCreationError } from "@rakazo/core";
-import { BotAvatar, Button, cn, Input, Textarea, Toggle } from "@rakazo/ui-web";
+import {
+  BotAvatar,
+  Button,
+  cn,
+  Input,
+  NativeSelect,
+  NativeSelectOption,
+  Textarea,
+  Toggle,
+} from "@rakazo/ui-web";
 import { ChevronLeft, ChevronRight, Mail, Plus, Upload, X } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
@@ -68,6 +77,7 @@ function ComputerModePicker({
 }
 
 export function CreateBotForm({
+  team,
   creation,
   onCreated,
   onOpen,
@@ -75,6 +85,7 @@ export function CreateBotForm({
   onCancel,
   packageImport,
 }: {
+  team?: boolean;
   creation: ReturnType<typeof createBotCreation>;
   onCreated: (receipt: BotCreationReceipt) => void;
   onOpen: (bot: Bot) => void;
@@ -151,6 +162,7 @@ export function CreateBotForm({
       const result = await creation.submit({
         draft: {
           ...current,
+          ...(team && { audience: current.audience ?? "everyone" }),
           name: current.name.trim(),
           title: current.title.trim(),
           description: current.description.trim(),
@@ -375,10 +387,38 @@ export function CreateBotForm({
                 )}
               />
             </label>
+            {team ? (
+              <label className={fieldLabelClass} htmlFor={`${ids}-audience`}>
+                {t`Who can use`}
+                <NativeSelect
+                  id={`${ids}-audience`}
+                  value={draft.audience ?? "everyone"}
+                  onChange={(e) =>
+                    edit({ audience: e.target.value as BotCreationDraft["audience"] })
+                  }
+                >
+                  <NativeSelectOption value="personal">{t`Only me`}</NativeSelectOption>
+                  <NativeSelectOption value="everyone">{t`Everyone in Space`}</NativeSelectOption>
+                  <NativeSelectOption
+                    value="selected"
+                    disabled={computerMode === "team"}
+                  >{t`Selected people`}</NativeSelectOption>
+                </NativeSelect>
+                {draft.audience !== "personal" ? (
+                  <span className="text-muted-foreground">{t`Private chats · Only you and the Space owner can edit`}</span>
+                ) : null}
+              </label>
+            ) : null}
             <div data-testid="create-bot-computer">
               <ComputerModePicker
                 value={computerMode}
-                onChange={(value) => edit({ computerMode: value })}
+                onChange={(value) =>
+                  edit({
+                    computerMode: value,
+                    ...(value === "team" &&
+                      draft.audience === "selected" && { audience: "personal" }),
+                  })
+                }
                 teamTestId="create-bot-team"
                 privateTestId="create-bot-private"
               />

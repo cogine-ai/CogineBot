@@ -255,6 +255,13 @@ import {
 import { MessageReactionSchema } from "./reactions.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
+import {
+  BotAudienceSchema,
+  ChangeAudienceSchema,
+  InviteToken,
+  SpaceInvitationSchema,
+  SpaceMembersSchema,
+} from "./space-members.js";
 import { BotT3SessionSchema, T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
 
 const botId = z.object({ botId: Id });
@@ -471,6 +478,19 @@ export const appContract = {
   },
   spaces: {
     list: oc.output(SpaceNavigationSchema),
+    members: oc.input(z.object({ spaceId: Id })).output(SpaceMembersSchema),
+    invite: oc
+      .input(z.object({ spaceId: Id, email: z.email().max(254).optional() }))
+      .output(z.object({ link: z.string().nullable() })),
+    invitation: oc.input(z.object({ token: InviteToken })).output(SpaceInvitationSchema),
+    join: oc.input(z.object({ token: InviteToken })).output(z.object({ spaceId: Id })),
+    cancelInvites: oc.input(z.object({ spaceId: Id })).output(z.object({ ok: z.literal(true) })),
+    addMember: oc
+      .input(z.object({ spaceId: Id, userId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
+    removeMember: oc
+      .input(z.object({ spaceId: Id, userId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
     create: oc.input(z.object({ name: spaceName })).output(SpaceSchema),
     update: oc
       .input(
@@ -658,6 +678,8 @@ export const appContract = {
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
     get: oc.input(botId).output(BotSchema),
+    audience: oc.input(botId.extend({ spaceId: Id })).output(BotAudienceSchema),
+    changeAudience: oc.input(ChangeAudienceSchema).output(BotAudienceSchema),
     setTeamAccess: oc
       .input(
         botId.extend({

@@ -2,7 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { LinkFavicons } from "@rakazo/chat-ui/web";
 import { LinkFaviconsContext, RemoteImagesContext } from "@rakazo/chat-ui/web";
 import { isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts";
-import { parseDeploymentTransferPage } from "@rakazo/core";
+import { parseDeploymentTransferPage, spaceInvitationToken } from "@rakazo/core";
 import { Button, CogineBotWordmark, Skeleton } from "@rakazo/ui-web";
 import { PanelLeftClose } from "lucide-react";
 import type { ReactNode } from "react";
@@ -20,6 +20,7 @@ import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "r
 import { LoadingState } from "./components/ai/primitives";
 import { DesktopUpdatesProvider } from "./components/DesktopUpdates";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { JoinSpace } from "./components/SpaceMembersSettings";
 import { SubscriptionGate } from "./components/SubscriptionGate";
 import { authClient } from "./lib/auth";
 import { authDestination, isNativeAuthDestination } from "./lib/auth-destination";
@@ -221,6 +222,12 @@ function SessionApp() {
   }
 
   const user = session.data?.user;
+  const invite = spaceInvitationToken(location.hash);
+  if (invite) {
+    if (user) return <JoinSpace key={user.id + invite} token={invite} />;
+    if (location.pathname !== "/sign-in" && location.pathname !== "/sign-up")
+      return <Navigate to={`/sign-in${location.hash}`} replace />;
+  }
   const retained = window.location.pathname + window.location.search + window.location.hash;
   if (!user && location.pathname !== "/sign-in" && parseDeploymentTransferPage(retained))
     return <Navigate to={`/sign-in?next=${encodeURIComponent(retained)}`} replace />;
