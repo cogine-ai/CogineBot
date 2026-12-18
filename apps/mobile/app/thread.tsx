@@ -2697,24 +2697,31 @@ function Thread({
     const targetBotId = botId;
     const targetGroupId = groupId;
     if ((!targetBotId && !targetGroupId) || sending) return;
+    if (!targetGroupId && snap?.botId !== targetBotId) return;
+    const stillCurrent = () =>
+      isCurrentTarget(targetBotId, targetGroupId) &&
+      snapRef.current?.threadId === snap?.threadId &&
+      snapRef.current?.memberGrant === snap?.memberGrant;
     stopReplyAnnouncements();
     setSending(true);
     try {
       await rpc(
         "threads/stop",
-        targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! },
+        targetGroupId
+          ? { groupId: targetGroupId }
+          : { botId: targetBotId!, threadId: snap?.threadId, memberGrant: snap?.memberGrant },
       );
     } catch (err) {
-      if (isCurrentTarget(targetBotId, targetGroupId)) {
+      if (stillCurrent()) {
         Alert.alert(t("Failed to stop work"), errorText(err, t("Try again.")));
       }
       setSending(false);
       return;
     }
     try {
-      await refresh();
+      if (stillCurrent()) await refresh();
     } catch (err) {
-      if (isCurrentTarget(targetBotId, targetGroupId)) {
+      if (stillCurrent()) {
         const detail = errorText(err, t("Failed to refresh"));
         setError(t("Work stopped, but the thread could not refresh: {detail}", { detail }));
       }

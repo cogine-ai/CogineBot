@@ -761,6 +761,74 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: personal.id }]);
   }, 30000);
 
+  it("binds Stop to the displayed thread and grant across mode switches", async () => {
+    const { spaceId } = owner;
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Switcher",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const open = (cookie = ownerCookie) =>
+      call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+    async function switchMode(sharedChat: boolean) {
+      const { revision } = await call<BotAudience>("bots/audience", { spaceId, botId });
+      await call("bots/changeAudience", {
+        spaceId,
+        botId,
+        revision,
+        change: { kind: "mode", sharedChat },
+      });
+    }
+    async function waiting(chat: ThreadSnapshot, userId: string) {
+      const data = { spaceId, botId, threadId: chat.threadId, userId, status: "waiting_input" };
+      const task = await handles.prisma.task.create({ data: { ...data, prompt: "Question" } });
+      const { id } = await handles.prisma.run.create({
+        data: { ...data, taskId: task.id, trigger: "user", memberGrant: chat.memberGrant },
+      });
+      return () =>
+        handles.prisma.run.findUniqueOrThrow({
+          where: { id },
+          select: { status: true, task: { select: { status: true } } },
+        });
+    }
+    const stop = ({ threadId, memberGrant }: ThreadSnapshot, cookie = ownerCookie) =>
+      request("threads/stop", { botId, threadId, memberGrant }, cookie, spaceId);
+
+    const firstShared = await open();
+    await switchMode(false);
+    const personal = await open();
+    const question = await waiting(await open(memberCookie), member.userId);
+    await switchMode(true);
+    expect(await question()).toEqual({ status: "cancelled", task: { status: "cancelled" } });
+
+    const shared = await open();
+    const other = await open(memberCookie);
+    const mine = await waiting(shared, owner.userId);
+    const theirs = await waiting(other, member.userId);
+    expect(shared.threadId).toBe(firstShared.threadId);
+    expect(shared.memberGrant).not.toBe(firstShared.memberGrant);
+    expect((await stop(personal)).status).toBe(403);
+    expect((await stop(firstShared)).status).toBe(403);
+    expect((await request("threads/stop", { botId })).status).toBe(403);
+    expect((await mine()).status).toBe("waiting_input");
+    expect((await stop(shared)).ok).toBe(true);
+    expect((await mine()).status).toBe("cancelled");
+    expect((await theirs()).status).toBe("waiting_input");
+    expect((await stop(other, memberCookie)).ok).toBe(true);
+
+    await switchMode(false);
+    await open(memberCookie);
+    expect((await question()).status).toBe("cancelled");
+    const current = await open();
+    const privateWork = await waiting(current, owner.userId);
+    expect((await stop(shared)).status).toBe(403);
+    expect((await request("threads/stop", { botId, threadId: shared.threadId })).status).toBe(403);
+    expect((await request("threads/stop", { botId })).status).toBe(403);
+    expect((await privateWork()).status).toBe("waiting_input");
+    expect((await stop(current)).ok).toBe(true);
+    expect((await privateWork()).status).toBe("cancelled");
+  });
+
   it("keeps successive decisions in each scope and gives a personal bot only the Space notes", async () => {
     const personal = await createQuietBot("Personal guide");
     const { id: botId } = await call<Bot>("bots/create", {

@@ -4999,12 +4999,18 @@ export function ShellPage() {
         await refreshGroupThreadRef.current(groupTarget).catch(() => undefined);
         return;
       }
-      if (!botTarget) return;
+      const threadId = activeSnapshot?.threadId;
+      if (!botTarget || !threadId || activeSnapshot.botId !== botTarget) return;
+      const grant = activeSnapshot.memberGrant;
+      const stillCurrent = () =>
+        activeBotId.current === botTarget &&
+        snapshotRef.current?.threadId === threadId &&
+        snapshotRef.current.memberGrant === grant;
       setSendError(null);
       try {
-        await rpc.threads.stop({ botId: botTarget });
+        await rpc.threads.stop({ botId: botTarget, threadId, memberGrant: grant });
       } catch (error) {
-        if (activeBotId.current === botTarget) {
+        if (stillCurrent()) {
           setSendError(errorText(error, t`Failed to stop`));
         }
         return;
@@ -5012,21 +5018,25 @@ export function ShellPage() {
       // Clear local run/busy immediately rather than waiting for run.cancelled so a
       // superseded in-flight refresh (older cursor) cannot leave Stop enabled / Take control
       // blocked while the API is already idle.
-      if (activeBotId.current === botTarget) {
-        updateSnapshot((prev) =>
-          !prev || (prev.botId !== botTarget && prev.botId) ? prev : clearActiveThreadRuns(prev),
-        );
-        const currentComputer = computerRef.current;
-        if (currentComputer?.busyBotName) {
-          commitComputer({ ...currentComputer, busyBotName: null });
-        }
+      if (!stillCurrent()) return;
+      updateSnapshot((prev) => (prev ? clearActiveThreadRuns(prev) : prev));
+      const currentComputer = computerRef.current;
+      if (currentComputer?.busyBotName) {
+        commitComputer({ ...currentComputer, busyBotName: null });
       }
       await refreshThreadRef.current(botTarget).catch(() => undefined);
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [stopReplyAnnouncements, sending, t]);
+  }, [
+    stopReplyAnnouncements,
+    sending,
+    t,
+    activeSnapshot?.threadId,
+    activeSnapshot?.botId,
+    activeSnapshot?.memberGrant,
+  ]);
   const stopTeaching = useCallback(async () => {
     const id = activeBotId.current;
     if (!id || teachBusy) return;

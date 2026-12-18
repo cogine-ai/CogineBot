@@ -1728,6 +1728,15 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       }),
       stop: authed.threads.stop.handler(async ({ context, input }) => {
         const target = await resolveChatTarget(deps.prisma, context.actor, input);
+        // A bot ID alone names a stable conversation only for personal bots.
+        if (input.threadId !== undefined && input.threadId !== target.threadId)
+          throw new ORPCError("FORBIDDEN");
+        if (
+          target.kind === "bot" &&
+          (input.memberGrant !== target.memberGrant ||
+            (!input.threadId && (target.checkMode || target.memberGrant)))
+        )
+          throw new ORPCError("FORBIDDEN");
         await stopThreadRuns(deps, context.actor, target);
         return { ok: true as const };
       }),

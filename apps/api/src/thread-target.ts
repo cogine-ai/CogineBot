@@ -1179,6 +1179,22 @@ async function sharedSender(
   };
 }
 
+// A mode switch locks the same thread. Recheck after acquiring it so a
+// creator's private action cannot run after the shared chat takes over.
+async function lockPrivateBotThread(
+  tx: Prisma.TransactionClient,
+  target: Extract<ThreadTarget, { kind: "bot" }>,
+) {
+  await tx.$queryRaw`SELECT id FROM threads WHERE id=${target.threadId} FOR UPDATE`;
+  if (
+    await tx.bot.findFirst({
+      where: { id: target.botId, sharedChat: true, teamAccessKey: { not: null } },
+      select: { id: true },
+    })
+  )
+    throw new IsolationError();
+}
+
 export async function sendThreadMessage(
   deps: {
     prisma: PrismaClient;
@@ -1248,17 +1264,7 @@ export async function sendThreadMessage(
         )
           throw new IsolationError();
       }
-      if (target.kind === "bot" && target.checkMode) {
-        // Recheck the mode after taking the same thread lock as a switch.
-        await tx.$queryRaw`SELECT id FROM threads WHERE id=${target.threadId} FOR UPDATE`;
-        if (
-          await tx.bot.findFirst({
-            where: { id: target.botId, sharedChat: true, teamAccessKey: { not: null } },
-            select: { id: true },
-          })
-        )
-          throw new IsolationError();
-      }
+      if (target.kind === "bot" && target.checkMode) await lockPrivateBotThread(tx, target);
       const pageContext = await resolveSendPageContext(tx, actor, target, input.pageContext);
       const ownerText = input.text ?? "";
       const composedText = pageContext
@@ -1923,6 +1929,7 @@ export async function stopThreadRuns(
     await lockRoutineRetryThread(tx, target.threadId);
     if (target.kind === "bot" && target.memberGrant)
       await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
+    else if (target.kind === "bot" && target.checkMode) await lockPrivateBotThread(tx, target);
     else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
     await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
     const cancelled = await tx.run.updateManyAndReturn({
