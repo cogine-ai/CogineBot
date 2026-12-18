@@ -64,7 +64,7 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
   const { bot, members } = data;
   const personal = bot.audience === "personal",
     selected = bot.audience === "selected";
-  const { managers, others } = teamPeople(members, bot);
+  const { managers, others, editors, users } = teamPeople(members, bot);
   const { profile } = bot;
   const disabled = saving || blocked;
   const row = "flex items-center justify-between gap-2 py-1.5";
@@ -81,7 +81,13 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
     setError(false);
     try {
       const updated = await rpc.bots.changeAudience(
-        { spaceId, botId, change, revision: draft ? base : bot.revision },
+        {
+          spaceId,
+          botId,
+          change,
+          existingContent: bot.hasHistory ? "history" : bot.hasMemory ? "memory" : undefined,
+          revision: draft ? base : bot.revision,
+        },
         { context: { spaceId } },
       );
       setReview(undefined);
@@ -103,39 +109,84 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
   }
   const requested = review?.change.kind === "audience" ? review.change.audience : bot.audience;
   const everyone = requested === "everyone";
+  const manager = bot.canManage !== false;
+  const disclose = Boolean(bot.hasHistory || bot.hasMemory);
+  const rolePicker = (label: string, userId?: string) => (
+    <NativeSelect
+      aria-label={label}
+      className="w-32 [&_select]:h-9 [&_select]:rounded-xl"
+      disabled={disabled || bot.paused}
+      value={userId ? (bot.editors?.includes(userId) ? "editor" : "user") : bot.spaceRole}
+      onChange={(e) =>
+        void save({ kind: "role", userId, role: e.target.value === "editor" ? "editor" : "user" })
+      }
+    >
+      <NativeSelectOption value="user">{t`Can use`}</NativeSelectOption>
+      <NativeSelectOption value="editor">{t`Can edit`}</NativeSelectOption>
+    </NativeSelect>
+  );
   return (
     <section className="space-y-2 border-t py-3 text-sm" data-testid="bot-access">
-      <div className={row}>
-        <span>{t`Who can use`}</span>
-        <NativeSelect
-          aria-label={t`Who can use`}
-          className="max-w-[62%] [&_select]:h-9 [&_select]:rounded-xl [&_select]:bg-card"
-          disabled={disabled || !!draft}
-          value={requested}
-          onChange={(e) => {
-            const audience = e.target.value === "selected" ? "selected" : "everyone";
-            if (e.target.value === bot.audience) return setReview(undefined);
-            ask(
-              { kind: "audience", audience },
-              personal
-                ? audience === "everyone"
-                  ? t`Share with everyone in ${members.name}?`
-                  : t`Share with the Space owner?`
-                : audience === "everyone"
-                  ? t`Allow everyone in ${members.name} to use this bot?`
-                  : t`Limit access to the maintainer and Space owner? Other members’ runs will stop.`,
-            );
-          }}
-        >
-          {personal ? <NativeSelectOption value="personal">{t`Only me`}</NativeSelectOption> : null}
-          <NativeSelectOption value="everyone">{t`Everyone in Space`}</NativeSelectOption>
-          <NativeSelectOption
-            value="selected"
-            disabled={Boolean(bot.restriction)}
-          >{t`Selected people`}</NativeSelectOption>
-        </NativeSelect>
-      </div>
-      {bot.restriction ? (
+      {manager && (
+        <div className={row}>
+          <span>{t`Who can use`}</span>
+          <NativeSelect
+            aria-label={t`Who can use`}
+            className="max-w-[62%] [&_select]:h-9 [&_select]:rounded-xl [&_select]:bg-card"
+            disabled={disabled || !!draft}
+            value={requested}
+            onChange={(e) => {
+              const audience = e.target.value === "selected" ? "selected" : "everyone";
+              if (e.target.value === bot.audience) return setReview(undefined);
+              ask(
+                { kind: "audience", audience },
+                personal
+                  ? audience === "everyone"
+                    ? t`Share with everyone in ${members.name}?`
+                    : t`Share with the Space owner?`
+                  : audience === "everyone"
+                    ? t`Allow everyone in ${members.name} to use this bot?`
+                    : t`Limit access to the maintainer and Space owner? Other members’ runs will stop.`,
+              );
+            }}
+          >
+            {personal ? (
+              <NativeSelectOption value="personal">{t`Only me`}</NativeSelectOption>
+            ) : null}
+            <NativeSelectOption value="everyone">{t`Everyone in Space`}</NativeSelectOption>
+            <NativeSelectOption
+              value="selected"
+              disabled={Boolean(bot.restriction)}
+            >{t`Selected people`}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      )}
+      {manager && !personal && !bot.paused && (
+        <div className={row}>
+          <span>{t`Conversation`}</span>
+          <NativeSelect
+            aria-label={t`Conversation`}
+            className="max-w-[62%] [&_select]:h-9 [&_select]:rounded-xl"
+            disabled={disabled || !!draft || !!review}
+            value={bot.sharedChat ? "shared" : "private"}
+            onChange={(e) => {
+              const sharedChat = e.target.value === "shared";
+              ask(
+                { kind: "mode", sharedChat },
+                sharedChat
+                  ? bot.hasHistory
+                    ? t`Resume the shared chat?`
+                    : t`Start a shared chat?`
+                  : t`Switch to private chats?`,
+              );
+            }}
+          >
+            <NativeSelectOption value="shared">{t`Shared chat`}</NativeSelectOption>
+            <NativeSelectOption value="private">{t`Private chats`}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      )}
+      {manager && bot.restriction ? (
         <p className="text-muted-foreground">
           {bot.restriction === "group"
             ? t`Remove from groups to limit access.`
@@ -147,6 +198,38 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
       {review ? (
         <section className="space-y-3 rounded-xl border p-4">
           <h3 className="font-semibold">{review.message}</h3>
+          {review.change.kind === "mode" ? (
+            review.change.sharedChat ? (
+              <>
+                <p>
+                  {t`Can edit`} · {editors}
+                </p>
+                {users && (
+                  <p>
+                    {t`Can use`} · {users}
+                  </p>
+                )}
+                <p>
+                  {bot.hasHistory
+                    ? t`They’ll see the shared history and files. Private chats stay private.`
+                    : t`The shared chat starts empty. Private chats stay private.`}
+                </p>
+              </>
+            ) : (
+              <p>{t`Each person returns to their own chat. Shared history stays separate.`}</p>
+            )
+          ) : null}
+          {disclose &&
+            (review.change.kind === "resume" ||
+              review.change.kind === "add" ||
+              review.change.kind === "assign" ||
+              (review.change.kind === "audience" && review.change.audience === "everyone")) && (
+              <p>
+                {bot.hasHistory
+                  ? t`New members can see bot memory and shared history, including files, when shared chat is active.`
+                  : t`New members can see bot memory.`}
+              </p>
+            )}
           {personal ? (
             <>
               <div className="space-y-1 border-l-2 pl-3 wrap-anywhere">
@@ -186,18 +269,26 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
       ) : null}
       {!personal && !review && !draft ? (
         <div className="space-y-1">
-          {managers.map((p) => (
-            <div key={p.userId} className={row}>
-              <span className="truncate">{p.name}</span>
-              <span className="shrink-0 text-muted-foreground">
-                {p.maintainer ? t`Maintainer` : t`Space owner`}
-              </span>
+          {manager && bot.sharedChat && !selected && (
+            <div className={row}>
+              <span>{t`Space members`}</span>
+              {rolePicker(t`Space members`)}
             </div>
-          ))}
-          {selected
+          )}
+          {manager &&
+            managers.map((p) => (
+              <div key={p.userId} className={row}>
+                <span className="truncate">{p.name}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {p.maintainer ? t`Maintainer` : t`Space owner`}
+                </span>
+              </div>
+            ))}
+          {manager && selected
             ? others.map((p) => (
                 <div key={p.userId} className={row}>
-                  <span className="truncate">{p.name}</span>
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  {bot.sharedChat && p.selected && rolePicker(p.name, p.userId)}
                   <Button
                     variant="outline"
                     size="sm"
@@ -208,7 +299,9 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
                             { kind: "remove", userId: p.userId },
                             t`Remove ${p.name} from this bot? Their runs will stop.`,
                           )
-                        : void save({ kind: "add", userId: p.userId })
+                        : disclose
+                          ? ask({ kind: "add", userId: p.userId }, t`Add ${p.name}?`)
+                          : void save({ kind: "add", userId: p.userId })
                     }
                   >
                     {p.selected ? t`Remove` : t`Add`}
@@ -216,7 +309,7 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
                 </div>
               ))
             : null}
-          {!bot.paused
+          {manager && !bot.paused && !bot.sharedChat
             ? members.colleagues.map((p) => (
                 <div key={p.userId} className={row}>
                   <span>{p.name}</span>
@@ -242,22 +335,24 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
               disabled={disabled}
               onClick={editProfile}
             >{t`Edit team bot`}</Button>
-            <Button
-              className="ml-auto"
-              variant="ghost"
-              disabled={disabled}
-              onClick={() =>
-                bot.paused
-                  ? ask({ kind: "resume" }, t`Restore access for the current audience?`)
-                  : ask(
-                      { kind: "pause" },
-                      t`Turn off team access? Members’ runs will stop. Private chats are kept.`,
-                    )
-              }
-            >
-              {bot.paused ? t`Resume access` : t`Turn off team access`}
-            </Button>
-            {onArchive ? (
+            {manager && (
+              <Button
+                className="ml-auto"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() =>
+                  bot.paused
+                    ? ask({ kind: "resume" }, t`Restore access for the current audience?`)
+                    : ask(
+                        { kind: "pause" },
+                        t`Turn off team access? Members’ runs will stop. Private chats are kept.`,
+                      )
+                }
+              >
+                {bot.paused ? t`Resume access` : t`Turn off team access`}
+              </Button>
+            )}
+            {manager && onArchive ? (
               <Button variant="ghost" disabled={disabled} onClick={onArchive}>{t`Archive`}</Button>
             ) : null}
           </div>

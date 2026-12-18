@@ -19,7 +19,7 @@ import {
 import type { Prisma, PrismaClient } from "./client.js";
 import type { ComputerMode } from "./computers.js";
 import { ComputerLimitError, ensureComputerRecord, parseComputerMode } from "./computers.js";
-import { chatAudience, chatRevision, sharingPending } from "./member-chats.js";
+import { chatAudience, chatRevision, sharingPending, teamPermissions } from "./member-chats.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
 import { BotSectionNameConflictError, IsolationError } from "./scope.js";
@@ -120,6 +120,7 @@ export async function createBotRecordsInTransaction(
       spaceId: actor.spaceId,
       userId: actor.userId,
       ...(publishing && {
+        sharedChat: true,
         teamAccessKey: randomUUID(),
         teamMaintainerId: actor.userId,
         teamProfile: {
@@ -707,6 +708,8 @@ export function createRepos(prisma: PrismaClient) {
       const bots = await prisma.bot.findMany({
         where: {
           id: options.botId,
+          ...(audience &&
+            !options.archived && { NOT: { sharedChat: true, teamAccessKey: { not: null } } }),
           spaceId: actor.spaceId,
           userId: actor.userId,
           archivedAt: options.archived ? { not: null } : null,
@@ -732,17 +735,35 @@ export function createRepos(prisma: PrismaClient) {
         ? await prisma.thread.findMany({
             where: {
               spaceId: actor.spaceId,
-              userId: actor.userId,
-              memberBotId: { in: shared.map((bot) => bot.id) },
-              memberGrant: { not: null },
+              OR: [
+                {
+                  userId: actor.userId,
+                  memberBotId: { in: shared.filter((b) => !b.sharedChat).map((b) => b.id) },
+                  memberGrant: { not: null },
+                },
+                {
+                  teamBotId: { in: shared.filter((b) => b.sharedChat).map((b) => b.id) },
+                  teamReaders: { some: { userId: actor.userId } },
+                },
+              ],
             },
             include: {
+              teamReaders: { where: { userId: actor.userId } },
               messages: { orderBy: { seq: "desc" }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
               runs: latestBotRunSelection,
             },
           })
         : [];
-      const memberThreads = new Map(opened.map((t) => [t.memberBotId, t]));
+      const memberThreads = new Map(
+        opened.map((t) => [
+          t.teamBotId ?? t.memberBotId,
+          {
+            ...t,
+            memberGrant: t.teamReaders[0]?.grant ?? t.memberGrant,
+            unread: t.teamReaders[0]?.unread ?? t.unread,
+          },
+        ]),
+      );
       const [previews, attention] = await Promise.all([
         loadThreadPreviews(prisma, [...bots.map((bot) => bot.thread), ...opened]),
         loadThreadAttention(
@@ -777,14 +798,22 @@ export function createRepos(prisma: PrismaClient) {
         ? await prisma.thread.findMany({
             where: {
               spaceId: actor.spaceId,
-              userId: actor.userId,
               id: { in: opened.map((thread) => thread.id) },
-              memberGrant: { not: null },
+              OR: [
+                { userId: actor.userId, memberGrant: { not: null } },
+                { teamReaders: { some: { userId: actor.userId } } },
+              ],
             },
-            select: { id: true, memberGrant: true },
+            select: {
+              id: true,
+              memberGrant: true,
+              teamReaders: { where: { userId: actor.userId }, select: { grant: true } },
+            },
           })
         : [];
-      const grants = new Map(live.map((thread) => [thread.id, thread.memberGrant]));
+      const grants = new Map(
+        live.map((thread) => [thread.id, thread.teamReaders[0]?.grant ?? thread.memberGrant]),
+      );
       for (const bot of shared) {
         const thread = memberThreads.get(bot.id);
         if (thread && thread.memberGrant !== grants.get(thread.id)) continue;
@@ -811,6 +840,10 @@ export function createRepos(prisma: PrismaClient) {
           chatAccess: {
             kind: "member",
             grant: thread?.memberGrant ?? null,
+            ...(bot.sharedChat && {
+              sharedChat: true,
+              canEdit: teamPermissions(bot, actor.userId, Boolean(audience?.owner)).editor,
+            }),
             canWithdraw: !bot.teamMaintainerId && Boolean(audience?.owner),
             ...(bot.teamMaintainerId && {
               canManage: bot.teamMaintainerId === actor.userId || Boolean(audience?.owner),

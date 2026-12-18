@@ -50,6 +50,7 @@ import {
 } from "react";
 import { ErrorBoundary, SectionLoadFailed } from "../../components/ErrorBoundary";
 import { TeamAudience } from "../../components/TeamAudience";
+import { TeamMemorySection } from "../../components/TeamMemorySection";
 import {
   botAccentStyle,
   botCardFieldClass,
@@ -62,6 +63,9 @@ import { errorCode, errorText } from "../../lib/user-error";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotCredentialsSection } from "./bot-credentials";
 
+const PersonalMemory = lazy(() =>
+  import("../KnowledgeSection").then((module) => ({ default: module.PersonalMemory })),
+);
 const KnowledgeSection = lazy(() =>
   import("../KnowledgeSection").then((module) => ({ default: module.KnowledgeSection })),
 );
@@ -272,7 +276,10 @@ function TeamAccess({
   onAudienceChange,
 }: Pick<Props, "bot" | "onAudienceChange"> & { blocked?: boolean }) {
   const access = bot.chatAccess;
-  if (!access || (access.kind === "member" && !access.canManage && !access.canWithdraw))
+  if (
+    !access ||
+    (access.kind === "member" && !access.canManage && !access.canEdit && !access.canWithdraw)
+  )
     return null;
   return (
     <TeamAudience
@@ -297,10 +304,22 @@ function MemberProfile({ bot, onClose, onAudienceChange, onFiles }: Props) {
         </Button>
       </div>
       <p className="mb-4 text-sm">{bot.description}</p>
-      <SettingRow label={t`My chat`}>
+      <SettingRow
+        label={
+          bot.chatAccess?.kind === "member" && bot.chatAccess.sharedChat
+            ? t`Shared chat`
+            : t`My chat`
+        }
+      >
         <Button variant="outline" onClick={onFiles}>{t`Files`}</Button>
       </SettingRow>
       <TeamAccess bot={bot} onAudienceChange={onAudienceChange} />
+      <TeamMemorySection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
+      {bot.chatAccess?.kind === "member" && !bot.chatAccess.sharedChat && (
+        <Suspense fallback={null}>
+          <PersonalMemory botId={bot.id} />
+        </Suspense>
+      )}
     </section>
   );
 }
@@ -888,6 +907,9 @@ function SettingsContent({
               Boolean(issues.name || issues.title || issues.description || issues.instructions)
             }
           />
+          {bot.chatAccess?.kind === "creator" && bot.chatAccess.shared && (
+            <TeamMemorySection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
+          )}
           <div className="flex items-center gap-4 pb-6">
             <AvatarStudioPopover
               value={color.value}

@@ -20,6 +20,8 @@ export const sharedFields = {
   teamRestricted: true,
   teamMemberIds: true,
   teamSpaceRole: true,
+  teamEditorIds: true,
+  sharedChat: true,
   teamProfile: true,
   archivedAt: true,
   name: true,
@@ -52,6 +54,8 @@ export function chatRevision(bot: Definition) {
         bot.teamMemberIds,
         bot.teamRestricted,
         bot.teamSpaceRole,
+        bot.sharedChat,
+        bot.teamEditorIds,
       ]),
     )
     .digest("hex");
@@ -141,7 +145,7 @@ export async function chatAudience(prisma: PrismaClient, viewer: Viewer, botId?:
         id: botId,
         spaceId,
         archivedAt: null,
-        userId: { not: userId },
+        AND: [{ OR: [{ userId: { not: userId } }, { sharedChat: true }] }],
         ...(me.role === "owner"
           ? {}
           : {
@@ -164,17 +168,60 @@ export async function chatAudience(prisma: PrismaClient, viewer: Viewer, botId?:
   });
 }
 
+export function teamPermissions(
+  bot: Pick<
+    Definition,
+    | "teamMaintainerId"
+    | "teamSpaceRole"
+    | "teamRestricted"
+    | "teamMemberIds"
+    | "teamEditorIds"
+    | "userId"
+    | "sharedChat"
+  >,
+  userId: string,
+  owner: boolean,
+) {
+  const manager = (bot.teamMaintainerId ?? bot.userId) === userId || owner;
+  const allowed = manager || !bot.teamRestricted || bot.teamMemberIds.includes(userId);
+  const editor =
+    manager ||
+    (allowed &&
+      bot.sharedChat &&
+      (bot.teamRestricted ? bot.teamEditorIds.includes(userId) : bot.teamSpaceRole === "editor"));
+  return { manager, allowed, editor };
+}
+
 export async function findLiveMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
   const live = await prisma.thread.findFirst({
     where: {
       spaceId: viewer.spaceId,
-      userId: viewer.userId,
-      memberBotId: botId,
-      memberGrant: { not: null },
-      memberBot: { teamAccessKey: { not: null }, archivedAt: null },
+      OR: [
+        {
+          userId: viewer.userId,
+          memberBotId: botId,
+          memberGrant: { not: null },
+          memberBot: { teamAccessKey: { not: null }, archivedAt: null, sharedChat: false },
+        },
+        {
+          teamBotId: botId,
+          teamBot: { teamAccessKey: { not: null }, archivedAt: null, sharedChat: true },
+          teamReaders: { some: { userId: viewer.userId } },
+        },
+      ],
     },
-    include: { memberBot: { select: sharedFields } },
+    include: {
+      memberBot: { select: sharedFields },
+      teamBot: { select: sharedFields },
+      teamReaders: { where: { userId: viewer.userId } },
+    },
   });
+  if (live?.teamBot && live.teamReaders[0])
+    return {
+      bot: teamDefinition(live.teamBot),
+      thread: live,
+      memberGrant: live.teamReaders[0].grant,
+    };
   if (live?.memberBot && live.memberGrant)
     return { bot: teamDefinition(live.memberBot), thread: live, memberGrant: live.memberGrant };
   return null;
@@ -188,15 +235,31 @@ export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, bot
         SELECT id FROM public."user" WHERE id = ${viewer.userId}
           AND NOT "memberChatErasurePending" FOR SHARE`;
       if (!account.length) throw new IsolationError();
+      // Match the order used by audience changes. Creating a thread takes this
+      // foreign-key lock, so acquire it before locking the bot.
+      await tx.$queryRaw`SELECT id FROM spaces WHERE id = ${viewer.spaceId} FOR KEY SHARE`;
       const { bot, owner } = await lockParticipants(tx, viewer, botId);
-      if (
-        bot.teamRestricted &&
-        !owner &&
-        viewer.userId !== bot.teamMaintainerId &&
-        !bot.teamMemberIds.includes(viewer.userId)
-      )
+      if (!bot.teamAccessKey || !teamPermissions(bot, viewer.userId, owner).allowed)
         throw new IsolationError();
-      if (viewer.userId === bot.userId || !bot.teamAccessKey) throw new IsolationError();
+      if (bot.sharedChat) {
+        const thread = await tx.thread.upsert({
+          where: { teamBotId: botId },
+          create: { spaceId: viewer.spaceId, teamBotId: botId, userId: "" },
+          update: {},
+        });
+        const reader = await tx.teamReader.upsert({
+          where: { threadId_userId: { threadId: thread.id, userId: viewer.userId } },
+          create: {
+            threadId: thread.id,
+            spaceId: viewer.spaceId,
+            userId: viewer.userId,
+            grant: randomUUID(),
+          },
+          update: {},
+        });
+        return { bot: teamDefinition(bot), thread, memberGrant: reader.grant };
+      }
+      if (viewer.userId === bot.userId) throw new IsolationError();
       const where = { spaceId: viewer.spaceId, memberBotId: botId, userId: viewer.userId };
       const existing = await tx.thread.findFirst({ where });
       const thread = existing?.memberGrant
@@ -221,15 +284,24 @@ export async function requireMemberGrant(
   const row = await db.thread.findFirst({
     where: {
       id: threadId,
-      userId: viewer.userId,
       spaceId: viewer.spaceId,
-      memberGrant: grant,
-      memberBot: { teamAccessKey: { not: null }, archivedAt: null },
+      OR: [
+        {
+          userId: viewer.userId,
+          memberGrant: grant,
+          memberBot: { sharedChat: false, teamAccessKey: { not: null }, archivedAt: null },
+        },
+        {
+          teamBot: { sharedChat: true, teamAccessKey: { not: null }, archivedAt: null },
+          teamReaders: { some: { userId: viewer.userId, grant } },
+        },
+      ],
     },
-    select: { memberBotId: true },
+    select: { memberBotId: true, teamBotId: true },
   });
-  if (!row?.memberBotId) throw new IsolationError();
-  return row.memberBotId;
+  const id = row?.memberBotId ?? row?.teamBotId;
+  if (!id) throw new IsolationError();
+  return id;
 }
 
 // Serializes effects with the revocation trigger, including in system workers.
@@ -239,10 +311,15 @@ export async function lockMemberGrant(
   threadId: string,
   grant: string,
 ) {
-  const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM threads WHERE id=${threadId} AND "spaceId"=${viewer.spaceId}
-      AND "userId"=${viewer.userId} AND "memberGrant"=${grant} AND "memberBotId" IS NOT NULL FOR UPDATE`;
-  if (!rows.length) throw new IsolationError();
+  const [row] = await tx.$queryRaw<{ teamBotId: string | null }[]>`
+    SELECT "teamBotId" FROM threads WHERE id=${threadId} AND "spaceId"=${viewer.spaceId}
+      AND ("teamBotId" IS NOT NULL OR ("userId"=${viewer.userId} AND "memberGrant"=${grant} AND "memberBotId" IS NOT NULL)) FOR UPDATE`;
+  if (!row) throw new IsolationError();
+  if (row.teamBotId) {
+    const readers = await tx.$queryRaw<unknown[]>`
+      SELECT 1 FROM team_readers WHERE "threadId"=${threadId} AND "userId"=${viewer.userId} AND "grant"=${grant} FOR SHARE`;
+    if (!readers.length) throw new IsolationError();
+  }
 }
 
 export const visibleMemberContent = {

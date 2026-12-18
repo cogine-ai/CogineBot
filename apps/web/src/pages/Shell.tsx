@@ -826,6 +826,7 @@ export function ShellPage() {
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
+  const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
   // A creator panel can outlive its route until effects run. Never mount it for a member.
   const panel =
     isMemberChat &&
@@ -1159,6 +1160,7 @@ export function ShellPage() {
           spaceId: bootstrapMe.spaceId,
           targetKind: inNewChat ? "new-chat" : inGroup ? "group" : "bot",
           targetId: inNewChat ? pendingChat.id : inGroup ? groupId! : active!.id,
+          sharedChat,
         })
       : null;
   const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
@@ -2659,7 +2661,14 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
-        if (status === "recovering" && isMemberChat && reader.ownsReader()) {
+        if (
+          status === "recovering" &&
+          reader.ownsReader() &&
+          (isMemberChat ||
+            (active.chatAccess?.kind === "creator" &&
+              error !== undefined &&
+              !isRecoverableReadError(error)))
+        ) {
           commitSnapshot(null);
           setPanel(null);
           void refreshBots().catch(() => undefined);
@@ -2680,6 +2689,12 @@ export function ShellPage() {
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
+        // A mode change between the roster and the first read must also switch the draft.
+        if (reader.ownsReader() && Boolean(initial.sharedChat) !== sharedChat) {
+          commitSnapshot(null);
+          await refreshBots();
+          return initial;
+        }
         // A first open supplies the grant. Hand this snapshot to the reader bound
         // to it, without another GET or a subscription with a missing grant.
         if (memberGrant === null && initial.memberGrant && reader.ownsReader()) {
@@ -2820,6 +2835,7 @@ export function ShellPage() {
     active?.id,
     memberGrant,
     isMemberChat,
+    sharedChat,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
@@ -4677,8 +4693,14 @@ export function ShellPage() {
         : newChat?.botIds.length === 1
           ? newChat.botIds[0]
           : initialBotTarget;
-      let target = groupTarget ? { groupId: groupTarget } : { botId: botTarget };
+      // Bind the send to the same audience that rendered this composer.
       const current = snapshotRef.current;
+      let target = groupTarget
+        ? { groupId: groupTarget }
+        : {
+            botId: botTarget,
+            ...(!newChat && memberGrant && { memberGrant }),
+          };
       const targetMessages =
         !newChat &&
         current &&
@@ -4734,6 +4756,15 @@ export function ShellPage() {
       setSendError(null);
       let succeeded = false;
       try {
+        if (sharedChat && !memberGrant && !groupTarget && botTarget) {
+          // The first send can beat the initial GET. Never submit a shared draft without a reader.
+          const opened = await rpc.threads.get({ botId: botTarget }, context);
+          if (!opened.sharedChat || !opened.memberGrant) {
+            await refreshBots();
+            return false;
+          }
+          target = { botId: botTarget, memberGrant: opened.memberGrant };
+        }
         if (newChat && plan.shouldSend && !reroutedToGroup && newChat.botIds.length > 1) {
           const creation = groupCreationIntent(newChat, botsRef.current);
           setPendingChat((current) => (current.id === newChat.id ? { ...newChat } : current));
@@ -4927,6 +4958,8 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      memberGrant,
+      sharedChat,
       bootstrapMe?.spaceId,
       userId,
       flushPendingBrowserNotifications,

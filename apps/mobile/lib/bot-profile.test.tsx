@@ -80,6 +80,7 @@ vi.mock("react-native", () => {
   const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     View,
+    TextInput: ({ value }: { value: string }) => <textarea readOnly value={value} />,
     ScrollView: View,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     Platform: { OS: "ios" },
@@ -110,12 +111,23 @@ vi.mock("react-native", () => {
     ),
   };
 });
-vi.mock("./native", () => ({ native: {}, useThemedStyles: (factory: () => unknown) => factory() }));
+vi.mock("./native", () => ({
+  native: {},
+  useMobileTokens: () => ({}),
+  useThemedStyles: (factory: () => unknown) => factory(),
+}));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("./i18n", () => {
   const t = (text: string) => text;
   return { t, useI18n: () => ({ t }) };
 });
+vi.mock("../components/native-action-button", () => ({
+  NativeActionButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/glass-title", () => ({ glassHeaderOptions: () => ({}) }));
 vi.mock("../components/row-accessories", () => ({ Chevron: () => null }));
@@ -767,16 +779,52 @@ it("waits for the Bot profile before loading creator routines on retry", async (
 it.each([true, false])(
   "keeps a private bot profile read-only and gates Space owner withdrawal (%s)",
   async (canWithdraw) => {
-    state.rpc.mockImplementation(async () => ({
-      ...bot,
-      chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
-    }));
+    state.rpc.mockImplementation(async (proc) =>
+      proc === "bots/teamMemory"
+        ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
+        : {
+            ...bot,
+            chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
+          },
+    );
     await render();
     expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
     expect(container.textContent).not.toContain("Chat settings");
     expect(container.textContent).not.toContain("Computer");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "shows team memory in both modes and only opens personal notes in private (shared %s)",
+  async (sharedChat) => {
+    const note = { id: "one", path: "MEMORY.md", revision: 3, content: "Private preference" };
+    state.rpc.mockImplementation(async (proc) => {
+      if (proc === "bots/teamMemory")
+        return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+      if (proc === "memory/list") return [note];
+      if (proc === "memory/update") return { ...note, revision: 4 };
+      return {
+        ...bot,
+        chatAccess: { kind: "member", sharedChat, canWithdraw: false, revision: "r", grant: "g" },
+      };
+    });
+    await render();
+    expect(container.textContent).toContain("Team rule");
+    expect(state.rpc.mock.calls.some(([p]) => p === "memory/list")).toBe(false);
+    expect(container.textContent?.includes("Your private memory")).toBe(!sharedChat);
+    if (sharedChat) return;
+    await act(async () => button("Your private memory").click());
+    await act(async () => button(note.path).click());
+    expect(container.querySelector("textarea")?.value).toBe(note.content);
+    await act(async () => button("Save").click());
+    expect(state.rpc.mock.calls.find(([p]) => p === "memory/update")?.[1]).toEqual({
+      documentId: note.id,
+      content: note.content,
+      expectedRevision: 3,
+    });
+    expect(state.rpc.mock.calls.some(([p]) => p === "bots/changeTeamMemory")).toBe(false);
   },
 );
 

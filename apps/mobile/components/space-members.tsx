@@ -310,13 +310,22 @@ export function TeamAccessSection({
   const [draft, setDraft] = useState<{ profile: TeamProfile; revision: string }>();
   if (!data?.bot || retry) return retry;
   const { members, bot } = data;
-  const { managers, others } = teamPeople(members, bot);
+  const { managers, others, editors, users } = teamPeople(members, bot);
+  const manager = bot.canManage !== false;
+  const disclosure = bot.hasHistory
+    ? t(
+        "New members can see bot memory and shared history, including files, when shared chat is active.",
+      )
+    : bot.hasMemory
+      ? t("New members can see bot memory.")
+      : "";
   const selected = bot.audience === "selected";
   const save = (change: ChangeAudience["change"]) => async () => {
     await rpc("bots/changeAudience", {
       botId,
       spaceId,
       revision: draft?.revision ?? bot.revision,
+      existingContent: bot.hasHistory ? "history" : bot.hasMemory ? "memory" : undefined,
       change,
     });
     setDraft(undefined);
@@ -383,110 +392,189 @@ export function TeamAccessSection({
     <SettingsGroup
       label={bot.profile.name}
       footer={
-        bot.restriction
+        manager && bot.restriction
           ? t("Use a private computer and remove the bot from groups to limit access.")
           : undefined
       }
     >
-      <MenuPicker
-        label={t("Who can use")}
-        disabled={busy || !!bot.restriction}
-        value={bot.audience}
-        choices={[
-          { key: "everyone", label: t("Everyone in Space") },
-          { key: "selected", label: t("Selected people") },
-        ]}
-        onChange={(key) => {
-          if (key === bot.audience) return;
-          confirm(
-            key === "selected"
-              ? t("Limit access to the maintainer and Space owner?")
-              : t("Share with everyone in this Space?"),
-            key === "selected"
-              ? t("Other members’ runs will stop.")
-              : t("Each member gets a private chat."),
-            save({ kind: "audience", audience: key === "selected" ? "selected" : "everyone" }),
-          );
-        }}
-      />
-      {managers.map((p) => (
-        <SettingsRow
-          key={p.userId}
-          title={p.name}
-          value={p.maintainer ? t("Maintainer") : t("Space owner")}
-        />
-      ))}
-      {selected
-        ? others.map((p) =>
-            p.selected ? (
-              <MenuPicker
-                key={p.userId}
-                label={p.name}
-                disabled={busy}
-                value="user"
-                choices={[
-                  { key: "user", label: t("Can use") },
-                  { key: "remove", label: t("Remove") },
-                ]}
-                onChange={(key) => {
-                  if (key === "remove")
-                    confirm(
-                      t("Remove {name}?", { name: p.name }),
-                      t("Their runs will stop."),
-                      save({ kind: "remove", userId: p.userId }),
-                      true,
-                    );
-                }}
-              />
-            ) : (
-              <SettingsRow
-                key={p.userId}
-                title={p.name}
-                value={t("Add")}
-                disabled={busy}
-                onPress={() => void act(save({ kind: "add", userId: p.userId }))}
-              />
-            ),
-          )
-        : null}
-      {!bot.paused
-        ? members.colleagues.map((p) => (
+      {manager && (
+        <>
+          {!bot.paused && (
+            <MenuPicker
+              label={t("Conversation")}
+              disabled={busy}
+              value={bot.sharedChat ? "shared" : "private"}
+              choices={[
+                { key: "shared", label: t("Shared chat") },
+                { key: "private", label: t("Private chats") },
+              ]}
+              onChange={(key) => {
+                const sharedChat = key === "shared";
+                if (sharedChat === Boolean(bot.sharedChat)) return;
+                confirm(
+                  sharedChat
+                    ? bot.hasHistory
+                      ? t("Resume the shared chat?")
+                      : t("Start a shared chat?")
+                    : t("Switch to private chats?"),
+                  sharedChat
+                    ? [
+                        `${t("Can edit")} · ${editors}`,
+                        users && `${t("Can use")} · ${users}`,
+                        bot.hasHistory
+                          ? t(
+                              "They’ll see the shared history and files. Private chats stay private.",
+                            )
+                          : t("The shared chat starts empty. Private chats stay private."),
+                      ]
+                        .filter(Boolean)
+                        .join("\n")
+                    : t("Each person returns to their own chat. Shared history stays separate."),
+                  save({ kind: "mode", sharedChat }),
+                );
+              }}
+            />
+          )}
+          <MenuPicker
+            label={t("Who can use")}
+            disabled={busy || !!bot.restriction}
+            value={bot.audience}
+            choices={[
+              { key: "everyone", label: t("Everyone in Space") },
+              { key: "selected", label: t("Selected people") },
+            ]}
+            onChange={(key) => {
+              if (key === bot.audience) return;
+              confirm(
+                key === "selected"
+                  ? t("Limit access to the maintainer and Space owner?")
+                  : t("Share with everyone in this Space?"),
+                key === "selected"
+                  ? t("Other members’ runs will stop.")
+                  : disclosure ||
+                      (bot.sharedChat
+                        ? t("Everyone can see the shared chat.")
+                        : t("Each member gets a private chat.")),
+                save({ kind: "audience", audience: key === "selected" ? "selected" : "everyone" }),
+              );
+            }}
+          />
+          {bot.sharedChat && !selected && (
+            <MenuPicker
+              label={t("Space members")}
+              value={bot.spaceRole}
+              disabled={busy || bot.paused}
+              choices={[
+                { key: "user", label: t("Can use") },
+                { key: "editor", label: t("Can edit") },
+              ]}
+              onChange={(key) =>
+                void act(save({ kind: "role", role: key === "editor" ? "editor" : "user" }))
+              }
+            />
+          )}
+          {managers.map((p) => (
             <SettingsRow
               key={p.userId}
               title={p.name}
-              value={t("Add to Space")}
-              disabled={busy}
-              onPress={() =>
-                confirm(
-                  t("Add {name}?", { name: p.name }),
-                  !selected && bot.spaceRole === "editor"
-                    ? t(
-                        "They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone.",
-                      )
-                    : t("They’ll see shared content in this Space."),
-                  save({ kind: "assign", userId: p.userId }),
-                )
-              }
+              value={p.maintainer ? t("Maintainer") : t("Space owner")}
             />
-          ))
-        : null}
+          ))}
+          {selected
+            ? others.map((p) =>
+                p.selected ? (
+                  <MenuPicker
+                    key={p.userId}
+                    label={p.name}
+                    disabled={busy}
+                    value={bot.sharedChat && bot.editors?.includes(p.userId) ? "editor" : "user"}
+                    choices={[
+                      { key: "user", label: t("Can use") },
+                      ...(bot.sharedChat ? [{ key: "editor", label: t("Can edit") }] : []),
+                      { key: "remove", label: t("Remove") },
+                    ]}
+                    onChange={(key) => {
+                      if (key !== "remove") {
+                        void act(
+                          save({
+                            kind: "role",
+                            userId: p.userId,
+                            role: key === "editor" ? "editor" : "user",
+                          }),
+                        );
+                        return;
+                      }
+                      confirm(
+                        t("Remove {name}?", { name: p.name }),
+                        t("Their runs will stop."),
+                        save({ kind: "remove", userId: p.userId }),
+                        true,
+                      );
+                    }}
+                  />
+                ) : (
+                  <SettingsRow
+                    key={p.userId}
+                    title={p.name}
+                    value={t("Add")}
+                    disabled={busy}
+                    onPress={() =>
+                      disclosure
+                        ? confirm(
+                            t("Add {name}?", { name: p.name }),
+                            disclosure,
+                            save({ kind: "add", userId: p.userId }),
+                          )
+                        : void act(save({ kind: "add", userId: p.userId }))
+                    }
+                  />
+                ),
+              )
+            : null}
+          {!bot.paused && !bot.sharedChat
+            ? members.colleagues.map((p) => (
+                <SettingsRow
+                  key={p.userId}
+                  title={p.name}
+                  value={t("Add to Space")}
+                  disabled={busy}
+                  onPress={() =>
+                    confirm(
+                      t("Add {name}?", { name: p.name }),
+                      !selected && bot.spaceRole === "editor"
+                        ? t(
+                            "They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone.",
+                          )
+                        : t("They’ll see shared content in this Space."),
+                      save({ kind: "assign", userId: p.userId }),
+                    )
+                  }
+                />
+              ))
+            : null}
+        </>
+      )}
       <SettingsRow
         title={t("Edit team bot")}
         disabled={busy}
         onPress={() => setDraft({ profile: bot.profile, revision: bot.revision })}
       />
-      <SettingsRow
-        title={bot.paused ? t("Resume access") : t("Turn off team access")}
-        disabled={busy}
-        onPress={() =>
-          confirm(
-            bot.paused ? t("Restore access for the current audience?") : t("Turn off team access?"),
-            t("Private chats are kept."),
-            save({ kind: bot.paused ? "resume" : "pause" }),
-          )
-        }
-      />
-      {onArchive ? (
+      {manager && (
+        <SettingsRow
+          title={bot.paused ? t("Resume access") : t("Turn off team access")}
+          disabled={busy}
+          onPress={() =>
+            confirm(
+              bot.paused
+                ? t("Restore access for the current audience?")
+                : t("Turn off team access?"),
+              bot.paused && disclosure ? disclosure : t("Private chats are kept."),
+              save({ kind: bot.paused ? "resume" : "pause" }),
+            )
+          }
+        />
+      )}
+      {manager && onArchive ? (
         <SettingsRow
           title={t("Archive")}
           disabled={busy}

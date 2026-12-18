@@ -275,6 +275,13 @@ image instead. Stop all writers first. Keep the API and workers on the same
 release. Older versions can show a restricted bot to the entire Space or use
 the creator’s private instructions, even with row policies enabled.
 
+Before migrating to shared conversations, stop older API and worker instances.
+The migration updates the active thread and file policies and adds reader and
+memory policies. Existing bots stay in private mode. Verify isolation with
+`pnpm db:row-security verify` on the new release before restarting a deployment
+with row security. Once the new policies or shared conversations are in use,
+choose a rollback release that supports both.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and

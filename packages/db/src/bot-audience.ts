@@ -8,6 +8,7 @@ import {
   sharedFields,
   sharingPending,
   teamDefinition,
+  teamPermissions,
 } from "./member-chats.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
@@ -54,7 +55,24 @@ export async function botAudience(
         if (!bot) throw new IsolationError();
         const team = Boolean(bot.teamMaintainerId || bot.teamAccessKey);
         const maintainerId = bot.teamMaintainerId ?? bot.userId;
-        if (maintainerId !== userId && (!team || !me.owner)) throw new IsolationError();
+        const rights = teamPermissions(bot, userId, me.owner);
+        if (
+          maintainerId !== userId &&
+          (!team || !(rights.manager || (rights.editor && bot.teamAccessKey)))
+        )
+          throw new IsolationError();
+        const history = await tx.thread.findFirst({
+          where: {
+            teamBotId: botId,
+            OR: [{ messages: { some: {} } }, { memberArtifacts: { some: {} } }],
+          },
+          select: { id: true },
+        });
+        const memory = await tx.teamNote.findFirst({
+          where: { spaceId, botId },
+          orderBy: { revision: "desc" },
+          select: { content: true },
+        });
         const group = await tx.chatGroupMember.findFirst({
           where: { botId },
           select: { botId: true },
@@ -83,6 +101,11 @@ export async function botAudience(
           audience: team ? (bot.teamRestricted ? "selected" : "everyone") : "personal",
           paused: team && !bot.teamAccessKey,
           selected: bot.teamMemberIds,
+          editors: bot.teamEditorIds,
+          sharedChat: bot.sharedChat,
+          canManage: rights.manager,
+          hasHistory: Boolean(history),
+          hasMemory: Boolean(memory?.content),
           spaceRole: bot.teamSpaceRole === "editor" ? "editor" : "user",
           restriction,
         };
@@ -93,6 +116,23 @@ export async function botAudience(
         throw new ChatRevisionConflict("Access changed. Review it again.");
       if (await sharingPending(tx)) throw new IsolationError();
       const { change } = input;
+      // A first message or note must prompt a new disclosure when widening access,
+      // without invalidating unrelated actions such as returning to private chats.
+      const addsPeople =
+        change.kind === "add" ||
+        change.kind === "assign" ||
+        (change.kind === "audience" && change.audience === "everyone") ||
+        change.kind === "resume";
+      if (
+        (current.hasHistory &&
+          (addsPeople || (change.kind === "mode" && change.sharedChat)) &&
+          input.existingContent !== "history") ||
+        (addsPeople && current.hasMemory && !input.existingContent)
+      )
+        throw new ChatRevisionConflict(
+          "Review the existing shared content before granting access.",
+        );
+      if (!current.canManage && change.kind !== "definition") throw new IsolationError();
       const personal = current.audience === "personal";
       if (personal && change.kind !== "audience") throw new IsolationError();
       const data: Prisma.BotUpdateInput = {
@@ -101,6 +141,54 @@ export async function botAudience(
         teamProfile: current.profile,
       };
       switch (change.kind) {
+        case "mode": {
+          if (current.paused) throw new IsolationError();
+          if (change.sharedChat === current.sharedChat) return current;
+          // Serialize with sends in either mode. A private question cannot block the team.
+          await tx.$queryRaw`SELECT id FROM threads WHERE "botId"=${botId} OR "memberBotId"=${botId} OR "teamBotId"=${botId} ORDER BY id FOR UPDATE`;
+          if (
+            current.restriction === "switching" ||
+            (await tx.taughtSkill.findFirst({
+              where: { botId, status: "recording" },
+              select: { id: true },
+            })) ||
+            (await tx.run.findFirst({
+              where: {
+                botId,
+                thread: { groupId: null },
+                OR: [
+                  { status: { in: ["queued", "leased", "running", "waiting_limit"] } },
+                  {
+                    status: { in: ["waiting_input", "waiting_takeover"] },
+                    thread: { teamBotId: botId },
+                  },
+                ],
+              },
+              select: { id: true },
+            }))
+          )
+            throw new ChatRevisionConflict(
+              "Finish active work or teaching before switching chats.",
+            );
+          data.sharedChat = change.sharedChat;
+          data.teamAccessKey = randomUUID();
+          break;
+        }
+        case "role": {
+          if (!current.sharedChat || current.paused) throw new IsolationError();
+          if (current.audience === "everyone") {
+            if (change.userId) throw new IsolationError();
+            data.teamSpaceRole = change.role;
+          } else {
+            if (!change.userId || !current.selected.includes(change.userId))
+              throw new IsolationError();
+            const editors = new Set(current.editors);
+            if (change.role === "editor") editors.add(change.userId);
+            else editors.delete(change.userId);
+            data.teamEditorIds = [...editors];
+          }
+          break;
+        }
         case "audience":
           if (change.audience === current.audience) return current;
           if (change.audience === "selected" && current.restriction)
@@ -126,7 +214,7 @@ export async function botAudience(
           break;
         }
         case "assign":
-          if (current.paused) throw new IsolationError();
+          if (current.paused || current.sharedChat) throw new IsolationError();
           await addColleague(tx, me, change.userId);
           if (current.audience === "selected") data.teamMemberIds = { push: change.userId };
           else data.teamSpaceRole = "user";
@@ -153,7 +241,7 @@ export async function requiresTeamAccess(prisma: PrismaClient) {
   const [team] = await runAsSystem(
     "check team access before restoring an older reader",
     () => prisma.$queryRaw<Array<{ required: boolean }>>`
-    SELECT EXISTS (SELECT FROM public.bots WHERE "teamRestricted"
+    SELECT EXISTS (SELECT FROM public.bots b WHERE to_jsonb(b)->>'sharedChat' = 'true' OR "teamRestricted"
       OR ("teamMaintainerId" IS NOT NULL AND ("teamMaintainerId" <> "userId"
         OR "teamProfile" IS DISTINCT FROM jsonb_build_object(
           'name', name, 'title', title, 'description', description,

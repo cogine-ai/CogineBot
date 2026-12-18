@@ -80,6 +80,7 @@ import {
   restoreBotUnderComputerQuota,
   runAsSystem,
   setTeamAccess,
+  teamMemory,
   touchGroupUpdatedAt,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -462,7 +463,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     try {
       yield* streamThreadFrames({
         signal,
-        heartbeatMs: anchor.kind === "bot" && anchor.memberGrant ? 2000 : HEARTBEAT_MS,
+        heartbeatMs:
+          anchor.kind === "bot" && (anchor.memberGrant || anchor.checkMode) ? 2000 : HEARTBEAT_MS,
         sources: targets.map(({ target, cursor }) =>
           deps.events.follow(
             target.threadId,
@@ -491,6 +493,21 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
               anchor.threadId,
               anchor.memberGrant,
             );
+          // A second manager can switch the creator's open private chat into shared mode.
+          if (
+            anchor.kind === "bot" &&
+            anchor.checkMode &&
+            (await deps.prisma.bot.findFirst({
+              where: {
+                id: anchor.botId,
+                spaceId: context.actor.spaceId,
+                sharedChat: true,
+                teamAccessKey: { not: null },
+              },
+              select: { id: true },
+            }))
+          )
+            throw new ORPCError("FORBIDDEN");
           if (!context.stillAuthorized || Date.now() - authorizedAt < SESSION_RECHECK_MS) return;
           if (!(await context.stillAuthorized())) throw new ORPCError("UNAUTHORIZED");
           authorizedAt = Date.now();
@@ -533,6 +550,18 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                   ? projectBackgroundThreadEvent(event)
                   : event;
           if (!visible) return null;
+          if (
+            anchor.kind === "bot" &&
+            anchor.sharedChat &&
+            visible.type === "thread.message.created" &&
+            visible.payload.authorUserId &&
+            visible.payload.authorUserId !== context.actor.userId
+          ) {
+            return {
+              ...visible,
+              payload: { ...visible.payload, teammate: visible.payload.authorName || "Teammate" },
+            };
+          }
           if (!receiptChangesOnly)
             return projectThreadEventPageFallback(visible, context.supportsWebsiteLoginCard);
           // Ticket text is visible in the conversation but does not qualify as receipt evidence.
@@ -560,6 +589,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     bots: {
       list: authed.bots.list.handler(async ({ context }) =>
         repos.listBots(context.actor, { includeMembers: true }),
+      ),
+      teamMemory: authed.bots.teamMemory.handler(({ context, input }) =>
+        membershipAction(context, (actor) => teamMemory(deps.prisma, actor, input)),
+      ),
+      changeTeamMemory: authed.bots.changeTeamMemory.handler(({ context, input }) =>
+        membershipAction(context, (actor) => teamMemory(deps.prisma, actor, input)),
       ),
       audience: authed.bots.audience.handler(({ context, input }) =>
         membershipAction(context, (actor) => botAudience(deps.prisma, actor, input)),
@@ -614,6 +649,14 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
               data: { reason: BOT_CREATION_NOT_WRITTEN_REASON },
             });
           throw mapSpaceLifecycleError(error);
+        }
+        if (input.audience === "everyone" || input.audience === "selected") {
+          const [team] = await repos.listBots(context.actor, {
+            includeMembers: true,
+            botId: bot.id,
+          });
+          if (!team) throw new IsolationError();
+          return team;
         }
         if (!firstChief)
           await enqueueBotIntroRun(deps, context.actor, bot, context.acceptLanguage).catch(
@@ -1532,6 +1575,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           input.around,
           input.includePeerRuns,
           input.includePeerReceipts,
+          target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
         );
         if (target.kind === "bot" && target.memberGrant)
           await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
@@ -1564,7 +1608,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             includeArchived: input.peerReceiptChangesOnly,
           });
           if (target.kind === "bot" && input.memberGrant !== target.memberGrant)
-            throw new IsolationError();
+            throw new ORPCError("FORBIDDEN");
           yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
             includeRunActivity: input.includeRunActivity,
             receiptChangesOnly: input.peerReceiptChangesOnly,

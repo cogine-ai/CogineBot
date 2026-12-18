@@ -12,6 +12,7 @@
     "./ask-user-batch": "./src/ask-user-batch.ts",
     "./app-connect": "./src/app-connect.ts",
     "./approval-model-settings": "./src/approval-model-settings.ts",
+    "./team-memory": "./src/team-memory.ts",
     "./bot-settings": "./src/bot-settings.ts",
     "./computer-storage": "./src/computer-storage.ts",
     "./read-aloud": "./src/read-aloud.ts",

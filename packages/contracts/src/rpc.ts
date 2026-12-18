@@ -261,6 +261,9 @@ import {
   InviteToken,
   SpaceInvitationSchema,
   SpaceMembersSchema,
+  TeamMemoryChange,
+  TeamMemoryInput,
+  TeamMemorySchema,
 } from "./space-members.js";
 import { BotT3SessionSchema, T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
 
@@ -292,6 +295,7 @@ const structuredMentionTarget = z.discriminatedUnion("kind", [
 ]);
 
 const threadSendFields = threadTarget.safeExtend({
+  memberGrant: Id.optional(),
   text: z.string().optional(),
   artifactIds: z.array(Id).max(ATTACHMENT_MAX_COUNT).optional(),
   imageHandling: z.enum(["confirm", "file"]).optional(),
@@ -679,6 +683,8 @@ export const appContract = {
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
     get: oc.input(botId).output(BotSchema),
     audience: oc.input(botId.extend({ spaceId: Id })).output(BotAudienceSchema),
+    teamMemory: oc.input(TeamMemoryInput).output(TeamMemorySchema),
+    changeTeamMemory: oc.input(TeamMemoryChange).output(TeamMemorySchema),
     changeAudience: oc.input(ChangeAudienceSchema).output(BotAudienceSchema),
     setTeamAccess: oc
       .input(
@@ -1578,6 +1584,7 @@ export const appContract = {
             description: z.string().max(ARTIFACT_DESCRIPTION_MAX_LENGTH).optional(),
             mimeType: z.string().min(1),
             contentBase64: z.string().min(1).max(ATTACHMENT_MAX_BASE64_LENGTH),
+            memberGrant: Id.optional(),
             /** Unique per upload; a retry with the same nonce returns the artifact it created. */
             clientNonce: z.string().min(1).max(200).optional(),
           }),

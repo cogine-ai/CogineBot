@@ -3221,6 +3221,69 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     }
   });
 
+  it("shares a team thread and its uploads only with live readers in the same Space", async () => {
+    const botId = id("bot-a"),
+      threadId = id("shared-chat");
+    const db = runtime!.prisma;
+    const viewer = { spaceId: spaceA, userId: userB };
+    await owner.prisma.bot.update({
+      where: { id: botId },
+      data: { teamAccessKey: id("sharing"), sharedChat: true },
+    });
+    try {
+      await owner.prisma.thread.create({
+        data: { id: threadId, userId: "", spaceId: spaceA, teamBotId: botId },
+      });
+      await owner.prisma.message.create({
+        data: { threadId, role: "user", authorUserId: userB, seq: 1, blocks: [] },
+      });
+      await owner.prisma.artifact.create({
+        data: {
+          ...viewer,
+          botId,
+          memberThreadId: threadId,
+          name: "checklist.txt",
+          mimeType: "text/plain",
+          storageKey: id("checklist"),
+          size: 1,
+          hash: "synthetic",
+        },
+      });
+      const read = () =>
+        Promise.all([
+          db.thread.count({ where: { id: threadId } }),
+          db.message.count({ where: { threadId } }),
+          db.artifact.count({ where: { memberThreadId: threadId } }),
+        ]);
+      expect(await inA(read)).toEqual([0, 0, 0]);
+      await owner.prisma.teamReader.createMany({
+        data: [userA, userB].map((userId) => ({
+          userId,
+          threadId,
+          spaceId: spaceA,
+          grant: id(`reader-${userId}`),
+        })),
+      });
+      expect(await inA(read)).toEqual([1, 1, 1]);
+      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1]);
+      expect(await runAsTenant({ spaceId: spaceC, userId: userA }, read)).toEqual([0, 0, 0]);
+      await owner.prisma.teamReader.delete({
+        where: { threadId_userId: { threadId, userId: userB } },
+      });
+      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0]);
+      expect(await inA(read)).toEqual([1, 1, 1]);
+      await owner.prisma.bot.update({ where: { id: botId }, data: { sharedChat: false } });
+      expect(await inA(read)).toEqual([0, 0, 0]);
+    } finally {
+      await owner.prisma.artifact.deleteMany({ where: { memberThreadId: threadId } });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: null },
+      });
+    }
+  });
+
   it("restricts private chats and their contents to the current grant, including for a Space owner", async () => {
     const botId = id("bot-a");
     const threadId = id("member-chat");

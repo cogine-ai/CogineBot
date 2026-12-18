@@ -76,6 +76,7 @@ describe("createRepos.listBots", () => {
             ...baseBot.thread,
             memberBotId: baseBot.id,
             memberGrant: grant,
+            teamReaders: [],
             messages: [
               { seq: 1, runId: "run", blocks: [{ kind: "text", text: "Private preview" }] },
             ],

@@ -4,8 +4,9 @@ import type { AgentSkill, AgentSkillCatalogEntry, MemoryDocument } from "@rakazo
 import { Badge, Button, Skeleton, Textarea } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { TeamMemorySection } from "../components/TeamMemorySection";
 import { downloadArtifactBytes } from "../lib/artifact-open";
-import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
+import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 
 const fieldClass = "mt-2 w-full font-mono text-[13px] leading-relaxed";
 
@@ -52,11 +53,33 @@ export function KnowledgeSection({
   );
 }
 
-/** The space's shared memory documents, mounted in the Memory settings overlay. */
+export function PersonalMemory({ botId }: { botId: string }) {
+  const rpc = useSpaceRpc();
+  return (
+    <section className="space-y-2 border-t border-sidebar-border py-3">
+      <h3 className="font-medium text-sm">
+        <Trans>Your private memory</Trans>
+      </h3>
+      <MemoryDocumentList
+        key={botId}
+        load={() => rpc.memory.list({ botId, scope: "bot" })}
+        exportFilename="memory.md"
+        testId="bot-knowledge-memory"
+        checkRevision
+      />
+    </section>
+  );
+}
+
 export function SpaceMemorySection() {
+  const spaceId = useBoundSpaceId();
   const rpc = useSpaceRpc();
   return (
     <div className="mt-6" data-testid="space-memory-documents">
+      {spaceId && <TeamMemorySection key={spaceId} spaceId={spaceId} />}
+      <h3 className="font-medium text-sm">
+        <Trans>Your private memory</Trans>
+      </h3>
       <MemoryDocumentList
         load={() => rpc.memory.list({ scope: "user" })}
         exportFilename="space-memory.md"

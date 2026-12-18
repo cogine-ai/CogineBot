@@ -11,7 +11,12 @@ import {
 } from "@rakazo/core";
 import { messageReplyPreview } from "@rakazo/core/message-quote";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { readMessagingDelivery } from "@rakazo/db";
+import {
+  isInteractiveTransaction,
+  readMessagingDelivery,
+  runAsSystem,
+  runAsSystemInTransaction,
+} from "@rakazo/db";
 
 type MessageDb = PrismaClient | Prisma.TransactionClient;
 
@@ -158,7 +163,35 @@ export async function loadMessagePage(
   around?: { messageId?: string; seq?: number },
   includePeerRuns = false,
   includePeerReceipts = false,
+  sharedViewer?: string,
 ): Promise<ThreadMessagePage> {
+  async function present(
+    rows: Array<Parameters<typeof toThreadMessage>[0] & { authorUserId: string | null }>,
+  ) {
+    const messages = rows.map(toThreadMessage);
+    if (sharedViewer) {
+      const ids = Array.from(
+        new Set(
+          rows.flatMap((r) =>
+            r.authorUserId && r.authorUserId !== sharedViewer ? [r.authorUserId] : [],
+          ),
+        ),
+      );
+      if (ids.length) {
+        const reason = "display sender names for messages in this authorized team chat";
+        const read = () =>
+          prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+        const people = isInteractiveTransaction(prisma)
+          ? await runAsSystemInTransaction(prisma, reason, read)
+          : await runAsSystem(reason, read);
+        const names = new Map(people.map((p) => [p.id, p.name]));
+        for (const [i, row] of rows.entries())
+          if (row.authorUserId && row.authorUserId !== sharedViewer)
+            messages[i]!.teammate = names.get(row.authorUserId) || "Teammate";
+      }
+    }
+    return projectMessagingDelivery(prisma, messages);
+  }
   if (around) {
     let targetSeq = around.seq;
     if (targetSeq === undefined && around.messageId) {
@@ -190,7 +223,7 @@ export async function loadMessagePage(
       const messages = includePeerRuns ? rows : await withoutPeerRunMessages(prisma, rows);
       return {
         threadId,
-        messages: await projectMessagingDelivery(prisma, messages.map(toThreadMessage)),
+        messages: await present(messages),
         olderCursor: hasOlder ? (first?.seq ?? null) : null,
         coveredThroughSeq,
       };
@@ -219,7 +252,7 @@ export async function loadMessagePage(
     if (hasSubstantive || includePeerReceipts || !hasOlder || includePeerRuns) {
       return {
         threadId,
-        messages: await projectMessagingDelivery(prisma, visibleRows.map(toThreadMessage)),
+        messages: await present(visibleRows),
         olderCursor: hasOlder ? (pageRows[0]?.seq ?? null) : null,
       };
     }

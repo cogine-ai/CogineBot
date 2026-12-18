@@ -396,7 +396,7 @@ export const MessageView = memo(function MessageView({
   const visibleNarrationBlocks = renderableMessageBlocks(message.blocks, showToolActivity);
 
   const singleChat = Boolean(singleBot);
-  const coloredUserBubble = singleChat && hasBotThreadAccent;
+  const coloredUserBubble = singleChat && hasBotThreadAccent && !message.teammate;
   const alignedBot =
     message.role === "bot" && (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
   const cardClass = singleChat ? singleBotCardClass : undefined;
@@ -651,10 +651,13 @@ export const MessageView = memo(function MessageView({
         className={cn(
           "relative",
           "flex flex-col gap-2.5",
-          singleChat && message.role === "user" && "items-end",
+          singleChat && message.role === "user" && !message.teammate && "items-end",
           alignedBot && "items-start",
         )}
       >
+        {message.teammate && (
+          <span className="text-xs font-medium text-muted-foreground">{message.teammate}</span>
+        )}
         {renderMessageBlocks(blocks, readOnly, (block, i) => {
           if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
           if (block.kind === "page")
@@ -948,9 +951,11 @@ export const MessageView = memo(function MessageView({
                   data-quote-message-id={quoteMessageId}
                   className={cn(
                     "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-4 py-2.5 text-[15px] leading-[1.65]",
-                    coloredUserBubble
-                      ? "bg-bot text-white [&_a]:text-inherit"
-                      : "bg-chat-user text-chat-user-foreground",
+                    message.teammate
+                      ? "bg-muted text-foreground"
+                      : coloredUserBubble
+                        ? "bg-bot text-white [&_a]:text-inherit"
+                        : "bg-chat-user text-chat-user-foreground",
                     userContinues && "rounded-ee-md",
                   )}
                   dir="auto"

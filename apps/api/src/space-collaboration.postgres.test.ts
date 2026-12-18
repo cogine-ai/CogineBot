@@ -18,6 +18,7 @@ import type {
   SpaceInvitation,
   SpaceMembers,
   SpaceNavigation,
+  TeamMemory,
   ThreadSnapshot,
 } from "@rakazo/contracts";
 import { createThreadEvents, requiresTeamAccess } from "@rakazo/db";
@@ -359,7 +360,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       ownerCookie,
       spaceId,
     );
-    expect(own.threadId).not.toBe(shared.threadId);
+    expect(own.threadId).toBe(shared.threadId);
+    expect(own.memberGrant).not.toBe(shared.memberGrant);
     const local = await call<Bot>("bots/create", { name: "Personal" }, ownerCookie, spaceId);
     const computers = await handles.prisma.bot.findMany({
       where: { id: { in: [local.id, target.botId] } },
@@ -438,7 +440,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(
       (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, cookie, spaceId))
         .threadId,
-    ).toBe(own.threadId);
+    ).toBe((await handles.prisma.thread.findUniqueOrThrow({ where: { botId } })).id);
     expect(
       (await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)).profile.name,
     ).toBe("New team name");
@@ -468,7 +470,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         ownerCookie,
         spaceId,
       );
-    const assigned = await change(before, { kind: "assign", userId: member.userId });
+    expect(before.sharedChat).toBe(true);
+    const privateChats = await change(before, { kind: "mode", sharedChat: false });
+    const assigned = await change(privateChats, { kind: "assign", userId: member.userId });
     expect(assigned.spaceRole).toBe("user");
     expect((await request("bots/audience", target, memberCookie, spaceId)).ok).toBe(false);
     expect(
@@ -515,6 +519,179 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, other, spaceId))
         .memberGrant,
     ).toBe(otherThread.memberGrant);
+  }, 30000);
+
+  it("keeps one shared history with sender grants, private histories and independently editable notes", async () => {
+    const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Studio" });
+    const token = (await call<{ link: string }>("spaces/invite", { spaceId })).link.split(
+      "#/join/",
+    )[1];
+    await call("spaces/join", { token }, memberCookie);
+    const ownerCall = <T>(procedure: string, input: unknown) =>
+      call<T>(procedure, input, ownerCookie, spaceId);
+    const memberCall = <T>(procedure: string, input: unknown) =>
+      call<T>(procedure, input, memberCookie, spaceId);
+    const bot = await ownerCall<Bot>("bots/create", {
+      name: "Guide",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const botId = bot.id,
+      target = { spaceId, botId };
+    const open = (cookie: string) =>
+      call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+    const change = async (change: ChangeAudience["change"]) => {
+      const { revision, hasHistory, hasMemory } = await ownerCall<BotAudience>(
+        "bots/audience",
+        target,
+      );
+      return ownerCall<BotAudience>("bots/changeAudience", {
+        ...target,
+        change,
+        revision,
+        existingContent: hasHistory ? "history" : hasMemory ? "memory" : undefined,
+      });
+    };
+    const [a, b] = await Promise.all([open(ownerCookie), open(memberCookie)]);
+    expect(a.threadId).toBe(b.threadId);
+    expect(a.memberGrant).not.toBe(b.memberGrant);
+    expect(a.messages).toHaveLength(0);
+    const upload = {
+      botId,
+      name: "guide.txt",
+      mimeType: "text/plain",
+      contentBase64: Buffer.from("checklist").toString("base64"),
+    };
+    const file = await memberCall<{ id: string }>("artifacts/create", {
+      ...upload,
+      memberGrant: b.memberGrant,
+    });
+    const sent = await memberCall<{ runId: string }>("threads/send", {
+      botId,
+      text: "Remember orientation starts on Mondays",
+      memberGrant: b.memberGrant,
+      clientNonce: randomUUID(),
+    });
+    await expectCompleted([sent.runId]);
+    expect(await handles.prisma.run.findUnique({ where: { id: sent.runId } })).toMatchObject({
+      userId: member.userId,
+      threadId: a.threadId,
+    });
+    expect((await open(ownerCookie)).messages[0]?.teammate).toBeTruthy();
+    expect((await open(memberCookie)).messages[0]?.teammate).toBeUndefined();
+    expect(await ownerCall("artifacts/get", { botId, artifactId: file.id })).toMatchObject({
+      contentBase64: upload.contentBase64,
+    });
+    expect(await ownerCall("artifacts/list", { botId })).toMatchObject([{ id: file.id }]);
+    expect(await ownerCall("artifacts/listVersions", { familyId: file.id })).toHaveLength(1);
+    expect(await ownerCall("bots/teamMemory", target)).toMatchObject({
+      content: expect.stringContaining("orientation starts on Mondays"),
+      revision: 1,
+    });
+    await memberCall("bots/changeTeamMemory", {
+      spaceId,
+      action: { kind: "save", revision: 0, content: "Office opens at nine." },
+    });
+    await change({ kind: "role", role: "user" });
+    const edit = { ...target, action: { kind: "save", revision: 1, content: "Changed rule" } };
+    expect((await request("bots/changeTeamMemory", edit, memberCookie, spaceId)).ok).toBe(false);
+    await change({ kind: "audience", audience: "selected" });
+    expect(
+      (await request("artifacts/getById", { artifactId: file.id }, memberCookie, spaceId)).ok,
+    ).toBe(false);
+    await change({ kind: "add", userId: member.userId });
+    await change({ kind: "role", role: "editor", userId: member.userId });
+    const rejoined = await open(memberCookie);
+    expect(rejoined.memberGrant).not.toBe(b.memberGrant);
+    expect(
+      (
+        await request(
+          "threads/send",
+          { botId, text: "stale", memberGrant: b.memberGrant },
+          memberCookie,
+          spaceId,
+        )
+      ).ok,
+    ).toBe(false);
+    await memberCall("bots/changeTeamMemory", edit);
+    expect(
+      (
+        await request(
+          "bots/changeTeamMemory",
+          { ...edit, action: { ...edit.action, content: "Stale decision" } },
+          ownerCookie,
+          spaceId,
+        )
+      ).status,
+    ).toBe(409);
+    await change({ kind: "mode", sharedChat: false });
+    const privateChat = await open(memberCookie);
+    expect(privateChat.messages).toEqual([]);
+    expect((await open(ownerCookie)).threadId).not.toBe(privateChat.threadId);
+    expect(
+      (await request("artifacts/getById", { artifactId: file.id }, memberCookie, spaceId)).ok,
+    ).toBe(false);
+    expect(await memberCall("bots/teamMemory", target)).toMatchObject({
+      content: "Changed rule",
+      editable: false,
+    });
+    expect(await ownerCall("bots/teamMemory", { spaceId })).toMatchObject({
+      content: "Office opens at nine.",
+    });
+    const sentence = "Include the handbook in every checklist.";
+    const proposal = await memberCall<{ runId: string }>("threads/send", {
+      botId,
+      text: `Suggest for the team: ${sentence}`,
+      memberGrant: privateChat.memberGrant,
+    });
+    await expectCompleted([proposal.runId]);
+    const pending = await ownerCall<TeamMemory>("bots/teamMemory", target);
+    expect(pending.suggestions).toEqual([{ id: expect.any(String), sentence }]);
+    expect(JSON.stringify((await open(ownerCookie)).messages)).toContain(sentence);
+    expect((await memberCall<TeamMemory>("bots/teamMemory", target)).suggestions).toEqual([]);
+    const review = {
+      ...target,
+      action: {
+        kind: "approve",
+        id: pending.suggestions[0]!.id,
+        sentence: "Include the employee handbook.",
+      },
+    };
+    expect((await request("bots/changeTeamMemory", review, memberCookie, spaceId)).ok).toBe(false);
+    const approved = await ownerCall<TeamMemory>("bots/changeTeamMemory", review);
+    expect(approved).toMatchObject({
+      revision: 3,
+      content: "Changed rule\nInclude the employee handbook.",
+      suggestions: [],
+    });
+    expect(await ownerCall("bots/changeTeamMemory", review)).toEqual(approved);
+    const personal = await memberCall<{ id: string }>("artifacts/create", {
+      ...upload,
+      memberGrant: privateChat.memberGrant,
+    });
+    const { runId } = await memberCall<{ runId: string }>("threads/send", {
+      botId,
+      text: "Remember to keep my answers short",
+      memberGrant: privateChat.memberGrant,
+    });
+    await expectCompleted([runId]);
+    await change({ kind: "mode", sharedChat: true });
+    expect((await open(memberCookie)).threadId).toBe(a.threadId);
+    // A creator device that still has the personal composer cannot post to the new audience.
+    expect(
+      (await request("threads/send", { botId, text: "Unsent personal note" }, ownerCookie, spaceId))
+        .ok,
+    ).toBe(false);
+    expect((await request("artifacts/create", upload, ownerCookie, spaceId)).ok).toBe(false);
+    expect(JSON.stringify((await open(ownerCookie)).messages)).not.toContain("answers short");
+    expect(
+      (await request("artifacts/getById", { artifactId: personal.id }, memberCookie, spaceId)).ok,
+    ).toBe(false);
+    expect(await memberCall("bots/teamMemory", target)).toMatchObject({ editable: true });
+    expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: file.id }]);
+    await change({ kind: "mode", sharedChat: false });
+    expect((await open(memberCookie)).threadId).toBe(privateChat.threadId);
+    expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: personal.id }]);
   }, 30000);
 
   it("isolates a shared bot by member and fences withdrawn chats", async () => {

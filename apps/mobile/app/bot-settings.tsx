@@ -48,6 +48,7 @@ import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
 import { TeamAccessSection } from "../components/space-members";
+import { TeamMemorySection } from "../components/team-memory";
 import type { MobileBot, MobileMe, MobileModel, MobileModelCredential } from "../lib/api";
 import { rpc } from "../lib/api";
 import { deviceVoices, setVoiceForBot, voiceForBot, voiceLabel } from "../lib/bot-voices";
@@ -924,6 +925,9 @@ export default function BotSettingsScreen() {
           </View>
         ) : null}
         {error ? <Text style={{ color: tokens.destructive, marginTop: 16 }}>{error}</Text> : null}
+        {bot?.chatAccess?.kind === "creator" && bot.chatAccess.shared && bot.spaceId ? (
+          <TeamMemorySection key={bot.id} botId={bot.id} spaceId={bot.spaceId} privateChat />
+        ) : null}
         {bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed && bot.spaceId ? (
           <TeamAccessSection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
         ) : bot?.chatAccess?.kind === "creator" ? (

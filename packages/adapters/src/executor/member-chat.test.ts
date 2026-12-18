@@ -87,7 +87,11 @@ describe("private member execution", () => {
       expect(input.fallbackModels).toBeUndefined();
       expect(input.instructions).toContain("Use short replies.");
       expect(input.history).toEqual([{ role: "assistant", content: "Earlier private answer" }]);
-      expect(input.tools.map((t) => t.name).sort()).toEqual(["read_file", "remember"]);
+      expect(input.tools.map((t) => t.name).sort()).toEqual([
+        "read_file",
+        "remember",
+        "suggest_team_learning",
+      ]);
       await expect(input.executeTool!("ticket_create", {}, "ticket")).rejects.toThrow(
         IsolationError,
       );
@@ -110,6 +114,41 @@ describe("private member execution", () => {
       expect(input.instructions).toContain("Use detailed answers.");
     });
   });
+  it("keeps private preferences out of shared turns and applies the sender's effective role", async () => {
+    const f = fixture();
+    f.history.mockResolvedValue([]);
+    f.documents.push({ path: "MEMORY.md", revision: 1, content: "Always call me Jo" });
+    Object.assign(f.bot, {
+      userId: "owner",
+      teamSpaceRole: "user",
+      sharedChat: true,
+      teamNotes: [{ content: "Link the handbook", revision: 1 }],
+      space: {
+        memberships: [{ role: "member" }],
+        teamNotes: [{ content: "Monday orientation", revision: 2 }],
+      },
+    });
+    await f.execute(async (input) => {
+      expect(input.instructions).toContain("Link the handbook");
+      expect(input.instructions).toContain("Monday orientation");
+      expect(input.instructions).not.toContain("Always call me Jo");
+      expect(input.tools.map((t) => t.name).sort()).toEqual(["read_file", "save_shared_memory"]);
+      await expect(
+        input.executeTool!("remember", { content: "New rule" }, "write"),
+      ).rejects.toThrow(IsolationError);
+    });
+    expect(f.read).not.toHaveBeenCalled();
+    Object.assign(f.bot, { sharedChat: false });
+    await f.execute(async (input) => {
+      const sources = ["Always call me Jo", "Link the handbook", "Monday orientation"].map((s) =>
+        input.instructions.indexOf(s),
+      );
+      expect(sources[0]).toBeGreaterThan(0);
+      expect(sources[1]).toBeGreaterThan(sources[0]!);
+      expect(sources[2]).toBeGreaterThan(sources[1]!);
+    });
+  });
+
   it("does not replay runtime notifications, including a rejected memory request", async () => {
     const f = fixture();
     const read = { name: "read_file", args: { path: "notes.txt" }, executionId: "read" };

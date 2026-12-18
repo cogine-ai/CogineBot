@@ -58,6 +58,7 @@ async function main(): Promise<void> {
         allowPreAudit: rollback,
         allowPreComputerCleanup: rollback,
         allowPreMemberChats: rollback && !memberChatTarget,
+        allowPreTeamConversations: rollback,
       };
       const status = await verifyRuntimeDatabase(prisma, options);
       if (status.problems.includes("runtime-not-prepared"))

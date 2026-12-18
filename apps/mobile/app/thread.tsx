@@ -715,7 +715,11 @@ function Thread({
   const readVisibleTarget = useRef<string | null>(null);
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
-  const threadKey = groupId ?? botId;
+  const [snap, setSnap] = useState<MobileSnapshot | null>(null);
+  // Never carry a quote, attachment, unsent message or text draft across audiences.
+  const threadKey = groupId ?? (snap?.sharedChat && snap.botId === botId ? snap.threadId : botId);
+  const activeThreadKey = useRef(threadKey);
+  activeThreadKey.current = threadKey;
   const [threadScrollState, setThreadScrollState] = useState<ThreadScrollState>(() =>
     scrollBehavior.current.state(),
   );
@@ -743,7 +747,6 @@ function Thread({
     currentSpaceSelectionGeneration,
     currentSpaceSelectionGeneration,
   );
-  const [snap, setSnap] = useState<MobileSnapshot | null>(null);
   const modelScope = JSON.stringify([ownerUserId, sessionEpoch, spaceEpoch]);
   const latestModelGuidance = snap?.messages.findLast((message) =>
     message.blocks.some(
@@ -2414,7 +2417,7 @@ function Thread({
           liveSubscriptionGeneration.current !== subscriptionGeneration
         )
           break;
-        if (memberGrant && denied) {
+        if (denied && (memberGrant || (!groupId && next?.botId))) {
           commitSnap(null);
           router.replace("/");
           break;
@@ -2538,7 +2541,9 @@ function Thread({
     const initialBotTarget = botId;
     const initialGroupTarget = groupId;
     if ((!initialBotTarget && !initialGroupTarget) || sending || preparingSend.current) return;
-    const originThreadKey = initialGroupTarget ?? initialBotTarget;
+    const originThreadKey = threadKey;
+    const grant = snap?.memberGrant;
+    if (!initialGroupTarget && grant !== snapRef.current?.memberGrant) return;
     const submitted = composerRef.current?.snapshot();
     if (!submitted) return;
     const submittedPage = replyPage.current;
@@ -2596,6 +2601,7 @@ function Thread({
     let attempt: SendAttempt;
     try {
       attempt = feedback.sendAttempt({
+        ...(!groupTarget && botTarget === botId && grant && { memberGrant: grant }),
         originThreadKey: originThreadKey!,
         displayText: fromPage.text === plan.trimmed ? submitted.promptText : fromPage.text,
         replyPreview: pageCard
@@ -2652,10 +2658,7 @@ function Thread({
           return resumeLiveNotifications(apiBase, token, spaceId ?? "");
       })
       .catch(() => undefined);
-    if (
-      attempt.payload.originThreadKey !== (activeGroupId.current ?? activeBotId.current) ||
-      !navigation.isFocused()
-    )
+    if (attempt.payload.originThreadKey !== activeThreadKey.current || !navigation.isFocused())
       return;
     if (reroutedToGroup && groupTarget) {
       router.push({
@@ -2674,11 +2677,13 @@ function Thread({
   afterDeliveredRef.current = afterDelivered;
   useEffect(() => subscribeDelivered((attempt) => afterDeliveredRef.current(attempt)), []);
   useEffect(() => {
-    if (snap && (snap.groupId ?? snap.botId) === threadKey) {
+    if (snap && (snap.groupId ?? (snap.sharedChat ? snap.threadId : snap.botId)) === threadKey) {
       confirmEchoes(
         threadKey!,
         snap.messages.flatMap((message) =>
-          message.role === "user" && message.seq !== undefined ? [message.seq] : [],
+          message.role === "user" && !message.teammate && message.seq !== undefined
+            ? [message.seq]
+            : [],
         ),
       );
     }
@@ -2931,10 +2936,10 @@ function Thread({
       skipped: Array<{ name: string; reason: string }>;
     }>,
   ) {
-    const targetKey = groupId ?? botId;
+    const targetKey = threadKey;
     if (!targetKey) return;
     const result = await picker(activePendingAttachments.length);
-    if ((groupId ?? botId) !== targetKey) return;
+    if (activeThreadKey.current !== targetKey) return;
     if (result.attachments.length) {
       setPendingAttachments((current) => [
         ...current,

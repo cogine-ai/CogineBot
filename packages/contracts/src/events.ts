@@ -461,6 +461,7 @@ export const MessagingDeliverySchema = z.object({
 export type MessagingDelivery = z.infer<typeof MessagingDeliverySchema>;
 
 export const ThreadMessageSchema = z.object({
+  teammate: z.string().optional(),
   id: Id,
   threadId: Id,
   seq: z.number().int().nonnegative(),

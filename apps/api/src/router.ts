@@ -92,6 +92,7 @@ import {
   listArtifactVersions,
   listSpaceArtifacts,
   readArtifact,
+  readableFiles,
   requireArtifactListAccess,
 } from "./artifacts.js";
 import type { BillingService } from "./billing.js";
@@ -1761,11 +1762,10 @@ export function createRouter(deps: RouterDeps) {
         await requireArtifactListAccess(deps.prisma, context.actor, input.botId);
         const rows = await deps.prisma.artifact.findMany({
           where: {
-            ...visibleMemberContent,
+            ...readableFiles(context.actor.userId),
             botId: input.botId,
             groupId: null,
             spaceId: context.actor.spaceId,
-            userId: context.actor.userId,
           },
         });
         return rows.map((row) => ({
@@ -1800,8 +1800,16 @@ export function createRouter(deps: RouterDeps) {
       }),
       create: authed.artifacts.create.handler(async ({ context, input }) => {
         const chat = input.botId
-          ? await resolveChatTarget(deps.prisma, context.actor, input, { openMember: true })
+          ? await resolveChatTarget(deps.prisma, context.actor, input, {
+              openMember: !input.memberGrant,
+            })
           : null;
+        if (
+          chat?.kind === "bot" &&
+          (chat.sharedChat || input.memberGrant) &&
+          input.memberGrant !== chat.memberGrant
+        )
+          throw new IsolationError();
         const botId = input.botId
           ? input.botId
           : (await groupRepos.getGroupTarget(context.actor, input.groupId!)).members[0]?.bot.id;

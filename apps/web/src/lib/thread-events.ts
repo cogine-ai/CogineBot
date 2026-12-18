@@ -795,6 +795,8 @@ export function reduceThreadSnapshot(
       observedEventSeq: event.seq,
       threadId: event.threadId,
       seq: messageSeq,
+      teammate:
+        typeof event.payload.teammate === "string" ? event.payload.teammate : known?.teammate,
       role,
       blocks,
       messagingDelivery: known?.messagingDelivery,

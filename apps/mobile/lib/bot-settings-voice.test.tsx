@@ -118,6 +118,9 @@ vi.mock("./i18n", () => {
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
+vi.mock("../components/team-memory", () => ({
+  TeamMemorySection: () => <div data-team-memory="" />,
+}));
 vi.mock("../components/space-members", () => ({
   TeamAccessSection: () => <div data-team-access="" />,
 }));
