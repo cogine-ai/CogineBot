@@ -625,6 +625,15 @@ rollback() {
   override="$(jq -cn --argjson images "${before_services}" '{services:($images|map({key:.service,value:{image:.ref}})|from_entries)}')"
   write_json "${state_dir}/rollback.json" "${override}"
   check_engine
+  # A committed policy migration can be valid for the candidate but unknown to the cached writers.
+  local writer
+  for writer in api worker; do
+    if ! compose "${ROLLBACK_TIMEOUT}" -f "${state_dir}/rollback.json" \
+      run --rm --no-deps --pull never -T "${writer}" pnpm --filter @rakazo/api --fail-if-no-match run db:row-security verify; then
+      echo "The previous ${writer} image could not verify the database. Writers remain stopped. Recover with a compatible release." >&2
+      exit 1
+    fi
+  done
   if ! docker_command "${ROLLBACK_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
     -f "${state_dir}/rollback.json" up -d --remove-orphans --no-deps --no-build --pull never "${rollback_services[@]}"; then
     echo "Exact-image rollback could not restart the previous deployment." >&2; exit 1

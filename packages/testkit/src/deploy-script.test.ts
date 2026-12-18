@@ -343,6 +343,7 @@ if (args[0] === 'compose') {
  if (op==='run') {
   const verification=tail.slice(tail.indexOf('db:row-security')).join(' ');
   if (!['db:row-security verify','db:row-security verify --computer-rollback'].includes(verification)) fail('unexpected maintenance command');
+  if (files.at(-1)?.endsWith('/rollback.json') && tail.includes(process.env.FAIL_PREVIOUS_WRITER)) fail('incompatible row policies');
   if (process.env.FAIL_DATABASE_VERIFY) fail('database verification failed');
   if (process.env.FAIL_COMPUTER_ROLLBACK && tail.at(-1)==='--computer-rollback') fail('computer operation still unsettled');
   out('');
@@ -2480,6 +2481,24 @@ describe("production deploy reserved image references and verified rollback", ()
 });
 
 describe("production deploy previous credential configuration", () => {
+  it.each(["api", "worker"])(
+    "does not restart writers if the previous %s rejects the policy catalog",
+    (writer) => {
+      const deploy = fixture();
+      const before = prime(deploy);
+      deploy.next();
+      const result = deploy.run({ FAIL_UP: "1", FAIL_PREVIOUS_WRITER: writer });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(`previous ${writer} image could not verify the database`);
+      expect(
+        deploy
+          .composeArguments("up")
+          .some((args) => args.some((arg) => arg.endsWith("/rollback.json"))),
+      ).toBe(false);
+      expect(deploy.record().healthy).toEqual(before.healthy);
+    },
+  );
+
   it("keeps older writers stopped when the computer rollback check refuses", () => {
     const deploy = fixture();
     const before = prime(deploy);
