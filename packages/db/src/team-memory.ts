@@ -188,16 +188,10 @@ export async function learnFromTurn(
       const run = await assertRunCanWriteHistory(tx, turn.runId, { lease: turn.lease });
       if (
         run?.userId !== userId ||
-        !(await tx.run.findFirst({
-          where: {
-            id: turn.runId,
-            threadId: turn.threadId,
-            botId,
-            memberGrant: turn.grant,
-            status: "running",
-          },
-          select: { id: true },
-        }))
+        run.threadId !== turn.threadId ||
+        run.botId !== botId ||
+        run.memberGrant !== turn.grant ||
+        run.status !== "running"
       )
         throw new IsolationError();
       if (action.kind !== "suggest") {
