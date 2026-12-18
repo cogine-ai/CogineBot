@@ -3,12 +3,17 @@ import type { PrismaClient } from "@rakazo/db";
 import { readTeamContext } from "@rakazo/db";
 import { byteLength, truncateUtf8 } from "../utf8.js";
 
-function fitNote(content: string) {
+function fitNote(note: string) {
+  const content = escapePromptData(note);
   const limit = 16384;
   if (byteLength(content) <= limit) return content;
   const gap = "\n[… omitted …]\n";
-  const start = truncateUtf8(content, limit / 2);
-  return start + gap + truncateUtf8(content, limit - byteLength(start + gap), "end");
+  // Every & in the escaped content starts an entity. Drop partial entities at either cut.
+  const start = truncateUtf8(content, limit / 2).replace(/&[a-z]*$/, "");
+  const end = truncateUtf8(content, limit - byteLength(start + gap), "end");
+  const beforeEnd = content.length - end.length - 1;
+  const splitEntity = content.lastIndexOf("&", beforeEnd) > content.lastIndexOf(";", beforeEnd);
+  return start + gap + (splitEntity ? end.slice(end.indexOf(";") + 1) : end);
 }
 
 export function renderTeamNotes(
@@ -20,7 +25,7 @@ export function renderTeamNotes(
       const note = notes[scope];
       if (!note?.content) return [];
       return [
-        `<${scope}_memory revision="${note.revision}">\n${escapePromptData(fitNote(redactSecrets(note.content, secrets)))}\n</${scope}_memory>`,
+        `<${scope}_memory revision="${note.revision}">\n${fitNote(redactSecrets(note.content, secrets))}\n</${scope}_memory>`,
       ];
     })
     .join("\n");

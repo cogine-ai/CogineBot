@@ -480,6 +480,10 @@ export const ThreadMessageSchema = z.object({
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
 
+export function isOwnThreadMessage(message: Pick<ThreadMessage, "role" | "teammate">): boolean {
+  return message.role === "user" && message.teammate === undefined;
+}
+
 export function canReactToThreadMessage(message: Pick<ThreadMessage, "id" | "blocks">): boolean {
   return (
     !message.id.startsWith("progress:") &&

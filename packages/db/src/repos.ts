@@ -359,6 +359,9 @@ function mapBot<T extends string | null>(
   };
 }
 
+// Published shared chats appear as member rows even for their creator.
+const ownedRosterFilter = { NOT: { sharedChat: true, teamAccessKey: { not: null } } };
+
 export function createRepos(prisma: PrismaClient) {
   async function saveBotSectionName(
     actor: Actor,
@@ -521,7 +524,7 @@ export function createRepos(prisma: PrismaClient) {
         where: {
           spaceId: { in: spaceIds },
           userId: actor.userId,
-          NOT: { sharedChat: true, teamAccessKey: { not: null } },
+          ...ownedRosterFilter,
           archivedAt: null,
         },
         select: {
@@ -858,8 +861,7 @@ export function createRepos(prisma: PrismaClient) {
       const bots = await prisma.bot.findMany({
         where: {
           id: options.botId,
-          ...(audience &&
-            !options.archived && { NOT: { sharedChat: true, teamAccessKey: { not: null } } }),
+          ...(audience && !options.archived && ownedRosterFilter),
           spaceId: actor.spaceId,
           userId: actor.userId,
           archivedAt: options.archived ? { not: null } : null,
@@ -1100,6 +1102,7 @@ export function createRepos(prisma: PrismaClient) {
             spaceId: actor.spaceId,
             userId: actor.userId,
             archivedAt: null,
+            ...ownedRosterFilter,
           },
           select: { id: true },
         });

@@ -863,8 +863,12 @@ it("reloads memory permissions when a shared chat switches to private during a s
     (node) => node.textContent === "Edit",
   );
   await act(async () => edit!.click());
-  await act(async () => button("Save").click());
-  expect(state.rpc.mock.calls.some(([p]) => p === "bots/changeTeamMemory")).toBe(true);
+  const save = button("Save");
+  await act(async () => {
+    save.click();
+    save.click();
+  });
+  expect(state.rpc.mock.calls.filter(([p]) => p === "bots/changeTeamMemory")).toHaveLength(1);
   shared = false;
   await refocus();
   await act(async () =>

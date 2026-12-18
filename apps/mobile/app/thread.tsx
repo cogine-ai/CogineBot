@@ -16,6 +16,7 @@ import {
   DelegatedApprovalAction,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
+  isOwnThreadMessage,
 } from "@rakazo/contracts";
 import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
 import {
@@ -1863,6 +1864,7 @@ function Thread({
     if (!botId && !groupId) return;
     const targetBotId = botId;
     const targetGroupId = groupId;
+    const targetThreadKey = activeThreadKey.current;
     const epoch = historyEpoch.current;
     const origin = {
       sessionGeneration: currentSessionGeneration(),
@@ -1920,7 +1922,7 @@ function Thread({
       setShowingSaved(false);
     }
     if (isCurrentTarget(targetBotId, targetGroupId)) {
-      feedback.refreshed(targetGroupId ?? targetBotId);
+      feedback.refreshed(targetThreadKey);
     }
     return (result.commit ? snapRef.current : result.snapshot) ?? undefined;
   }
@@ -2684,9 +2686,7 @@ function Thread({
       confirmEchoes(
         threadKey!,
         snap.messages.flatMap((message) =>
-          message.role === "user" && !message.teammate && message.seq !== undefined
-            ? [message.seq]
-            : [],
+          isOwnThreadMessage(message) && message.seq !== undefined ? [message.seq] : [],
         ),
       );
     }

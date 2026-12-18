@@ -521,6 +521,25 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(otherThread.memberGrant);
   }, 30000);
 
+  it("persists the personal roster order when its creator also owns a shared chat", async () => {
+    const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Planning" });
+    const inSpace = <T>(procedure: string, input = {}) =>
+      call<T>(procedure, input, ownerCookie, spaceId);
+    const first = await inSpace<Bot>("bots/create", { name: "Personal" });
+    const shared = await inSpace<Bot>("bots/create", { name: "Team", audience: "everyone" });
+    const last = await inSpace<Bot>("bots/create", { name: "Personal assistant" });
+    const list = () => inSpace<Bot[]>("bots/list");
+    const roster = await list();
+    expect(roster.find((bot) => bot.id === shared.id)?.chatAccess?.kind).toBe("member");
+    const botIds = roster.filter((bot) => bot.chatAccess?.kind !== "member").map((bot) => bot.id);
+    expect(botIds).toEqual([first.id, last.id]);
+    await inSpace("bots/reorder", { botIds: [last.id, first.id] });
+    expect((await list()).map((bot) => bot.id)).toEqual([last.id, first.id, shared.id]);
+    expect((await request("bots/reorder", { botIds: [last.id] }, ownerCookie, spaceId)).ok).toBe(
+      false,
+    );
+  });
+
   it("keeps one shared history with sender grants, private histories and independently editable notes", async () => {
     const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Studio" });
     const token = (await call<{ link: string }>("spaces/invite", { spaceId })).link.split(
@@ -584,9 +603,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const current = await sidebar(spaceId);
     expect(current?.preview).toBeTruthy();
     expect(await sidebar(owner.spaceId)).toEqual(current);
-    expect(await sidebar(owner.spaceId, memberCookie)).toEqual(
-      await sidebar(spaceId, memberCookie),
-    );
+    const memberEntry = await sidebar(spaceId, memberCookie);
+    expect(memberEntry).toMatchObject({ id: botId });
+    expect(await sidebar(owner.spaceId, memberCookie)).toEqual(memberEntry);
     const first = (await open(ownerCookie)).messages[0]!;
     expect(first.teammate).toBeTruthy();
     expect((await open(memberCookie)).messages[0]?.teammate).toBeUndefined();
@@ -712,19 +731,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       },
     };
     expect((await request("bots/changeTeamMemory", review, memberCookie, spaceId)).ok).toBe(false);
-    expect(
-      (
-        await request(
-          "bots/changeTeamMemory",
-          {
-            ...review,
-            action: { ...review.action, sentence: "Use Node.js. Also add a package." },
-          },
-          ownerCookie,
-          spaceId,
-        )
-      ).ok,
-    ).toBe(false);
+    for (const sentence of [
+      "Use Node.js. Also add a package.",
+      "Start builds now.Stop old jobs.",
+    ]) {
+      const response = await request(
+        "bots/changeTeamMemory",
+        { ...review, action: { ...review.action, sentence } },
+        ownerCookie,
+        spaceId,
+      );
+      expect(response.ok).toBe(false);
+    }
     const approved = await ownerCall<TeamMemory>("bots/changeTeamMemory", review);
     expect(approved).toMatchObject({
       revision: 3,

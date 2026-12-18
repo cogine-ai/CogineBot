@@ -4695,14 +4695,8 @@ export function ShellPage() {
         : newChat?.botIds.length === 1
           ? newChat.botIds[0]
           : initialBotTarget;
-      // Bind the send to the same audience that rendered this composer.
       const current = snapshotRef.current;
-      let target = groupTarget
-        ? { groupId: groupTarget }
-        : {
-            botId: botTarget,
-            ...(!newChat && memberGrant && { memberGrant }),
-          };
+      let destination = groupTarget ? { groupId: groupTarget } : { botId: botTarget };
       const targetMessages =
         !newChat &&
         current &&
@@ -4722,7 +4716,7 @@ export function ShellPage() {
           target:
             newChat && newChat.botIds.length > 1 && !reroutedToGroup
               ? { groupId: `new-chat:${newChat.id}:${newChat.botIds.join(",")}` }
-              : target,
+              : destination,
           mentions: plan.mentionPayload,
           routineIds: plan.routineIds,
           attachments,
@@ -4758,14 +4752,16 @@ export function ShellPage() {
       setSendError(null);
       let succeeded = false;
       try {
-        if (sharedChat && !memberGrant && !groupTarget && botTarget) {
+        // The server scopes a send nonce to its reader grant. Keep both across a lost response.
+        if (!newChat && !groupTarget && memberGrant) attempt.memberGrant ??= memberGrant;
+        if (sharedChat && !attempt.memberGrant && !groupTarget && botTarget) {
           // The first send can beat the initial GET. Never submit a shared draft without a reader.
           const opened = await rpc.threads.get({ botId: botTarget }, context);
           if (!opened.sharedChat || !opened.memberGrant) {
             await refreshBots();
             return false;
           }
-          target = { botId: botTarget, memberGrant: opened.memberGrant };
+          attempt.memberGrant = opened.memberGrant;
         }
         if (newChat && plan.shouldSend && !reroutedToGroup && newChat.botIds.length > 1) {
           const creation = groupCreationIntent(newChat, botsRef.current);
@@ -4779,9 +4775,12 @@ export function ShellPage() {
             );
           }
           groupTarget = newChat.groupId;
-          target = { groupId: groupTarget };
+          destination = { groupId: groupTarget };
         }
         if (!isCurrentAttempt()) return false;
+        const target = attempt.memberGrant
+          ? { ...destination, memberGrant: attempt.memberGrant }
+          : destination;
         const sendWithRoutines =
           plan.shouldRunRoutines &&
           attachments.some((item) =>

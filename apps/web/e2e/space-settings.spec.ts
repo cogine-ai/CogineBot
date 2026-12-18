@@ -953,13 +953,31 @@ test("a team switches conversations without sharing a private draft or transcrip
     const shared = member.getByTestId("composer-bar").getByRole("combobox");
     await expect(shared).toBeVisible();
     await shared.fill("Please prepare a welcome guide.");
+    await member
+      .getByTestId("composer-bar")
+      .locator('input[type="file"]')
+      .setInputFiles({
+        name: "outline.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("First day checklist"),
+      });
     await shared.press("Enter");
     await expect(
       page.getByText("Please prepare a welcome guide.", { exact: true }).first(),
     ).toBeVisible();
-    await expect(
-      page.getByRole("region", { name: "Messages" }).getByText("Blair", { exact: true }).first(),
-    ).toBeVisible();
+    const messages = page.getByRole("region", { name: "Messages" });
+    const row = messages
+      .locator("[data-message-id]")
+      .filter({ hasText: "outline.txt" })
+      .filter({ has: page.getByTestId("message-file-card") });
+    const sender = row.getByText("Blair", { exact: true });
+    const file = row.getByTestId("message-file-card");
+    await expect(sender).toBeVisible();
+    await expect(file).toBeVisible();
+    const left = (await row.boundingBox())!.x;
+    expect((await sender.boundingBox())!.x).toBeCloseTo(left, 0);
+    expect((await file.boundingBox())!.x).toBeCloseTo(left, 0);
+    expect((await row.getByTestId("message-user-bubble").boundingBox())!.x).toBeCloseTo(left, 0);
     await captureScreenshot(page, testInfo, "space-shared-chat-memory");
     if (!(await mode.isVisible())) await settings.click();
     await mode.selectOption("private");

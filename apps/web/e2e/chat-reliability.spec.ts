@@ -1719,6 +1719,55 @@ for (const scenario of ["short", "long", "from-history"] as const) {
   });
 }
 
+test("a first shared send keeps its nonce when opening the chat supplies the grant", async ({
+  page,
+}) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  const firstRead = deferred();
+  state.bots[2]!.threadId = null;
+  state.bots[2]!.chatAccess = {
+    kind: "member",
+    sharedChat: true,
+    grant: null,
+    revision: "r1",
+    canWithdraw: false,
+  };
+  state.thread = async (route, data) => {
+    if (data.botId !== "research-two") return json(route, data);
+    if (state.threadReads.filter((read) => read.botId === data.botId).length === 1)
+      await firstRead.promise;
+    return json(route, { ...data, sharedChat: true, memberGrant: "reader" });
+  };
+  state.send = (route) =>
+    state.sends.length === 1
+      ? route.abort("internetdisconnected")
+      : json(route, { runId: "run", taskId: "task", seq: 0 });
+  try {
+    await ready(page);
+    await page.locator('[data-roster-bot-id="research-two"]').click();
+    await expect
+      .poll(() => state.threadReads.some((read) => read.botId === "research-two"))
+      .toBe(true);
+    const composer = page.getByRole("combobox", { name: "Message Research Two", exact: true });
+    await composer.fill("Prepare the handover.");
+    await composer.press("Enter");
+    await expect(page.getByTestId("composer-error")).toBeVisible();
+    expect(state.sends[0]).toMatchObject({
+      memberGrant: "reader",
+      clientNonce: expect.any(String),
+    });
+    firstRead.resolve();
+    await expect.poll(stream.activeTargets).toEqual(["bot:research-two"]);
+    await composer.press("Enter");
+    await expect.poll(() => state.sends.length).toBe(2);
+    expect(state.sends[1]).toEqual(state.sends[0]);
+    expect(errors).toEqual([]);
+  } finally {
+    firstRead.resolve();
+  }
+});
+
 test("a lost send receipt is never replayed automatically, and manual retry retains newer edits", async ({
   page,
 }, testInfo) => {

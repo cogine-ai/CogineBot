@@ -48,6 +48,7 @@ describe("single Bot message groups", () => {
     const first = message("first", 0, { role: "user" });
     const second = message("second", 1, { role: "user" });
     expect(continuesSingleBotGroup(first, second, botId, new Set())).toBe(true);
+    expect(continuesSingleBotGroup(first, { ...second, teammate: "Blair" }, botId)).toBe(false);
     expect(continuesSingleBotGroup(undefined, second, botId, new Set())).toBe(false);
   });
 });

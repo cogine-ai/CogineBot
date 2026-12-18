@@ -11,6 +11,7 @@ export function useTeamMemory(request: (action?: Action) => Promise<TeamMemory>)
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
+  const saving = useRef(false);
   useEffect(() => {
     const current = ++generation.current;
     setData(undefined);
@@ -27,11 +28,13 @@ export function useTeamMemory(request: (action?: Action) => Promise<TeamMemory>)
     );
     return () => {
       generation.current++;
+      saving.current = false;
     };
   }, [request, reload]);
 
   async function commit(action: Action) {
-    if (busy) return;
+    if (saving.current) return;
+    saving.current = true;
     const current = ++generation.current;
     setBusy(true);
     setFailed(false);
@@ -43,7 +46,10 @@ export function useTeamMemory(request: (action?: Action) => Promise<TeamMemory>)
     } catch {
       if (generation.current === current) setFailed(true);
     } finally {
-      if (generation.current === current) setBusy(false);
+      if (generation.current === current) {
+        saving.current = false;
+        setBusy(false);
+      }
     }
   }
   function save() {
