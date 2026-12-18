@@ -1,4 +1,34 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Bot memory": "Bot-Gedächtnis",
+  "Can edit": "Kann bearbeiten",
+  Conversation: "Unterhaltung",
+  "Couldn’t update memory.": "Das Gedächtnis konnte nicht aktualisiert werden.",
+  Decline: "Ablehnen",
+  "Discard and reload": "Änderungen verwerfen und neu laden",
+  "Each person returns to their own chat. Shared history stays separate.":
+    "Alle kehren in ihren eigenen Chat zurück. Der gemeinsame Verlauf bleibt getrennt.",
+  Edit: "Bearbeiten",
+  "Everyone can see the shared chat.": "Alle können den gemeinsamen Chat sehen.",
+  "New members can see bot memory and shared history, including files, when shared chat is active.":
+    "Neue Mitglieder sehen das Bot-Gedächtnis. Wenn der gemeinsame Chat aktiv ist, sehen sie auch dessen Verlauf und Dateien.",
+  "New members can see bot memory.": "Neue Mitglieder sehen das Bot-Gedächtnis.",
+  "No notes yet": "Noch keine Notizen",
+  "Private chats": "Private Chats",
+  "Resume the shared chat?": "Gemeinsamen Chat fortsetzen?",
+  "Shared chat": "Gemeinsamer Chat",
+  "Shared chat · Everyone can edit": "Gemeinsamer Chat · Alle können den Bot bearbeiten",
+  "Shared chat · Only you and the Space owner can edit":
+    "Gemeinsamer Chat · Nur du und der Space-Inhaber können den Bot bearbeiten",
+  "Space memory": "Space-Gedächtnis",
+  "Start a shared chat?": "Gemeinsamen Chat starten?",
+  Suggestion: "Vorschlag",
+  Suggestions: "Vorschläge",
+  "Switch to private chats?": "Zu privaten Chats wechseln?",
+  "The shared chat starts empty. Private chats stay private.":
+    "Der gemeinsame Chat beginnt leer. Private Chats bleiben privat.",
+  "They’ll see the shared history and files. Private chats stay private.":
+    "Sie sehen den gemeinsamen Chatverlauf und die Dateien. Private Chats bleiben privat.",
+  "Your private memory": "Dein privates Gedächtnis",
   "Archive {name}?": "{name} archivieren?",
   "Active runs will stop and routines will be disabled.":
     "Laufende Aufgaben werden gestoppt und Routinen deaktiviert.",

@@ -694,6 +694,62 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: personal.id }]);
   }, 30000);
 
+  it("keeps successive decisions in each scope and gives a personal bot only the Space notes", async () => {
+    const personal = await createQuietBot("Personal guide");
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Team guide",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId });
+    const toolCalls = [
+      { name: "remember", args: { content: "Use short examples." } },
+      { name: "save_shared_memory", args: { content: "Office opens at nine." } },
+      { name: "remember", args: { content: "Use short examples." } },
+      { name: "remember", args: { content: "Link the guide." } },
+      { name: "save_shared_memory", args: { content: "Lunch starts at noon." } },
+    ];
+    const run = handles.runtime.run.bind(handles.runtime);
+    const runtime = vi
+      .spyOn(handles.runtime, "run")
+      .mockImplementation((request, context) =>
+        run(
+          request.botId === botId
+            ? { ...request, script: [{ toolCalls, assistant: "Saved.", complete: true }] }
+            : request,
+          context,
+        ),
+      );
+    try {
+      const { runId } = await call<{ runId: string }>("threads/send", {
+        botId,
+        memberGrant,
+        text: "Confirmed for this bot. Use short examples. Link the guide. Save for the Space. Office opens at nine. Lunch starts at noon.",
+      });
+      await expectCompleted([runId]);
+      const { spaceId } = owner;
+      expect(await call("bots/teamMemory", { spaceId, botId })).toMatchObject({
+        content: "Use short examples.\nLink the guide.\n",
+        revision: 2,
+      });
+      expect(await call("bots/teamMemory", { spaceId })).toMatchObject({
+        content: "Office opens at nine.\nLunch starts at noon.\n",
+        revision: 2,
+      });
+      const next = await call<{ runId: string }>("threads/send", {
+        botId: personal.id,
+        text: "What are the office hours?",
+      });
+      await expectCompleted([next.runId]);
+      const instructions = runtime.mock.calls.find(([req]) => req.runId === next.runId)?.[0]
+        .instructions;
+      expect(instructions).toContain("Office opens at nine.\nLunch starts at noon.");
+      expect(instructions).not.toContain("Use short examples.");
+    } finally {
+      runtime.mockRestore();
+    }
+  });
+
   it("isolates a shared bot by member and fences withdrawn chats", async () => {
     const { id: botId } = await createQuietBot("Private assistant");
     const target = { botId };

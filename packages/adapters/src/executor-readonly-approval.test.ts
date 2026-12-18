@@ -529,6 +529,7 @@ function fixture({
       >(async () => ({ count: 1 })),
     },
     spaceModelPreference: { findFirst: vi.fn(async () => null) },
+    teamNote: { findFirst: vi.fn(async () => null) },
     userModelCredential: {
       findFirst: vi.fn(async () => null),
       findMany: vi.fn(async () => []),

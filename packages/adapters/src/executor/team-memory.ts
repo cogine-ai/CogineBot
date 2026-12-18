@@ -29,7 +29,7 @@ export async function ownerTeamNotes(
   },
   secrets: string[],
 ) {
-  if (!bot.teamAccessKey || bot.sharedChat) return "";
-  const notes = await readTeamContext(prisma, bot, bot.id);
+  if (bot.sharedChat) return "";
+  const notes = await readTeamContext(prisma, bot, bot.teamAccessKey ? bot.id : undefined);
   return renderTeamNotes(notes, secrets);
 }

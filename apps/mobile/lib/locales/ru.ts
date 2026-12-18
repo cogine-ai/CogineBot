@@ -1,4 +1,34 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Bot memory": "Память бота",
+  "Can edit": "Может редактировать",
+  Conversation: "Режим чата",
+  "Couldn’t update memory.": "Не удалось обновить память.",
+  Decline: "Отклонить",
+  "Discard and reload": "Отменить изменения и загрузить заново",
+  "Each person returns to their own chat. Shared history stays separate.":
+    "Все вернутся в свои личные чаты. История общего чата сохранится отдельно.",
+  Edit: "Изменить",
+  "Everyone can see the shared chat.": "Общий чат виден всем.",
+  "New members can see bot memory and shared history, including files, when shared chat is active.":
+    "Новым участникам доступна память бота. Когда включён общий чат, они также видят его историю и файлы.",
+  "New members can see bot memory.": "Новым участникам доступна память бота.",
+  "No notes yet": "Пока нет заметок",
+  "Private chats": "Личные чаты",
+  "Resume the shared chat?": "Продолжить общий чат?",
+  "Shared chat": "Общий чат",
+  "Shared chat · Everyone can edit": "Общий чат · Все могут редактировать бота",
+  "Shared chat · Only you and the Space owner can edit":
+    "Общий чат · Изменять бота можете только вы и владелец пространства",
+  "Space memory": "Память пространства",
+  "Start a shared chat?": "Начать общий чат?",
+  Suggestion: "Предложение",
+  Suggestions: "Предложения",
+  "Switch to private chats?": "Перейти к личным чатам?",
+  "The shared chat starts empty. Private chats stay private.":
+    "Общий чат начнётся с чистого листа. Личные чаты останутся закрытыми.",
+  "They’ll see the shared history and files. Private chats stay private.":
+    "Они увидят историю общего чата и файлы. Личные чаты останутся закрытыми.",
+  "Your private memory": "Ваша личная память",
   "Archive {name}?": "Архивировать {name}?",
   "Active runs will stop and routines will be disabled.":
     "Текущие задачи остановятся, а регулярные задачи будут отключены.",

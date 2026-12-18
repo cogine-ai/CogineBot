@@ -53,22 +53,24 @@ async function authorize(tx: Tx, viewer: Viewer, botId?: string) {
   };
 }
 
+const latestNote = {
+  orderBy: { revision: "desc" },
+  select: { revision: true, content: true },
+} as const;
+
 function latest(tx: Tx, { spaceId, botId }: Target) {
-  return tx.teamNote.findFirst({
-    where: { spaceId, botId: botId ?? null },
-    orderBy: { revision: "desc" },
-    select: { revision: true, content: true },
-  });
+  return tx.teamNote.findFirst({ where: { spaceId, botId: botId ?? null }, ...latestNote });
 }
 
 // The Space lock also serializes the first write, where no revision exists to lock.
 async function save(tx: Tx, target: Target, content: string, expected: number, operation: string) {
   const current = await latest(tx, target);
-  if ((current?.content ?? "") === content) return;
+  if ((current?.content ?? "") === content) return current;
   if ((current?.revision ?? 0) !== expected)
     throw new ChatRevisionConflict("Memory changed. Reload before saving.");
   if (content.length > 32000 || redactSecrets(content, []) !== content) throw new IsolationError();
-  await tx.teamNote.create({
+  return tx.teamNote.create({
+    select: latestNote.select,
     data: {
       spaceId: target.spaceId,
       botId: target.botId,
@@ -149,20 +151,26 @@ export async function teamMemory(
 }
 
 export async function readTeamContext(prisma: PrismaClient, viewer: Viewer, botId?: string) {
-  return runAsSystem("read only the notes for this sender's Space and team bot", () =>
-    prisma.$transaction(async (tx) => {
-      const rights = await authorize(tx, viewer, botId);
-      const space = await latest(tx, { spaceId: viewer.spaceId });
-      const bot = botId ? await latest(tx, { spaceId: viewer.spaceId, botId }) : null;
-      return {
-        bot,
-        space,
-        sharedChat: rights.sharedChat,
-        editor: rights.editor,
-        owner: rights.owner,
-      };
-    }),
-  );
+  const { spaceId, userId } = viewer;
+  return runAsSystem("read only the notes for this sender's Space and team bot", async () => {
+    if (!botId) {
+      const space = await prisma.teamNote.findFirst({
+        where: {
+          spaceId,
+          botId: null,
+          space: { deletingAt: null, memberships: { some: { userId } } },
+        },
+        ...latestNote,
+      });
+      return { bot: null, space };
+    }
+    return prisma.$transaction(async (tx) => {
+      await authorize(tx, viewer, botId);
+      const space = await latest(tx, { spaceId });
+      const bot = await latest(tx, { spaceId, botId });
+      return { bot, space };
+    });
+  });
 }
 
 export async function learnFromTurn(
@@ -199,15 +207,10 @@ export async function learnFromTurn(
             : !rights.sharedChat && !rights.owner
         )
           throw new IsolationError();
-        if (!(await tx.teamNote.findUnique({ where: { operation } })))
-          await save(
-            tx,
-            { spaceId, botId: action.kind === "bot" ? botId : undefined },
-            action.content,
-            action.revision,
-            operation,
-          );
-        return;
+        const target = { spaceId, botId: action.kind === "bot" ? botId : undefined };
+        if (await tx.teamNote.findUnique({ where: { operation }, select: { id: true } }))
+          return latest(tx, target);
+        return save(tx, target, action.content, action.revision, operation);
       }
       if (rights.sharedChat || !rights.maintainer) throw new IsolationError();
       const sentence = action.sentence.trim();

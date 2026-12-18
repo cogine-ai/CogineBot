@@ -111,12 +111,10 @@ export async function executeMemberTurn(
   ]);
   const owner = definition.space?.memberships[0]?.role === "owner";
   const shared = definition.sharedChat;
+  const { editor } = teamPermissions(definition, userId, owner);
   const notes = {
     bot: definition.teamNotes?.[0] ?? null,
     space: definition.space?.teamNotes[0] ?? null,
-    sharedChat: shared,
-    editor: teamPermissions(definition, userId, owner).editor,
-    owner,
   };
   const memory = shared ? null : await deps.memory.read({ scope: "bot", botId }, context);
   const bot = teamDefinition(definition);
@@ -151,8 +149,8 @@ export async function executeMemberTurn(
     .filter(
       (t) =>
         !disabled.has(t.name) &&
-        ((t.name === "remember" && (!shared || notes.editor)) ||
-          (t.name === "save_shared_memory" && (shared || notes.owner)) ||
+        ((t.name === "remember" && (!shared || editor)) ||
+          (t.name === "save_shared_memory" && (shared || owner)) ||
           (deps.artifacts && t.name === "read_file")),
     )
     .map((t) =>
@@ -263,7 +261,8 @@ export async function executeMemberTurn(
         redactSecrets(fact, deps.secrets) !== fact
       )
         throw new IsolationError();
-      const note = space ? notes.space : notes.bot;
+      const scope = space ? "space" : "bot";
+      const note = notes[scope];
       const revision = note?.revision ?? 0;
       const prior = note?.content ?? "";
       const content = correction
@@ -271,7 +270,8 @@ export async function executeMemberTurn(
         : appendMemoryFact(prior, fact);
       if (content === undefined || (correction && correction.expectedRevision !== revision))
         throw new Error("Review the current memory.");
-      await learnFromTurn(deps.prisma, turn, { kind: space ? "space" : "bot", content, revision });
+      const saved = await learnFromTurn(deps.prisma, turn, { kind: scope, content, revision });
+      if (saved) notes[scope] = saved;
       return { saved: true };
     }
     const current = (await deps.memory.read({ scope: "bot", botId, path }, context)).documents[0];

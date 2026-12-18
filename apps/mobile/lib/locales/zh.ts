@@ -1,4 +1,33 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Bot memory": "Bot 记忆",
+  "Can edit": "可编辑",
+  Conversation: "聊天模式",
+  "Couldn’t update memory.": "无法更新记忆。",
+  Decline: "拒绝",
+  "Discard and reload": "放弃更改并重新加载",
+  "Each person returns to their own chat. Shared history stays separate.":
+    "每个人都将回到自己的私聊。共享聊天记录会单独保留。",
+  Edit: "编辑",
+  "Everyone can see the shared chat.": "所有人都能看到共享聊天。",
+  "New members can see bot memory and shared history, including files, when shared chat is active.":
+    "新成员可以查看 Bot 记忆。开启共享聊天后，他们还可以查看共享聊天记录和文件。",
+  "New members can see bot memory.": "新成员可以查看 Bot 记忆。",
+  "No notes yet": "暂无笔记",
+  "Private chats": "每人私聊",
+  "Resume the shared chat?": "继续之前的共享聊天？",
+  "Shared chat": "共享聊天",
+  "Shared chat · Everyone can edit": "共享聊天 · 所有人均可编辑",
+  "Shared chat · Only you and the Space owner can edit": "共享聊天 · 只有你和空间所有者可编辑",
+  "Space memory": "空间记忆",
+  "Start a shared chat?": "开始共享聊天？",
+  Suggestion: "建议",
+  Suggestions: "建议",
+  "Switch to private chats?": "切换到每人私聊？",
+  "The shared chat starts empty. Private chats stay private.":
+    "共享聊天将从空白开始。私聊内容仍然保密。",
+  "They’ll see the shared history and files. Private chats stay private.":
+    "他们将看到共享聊天记录和文件。私聊内容仍然保密。",
+  "Your private memory": "你的私人记忆",
   "Archive {name}?": "归档 {name}？",
   "Active runs will stop and routines will be disabled.": "正在运行的任务将停止，例行任务将停用。",
   "Active runs will stop. The Space owner takes over team bots.":
