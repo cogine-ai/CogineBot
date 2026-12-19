@@ -2232,6 +2232,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
         });
       };
+      const enqueueRoutineRetry = (at: Date) =>
+        deps.jobs.enqueue(routineRetryJob(runId, at)).catch(() => {
+          // Finalization committed the intent. The reconciler republishes a lost wake.
+          getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
+        });
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
@@ -2274,12 +2279,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         if (!failed) return;
         endRunAfterFinalization();
-        if (failed.routineRetryAt) {
-          await deps.jobs.enqueue(routineRetryJob(runId, failed.routineRetryAt)).catch(() => {
-            // Finalization committed the intent. The reconciler republishes a lost wake.
-            getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
-          });
-        }
+        if (failed.routineRetryAt) await enqueueRoutineRetry(failed.routineRetryAt);
         if (
           failurePauseSource &&
           failureCause &&
@@ -2466,6 +2466,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 openedModelStream = await mayDispatchModel(signal);
                 return openedModelStream;
               },
+              registerScreen: ({ lease, ...release }) => {
+                computerLease = lease;
+                screenRelease = release;
+              },
               onWork: () => {
                 memberWorkStarted = true;
               },
@@ -2494,7 +2498,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 "error.type": error instanceof Error ? error.constructor.name : typeof error,
               });
             }
-            return { outcome: "failed" as const, error: "Could not complete this private chat." };
+            return {
+              outcome: "failed" as const,
+              error: "Could not complete this private chat.",
+              retryRoutine:
+                run.trigger === "routine" &&
+                error instanceof TransientModelError &&
+                openedModelStream &&
+                !memberWorkStarted,
+            };
           });
           if (!result || signal.aborted || !leaseValid) return;
           const finished = await deps.events.finalizeRun({
@@ -2506,10 +2518,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             attemptId: attempt.id,
             leaseOwner: workerId,
             leaseFence: fence,
+            ...(result.outcome === "completed" && run.trigger === "routine" && run.routineId
+              ? { routineId: run.routineId }
+              : {}),
             ...result,
           });
           if (finished) {
             endRunAfterFinalization();
+            if (finished.routineRetryAt) await enqueueRoutineRetry(finished.routineRetryAt);
             trace.setMeta({ member_chat: true });
             trace.finish(result.outcome);
           }

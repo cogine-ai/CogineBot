@@ -83,7 +83,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
       resolve,
       { owner: "worker", fence: 1 },
       new AbortController().signal,
-      { beforeDispatch: async () => true, onWork: vi.fn() },
+      { beforeDispatch: async () => true, onWork: vi.fn(), registerScreen: vi.fn() },
     );
   };
   return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents };
@@ -259,6 +259,7 @@ describe("private member execution", () => {
       { threadId: run.threadId, grant: run.memberGrant, lease: { owner: "worker", fence: 1 } },
       async () => {},
       Array(ATTACHMENT_MAX_COUNT - 1).fill({ kind: "file" }),
+      vi.fn(),
     );
     const attach = (id: string) => tool("attach_file", { path: "report.md" }, id);
     const [first, second] = await Promise.allSettled([attach("first"), attach("second")]);

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { routineRetryJob } from "@rakazo/adapter-kit";
 import {
   expireComputerControl,
   LocalAgentHomeStore,
@@ -32,6 +33,7 @@ import {
   requiresTeamAccess,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { TransientModelError } from "../../../packages/adapters/src/model-output-recovery.js";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -923,6 +925,105 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await privateHistory()).toEqual(before);
   });
 
+  it.each(["retry", "reopened", "partial", "tool"] as const)(
+    "handles a transient failure on a member one-shot timer (%s)",
+    async (scenario) => {
+      const { spaceId } = owner;
+      const { id: botId } = await call<Bot>("bots/create", {
+        name: "Reminder",
+        audience: "everyone",
+      });
+      const change = async (sharedChat: boolean) => {
+        const { revision } = await call<BotAudience>("bots/audience", { spaceId, botId });
+        await call("bots/changeAudience", {
+          spaceId,
+          botId,
+          revision,
+          change: { kind: "mode", sharedChat, deleteComputers: 0 },
+        });
+      };
+      await change(false);
+      const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
+      const { threadId, memberGrant } = await open();
+      const { id: routineId } = await call<{ id: string }>(
+        "routines/create",
+        {
+          botId,
+          memberGrant,
+          name: "Check",
+          prompt: "Check the schedule",
+          crons: ["@once"],
+          active: false,
+        },
+        memberCookie,
+        spaceId,
+      );
+      const due = new Date(Date.now() - 1000);
+      await handles.prisma.routine.update({
+        where: { id: routineId },
+        data: { active: true, nextRunAt: due },
+      });
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          if (request.threadId !== threadId) return yield* run(request, context);
+          if (scenario === "partial") yield { type: "text" as const, text: "Started." };
+          if (scenario === "tool")
+            yield {
+              type: "tool" as const,
+              name: "remember",
+              args: { content: "Check the schedule" },
+              executionId: "remember-schedule",
+            };
+          throw new TransientModelError("Temporary provider outage");
+        });
+      try {
+        await handles.executor.wakeRoutine(routineId, due.toISOString());
+        await handles.awaitIdle!();
+      } finally {
+        runtime.mockRestore();
+      }
+      const source = await handles.prisma.run.findFirstOrThrow({ where: { routineId } });
+      expect(source).toMatchObject({ status: "failed", threadId, memberGrant });
+      if (scenario === "partial" || scenario === "tool") {
+        if (scenario === "tool")
+          expect(
+            await handles.prisma.memoryDocument.count({ where: { memberThreadId: threadId } }),
+          ).toBe(1);
+        expect(source.routineRetryAt).toBeNull();
+        return;
+      }
+      expect(source.routineRetryAt).toBeInstanceOf(Date);
+      if (scenario === "reopened") {
+        await change(true);
+        await change(false);
+        expect((await open()).memberGrant).not.toBe(memberGrant);
+      }
+      await handles.prisma.run.update({
+        where: { id: source.id },
+        data: { routineRetryAt: due },
+      });
+      await handles.jobs.enqueue({ ...routineRetryJob(source.id, due), replaceKey: undefined });
+      await handles.awaitIdle!();
+      const retries = await handles.prisma.run.findMany({ where: { retryOfRunId: source.id } });
+      if (scenario === "reopened") {
+        expect(await handles.prisma.run.findUnique({ where: { id: source.id } })).toMatchObject({
+          routineRetryAt: null,
+        });
+        expect(retries).toEqual([]);
+        return;
+      }
+      expect(retries).toMatchObject([
+        { status: "completed", threadId, memberGrant, userId: member.userId },
+      ]);
+      expect(await handles.prisma.routine.findUnique({ where: { id: routineId } })).toMatchObject({
+        active: false,
+        latestRunId: retries[0]!.id,
+      });
+    },
+  );
+
   it("keeps member computers, recordings and timers off the original and shared threads", async () => {
     const { spaceId } = owner;
     const { id: botId } = await call<Bot>("bots/create", {
@@ -982,6 +1083,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       content: "Private",
     });
     await use("computer/release");
+    const observe = vi.spyOn(handles.sandbox, "observe");
+    const act = vi.spyOn(handles.sandbox, "act");
     const run = handles.runtime.run.bind(handles.runtime);
     const scripted = vi.spyOn(handles.runtime, "run").mockImplementation((request, context) =>
       run(
@@ -991,6 +1094,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
               script: [
                 {
                   toolCalls: [
+                    { name: "computer_observe", args: {} },
+                    { name: "computer_act", args: { actions: [{ kind: "move", x: 10, y: 10 }] } },
                     { name: "write_file", args: { path: "draft.md", content: "Working copy" } },
                     { name: "attach_file", args: { path: "draft.md" } },
                   ],
@@ -1008,7 +1113,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         text: "Create and attach draft.md.",
       });
       await expectCompleted([sent.runId]);
+      await handles.awaitIdle!();
+      const lease = await handles.prisma.computerExecutionLease.findUniqueOrThrow({
+        where: { computerId_botId: { computerId: before.id, botId } },
+      });
+      expect(lease.runId).toBe(sent.runId);
+      expect(lease.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+      const screenLeaseId = `${sent.runId}:${lease.fence}`;
+      expect(observe.mock.calls.at(-1)?.[1].screenLeaseId).toBe(screenLeaseId);
+      expect(act.mock.calls.at(-1)?.[2].screenLeaseId).toBe(screenLeaseId);
     } finally {
+      observe.mockRestore();
+      act.mockRestore();
       scripted.mockRestore();
     }
     const attached = await handles.prisma.artifact.findFirstOrThrow({
@@ -1094,9 +1210,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
     expect(await handles.prisma.computer.findUnique({ where: { id: before.id } })).toBeNull();
     expect((await machine()).id).not.toBe(before.id);
-    expect(await handles.prisma.artifact.findUnique({ where: { id: attached.id } })).toMatchObject({
-      memberThreadId: first.threadId,
-    });
+    expect(
+      await call("artifacts/get", { botId, artifactId: attached.id }, memberCookie, spaceId),
+    ).toMatchObject({ contentBase64: Buffer.from("Working copy").toString("base64") });
     await fire();
     const fired = await handles.prisma.run.findFirstOrThrow({
       where: { routineId: routine.id, id: { not: runId } },

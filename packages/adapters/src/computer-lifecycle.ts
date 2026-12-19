@@ -965,22 +965,36 @@ export async function acquireDedicatedScreenLeaseFence(
     botId: string;
     workerId: string;
     runFence: number;
+    memberGrant?: string;
   },
 ): Promise<ComputerExecutionLease> {
   return prisma.$transaction(async (tx) => {
     // Lock in a fixed order and fail fast if assignment or worker ownership is changing.
-    const assignedBot = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM bots
-      WHERE id = ${input.botId}
-        AND "computerId" = ${input.computerId}
-        AND "computerSwitching" = false
-      FOR UPDATE SKIP LOCKED`;
-    if (assignedBot.length !== 1) throw new ComputerBusyError();
+    if (input.memberGrant) {
+      // A member screen belongs to the run's private thread, independent of Bot.computerId.
+      const assigned = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT c.id FROM threads t
+        JOIN computers c ON c."memberThreadId" = t.id AND c."userId" = t."userId" AND c."spaceId" = t."spaceId"
+        JOIN runs r ON r."threadId" = t.id AND r."userId" = t."userId" AND r."memberGrant" = t."memberGrant"
+        WHERE t."memberBotId" = ${input.botId} AND t."memberGrant" = ${input.memberGrant}
+          AND r.id = ${input.runId} AND c.id = ${input.computerId}
+          AND c.scope = 'member' AND c."memberCleanup" IS NULL
+        FOR UPDATE OF t, c SKIP LOCKED`;
+      if (assigned.length !== 1) throw new ComputerBusyError();
+    } else {
+      const assignedBot = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM bots
+        WHERE id = ${input.botId}
+          AND "computerId" = ${input.computerId}
+          AND "computerSwitching" = false
+        FOR UPDATE SKIP LOCKED`;
+      if (assignedBot.length !== 1) throw new ComputerBusyError();
 
-    const computer = await tx.$queryRaw<Array<{ id: string; scope: string }>>`
-      SELECT id, scope FROM computers WHERE id = ${input.computerId} FOR UPDATE SKIP LOCKED`;
-    if (computer.length !== 1 || computer[0]?.scope !== "dedicated") {
-      throw new ComputerBusyError();
+      const computer = await tx.$queryRaw<Array<{ id: string; scope: string }>>`
+        SELECT id, scope FROM computers WHERE id = ${input.computerId} FOR UPDATE SKIP LOCKED`;
+      if (computer.length !== 1 || computer[0]?.scope !== "dedicated") {
+        throw new ComputerBusyError();
+      }
     }
 
     await lockOwnedRun(tx, input);

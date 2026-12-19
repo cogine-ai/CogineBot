@@ -69,6 +69,18 @@ function fixture(status = "queued") {
   return { row, computer, computerUpdate, deps, jobs };
 }
 describe("background computer maintenance", () => {
+  it("reports both failures if an update and private cleanup fail together", async () => {
+    const { deps, computer, jobs } = fixture();
+    const update = new Error("queue unavailable");
+    const cleanup = new Error("cannot load withdrawn computers");
+    jobs.enqueue.mockRejectedValueOnce(update);
+    Object.assign(computer, { findMany: vi.fn().mockRejectedValueOnce(cleanup) });
+
+    await expect(
+      reconcileComputerMaintenance(deps as Parameters<typeof reconcileComputerMaintenance>[0]),
+    ).rejects.toMatchObject({ errors: [update, cleanup] });
+  });
+
   it("settles withdrawn computers even if a queued update cannot be published", async () => {
     const { deps, computer, jobs } = fixture();
     Object.assign(computer, {

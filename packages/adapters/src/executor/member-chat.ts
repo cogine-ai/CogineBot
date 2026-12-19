@@ -17,7 +17,11 @@ import { renderAgentMemoryContext } from "../memory-context.js";
 import { appendMemoryFact, correctMemoryFact, RememberCorrectionInput } from "../memory-tools.js";
 import { inferScript } from "../scripted-runtime.js";
 import { taughtSkillCatalog, withInvokedSkill } from "../teaching-session.js";
-import { memberWorkspace, memberWorkspaceTools } from "./member-workspace.js";
+import {
+  memberWorkspace,
+  memberWorkspaceTools,
+  type RegisterMemberScreen,
+} from "./member-workspace.js";
 import {
   botRoleOf,
   loadCurrentTurnImages,
@@ -61,6 +65,7 @@ export async function executeMemberTurn(
   control: {
     beforeDispatch: () => Promise<boolean>;
     onWork: () => void;
+    registerScreen: RegisterMemberScreen;
     quotaResume?: AgentRunRequest["quotaResume"];
   },
 ) {
@@ -191,7 +196,14 @@ export async function executeMemberTurn(
   const attachments: MessageBlock[] = [];
   const workspace =
     computer &&
-    memberWorkspace(deps, context, { grant, threadId, lease: runLease }, authorize, attachments);
+    memberWorkspace(
+      deps,
+      context,
+      { grant, threadId, lease: runLease },
+      authorize,
+      attachments,
+      control.registerScreen,
+    );
   const tools = builtinAgentTools
     .filter(
       (t) =>

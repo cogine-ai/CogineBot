@@ -73,11 +73,17 @@ export async function computerBot(
 type CleanupDeps = Parameters<typeof sleepComputerIfIdle>[0] & { home: LocalAgentHomeStore };
 
 export async function reconcileComputerMaintenance(deps: CleanupDeps) {
-  try {
-    await reconcileComputerUpdates(deps);
-  } finally {
-    await reconcileMemberComputers(deps);
+  const failures: unknown[] = [];
+  for (const reconcile of [reconcileComputerUpdates, reconcileMemberComputers]) {
+    try {
+      await reconcile(deps);
+    } catch (error) {
+      failures.push(error);
+    }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(failures, "Computer updates and private computer cleanup both failed");
 }
 
 // The queue lives on the old computer row. A later allocation gets a new id,

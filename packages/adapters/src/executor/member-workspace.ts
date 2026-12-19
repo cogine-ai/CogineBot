@@ -1,4 +1,4 @@
-import type { AdapterContext } from "@rakazo/adapter-kit";
+import type { AdapterContext, ComputerRef } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
@@ -6,7 +6,12 @@ import { resolveActionApproval, toolRequiresApproval } from "@rakazo/core";
 import type { RunLease } from "@rakazo/db";
 import { IsolationError } from "@rakazo/db";
 import { scheduleComputerSleep } from "../computer-idle.js";
-import { provisionComputer, screenLeaseIdForRun } from "../computer-lifecycle.js";
+import {
+  acquireDedicatedScreenLeaseFence,
+  type ComputerExecutionLease,
+  provisionComputer,
+  screenLeaseIdForRun,
+} from "../computer-lifecycle.js";
 import { normalizeWorkspacePath } from "../computer-support.js";
 import { observationToolResult, parseComputerActions } from "../computer-tools.js";
 import type { ExecutorDeps } from "../executor.js";
@@ -22,15 +27,28 @@ export const memberWorkspaceTools = new Set([
   "computer_act",
 ]);
 
+export type RegisterMemberScreen = (screen: {
+  lease: ComputerExecutionLease;
+  computer: ComputerRef;
+  context: AdapterContext;
+  retained: { computerId: string; screenGeneration: number };
+}) => void;
+
 export function memberWorkspace(
   deps: ExecutorDeps,
-  context: AdapterContext & { botId: string; runId: string },
+  baseContext: AdapterContext & { botId: string; runId: string },
   member: { threadId: string; grant: string; lease: RunLease },
   authorize: () => Promise<void>,
   attachments: MessageBlock[],
+  registerScreen: RegisterMemberScreen,
 ) {
-  const { spaceId, userId, botId, runId } = context;
-  async function computer() {
+  const { spaceId, userId, botId, runId } = baseContext;
+  const context = {
+    ...baseContext,
+    screenLeaseId: screenLeaseIdForRun(null, runId, member.lease.fence),
+  };
+  let screenLease: Promise<ComputerExecutionLease> | undefined;
+  async function computer(use: "files" | "screen" = "files") {
     await authorize();
     const machine = await privateComputer(deps, context, botId, member.grant);
     if (!machine) throw new Error("Private computer unavailable or at capacity.");
@@ -38,14 +56,30 @@ export function memberWorkspace(
     const ref = await provisionComputer(
       deps,
       computerId,
-      {
-        ...context,
-        memberGrant: member.grant,
-        screenLeaseId: screenLeaseIdForRun(null, runId, member.lease.fence),
-      },
+      { ...context, memberGrant: member.grant },
       "bot",
     );
     scheduleComputerSleep(deps.jobs, computerId);
+    let lease: ComputerExecutionLease | undefined;
+    if (use === "screen") {
+      screenLease ??= acquireDedicatedScreenLeaseFence(deps.prisma, {
+        computerId,
+        botId,
+        runId,
+        workerId: member.lease.owner,
+        runFence: member.lease.fence,
+        memberGrant: member.grant,
+      });
+      lease = await screenLease;
+      if (lease.computerId !== computerId) throw new IsolationError();
+      context.screenLeaseId = screenLeaseIdForRun(lease, runId);
+      registerScreen({
+        lease,
+        computer: ref,
+        context,
+        retained: { computerId, screenGeneration: machine.screenGeneration },
+      });
+    }
     await authorize();
     const current = await deps.prisma.computer.findFirst({
       where: {
@@ -55,7 +89,25 @@ export function memberWorkspace(
         scope: "member",
         memberThreadId: member.threadId,
         memberCleanup: null,
-        memberThread: { memberGrant: member.grant, memberBotId: botId },
+        ...(lease && {
+          executionLeases: {
+            some: { botId, runId, fence: lease.fence, expiresAt: { gt: new Date() } },
+          },
+        }),
+        memberThread: {
+          memberGrant: member.grant,
+          memberBotId: botId,
+          runs: {
+            some: {
+              id: runId,
+              status: "running",
+              memberGrant: member.grant,
+              leaseOwner: member.lease.owner,
+              leaseFence: member.lease.fence,
+              leaseExpiresAt: { gt: new Date() },
+            },
+          },
+        },
         providerRef: ref.providerRef,
         state: "running",
         controlHolder: { not: "user" },
@@ -77,11 +129,11 @@ export function memberWorkspace(
     if (policy !== "allow" || toolRequiresApproval(name, false))
       return { error: "This action is not allowed in this private chat." };
     if (name === "computer_observe")
-      return observationToolResult(await deps.sandbox.observe(await computer(), context));
+      return observationToolResult(await deps.sandbox.observe(await computer("screen"), context));
     if (name === "computer_act") {
       const actions = parseComputerActions(args.actions);
       const result = await deps.sandbox.act(
-        await computer(),
+        await computer("screen"),
         { actions, observe: true, settleMs: 350 },
         context,
       );
