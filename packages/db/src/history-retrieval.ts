@@ -211,6 +211,39 @@ function bounded<T extends { messages: ReturnType<typeof reference>[] }>(respons
 const searchableText = Prisma.sql`jsonb_path_query_array(m.blocks,
   '$[*] ? (@.kind == "text" || @.kind == "channel_message" || @.kind == "bot_message_received" || @.kind == "bot_message_sent" || @.kind == "handoff").text')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").task')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").result')::text`;
 const columns = Prisma.sql`m.id, m.seq, m.role, m."runId", m."replyToMessageId", m."createdAt", m.blocks, t.id AS "threadId", t."groupId", t."botId"`;
+
+const searchableTextArray = Prisma.sql`(
+  jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "text" || @.kind == "channel_message" || @.kind == "bot_message_received" || @.kind == "bot_message_sent" || @.kind == "handoff").text')
+  || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").task')
+  || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").result')
+)`;
+
+const CJK_SCRIPT_RE = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
+const SEARCHABLE_LEXEME_RE = /\p{L}|\p{N}/u;
+
+/**
+ * PostgreSQL's 'simple' text-search configuration tokenizes only on whitespace/punctuation, so
+ * unspaced CJK text fails `plainto_tsquery`. For terms containing CJK characters, match against
+ * unescaped JSON string elements via `jsonb_array_elements_text` (avoiding raw JSON escape misses
+ * and `[]`/`"` syntax false positives), while keeping space-delimited ASCII terms on the
+ * GIN-indexed `to_tsvector('simple', ...)` path and skipping punctuation-only tokens that would
+ * otherwise yield an empty `plainto_tsquery` predicate matching zero rows.
+ */
+function historyQueryMatchSql(word: string): Prisma.Sql {
+  if (!CJK_SCRIPT_RE.test(word)) {
+    return Prisma.sql`to_tsvector('simple', ${searchableText}) @@ plainto_tsquery('simple', ${word})`;
+  }
+  const terms = word
+    .trim()
+    .split(/\s+/)
+    .filter((term) => CJK_SCRIPT_RE.test(term) || SEARCHABLE_LEXEME_RE.test(term));
+  const clauses = terms.map((term) =>
+    CJK_SCRIPT_RE.test(term)
+      ? Prisma.sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${searchableTextArray}) AS elem(val) WHERE strpos(lower(elem.val), lower(${term})) > 0)`
+      : Prisma.sql`to_tsvector('simple', ${searchableText}) @@ plainto_tsquery('simple', ${term})`,
+  );
+  return clauses.length === 1 ? clauses[0]! : Prisma.sql`(${Prisma.join(clauses, " AND ")})`;
+}
 const chatName = Prisma.sql`COALESCE(
     (SELECT b.name FROM bots b WHERE b.id = t."botId"),
     (SELECT g.name FROM chat_groups g WHERE g.id = t."groupId")
@@ -413,10 +446,7 @@ export async function searchHistory(
   const offset = input.offset ?? 0;
   if (!Number.isInteger(offset) || offset < 0 || offset > MAX_HISTORY_SEARCH_OFFSET)
     throw new Error("Invalid history offset");
-  const matches = queries.map(
-    (word) =>
-      Prisma.sql`to_tsvector('simple', ${searchableText}) @@ plainto_tsquery('simple', ${word})`,
-  );
+  const matches = queries.map((word) => historyQueryMatchSql(word));
   const kindFilter = input.kinds?.map((kind) =>
     kind === "bot_messages"
       ? Prisma.sql`jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "bot_message_sent" || @.kind == "bot_message_received" || @.kind == "handoff")')`

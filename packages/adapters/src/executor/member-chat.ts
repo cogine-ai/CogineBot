@@ -203,7 +203,9 @@ export async function executeMemberTurn(
     groupContext: undefined,
     messagingContext: undefined,
     redactedScratchpadContext: undefined,
-    hasHistoricalContext: history.length > 0,
+    // Private member chats do not inject compacted summaries or recalled semantic memory;
+    // keeping this constant prevents Turn 1 -> Turn 2 systemPrompt cache invalidation.
+    hasHistoricalContext: false,
     computerInstruction: "Only use the tools provided for this private chat.",
     workspaceInstruction: "",
     agentEnvironmentInstruction: undefined,

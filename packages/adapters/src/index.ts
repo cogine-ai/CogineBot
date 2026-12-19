@@ -15,6 +15,7 @@ export { supportsBackupModelKey, verifyBackupModelKey } from "./backup-model-key
 export * from "./billing-emulator.js";
 export * from "./bot-avatar.js";
 export * from "./bot-messages.js";
+export { returnBotMessageOutcome } from "./bot-messages.js";
 export * from "./bot-package.js";
 export type { ExpectedBotSecret } from "./bot-secrets.js";
 export {
@@ -184,6 +185,7 @@ export * from "./remote-mcp.js";
 export * from "./routine-timing.js";
 export * from "./run-execution.js";
 export * from "./run-secret.js";
+export * from "./run-timing-trace.js";
 export * from "./run-wakeup.js";
 export * from "./sandbox-factory.js";
 export * from "./sandbox-provider-env.js";
