@@ -26,7 +26,7 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
               command !== "docker"
                 ? undefined
                 : args[0] === "image" && args[1] === "inspect"
-                  ? `sha256:${(args[2]?.endsWith(":v0.9.0") ? "c" : "a").repeat(64)}`
+                  ? `sha256:${(args[2]?.startsWith("worker:") ? "d" : args[2]?.startsWith("api:") ? "c" : "a").repeat(64)}`
                   : args[0] === "inspect"
                     ? JSON.stringify({
                         image: `sha256:${"a".repeat(64)}`,
@@ -44,6 +44,7 @@ function createUpdaterApp(...[config, dependencies]: Parameters<typeof createAct
                             [...config.updateServices, "migrate"].map((name) => [
                               name,
                               {
+                                image: `${name}:${options.env?.RAKAZO_IMAGE_TAG}`,
                                 environment: {
                                   DATABASE_URL: "postgres://runtime:fake@database/app",
                                 },
@@ -336,6 +337,9 @@ describe("updater orchestration", () => {
     const run: UpdaterCommandRunner = async (command, args, options) => {
       calls.push({ command, args, env: options.env });
       if (command === "git") return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      if (args.includes("--computer-rollback"))
+        return failed("Team access requires a compatible rollback target");
+      if (args.includes("--plan-rollback")) return ok("rollback-writers=shared-chat\n");
       if (!args.includes("up") || args.includes("--exit-code-from")) return ok("prepared");
       upCalls += 1;
       return upCalls === 1 ? failed("api did not become healthy") : ok("restored");
@@ -361,8 +365,15 @@ describe("updater orchestration", () => {
       "migration-container",
       "migration-state",
       "verify-recovery",
+      "pin-rollback-api",
+      "pin-rollback-worker",
+      "verify-rollback-api",
+      "verify-rollback-worker",
       "recover",
     ]);
+    const checks = calls.filter(({ args }) => args.includes("--shared-chat-rollback"));
+    expect(checks.map(({ args }) => args[args.indexOf("-T") + 1])).toEqual(["api", "worker"]);
+    expect(checks.map(({ env }) => env?.RAKAZO_IMAGE_TAG)).toEqual(["v1.0.0", "v1.0.0"]);
     expect(record.restartAdvice).toMatch(/restored the previously running v1\.0\.0 image/);
     const composeUp = calls.filter(
       ({ args }) => args.includes("up") && !args.includes("--exit-code-from"),
@@ -385,6 +396,40 @@ describe("updater orchestration", () => {
     });
   });
 
+  it.each(["api", "worker", "unknown plan", "pending stop"])(
+    "keeps both services stopped if recovery cannot verify %s",
+    async (failure) => {
+      const fixture = await deployment();
+      const run: UpdaterCommandRunner = async (command, args) => {
+        if (command === "git") return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+        if (args.includes("--exit-code-from")) return failed("migration failed");
+        if (args.includes("--plan-rollback")) {
+          if (failure === "pending stop") return failed("Resolve unconfirmed computer stops");
+          return ok(
+            failure === "unknown plan"
+              ? "rollback-writers=unknown"
+              : "rollback-writers=shared-chat",
+          );
+        }
+        if (args.includes("--shared-chat-rollback") && args.includes(failure))
+          return failed("incompatible");
+        return ok();
+      };
+      const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+        repoUrl: "https://github.com/cogine-ai/CogineBot",
+        branch: "main",
+      });
+      const record = (await response.json()) as ServerUpdateRun;
+      expect(record).toMatchObject({ ok: false, restart: "manual" });
+      expect(record.steps.some((step) => step.id === "recover")).toBe(false);
+      const last =
+        failure === "api" || failure === "worker"
+          ? `verify-rollback-${failure}`
+          : "verify-recovery";
+      expect(record.steps.at(-1)).toMatchObject({ id: last, ok: false });
+    },
+  );
+
   it("resets a fork checkout when recreate fails after the fast-forward", async () => {
     const fixture = await deployment("RAKAZO_IMAGE_TAG=local\n");
     await mkdir(path.join(fixture.deployDir, ".git"));
@@ -402,6 +447,7 @@ describe("updater orchestration", () => {
       if (joined === "remote get-url origin") return ok("https://github.com/example/fork");
       if (args.includes("status") || joined === "ls-files --others --exclude-standard") return ok();
       if (args.includes("ls-remote")) return ok(`${targetCommit}\trefs/heads/main\n`);
+      if (args.includes("--plan-rollback")) return ok("rollback-writers=standard");
       if (command === "docker" && args.includes("up") && !args.includes("--exit-code-from")) {
         upCalls += 1;
         return upCalls === 1 ? failed("api did not become healthy") : ok("restored");
@@ -432,6 +478,10 @@ describe("updater orchestration", () => {
       "migration-state",
       "verify-recovery",
       "restore-checkout",
+      "pin-rollback-api",
+      "pin-rollback-worker",
+      "verify-rollback-api",
+      "verify-rollback-worker",
       "recover",
     ]);
     expect(calls).toContainEqual(["checkout", "-B", "main", currentCommit]);
@@ -477,14 +527,15 @@ describe("updater orchestration", () => {
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args, { env }) => {
       calls.push(args);
+      if (args.includes("--plan-rollback")) return ok("rollback-writers=shared-chat");
       if (args.includes("db:row-security") && env?.RAKAZO_IMAGE_TAG === "v0.9.0") {
         expect(await readFile(envFile, "utf8")).toBe(before);
         const file = args[args.lastIndexOf("--file") + 1]!;
         const { services } = JSON.parse(await readFile(file, "utf8"));
-        expect(services.migrate.image).toBe(`sha256:${"c".repeat(64)}`);
-        expect(services.migrate.environment.DATABASE_MIGRATION_URL).toBe("");
+        expect(services.api.image).toBe(`sha256:${"c".repeat(64)}`);
+        expect(services.migrate).toBeUndefined();
         expect(args).toEqual(expect.arrayContaining(["--pull", "never", "--no-deps"]));
-        expect(args.at(-1)).toBe("verify");
+        expect(args.at(-1)).toBe("--shared-chat-rollback");
         return failed("Policy mismatch");
       }
       return ok();
@@ -497,16 +548,30 @@ describe("updater orchestration", () => {
     expect(await readFile(envFile, "utf8")).toBe(before);
   });
 
-  it("rolls back from the cached image without trusting the registry tag again", async () => {
+  it("rechecks both pinned writers if shared chat becomes active before rollback stops them", async () => {
     const fixture = await deployment();
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args, { env }) => {
       calls.push(args);
-      if (args.includes("--computer-rollback")) {
+      if (args.includes("--plan-rollback")) {
         expect(env?.RAKAZO_IMAGE_TAG).toBe("v1.0.0");
         const file = args[args.lastIndexOf("--file") + 1]!;
         const { services } = JSON.parse(await readFile(file, "utf8"));
         expect(services.migrate.image).toBe(`sha256:${"a".repeat(64)}`);
+        return ok(
+          calls.some((row) => row.includes("stop"))
+            ? "rollback-writers=shared-chat"
+            : "rollback-writers=standard",
+        );
+      }
+      if (args.includes("db:row-security") || args.includes("up")) {
+        expect(env?.RAKAZO_IMAGE_TAG).toBe("v0.9.0");
+        const file = args[args.lastIndexOf("--file") + 1]!;
+        const { services } = JSON.parse(await readFile(file, "utf8"));
+        expect(services).toEqual({
+          api: { image: `sha256:${"c".repeat(64)}` },
+          worker: { image: `sha256:${"d".repeat(64)}` },
+        });
       }
       return ok();
     };
@@ -515,10 +580,45 @@ describe("updater orchestration", () => {
     expect(record.ok).toBe(true);
     expect(
       calls.filter((args) => args.includes("db:row-security")).map((args) => args.at(-1)),
-    ).toEqual(["verify", "--computer-rollback"]);
+    ).toEqual([
+      "--plan-rollback",
+      "verify",
+      "verify",
+      "--plan-rollback",
+      "--shared-chat-rollback",
+      "--shared-chat-rollback",
+    ]);
     expect(calls.some((args) => args.includes("pull"))).toBe(false);
     expect(calls.find((args) => args.includes("up"))).toEqual(
       expect.arrayContaining(["--pull", "never"]),
+    );
+  });
+
+  it("rechecks the running release before restoring it after a cached worker fails the second check", async () => {
+    const fixture = await deployment();
+    const checked: string[] = [];
+    const started: string[] = [];
+    let stopped = false;
+    const run: UpdaterCommandRunner = async (_command, args, { env }) => {
+      if (args.includes("stop")) stopped = true;
+      if (args.includes("--plan-rollback"))
+        return ok(stopped ? "rollback-writers=shared-chat" : "rollback-writers=standard");
+      if (args.includes("--shared-chat-rollback")) {
+        const service = args[args.indexOf("-T") + 1];
+        checked.push(`${env?.RAKAZO_IMAGE_TAG}:${service}`);
+        if (env?.RAKAZO_IMAGE_TAG === "v0.9.0" && service === "worker")
+          return failed("Shared chat unavailable");
+      }
+      if (args.includes("up")) started.push(env!.RAKAZO_IMAGE_TAG!);
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const record = (await response.json()) as ServerUpdateRun;
+    expect(record).toMatchObject({ ok: false, restart: "not-required" });
+    expect(checked).toEqual(["v0.9.0:api", "v0.9.0:worker", "v1.0.0:api", "v1.0.0:worker"]);
+    expect(started).toEqual(["v1.0.0"]);
+    expect(await readFile(path.join(fixture.deployDir, ".env"), "utf8")).toContain(
+      "RAKAZO_IMAGE_TAG=v1.0.0",
     );
   });
 

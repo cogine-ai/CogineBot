@@ -1214,6 +1214,7 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
         },
         connection: { findMany: vi.fn(async () => []) },
         spaceMember: { findUnique: vi.fn(async () => null) },
+        teamNote: { findFirst: vi.fn(async () => null) },
         space: {
           findUnique: vi.fn(async () => ({ allowAllWebsites: false })),
           findUniqueOrThrow: vi.fn(async () => ({ organizationId: "org-1" })),

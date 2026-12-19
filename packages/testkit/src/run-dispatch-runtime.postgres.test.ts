@@ -150,9 +150,8 @@ async function openApp(
   };
 }
 
-async function seed(
+async function seedBot(
   handles: AppHandles,
-  label: string,
   computerMode?: "dedicated",
   afterIntro?: () => Promise<void>,
 ) {
@@ -185,7 +184,16 @@ async function seed(
   );
   await afterIntro?.();
   const thread = await handles.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
-  const identity = { userId: me.userId, spaceId: me.spaceId, botId: bot.id, threadId: thread.id };
+  return { userId: me.userId, spaceId: me.spaceId, botId: bot.id, threadId: thread.id, cookie };
+}
+
+async function seed(
+  handles: AppHandles,
+  label: string,
+  computerMode?: "dedicated",
+  afterIntro?: () => Promise<void>,
+) {
+  const { cookie, ...identity } = await seedBot(handles, computerMode, afterIntro);
   const task = await handles.prisma.task.create({
     data: { ...identity, prompt: `Reply to ${label}.`, status: "queued" },
   });
@@ -276,7 +284,7 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
       });
       try {
         const { prisma, executor } = f.handles;
-        const { run, cookie, ...identity } = await seed(f.handles, "silent reply");
+        const { cookie, ...identity } = await seedBot(f.handles);
         const routine = await prisma.routine.create({
           data: {
             ...identity,
@@ -286,10 +294,18 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
             crons: ["0 * * * *"],
           },
         });
-        await prisma.task.update({ where: { id: run.taskId }, data: { prompt: routinePrompt } });
-        await prisma.run.update({
-          where: { id: run.id },
-          data: { trigger: "routine", routineId: routine.id },
+        // Finishing the intro can dispatch the next queued run immediately.
+        const task = await prisma.task.create({
+          data: { ...identity, prompt: routine.prompt, status: "queued" },
+        });
+        const run = await prisma.run.create({
+          data: {
+            ...identity,
+            taskId: task.id,
+            trigger: "routine",
+            routineId: routine.id,
+            status: "queued",
+          },
         });
         await executor.continueRun(run.id, "quiet-routine-fixture");
         await wait(async () =>

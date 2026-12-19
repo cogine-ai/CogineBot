@@ -82,8 +82,8 @@ if (command === "docker") {
     const environment = { DATABASE_URL: old && fixture.oldConfiguration === "different" ? "postgres://unverified:other-secret@database/app" : selected };
     if (old && fixture.oldConfiguration === "owner") environment.DATABASE_MIGRATION_URL = "postgres://owner:owner-secret@database/app";
     const services = {
-      api: { environment, command: old && fixture.oldConfiguration === "admin-command" ? "pnpm --filter @rakazo/db prisma migrate deploy && pnpm start" : "pnpm start" },
-      worker: { environment },
+      api: { image: "example/api:" + process.env.RAKAZO_IMAGE_TAG, environment, command: old && fixture.oldConfiguration === "admin-command" ? "pnpm --filter @rakazo/db prisma migrate deploy && pnpm start" : "pnpm start" },
+      worker: { image: "example/worker:" + process.env.RAKAZO_IMAGE_TAG, environment },
       web: old && fixture.oldConfiguration === "listener" ? { environment: { REALTIME_DATABASE_URL: "postgres://listener:other-secret@database/app" } } : {},
       ...(fixture.extraService ? { [fixture.extraService]: { environment } } : {}),
       migrate: { environment: { DATABASE_URL: selected } },
@@ -96,7 +96,7 @@ if (command === "docker") {
     call.imageTag = process.env.RAKAZO_IMAGE_TAG;
     const overrideIndex = args.lastIndexOf("--file");
     if (overrideIndex !== args.indexOf("--file")) {
-      call.migrationImage = JSON.parse(fs.readFileSync(args[overrideIndex + 1], "utf8")).services.migrate.image;
+      call.migrationImage = JSON.parse(fs.readFileSync(args[overrideIndex + 1], "utf8")).services.migrate?.image;
     }
     log();
     if (args.includes("build")) {
@@ -113,9 +113,18 @@ if (command === "docker") {
         state.stopFailed = true; fs.writeFileSync(stateFile, JSON.stringify(state)); fail("one old writer stopped before stop failed");
       }
     } else if (args.includes("run")) {
-      const command = args.slice(args.indexOf("migrate")).join(" ");
-      if (!["migrate pnpm --filter @rakazo/api run db:row-security verify", "migrate pnpm --filter @rakazo/api run db:row-security verify --computer-rollback"].includes(command)) fail("Unexpected verification command");
+      const command = args.slice(args.indexOf("-T") + 1).join(" ");
+      if (![
+        "migrate pnpm --filter @rakazo/api run db:row-security verify",
+        "migrate pnpm --filter @rakazo/api run db:row-security verify --plan-rollback",
+        "api pnpm --filter @rakazo/api --fail-if-no-match run db:row-security verify",
+        "worker pnpm --filter @rakazo/api --fail-if-no-match run db:row-security verify",
+      ].includes(command)) fail("Unexpected verification command");
       if (hasFailure("readiness")) fail("database roles or policies are not ready");
+      if (args.at(-1) === "--plan-rollback") {
+        process.stdout.write("pnpm output\nrollback-writers=standard\n");
+        process.stderr.write("compose warning\n");
+      }
     } else if (args.includes("--exit-code-from")) {
       if (fixture.extraService && state.extraRunning !== false) fail("old extra writer still running");
       if (hasFailure("migration-timeout")) { state.migrationRunning = true; fs.writeFileSync(stateFile, JSON.stringify(state)); fail("migration client timed out with a live service"); }
@@ -269,8 +278,7 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
     });
     expect(
       fixture.calls.some(
-        (call) =>
-          call.args.includes("db:row-security") && call.args.at(-1) === "--computer-rollback",
+        (call) => call.args.includes("db:row-security") && call.args.at(-1) === "--plan-rollback",
       ),
     ).toBe(true);
     expect(fixture.record.steps.map((step) => step.id)).toEqual([
@@ -292,6 +300,10 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
       "migration-state",
       "verify-recovery",
       "restore-checkout",
+      "pin-rollback-api",
+      "pin-rollback-worker",
+      "verify-rollback-api",
+      "verify-rollback-worker",
       "recover",
       "restore-remote",
     ]);

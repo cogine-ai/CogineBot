@@ -76,6 +76,7 @@ import {
   resolveOwnerMessageWork,
   revokePendingRoutineRetries,
   runAsSystem,
+  runAsSystemInTransaction,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
   writeWorkPoolConclusionInTransaction,
@@ -102,8 +103,11 @@ export type ThreadTarget =
       bot: Pick<
         Awaited<ReturnType<ReturnType<typeof createRepos>["getBot"]>>,
         "id" | "name" | "computer"
-      >;
+      > & { sharedChat?: boolean; teamAccessKey?: string | null };
       memberGrant?: string;
+      sharedChat?: boolean;
+      viewerId?: string;
+      checkMode?: boolean;
     }
   | {
       kind: "group";
@@ -368,24 +372,59 @@ export async function resolveChatTarget(
   prisma: PrismaClient,
   actor: Actor,
   input: { botId?: string; groupId?: string },
-  options: { includeArchived?: boolean; openMember?: boolean } = {},
+  options: { includeArchived?: boolean; openMember?: "private" | "any" } = {},
 ): Promise<ThreadTarget> {
   try {
-    return await resolveThreadTarget(prisma, actor, input, options);
+    const original = await resolveThreadTarget(prisma, actor, input, options);
+    if (original.kind === "bot") {
+      if (original.bot.teamAccessKey && original.bot.sharedChat) throw new IsolationError();
+      // Sharing can start or resume between resolving the private chat and committing.
+      original.checkMode = true;
+    }
+    return original;
   } catch (error) {
     if (!(error instanceof IsolationError) || !input.botId) throw error;
     const live = await findLiveMemberChat(prisma, actor, input.botId);
     if (!live && !options.openMember) throw error;
     const { bot, thread, memberGrant } =
-      live ?? (await ensureMemberChat(prisma, actor, input.botId));
+      live ??
+      (await ensureMemberChat(prisma, actor, input.botId, {
+        allowShared: options.openMember === "any",
+      }));
     return {
       kind: "bot",
       botId: bot.id,
       threadId: thread.id,
       memberGrant,
+      viewerId: actor.userId,
+      sharedChat: bot.sharedChat,
       bot: { id: bot.id, name: bot.name, computer: null },
     };
   }
+}
+
+/** A grantless draft may have been composed privately before a switch to shared chat. */
+export async function resolveChatAction(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: { botId?: string; groupId?: string; memberGrant?: string },
+  options: { includeArchived?: boolean; allowPrivateOpen?: boolean } = {},
+) {
+  const implicitPrivate = options.allowPrivateOpen && !input.memberGrant;
+  const target = await resolveChatTarget(prisma, actor, input, {
+    includeArchived: options.includeArchived,
+    openMember: implicitPrivate ? "private" : undefined,
+  }).catch((error) => {
+    if (error instanceof IsolationError) throw new ORPCError("FORBIDDEN");
+    throw error;
+  });
+  if (
+    target.kind === "bot" &&
+    input.memberGrant !== target.memberGrant &&
+    !(implicitPrivate && !target.sharedChat)
+  )
+    throw new ORPCError("FORBIDDEN");
+  return target;
 }
 
 export async function resolveThreadTarget(
@@ -471,11 +510,37 @@ export async function threadSnapshot(
           >`
             SELECT id, "memberGrant", "memoryCleanupUnconfirmed", "memoryCleanupIntents", "historyCompactionGeneration" FROM threads WHERE id = ${target.threadId} FOR SHARE
           `;
-          if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
+          if (target.sharedChat) {
+            if (
+              !cleanupState ||
+              !(await tx.teamReader.findFirst({
+                where: {
+                  threadId: target.threadId,
+                  userId: target.viewerId,
+                  grant: target.memberGrant,
+                },
+              }))
+            )
+              throw new IsolationError();
+          } else if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
             throw new IsolationError();
+          // Sender names require a scoped system read. Do it outside the parallel tenant queries.
+          const sharedPage = target.sharedChat
+            ? await loadMessagePage(
+                tx,
+                target.threadId,
+                undefined,
+                THREAD_MESSAGE_PAGE_SIZE,
+                undefined,
+                false,
+                false,
+                target.viewerId,
+              )
+            : null;
           const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
-              loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
+              sharedPage ??
+                loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
               tx.event.findFirst({
                 where: { threadId: target.threadId },
                 orderBy: { seq: "desc" },
@@ -609,6 +674,7 @@ export async function threadSnapshot(
       botId: target.botId,
       threadId: target.threadId,
       ...(target.memberGrant && { memberGrant: target.memberGrant }),
+      ...(target.sharedChat && { sharedChat: true as const }),
       ...(core.cleanupUnconfirmed ? { memoryCleanupUnconfirmed: true as const } : {}),
       memoryCleanupPending: core.cleanupPending,
       clearGeneration: core.clearGeneration,
@@ -1125,6 +1191,41 @@ export async function threadImageInputStatus(
   return unknownBotId ? { status: "unknown", botId: unknownBotId } : { status: "supported" };
 }
 
+async function sharedSender(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  replyAuthorId?: string | null,
+) {
+  const read = () =>
+    tx.user.findMany({
+      where: { id: { in: replyAuthorId ? [userId, replyAuthorId] : [userId] } },
+      select: { id: true, name: true },
+    });
+  const names =
+    replyAuthorId && replyAuthorId !== userId
+      ? await runAsSystemInTransaction(tx, "label the quoted teammate in a shared chat", read)
+      : await read();
+  return {
+    authorUserId: userId,
+    authorName: names.find((person) => person.id === userId)?.name,
+    ...(replyAuthorId && {
+      replyAuthorId,
+      replyAuthorName: names.find((person) => person.id === replyAuthorId)?.name,
+    }),
+  };
+}
+
+// Call while holding the thread row lock that serializes sends and Stop with mode changes.
+async function assertPrivateBotMode(tx: Prisma.TransactionClient, botId: string) {
+  if (
+    await tx.bot.findFirst({
+      where: { id: botId, sharedChat: true, teamAccessKey: { not: null } },
+      select: { id: true },
+    })
+  )
+    throw new IsolationError();
+}
+
 export async function sendThreadMessage(
   deps: {
     prisma: PrismaClient;
@@ -1152,6 +1253,11 @@ export async function sendThreadMessage(
   },
 ) {
   const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
+  if (target.kind === "bot" && target.sharedChat && input.clientNonce)
+    input = {
+      ...input,
+      clientNonce: JSON.stringify([actor.userId, target.memberGrant, input.clientNonce]),
+    };
   const existing = await replayExistingSend(deps, target.threadId, input.clientNonce);
   if (existing) return existing;
   const beforeSendPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
@@ -1197,10 +1303,18 @@ export async function sendThreadMessage(
       let replyQuestionRunId: string | null = null;
       let replyRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
+      let replyAuthorId: string | null | undefined;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
-          select: { id: true, blocks: true, role: true, botId: true, runId: true },
+          select: {
+            id: true,
+            blocks: true,
+            role: true,
+            botId: true,
+            runId: true,
+            ...(target.kind === "bot" && target.sharedChat && { authorUserId: true }),
+          },
         });
         // A missing target must not lose the send or retain an unverified id.
         // The empty server-owned quote preserves the unavailable state after reload.
@@ -1210,6 +1324,7 @@ export async function sendThreadMessage(
         } else {
           replyToMessageId = input.replyToMessageId;
           replyRunId = reply.runId;
+          replyAuthorId = reply.authorUserId;
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
@@ -1270,6 +1385,7 @@ export async function sendThreadMessage(
           actor,
           target.botId,
           input.artifactIds,
+          target.memberGrant ? target.threadId : undefined,
         );
         const connectorNames = await resolveOwnedConnectorDisplayNames(
           tx,
@@ -1342,23 +1458,27 @@ export async function sendThreadMessage(
           replyQuote,
           clientNonce: input.clientNonce,
         });
+        // The nextMessageSeq update holds the thread lock through commit.
+        // A mode change rolls back both the message and its sequence number.
+        if (target.checkMode) await assertPrivateBotMode(tx, target.botId);
+        const userEvent = {
+          messageId: message.id,
+          messageSeq: message.seq,
+          role: "user",
+          ...(target.sharedChat && (await sharedSender(tx, actor.userId, replyAuthorId))),
+          blocks,
+          callId,
+          replyToMessageId,
+          replyQuote,
+          replyPreview,
+        };
         if (modelRequired) {
           const receipt = await appendEventInTransaction(tx, {
             spaceId: actor.spaceId,
             threadId: target.threadId,
             botId: target.botId,
             type: "thread.message.created",
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-              modelRequired: true,
-            },
+            payload: { ...userEvent, modelRequired: true },
           });
           const guidance = await createThreadMessageInTransaction(tx, {
             threadId: target.threadId,
@@ -1428,17 +1548,7 @@ export async function sendThreadMessage(
             botId: target.botId,
             type: "thread.message.created",
             runId: primary.id,
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              runIds: answered.map((run) => run.id),
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-            },
+            payload: { ...userEvent, runIds: answered.map((run) => run.id) },
           });
           return { message, runs: answered, eventSeq: event.seq, routineRuns };
         }
@@ -1477,16 +1587,7 @@ export async function sendThreadMessage(
             botId: target.botId,
             type: "thread.message.created",
             runId: active.id,
-            payload: {
-              messageId: message.id,
-              messageSeq: message.seq,
-              role: "user",
-              blocks,
-              callId,
-              replyToMessageId,
-              replyQuote,
-              replyPreview,
-            },
+            payload: userEvent,
           });
           return { message, runs: [active], eventSeq: event.seq, routineRuns };
         }
@@ -1520,28 +1621,19 @@ export async function sendThreadMessage(
           },
         });
         await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
-        await cancelSupersededQueuedRuns(tx, {
-          threadId: target.threadId,
-          botIds: [target.botId],
-          keepRunIds: [run.id],
-        });
+        if (!target.sharedChat)
+          await cancelSupersededQueuedRuns(tx, {
+            threadId: target.threadId,
+            botIds: [target.botId],
+            keepRunIds: [run.id],
+          });
         const event = await appendEventInTransaction(tx, {
           spaceId: actor.spaceId,
           threadId: target.threadId,
           botId: target.botId,
           type: "thread.message.created",
           runId: run.id,
-          payload: {
-            messageId: message.id,
-            messageSeq: message.seq,
-            role: "user",
-            blocks,
-            callId,
-            runIds: [run.id],
-            replyToMessageId,
-            replyQuote,
-            replyPreview,
-          },
+          payload: { ...userEvent, runIds: [run.id] },
         });
         return { message, runs: [run], eventSeq: event.seq, routineRuns };
       }
@@ -1819,9 +1911,13 @@ export async function reactToThreadMessage(
     if (target.kind === "bot" && target.memberGrant)
       await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
     else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+    const shared = target.kind === "bot" && target.sharedChat;
     const parent = await tx.message.findFirst({
       where: { id: input.messageId, threadId: target.threadId },
-      select: { id: true },
+      select: {
+        id: true,
+        ...(shared && { authorUserId: true, role: true, blocks: true, botId: true }),
+      },
     });
     if (!parent) throw new IsolationError();
     const existing = await tx.message.findUnique({
@@ -1833,10 +1929,12 @@ export async function reactToThreadMessage(
     if (existing) return { eventSeq: null };
     const botId = target.kind === "bot" ? target.botId : target.memberBotIds[0];
     if (!botId) throw new IsolationError();
+    const parsed = shared ? MessageBlockSchema.array().safeParse(parent.blocks) : undefined;
     const blocks: MessageBlock[] = [{ kind: "text", text: input.reaction }];
     const message = await createThreadMessageInTransaction(tx, {
       threadId: target.threadId,
       role: "user",
+      ...(shared && { authorUserId: actor.userId }),
       blocks,
       replyToMessageId: parent.id,
       clientNonce: input.clientNonce,
@@ -1851,6 +1949,14 @@ export async function reactToThreadMessage(
         messageId: message.id,
         messageSeq: message.seq,
         role: "user",
+        ...(shared && (await sharedSender(tx, actor.userId, parent.authorUserId))),
+        ...(parsed?.success && {
+          replyPreview: messageReplyPreview(
+            parsed.data,
+            parent.role as ReplyPreview["role"],
+            parent.botId ?? undefined,
+          ),
+        }),
         blocks,
         replyToMessageId: parent.id,
       },
@@ -1871,18 +1977,24 @@ export async function stopThreadRuns(
 ) {
   const stopped = await deps.prisma.$transaction(async (tx) => {
     await lockRoutineRetryThread(tx, target.threadId);
-    if (target.kind === "bot" && target.memberGrant)
+    if (target.kind === "bot" && target.memberGrant) {
       await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
-    else await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+    } else {
+      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
+      if (target.kind === "bot" && target.checkMode) await assertPrivateBotMode(tx, target.botId);
+    }
     await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
     const cancelled = await tx.run.updateManyAndReturn({
       where: {
         threadId: target.threadId,
+        ...(target.kind === "bot" &&
+          target.sharedChat && { userId: actor.userId, memberGrant: target.memberGrant }),
         status: { in: [...ACTIVE_RUN_STATUSES] },
       },
       data: { status: "cancelled", completedAt: new Date() },
       select: {
         id: true,
+        taskId: true,
         userId: true,
         botId: true,
         spaceId: true,
@@ -1892,6 +2004,12 @@ export async function stopThreadRuns(
       },
     });
     await clearEndedRunState(tx, cancelled);
+    if (target.kind === "bot" && target.memberGrant && cancelled.length) {
+      await tx.task.updateMany({
+        where: { id: { in: cancelled.map((run) => run.taskId) } },
+        data: { status: "cancelled" },
+      });
+    }
     const ids = cancelled.map((run) => run.id);
     await tx.steeringMessage.deleteMany({
       where: {
@@ -2092,6 +2210,13 @@ export async function setThreadUnreadState(
   target: ThreadTarget,
   unread: boolean,
 ) {
+  if (target.kind === "bot" && target.sharedChat) {
+    await prisma.teamReader.updateMany({
+      where: { threadId: target.threadId, userId: actor.userId, grant: target.memberGrant },
+      data: { unread },
+    });
+    return;
+  }
   const result = await prisma.thread.updateMany({
     where: {
       id: target.threadId,

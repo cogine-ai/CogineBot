@@ -10,6 +10,7 @@ type ComposerPageReply = {
 
 export type ComposerSendAttempt = {
   clientNonce: string;
+  memberGrant?: string;
   signature: string;
   inFlight: boolean;
   uploadedArtifactIds: Map<string, string>;

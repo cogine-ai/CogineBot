@@ -60,16 +60,22 @@ export async function resolveThreadImageInput(
   lockConnection = false,
 ) {
   let bot = await prisma.bot.findFirst({
-    where: { id: botId, userId: actor.userId, spaceId: actor.spaceId },
+    where: {
+      id: botId,
+      userId: actor.userId,
+      spaceId: actor.spaceId,
+      NOT: { sharedChat: true, teamAccessKey: { not: null } },
+    },
     select: { modelProvider: true, modelId: true, modelCredentialId: true, thinkingLevel: true },
   });
   if (!bot) {
     const member = await prisma.thread.findFirst({
       where: {
-        memberBotId: botId,
-        userId: actor.userId,
         spaceId: actor.spaceId,
-        memberGrant: { not: null },
+        OR: [
+          { memberBotId: botId, userId: actor.userId, memberGrant: { not: null } },
+          { teamBotId: botId, teamReaders: { some: { userId: actor.userId } } },
+        ],
       },
       select: { id: true },
     });

@@ -405,7 +405,11 @@ export function CreateBotForm({
                   >{t`Selected people`}</NativeSelectOption>
                 </NativeSelect>
                 {draft.audience !== "personal" ? (
-                  <span className="text-muted-foreground">{t`Private chats · Only you and the Space owner can edit`}</span>
+                  <span className="text-muted-foreground">
+                    {draft.audience === "selected"
+                      ? t`Shared chat · Only you and the Space owner can edit`
+                      : t`Shared chat · Everyone can edit`}
+                  </span>
                 ) : null}
               </label>
             ) : null}

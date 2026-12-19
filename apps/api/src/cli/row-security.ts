@@ -31,12 +31,14 @@ function print(status: RowSecurityPolicyStatus): void {
 async function main(): Promise<void> {
   loadRootEnv();
   const [command = "status", ...extra] = process.argv.slice(2);
-  const teamTarget = extra[0] === "--team-access-rollback";
+  const plan = extra[0] === "--plan-rollback";
+  const sharedTarget = extra[0] === "--shared-chat-rollback";
+  const teamTarget = sharedTarget || extra[0] === "--team-access-rollback";
   const memberChatTarget = teamTarget || extra[0] === "--member-chat-rollback";
   const rollback =
     command === "verify" &&
     extra.length === 1 &&
-    (extra[0] === "--computer-rollback" || memberChatTarget);
+    (plan || extra[0] === "--computer-rollback" || memberChatTarget);
   if (
     (command !== "status" && command !== "verify" && command !== "apply") ||
     (extra.length > 0 && !rollback)
@@ -52,16 +54,20 @@ async function main(): Promise<void> {
     if (command === "verify") {
       // Recovery uses the candidate image to check the database before it
       // restarts the prior image. The Pages migration may have rolled back.
+      // Cached shared-chat writers must pass their normal startup policy checks.
+      const allowEarlier = rollback && !sharedTarget;
       const options = {
         allowPrePages: true,
-        allowPreModelAuth: rollback,
-        allowPreAudit: rollback,
-        allowPreComputerCleanup: rollback,
-        allowPreMemberChats: rollback && !memberChatTarget,
+        allowPreModelAuth: allowEarlier,
+        allowPreAudit: allowEarlier,
+        allowPreComputerCleanup: allowEarlier,
+        allowPreMemberChats: allowEarlier && !memberChatTarget,
+        allowPreTeamConversations: allowEarlier,
       };
       const status = await verifyRuntimeDatabase(prisma, options);
       if (status.problems.includes("runtime-not-prepared"))
         throw new Error("Runtime role preparation failed");
+      let requireSharedWriter = false;
       if (rollback) {
         const [schema] = await prisma.$queryRaw<Array<{ present: boolean; teams: boolean }>>`
           SELECT EXISTS (
@@ -73,8 +79,10 @@ async function main(): Promise<void> {
           ) AS teams`;
         // Earlier readers expose all shared bots to the whole Space and use the
         // original creator's live instructions, even when row policies are active.
-        if (schema?.teams && !teamTarget && (await requiresTeamAccess(prisma)))
-          throw new Error("Team access requires a compatible rollback target");
+        if (schema?.teams && !teamTarget && (await requiresTeamAccess(prisma))) {
+          if (!plan) throw new Error("Team access requires a compatible rollback target");
+          requireSharedWriter = true;
+        }
         if (schema?.present) {
           const [computer] = await runAsSystem(
             "verify rollback-safe computer state",
@@ -103,12 +111,21 @@ async function main(): Promise<void> {
               SELECT EXISTS (SELECT FROM public.threads
                 WHERE "memberBotId" IS NOT NULL OR "retiredMemberBotId" IS NOT NULL) AS present`,
           );
-          if (chats?.present) throw new Error("Private chats require a compatible rollback target");
+          if (chats?.present) {
+            if (!plan) throw new Error("Private chats require a compatible rollback target");
+            requireSharedWriter = true;
+          }
         }
       }
       const realtimeUrl = process.env.REALTIME_DATABASE_URL?.trim();
       if (realtimeUrl && realtimeUrl !== urls.url)
         await verifyRealtimeDatabase(realtimeUrl, status.connectionEnforced, true, options);
+      if (plan) {
+        process.stdout.write(
+          `rollback-writers=${requireSharedWriter ? "shared-chat" : "standard"}\n`,
+        );
+        return;
+      }
       process.stdout.write(
         status.connectionEnforced
           ? "Runtime database validation: row-level isolation verified.\n"
@@ -129,7 +146,7 @@ async function main(): Promise<void> {
 const commandHints = new Map([
   [
     "Team access requires a compatible rollback target",
-    "Team access requires a compatible rollback target. Run db:row-security verify --team-access-rollback with the target release before manual recovery.",
+    "Team access requires a compatible rollback target. Run db:row-security verify --shared-chat-rollback with the target release before manual recovery.",
   ],
   [
     "Private chats require a compatible rollback target",

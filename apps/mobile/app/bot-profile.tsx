@@ -19,6 +19,7 @@ import {
   useStackedSettings,
 } from "../components/settings-group";
 import { TeamAccessSection } from "../components/space-members";
+import { TeamMemorySection } from "../components/team-memory";
 import type { MobileBot } from "../lib/api";
 import { rpc } from "../lib/api";
 import { useI18n } from "../lib/i18n";
@@ -339,12 +340,20 @@ function Profile({
         {bot?.title ? <Text style={styles.title}>{bot.title}</Text> : null}
         {bot?.description ? <Text style={styles.title}>{bot.description}</Text> : null}
       </View>
-      {bot && member?.canManage && !readOnly ? (
+      {bot && (member?.canManage || member?.canEdit) && !readOnly ? (
         <TeamAccessSection
           key={bot.id}
           botId={bot.id}
           spaceId={bot.spaceId}
           onChange={() => void loadProfile()}
+        />
+      ) : null}
+      {bot && member && !readOnly && bot.spaceId ? (
+        <TeamMemorySection
+          key={`${bot.id}:${member.sharedChat ? "shared" : "private"}:${Boolean(member.canEdit)}`}
+          botId={bot.id}
+          spaceId={bot.spaceId}
+          privateChat={!member.sharedChat}
         />
       ) : null}
       {botError ? (

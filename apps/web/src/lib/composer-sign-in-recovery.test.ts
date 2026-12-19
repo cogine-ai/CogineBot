@@ -72,7 +72,7 @@ const target: VerifiedComposerRecoveryTarget = {
 };
 const key = makeComposerDraftKey(target);
 
-function setup() {
+function setup({ sharedChat = false } = {}) {
   let resolve!: (value: SignOutResult) => void;
   let reject!: (reason: Error) => void;
   const response = new Promise<SignOutResult>((done, fail) => {
@@ -97,6 +97,7 @@ function setup() {
     userId: target.userId,
     groupId: undefined,
     botId: target.targetId,
+    sharedChat,
     prepareRejectedComposerDraft,
     previewMessageText: () => "Reply preview",
     selectedSpaceId: () => target.selectionId,
@@ -230,6 +231,22 @@ describe("the actual Shell rejected-session sign-in handler", () => {
       );
     },
   );
+
+  it("restores a shared chat draft after sign-in without writing it to the private chat", async () => {
+    const shared = { ...target, sharedChat: true, threadId: "shared-thread" };
+    const sharedKey = makeComposerDraftKey(shared);
+    rememberVerifiedComposerRecoveryTarget(shared, sharedKey, false);
+    writeComposerDraft(sharedKey, { text: "Team draft" });
+
+    const h = setup(shared);
+    h.run();
+    h.resolve(accepted);
+    await settled();
+
+    expect(laterAuthentication({ ...shared, sessionId: "new-session" })).toBe(true);
+    expect(readComposerDraft(sharedKey).text).toBe("Team draft");
+    expect(readComposerDraft(key).text).toBe("");
+  });
 
   it("continues a successful current-owner result with normal anonymous cleanup and one verified editable restore", async () => {
     const h = setup();

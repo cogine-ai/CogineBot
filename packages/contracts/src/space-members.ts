@@ -60,6 +60,11 @@ export const BotAudienceSchema = z.object({
   audience: z.enum(["personal", "everyone", "selected"]),
   paused: z.boolean(),
   selected: z.array(Id),
+  sharedChat: z.boolean().optional(),
+  hasHistory: z.boolean().optional(),
+  hasMemory: z.boolean().optional(),
+  editors: z.array(Id).optional(),
+  canManage: z.boolean().optional(),
   spaceRole: z.enum(["user", "editor"]),
   restriction: z.enum(["group", "team", "switching"]).nullable(),
 });
@@ -68,8 +73,11 @@ export const ChangeAudienceSchema = z.object({
   botId: Id,
   spaceId: Id,
   revision: z.string().length(64),
+  existingContent: z.enum(["memory", "history"]).optional(),
   change: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("audience"), audience: z.enum(["everyone", "selected"]) }),
+    z.object({ kind: z.literal("mode"), sharedChat: z.boolean() }),
+    z.object({ kind: z.literal("role"), userId: Id.optional(), role: z.enum(["user", "editor"]) }),
     z.object({ kind: z.literal("add"), userId: Id }),
     z.object({ kind: z.literal("remove"), userId: Id }),
     z.object({ kind: z.literal("assign"), userId: Id }),
@@ -80,14 +88,55 @@ export const ChangeAudienceSchema = z.object({
 });
 export type ChangeAudience = z.infer<typeof ChangeAudienceSchema>;
 
+export const TeamMemoryInput = z.object({ spaceId: Id, botId: Id.optional() });
+export const TeamMemorySchema = z.object({
+  revision: z.number().int(),
+  content: z.string(),
+  editable: z.boolean(),
+  suggestions: z.array(z.object({ id: Id, sentence: z.string() })),
+});
+export type TeamMemory = z.infer<typeof TeamMemorySchema>;
+export const TeamMemoryChange = TeamMemoryInput.extend({
+  action: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("save"),
+      revision: z.number().int().nonnegative(),
+      content: z.string().max(32000),
+    }),
+    z.object({
+      kind: z.literal("approve"),
+      id: Id,
+      sentence: z.string().trim().min(1).max(300).optional(),
+    }),
+    z.object({ kind: z.literal("decline"), id: Id }),
+  ]),
+});
+export type TeamMemoryChange = z.infer<typeof TeamMemoryChange>;
+
 export function teamPeople(members: SpaceMembers, bot: BotAudience) {
   const people = members.people.map((p) => ({
     ...p,
     maintainer: p.userId === bot.maintainerId,
     selected: bot.selected.includes(p.userId),
   }));
+  const managers = people.filter((p) => p.maintainer || p.owner);
+  const audience = people.filter(
+    (p) => p.maintainer || p.owner || bot.audience === "everyone" || p.selected,
+  );
+  const canEdit = (p: (typeof people)[number]) =>
+    p.maintainer ||
+    p.owner ||
+    (bot.audience === "everyone" ? bot.spaceRole === "editor" : bot.editors?.includes(p.userId));
   return {
-    managers: people.filter((p) => p.maintainer || p.owner),
+    editors: audience
+      .filter(canEdit)
+      .map((p) => p.name)
+      .join(", "),
+    users: audience
+      .filter((p) => !canEdit(p))
+      .map((p) => p.name)
+      .join(", "),
+    managers,
     others: people.filter((p) => !p.maintainer && !p.owner),
   };
 }

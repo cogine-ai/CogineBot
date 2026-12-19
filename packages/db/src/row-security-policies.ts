@@ -49,6 +49,8 @@ export interface RowSecurityCatalogOptions {
   allowPreComputerCleanup?: boolean;
   /** Only the rollback verifier may accept an unmigrated thread schema. */
   allowPreMemberChats?: boolean;
+  /** A failed migration can leave the entire pre-conversation catalog intact. */
+  allowPreTeamConversations?: boolean;
 }
 
 const space = "NULLIF(current_setting('app.space_id'::text, true), ''::text)";
@@ -226,14 +228,35 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         ),
       },
       {
+        model: "TeamReader",
+        table: "team_readers",
+        scope: "tenant",
+        tenantPredicate: all(local(), own()),
+      },
+      { model: "TeamNote", table: "team_notes", scope: "explicit-system" },
+      { model: "TeamSuggestion", table: "team_suggestions", scope: "explicit-system" },
+      {
         model: "Thread",
         table: "threads",
         scope: "tenant",
         tenantPredicate: all(
           local(),
-          own(),
-          '("retiredMemberBotId" IS NULL)',
-          optional('"memberBotId"', '("memberGrant" IS NOT NULL)'),
+          either(
+            all(
+              '("teamBotId" IS NULL)',
+              own(),
+              '("retiredMemberBotId" IS NULL)',
+              optional('"memberBotId"', '("memberGrant" IS NOT NULL)'),
+            ),
+            all(
+              '("teamBotId" IS NOT NULL)',
+              exists(
+                "public.team_readers r",
+                equal('r."threadId"', "threads.id"),
+                own('r."userId"'),
+              ),
+            ),
+          ),
         ),
       },
       {
@@ -350,7 +373,13 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         model: "Artifact",
         table: "artifacts",
         scope: "tenant",
-        tenantPredicate: privateContent("artifacts"),
+        tenantPredicate: all(
+          local(),
+          either(
+            all('("memberThreadId" IS NULL)', own()),
+            belongs("threads", "t", 'artifacts."memberThreadId"'),
+          ),
+        ),
       },
       {
         model: "UsageRecord",
@@ -606,6 +635,7 @@ interface Catalog {
   auditSchemaPresent: boolean;
   storageSchemaPresent: boolean;
   memberColumnsAbsent: boolean;
+  teamColumnsAbsent: boolean;
   memberChatsPending: boolean;
 }
 type Query = <T>(statement: Prisma.Sql) => Promise<T[]>;
@@ -676,6 +706,7 @@ async function readCatalog(query: Query): Promise<Catalog> {
     auditSchemaPresent: boolean;
     storageSchemaPresent: boolean;
     memberColumnsAbsent: boolean;
+    teamColumnsAbsent: boolean;
     memberChatsPending: boolean;
   }>(
     Prisma.sql`SELECT
@@ -687,6 +718,13 @@ async function readCatalog(query: Query): Promise<Catalog> {
       NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
         WHERE attrelid = pg_catalog.to_regclass('public.threads') AND attname = 'memberBotId'
           AND NOT attisdropped) AS "memberColumnsAbsent",
+      (NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+        WHERE (attrelid = pg_catalog.to_regclass('public.threads') AND attname='teamBotId'
+          OR attrelid = pg_catalog.to_regclass('public.bots') AND attname IN ('sharedChat','teamEditorIds'))
+          AND NOT attisdropped)
+        AND pg_catalog.to_regclass('public.team_readers') IS NULL
+        AND pg_catalog.to_regclass('public.team_notes') IS NULL
+        AND pg_catalog.to_regclass('public.team_suggestions') IS NULL) AS "teamColumnsAbsent",
       (SELECT count(*) = 2 FROM pg_catalog.pg_constraint
         WHERE contype = 'c' AND convalidated AND (
           (conrelid = pg_catalog.to_regclass('public.bots') AND conname = 'bots_pending_member_chats'
@@ -705,6 +743,7 @@ async function readCatalog(query: Query): Promise<Catalog> {
     auditSchemaPresent: metadata?.auditSchemaPresent !== false,
     storageSchemaPresent: metadata?.storageSchemaPresent !== false,
     memberColumnsAbsent: metadata?.memberColumnsAbsent === true,
+    teamColumnsAbsent: metadata?.teamColumnsAbsent === true,
     memberChatsPending: metadata?.memberChatsPending === true,
   };
 }
@@ -754,10 +793,13 @@ function report(
     allowPreAudit,
     allowPreComputerCleanup,
     allowPreMemberChats,
+    allowPreTeamConversations,
   }: RowSecurityCatalogOptions = {},
 ): RowSecurityPolicyStatus {
+  const beforeTeamChats = allowPreTeamConversations && catalog.teamColumnsAbsent;
   const definitions = ROW_SECURITY_POLICIES.filter(
-    ({ schema }) =>
+    ({ schema, table }) =>
+      !(beforeTeamChats && ["team_readers", "team_notes", "team_suggestions"].includes(table)) &&
       !(schema === "cogine_pages" && allowPrePages && !catalog.pageSchemaPresent) &&
       !(schema === "cogine_model_auth" && allowPreModelAuth && !catalog.modelAuthPresent) &&
       !(schema === "cogine_audit" && allowPreAudit && !catalog.auditSchemaPresent) &&
@@ -772,11 +814,19 @@ function report(
     const key = tableKey(definition);
     const relation = relations.get(key);
     const policies = catalog.policies.filter((policy) => tableKey(policy) === key);
-    const expected = expectedPolicies(
-      predecessor && !definition.schema && memberPolicyTables.has(definition.table)
-        ? { ...definition, tenantPredicate: local() }
-        : definition,
-    );
+    let tenantPredicate = definition.tenantPredicate;
+    if (predecessor && !definition.schema && memberPolicyTables.has(definition.table))
+      tenantPredicate = local();
+    else if (beforeTeamChats && definition.table === "threads")
+      tenantPredicate = all(
+        local(),
+        own(),
+        '("retiredMemberBotId" IS NULL)',
+        optional('"memberBotId"', '("memberGrant" IS NOT NULL)'),
+      );
+    else if (beforeTeamChats && definition.table === "artifacts")
+      tenantPredicate = privateContent("artifacts");
+    const expected = expectedPolicies({ ...definition, tenantPredicate });
     const policyMatch =
       policies.length === expected.length &&
       expected.every((wanted) =>

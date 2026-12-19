@@ -1333,6 +1333,7 @@ export type MobileModel = ModelCatalogEntry;
 export type MobileModelCredential = ModelCredential;
 
 export type MobileMessage = {
+  teammate?: string;
   id: string;
   threadId?: string;
   seq?: number;
@@ -1381,6 +1382,7 @@ type MobileRun = {
 
 export type MobileSnapshot = {
   memberGrant?: string;
+  sharedChat?: true;
   botId?: string;
   groupId?: string;
   groupName?: string;
@@ -2153,6 +2155,8 @@ export function applyMobileThreadEvent(
     const next: MobileMessage = {
       id,
       threadId: event.threadId ?? known?.threadId ?? prev.threadId,
+      teammate:
+        typeof event.payload?.teammate === "string" ? event.payload.teammate : known?.teammate,
       seq: typeof event.payload?.messageSeq === "number" ? event.payload.messageSeq : known?.seq,
       observedEventSeq: event.seq ?? known?.observedEventSeq,
       messagingDelivery: known?.messagingDelivery,

@@ -87,6 +87,8 @@ export const ChatAccessSchema = z.discriminatedUnion("kind", [
     kind: z.literal("member"),
     grant: Id.nullable(),
     canWithdraw: z.boolean(),
+    sharedChat: z.boolean().optional(),
+    canEdit: z.boolean().optional(),
     canManage: z.boolean().optional(),
     revision: z.string(),
   }),
@@ -1294,6 +1296,7 @@ export type ThreadMessagePage = z.infer<typeof ThreadMessagePageSchema>;
 
 export const ThreadSnapshotSchema = z.object({
   memberGrant: Id.optional(),
+  sharedChat: z.literal(true).optional(),
   threadId: Id,
   /** A prior external cleanup could not be confirmed; omission is not deletion proof. */
   memoryCleanupUnconfirmed: z.literal(true).optional(),

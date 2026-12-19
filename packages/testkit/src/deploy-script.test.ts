@@ -342,9 +342,13 @@ if (args[0] === 'compose') {
  }
  if (op==='run') {
   const verification=tail.slice(tail.indexOf('db:row-security')).join(' ');
-  if (!['db:row-security verify','db:row-security verify --computer-rollback'].includes(verification)) fail('unexpected maintenance command');
+  if (!['db:row-security verify','db:row-security verify --plan-rollback','db:row-security verify --shared-chat-rollback'].includes(verification)) fail('unexpected maintenance command');
+  if (files.at(-1)?.endsWith('/rollback.json') && tail.includes(process.env.FAIL_PREVIOUS_WRITER)) fail('incompatible row policies');
   if (process.env.FAIL_DATABASE_VERIFY) fail('database verification failed');
-  if (process.env.FAIL_COMPUTER_ROLLBACK && tail.at(-1)==='--computer-rollback') fail('computer operation still unsettled');
+  if (tail.at(-1)==='--plan-rollback') {
+    if (process.env.FAIL_COMPUTER_ROLLBACK) fail('computer operation still unsettled');
+    out('rollback-writers=' + (process.env.ROLLBACK_WRITERS || 'standard'));
+  }
   out('');
  }
  if (op==='up') {
@@ -1013,7 +1017,7 @@ describe("production deploy admission and capabilities", () => {
     expect(result.status).not.toBe(0);
     const operations = deploy.dockerArguments().map(composeOperation);
     expect(operations.filter((op) => op.join(" ") === "stop --timeout 420 worker")).toHaveLength(2);
-    const rollback = operations.findIndex((op) => op.includes("--computer-rollback"));
+    const rollback = operations.findIndex((op) => op.includes("--plan-rollback"));
     const lastWorkerStop = operations.findLastIndex(
       (op) => op.join(" ") === "stop --timeout 420 worker",
     );
@@ -2480,6 +2484,55 @@ describe("production deploy reserved image references and verified rollback", ()
 });
 
 describe("production deploy previous credential configuration", () => {
+  it("restores a shared chat only after both cached writers verify support", () => {
+    const deploy = fixture();
+    prime(deploy);
+    deploy.next();
+    const result = deploy.run({ FAIL_UP: "1", ROLLBACK_WRITERS: "shared-chat" });
+    expect(result.stderr).toContain(
+      "previous deployment images passed health and readiness checks",
+    );
+    const checks = deploy
+      .composeArguments("run")
+      .filter((args) => args.at(-1) === "--shared-chat-rollback");
+    expect(checks.map((args) => args[args.indexOf("pnpm") - 1])).toEqual(["api", "worker"]);
+  });
+
+  it("keeps writers stopped if the rollback requirements are unknown", () => {
+    const deploy = fixture();
+    prime(deploy);
+    deploy.next();
+    const result = deploy.run({ FAIL_UP: "1", ROLLBACK_WRITERS: "unexpected" });
+    expect(result.stderr).toContain("Database writer requirements could not be verified");
+    expect(
+      deploy
+        .composeArguments("up")
+        .some((args) => args.some((arg) => arg.endsWith("/rollback.json"))),
+    ).toBe(false);
+  });
+
+  it.each(["api", "worker"])(
+    "does not restart writers if the previous %s rejects the policy catalog",
+    (writer) => {
+      const deploy = fixture();
+      const before = prime(deploy);
+      deploy.next();
+      const result = deploy.run({
+        FAIL_UP: "1",
+        FAIL_PREVIOUS_WRITER: writer,
+        ROLLBACK_WRITERS: "shared-chat",
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(`previous ${writer} image could not verify the database`);
+      expect(
+        deploy
+          .composeArguments("up")
+          .some((args) => args.some((arg) => arg.endsWith("/rollback.json"))),
+      ).toBe(false);
+      expect(deploy.record().healthy).toEqual(before.healthy);
+    },
+  );
+
   it("keeps older writers stopped when the computer rollback check refuses", () => {
     const deploy = fixture();
     const before = prime(deploy);
@@ -2487,7 +2540,7 @@ describe("production deploy previous credential configuration", () => {
     const result = deploy.run({ FAIL_UP: "1", FAIL_COMPUTER_ROLLBACK: "1" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("runtime recovery was not started");
-    expect(deploy.composeArguments("run").at(-1)).toContain("--computer-rollback");
+    expect(deploy.composeArguments("run").at(-1)).toContain("--plan-rollback");
     expect(
       deploy
         .composeArguments("up")
@@ -2516,7 +2569,7 @@ describe("production deploy previous credential configuration", () => {
     expect(
       deploy
         .composeArguments("run")
-        .some((args) => args.includes("db:row-security") && args.at(-1) === "--computer-rollback"),
+        .some((args) => args.includes("db:row-security") && args.at(-1) === "--plan-rollback"),
     ).toBe(true);
     expect(deploy.record().healthy).toEqual(before.healthy);
     expect(deploy.state().containers["1".repeat(64)]?.State.Status).toBe("exited");

@@ -52,8 +52,15 @@ export function makeComposerDraftKey(input: {
   spaceId: string;
   targetKind: "bot" | "group" | "new-chat";
   targetId: string;
+  sharedChat?: boolean;
 }): string {
-  return JSON.stringify([input.userId, input.spaceId, input.targetKind, input.targetId]);
+  return JSON.stringify([
+    input.userId,
+    input.spaceId,
+    input.targetKind,
+    input.targetId,
+    ...(input.sharedChat ? ["shared"] : []),
+  ]);
 }
 
 export function readComposerDraft(key: string | null): ComposerDraft {

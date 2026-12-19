@@ -77,7 +77,7 @@ function fixture() {
   return { actor, call, findBot, findMessages };
 }
 
-// IsolationError is opaque at the RPC boundary. Access is denied before any history reads or writes.
+// Routes that don't map IsolationError return an opaque 500 at the RPC boundary.
 describe("archived thread read authorization", () => {
   it.each(["threads/get", "threads/messages"])(
     "%s reads the owned archived history",
@@ -106,25 +106,28 @@ describe("archived thread read authorization", () => {
     expect(findMessages).not.toHaveBeenCalled();
   });
   it.each([
-    ["threads/send", { botId: "bot-1", text: "Cannot send" }],
+    ["threads/send", { botId: "bot-1", text: "Cannot send" }, 403],
     [
       "threads/react",
       { botId: "bot-1", messageId: "message-1", reaction: "👍", clientNonce: "fixture" },
+      403,
     ],
     [
       "threads/answer",
       { botId: "bot-1", runId: "run-1", messageId: "message-1", answer: "Cannot answer" },
+      500,
     ],
-    ["threads/clear", { botId: "bot-1" }],
-    ["threads/stop", { botId: "bot-1" }],
-    ["threads/followUp", { botId: "bot-1", text: "Cannot run" }],
-    ["threads/markRead", { botId: "bot-1" }],
-    ["computer/boot", { botId: "bot-1" }],
-  ])("%s still rejects an archived bot", async (proc, input) => {
-    const { call, findBot } = fixture();
-    expect((await call(proc as string, input)).status).toBe(500);
+    ["threads/clear", { botId: "bot-1" }, 500],
+    ["threads/stop", { botId: "bot-1" }, 403],
+    ["threads/followUp", { botId: "bot-1", text: "Cannot run" }, 500],
+    ["threads/markRead", { botId: "bot-1" }, 500],
+    ["computer/boot", { botId: "bot-1" }, 500],
+  ] as const)("%s still rejects an archived bot", async (proc, input, status) => {
+    const { call, findBot, findMessages } = fixture();
+    expect((await call(proc, input)).status).toBe(status);
     expect(findBot).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) }),
     );
+    expect(findMessages).not.toHaveBeenCalled();
   });
 });

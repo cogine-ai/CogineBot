@@ -43,6 +43,7 @@ import {
   saveSessionToken,
   snapshotSessionToken,
 } from "./session";
+import { threadDrafts } from "./thread-drafts";
 import type { SendAttempt, SendPayload } from "./thread-feedback";
 import { configureUnsentSends, restoreUnsentSends, useThreadFeedback } from "./thread-feedback";
 
@@ -184,6 +185,7 @@ function makeState() {
     botId: "bot-a" as string | undefined,
     groupId: undefined as string | undefined,
     threadId: "thread-a",
+    sharedChat: false,
     focused: true,
     realScope: false,
     profileReady: true,
@@ -214,7 +216,7 @@ function productionEditor(state: HarnessState) {
     const ownerUserId = state.userId;
     const botId = state.botId;
     const groupId = state.groupId;
-    const threadKey = groupId ?? botId;
+    const threadKey = groupId ?? (state.sharedChat ? state.threadId : botId);
     const imageHandling = state.imageHandling;
     const setImageChoice = ({ value }) => { state.imageHandling = value; };
     const readOnly = state.readOnly;
@@ -228,7 +230,8 @@ function productionEditor(state: HarnessState) {
     const replyTarget = state.replyTarget;
     const navigation = { isFocused: () => state.focused };
     const snapRef = useRef(null);
-    snapRef.current = { threadId: state.threadId, botId, groupId };
+    const snap = { threadId: state.threadId, botId, groupId };
+    snapRef.current = snap;
     const snapshotOrigin = useRef(null);
     snapshotOrigin.current = { ...state.scope, selectionId: state.scope.spaceId, userId: state.userId };
     const activePendingAttachments = pendingAttachments.filter(a => !a.threadKey || a.threadKey === threadKey);
@@ -253,7 +256,7 @@ function productionEditor(state: HarnessState) {
       composerRef.current.reset();
       setPendingAttachments([]);
     }
-    return <ThreadComposer imageHandling={imageHandling} ref={composerRef} agentSkills={[skill]} composerMentionTargets={[mention]}
+    return <ThreadComposer key={threadKey} onDraftChange={saveDraftText} imageHandling={imageHandling} ref={composerRef} agentSkills={[skill]} composerMentionTargets={[mention]}
       composerPrompt="Message" replyTargetId={state.replyTarget ? "old-reply-id" : undefined}
       replyQuote={replyQuote} attachmentIds={pendingAttachments.map(a => a.id)}
       botId={botId} onCall={onCall} working={state.working} sending={sending}
@@ -271,6 +274,7 @@ function productionEditor(state: HarnessState) {
     useFocusEffect: (callback: () => (() => void) | undefined) => useEffect(callback, []),
     state,
     ThreadComposer,
+    threadDrafts,
     skill,
     mention,
     ...recovery,
@@ -377,6 +381,25 @@ describe("rejected-session editor isolation", () => {
     container.remove();
     await clearSessionToken();
     vi.unstubAllGlobals();
+  });
+
+  it("restores edits only to the same live conversation after switching modes", () => {
+    const switchMode = (sharedChat: boolean) => {
+      state.sharedChat = sharedChat;
+      state.threadId = sharedChat ? "team-thread" : "thread-a";
+      render();
+      return state.handle.current!.snapshot().promptText;
+    };
+    type("Private draft");
+    expect(switchMode(true)).toBe("");
+    type("Team draft");
+    act(() => root.render(null));
+    expect(switchMode(false)).toBe("Private draft");
+    act(() => state.handle.current!.reset());
+    expect(switchMode(true)).toBe("Team draft");
+    expect(switchMode(false)).toBe("");
+    state.userId = "other-reader";
+    expect(switchMode(true)).toBe("");
   });
 
   it("survives the real session wipe and sign-in route replacement, then consumes once into the verified empty editor", async () => {

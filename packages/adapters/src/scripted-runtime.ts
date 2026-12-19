@@ -430,6 +430,13 @@ export function inferScript(
   resumeFromCheckpoint?: string,
 ): NonNullable<AgentRunRequest["script"]> {
   const lower = prompt.toLowerCase();
+  const suggestion = /^suggest for the team: (.+)$/i.exec(prompt.trim());
+  if (suggestion && !resumeFromCheckpoint) {
+    return [
+      { toolCalls: [{ name: "suggest_team_learning", args: { content: suggestion[1] } }] },
+      { assistant: "I sent the suggestion for review.", complete: true },
+    ];
+  }
   const t3Repair =
     /^(?:fix the flaky sign-in test in the shop repo\.|修一下 shop 仓库里不稳定的登录测试。)/i.test(
       prompt,

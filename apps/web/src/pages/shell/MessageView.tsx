@@ -9,7 +9,7 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   askUserBatchQuestions,
@@ -396,7 +396,8 @@ export const MessageView = memo(function MessageView({
   const visibleNarrationBlocks = renderableMessageBlocks(message.blocks, showToolActivity);
 
   const singleChat = Boolean(singleBot);
-  const coloredUserBubble = singleChat && hasBotThreadAccent;
+  const ownMessage = isOwnThreadMessage(message);
+  const coloredUserBubble = singleChat && hasBotThreadAccent && ownMessage;
   const alignedBot =
     message.role === "bot" && (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
   const cardClass = singleChat ? singleBotCardClass : undefined;
@@ -473,7 +474,7 @@ export const MessageView = memo(function MessageView({
       fallbackText={replyParent ? previewMessageText(replyParent) : undefined}
       author={
         (message.replyPreview?.role ?? replyParent?.role) === "user"
-          ? t`You`
+          ? (message.replyPreview?.teammate ?? replyParent?.teammate ?? t`You`)
           : ((replyBotId ? peerBot(replyBotId)?.name : undefined) ??
             memberName?.(replyBotId) ??
             t`Bot`)
@@ -651,10 +652,13 @@ export const MessageView = memo(function MessageView({
         className={cn(
           "relative",
           "flex flex-col gap-2.5",
-          singleChat && message.role === "user" && "items-end",
+          singleChat && ownMessage && "items-end",
           alignedBot && "items-start",
         )}
       >
+        {message.teammate && (
+          <span className="text-xs font-medium text-muted-foreground">{message.teammate}</span>
+        )}
         {renderMessageBlocks(blocks, readOnly, (block, i) => {
           if (block.kind === "history_sources") return <HistorySourcesCard key={i} block={block} />;
           if (block.kind === "page")
@@ -897,7 +901,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex w-full max-w-full flex-col ${message.role === "user" ? "items-end" : "items-start"}`}
+                className={`flex w-full max-w-full flex-col ${ownMessage ? "items-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
@@ -916,7 +920,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex w-full max-w-full ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                className={`flex w-full max-w-full ${ownMessage ? "justify-end" : "justify-start"}`}
               >
                 <ArtifactFileCard
                   target={artifactTarget}
@@ -941,16 +945,21 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className="flex w-fit max-w-full justify-end [@media(hover:none)]:w-full"
+                className={cn(
+                  "flex w-fit max-w-full [@media(hover:none)]:w-full",
+                  ownMessage ? "justify-end" : "justify-start",
+                )}
               >
                 <div
                   data-testid="message-user-bubble"
                   data-quote-message-id={quoteMessageId}
                   className={cn(
                     "max-w-full whitespace-pre-wrap wrap-anywhere rounded-[18px] px-4 py-2.5 text-[15px] leading-[1.65]",
-                    coloredUserBubble
-                      ? "bg-bot text-white [&_a]:text-inherit"
-                      : "bg-chat-user text-chat-user-foreground",
+                    message.teammate
+                      ? "bg-muted text-foreground"
+                      : coloredUserBubble
+                        ? "bg-bot text-white [&_a]:text-inherit"
+                        : "bg-chat-user text-chat-user-foreground",
                     userContinues && "rounded-ee-md",
                   )}
                   dir="auto"
