@@ -420,6 +420,7 @@ app.get("/computers/:id", async (c) => {
       id,
       running: Boolean(info.State.Running),
       image: info.Config.Image,
+      t3: Boolean(info.State.Running) && info.Config.Labels?.["ai.cogine.computer.t3"] === "1",
     });
   } catch (error) {
     if (error instanceof ComputerIdentityError)

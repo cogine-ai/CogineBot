@@ -164,9 +164,18 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
-  async supportsCloudT3(signal: AbortSignal) {
-    const response = await fetch(this.url("/computers/image-capabilities"), {
-      headers: { authorization: `Bearer ${this.supervisorToken}` },
+  async supportsCloudT3(
+    signal: AbortSignal,
+    target?: { id: string; botId: string; spaceId: string },
+  ) {
+    const path = target
+      ? `/computers/${encodeURIComponent(target.id)}`
+      : "/computers/image-capabilities";
+    const response = await fetch(this.url(path), {
+      headers: {
+        authorization: `Bearer ${this.supervisorToken}`,
+        ...(target ? { "x-rakazo-bot-id": target.botId, "x-rakazo-space-id": target.spaceId } : {}),
+      },
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
       redirect: "error",
     });

@@ -105,7 +105,10 @@ desktop user's local programs.
 4. In an owner direct chat, clone the selected repository with project Git.
    For a new checkout, `cloud-t3 prepare REPO` at the project root copies
    committed HEAD to `~/t3-projects/REPO` and removes origin. The copy
-   persists independently. Pulls and edits do not sync between checkouts.
+   persists independently. Only a fresh copy with a matching GitHub
+   owner/repository marker can publish. Preserve older copies separately.
+   A watched task needs a verifiable worktree for delivery.
+   Pulls and edits do not sync between checkouts.
 5. Use native MCP project and thread tools. A successful `t3_thread_launch`
    or `t3_thread_send` registers the normal thread watcher. End the turn.
    The worker checks progress through MCP and wakes the Bot on completion

@@ -866,7 +866,7 @@ export class McpConnector implements ConnectorProvider {
           throw new Error("MCP stdio session changed; retry");
         dispatched = session.callTool(call.route!.toolName, call.args, {
           signal: context.signal,
-          beforeDispatch: stdio || server.endpoint === cloudEndpoint ? undefined : checkDispatch,
+          beforeDispatch: stdio ? undefined : checkDispatch,
         });
         // The transport may reject before the DB admission transaction has returned.
         void dispatched.catch(() => undefined);
@@ -912,7 +912,6 @@ export class McpConnector implements ConnectorProvider {
           }
         }
       } else {
-        if (server.endpoint === cloudEndpoint) await checkDispatch?.();
         if (stdio) {
           await checkDispatch?.();
           await this.assertCurrentStdioServer(server, context);

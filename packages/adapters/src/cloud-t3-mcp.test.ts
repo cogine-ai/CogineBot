@@ -89,6 +89,7 @@ it("limits a background reader to its bound thread", () => {
 it("uses the MCP SDK handshake and call over the pinned desktop without a host network request", async () => {
   const methods: string[] = [];
   const sandbox = {
+    supportsCloudT3: async () => true,
     async *execute(computer: ComputerRef, { argv }: CommandRequest) {
       expect(computer.id).toBe("container");
       expect(argv[0]).toBe("/usr/local/bin/rakazo-t3-mcp");
@@ -141,6 +142,17 @@ it("uses the MCP SDK handshake and call over the pinned desktop without a host n
   try {
     await client.connectComputer(cloudEndpoint, transport, base.signal);
     await client.ping(base.signal);
+    await expect(
+      client.callTool(
+        "t3_thread_read",
+        { threadId: "bound" },
+        {
+          beforeDispatch: async () => {
+            throw new Error("policy changed");
+          },
+        },
+      ),
+    ).rejects.toThrow();
     expect(await client.callTool("t3_thread_read", { threadId: "bound" })).toMatchObject({
       content: [{ text: "done" }],
     });
@@ -263,8 +275,9 @@ it("pins delivery to the watched worktree and never falls back on a failed looku
   } as unknown as PrismaClient;
   const calls: string[][] = [];
   const sandbox = {
+    supportsCloudT3: async () => true,
     async *execute(_: ComputerRef, { argv }: CommandRequest) {
-      calls.push(argv.slice(-3));
+      calls.push(argv.slice(-4));
       yield { type: "stdout", data: "b2s=" };
       yield { type: "exit", code: 0 };
     },
@@ -275,8 +288,8 @@ it("pins delivery to the watched worktree and never falls back on a failed looku
       data: { thread: { threadId, status: "completed", worktreePath } },
     }));
   const read = reader(path);
-  await read("demo/file");
-  await expect(read("demo/file", "other")).rejects.toThrow();
+  await read("demo/file", undefined, "org/demo");
+  await expect(read("demo/file", "other", "org/demo")).rejects.toThrow();
   for (const bad of [
     undefined,
     "",
@@ -285,14 +298,11 @@ it("pins delivery to the watched worktree and never falls back on a failed looku
     `${path}/../etc`,
     `${path}/file`,
   ]) {
-    await expect(reader(bad)("demo/file")).rejects.toThrow();
+    await expect(reader(bad)("demo/file", undefined, "org/demo")).rejects.toThrow();
   }
-  await expect(reader(path, "other")("demo/file")).rejects.toThrow();
-  await reader(null)("demo/file");
+  await expect(reader(path, "other")("demo/file", undefined, "org/demo")).rejects.toThrow();
+  await expect(reader(null)("demo/file", undefined, "org/demo")).rejects.toThrow();
   binding.environmentId = "another";
-  await expect(reader(path)("demo/file")).rejects.toThrow();
-  expect(calls).toEqual([
-    ["demo/file", path, "local"],
-    ["demo/file", "", "local"],
-  ]);
+  await expect(reader(path)("demo/file", undefined, "org/demo")).rejects.toThrow();
+  expect(calls).toEqual([["demo/file", path, "local", "org/demo"]]);
 });

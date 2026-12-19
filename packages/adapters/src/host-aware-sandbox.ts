@@ -126,9 +126,12 @@ export class HostAwareSandbox implements SandboxProvider {
     return computer.kind === "desktop" ? this.host : this.isolated;
   }
 
-  async supportsCloudT3(signal: AbortSignal) {
+  async supportsCloudT3(
+    signal: AbortSignal,
+    target?: { id: string; botId: string; spaceId: string },
+  ) {
     if (await this.hostEnabled()) return false;
-    return this.isolated.supportsCloudT3?.(signal) ?? false;
+    return this.isolated.supportsCloudT3?.(signal, target) ?? false;
   }
 
   async provisionKind() {

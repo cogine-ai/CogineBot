@@ -79,6 +79,10 @@ const RESOURCE_HEADERS = new Set(["mcp-session-id", "mcp-protocol-version", "las
 const DEFAULT_MAX_URL_LENGTH = 2_048;
 const toolDispatchCheck = new AsyncLocalStorage<() => Promise<void>>();
 
+export function checkComputerDispatch() {
+  return toolDispatchCheck.getStore()?.();
+}
+
 function validateUrl(raw: string | URL, policy: McpUrlPolicy = {}): URL {
   const url = new URL(raw.toString());
   const max = policy.maxUrlLength ?? DEFAULT_MAX_URL_LENGTH;

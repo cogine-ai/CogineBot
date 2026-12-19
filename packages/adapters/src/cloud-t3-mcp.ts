@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
 import type { Computer, McpServer, PrismaClient } from "@rakazo/db";
+import { checkComputerDispatch } from "./mcp-transport.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
 import { T3ThreadReadResult } from "./t3-thread-wake.js";
 
@@ -10,7 +11,11 @@ export const cloudComputer = Symbol("cloud computer ID");
 export const cloudAccess = Symbol("dedicated T3 access");
 export const cloudProjectFile = Symbol("dedicated T3 project file");
 export type CloudContext = AdapterContext & {
-  [cloudProjectFile]?: (path: string, threadId?: string) => Promise<Uint8Array>;
+  [cloudProjectFile]?: (
+    path: string,
+    threadId?: string,
+    repository?: string,
+  ) => Promise<Uint8Array>;
   [cloudComputer]?: string;
   [cloudAccess]?: "owner" | { threadId: string; environmentId?: string };
 };
@@ -201,6 +206,9 @@ export function desktopMcpFetch(
     const operationId = crypto.randomUUID();
     let output = "";
     let ok = false;
+    if (!(await sandbox.supportsCloudT3?.(request.signal, { id, botId, spaceId })))
+      throw new Error("Dedicated T3 computer unavailable");
+    if (message.method === "tools/call") await checkComputerDispatch();
     for await (const event of sandbox.execute(
       { id, botId, kind: "docker", providerRef: id },
       { argv: ["/usr/local/bin/rakazo-t3-mcp", packet], timeoutMs: 25000 },
@@ -298,19 +306,25 @@ export function cloudDeliveryReader(
     if (!parsed?.success || parsed.data.thread.threadId !== threadId)
       throw new Error("Cannot verify T3 delivery thread.");
     const path = parsed.data.thread.worktreePath;
-    if (path !== null && (typeof path !== "string" || !path))
-      throw new Error("Cannot verify T3 worktree.");
+    if (typeof path !== "string" || !path) throw new Error("Cannot verify T3 worktree.");
     return { path, environmentId: binding.environmentId };
   };
   const workspaces = new Map<string, Awaited<ReturnType<typeof resolve>>>();
-  return async (path: string, requested?: string) => {
+  return async (path: string, requested?: string, repository?: string) => {
+    if (
+      !repository ||
+      !/^[a-z0-9-]+\/[a-z0-9_][a-z0-9_.-]*$/.test(repository) ||
+      repository.split("/")[1] !== path.split("/")[0]?.toLowerCase()
+    )
+      throw new Error("Invalid T3 repository.");
     if (!access || (access !== "owner" && requested !== undefined && requested !== access.threadId))
       throw new Error("Unexpected T3 delivery thread.");
     const threadId = access === "owner" ? requested : access.threadId;
-    if (!threadId) return readCloudProjectFile(prisma, config, context, path);
+    if (!threadId)
+      return readCloudProjectFile(prisma, config, context, path, undefined, repository);
     const workspace = workspaces.get(threadId) ?? (await resolve(threadId));
     workspaces.set(threadId, workspace);
-    return readCloudProjectFile(prisma, config, context, path, workspace);
+    return readCloudProjectFile(prisma, config, context, path, workspace, repository);
   };
 }
 
@@ -329,7 +343,9 @@ def metadata(fd, name):
     return os.read(entry, 4096).decode().rstrip("\n")
 
 repo = directory(root, "t3-projects", parts[0])
-worktree, environment = sys.argv[2:]
+worktree, environment, repository = sys.argv[2:]
+if not repository or metadata(directory(repo, ".git"), "rakazo-source") != repository:
+    sys.exit(1)
 if environment and metadata(directory(root, ".rakazo-t3", "userdata"), "environment-id") != environment:
     sys.exit(1)
 fd = repo
@@ -355,7 +371,8 @@ export async function readCloudProjectFile(
   config: CloudRegistration,
   context: AdapterContext,
   path: string,
-  workspace?: { path: string | null; environmentId: string | null },
+  workspace?: { path: string; environmentId: string | null },
+  repository?: string,
 ) {
   const worktree = workspace?.path ?? "";
   const prefix = `/home/rakazo/.rakazo-t3/worktrees/${path.split("/")[0]}/`;
@@ -375,6 +392,8 @@ export async function readCloudProjectFile(
   )
     throw new Error("Invalid T3 delivery path.");
   const id = await dedicatedComputer(prisma, botId, computerId, context.spaceId, context.userId);
+  if (!(await sandbox.supportsCloudT3?.(context.signal, { id, botId, spaceId: context.spaceId })))
+    throw new Error("Dedicated T3 computer unavailable");
   let output = "";
   let ok = false;
   for await (const event of sandbox.execute(
@@ -389,6 +408,7 @@ export async function readCloudProjectFile(
         path,
         worktree,
         workspace?.environmentId ?? "",
+        repository ?? "",
       ],
       timeoutMs: 10000,
     },

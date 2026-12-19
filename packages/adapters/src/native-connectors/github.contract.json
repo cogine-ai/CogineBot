@@ -584,7 +584,7 @@
     },
     {
       "id": "github.pulls.create",
-      "description": "Open a draft PR from a reviewed chief/ branch at exact head_sha. Do not repeat on uncertain outcome.",
+      "description": "Check head_sha before opening a draft PR and verify the returned tip. A concurrent push can change the draft. Inspect uncertain outcomes before retrying.",
       "inputSchema": {
         "type": "object",
         "properties": {

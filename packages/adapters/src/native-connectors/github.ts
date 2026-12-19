@@ -301,6 +301,7 @@ export function createGithubActions(): NativeAction[] {
           const bytes = await run.context.readProjectFile(
             `${String(args.repo)}/${file.path}`,
             typeof args.thread_id === "string" ? args.thread_id : undefined,
+            name.toLowerCase(),
           );
           total += bytes.length;
           if (

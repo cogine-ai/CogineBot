@@ -103,6 +103,19 @@ def threads():
 with (state / "startup.lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     new_checkout = not desktop and not target.exists()
+    if not desktop:
+        # Preserve only the canonical repository name, never credentials or a fetch remote.
+        origin = subprocess.run(
+            ["git", "config", "--no-includes", "--file", str(source / ".git/config"),
+             "--get-all", "remote.origin.url"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.rstrip("\n")
+        match = re.fullmatch(r"https://github\.com/([a-zA-Z0-9-]+)/" + re.escape(repo) + r"(?:\.git)?", origin)
+        identity = f"{match[1]}/{repo}".lower() if match else ""
+        if not new_checkout:
+            marker = target / ".git/rakazo-source"
+            if identity != (marker.read_text() if marker.is_file() else ""):
+                sys.exit("T3 copy source changed. Preserve the old copy and prepare a fresh checkout.")
     if new_checkout:
         if (
             source.resolve() != source
@@ -119,6 +132,8 @@ with (state / "startup.lock").open("a") as lock:
             subprocess.run(
                 ["git", "remote", "remove", "origin"], cwd=checkout, check=True
             )
+            if identity:
+                (checkout / ".git/rakazo-source").write_text(identity)
             checkout.rename(target)
     if target.resolve() != target or (not desktop and not (target / ".git").is_dir()):
         sys.exit("Invalid T3 worktree")

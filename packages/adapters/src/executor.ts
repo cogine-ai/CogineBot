@@ -2970,7 +2970,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
         ) {
           try {
-            if (await deps.sandbox.supportsCloudT3?.(context.signal)) {
+            if (
+              (await deps.sandbox.supportsCloudT3?.(context.signal)) &&
+              (desktop.state !== "running" ||
+                (desktop.providerRef &&
+                  (await deps.sandbox.supportsCloudT3?.(context.signal, {
+                    id: desktop.providerRef,
+                    botId: bot.id,
+                    spaceId: run.spaceId,
+                  }))))
+            ) {
               const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
               if (serverId) {
                 if (desktop.state !== "running") {
