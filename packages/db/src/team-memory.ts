@@ -86,7 +86,7 @@ function checkSuggestion(sentence: string) {
     !sentence.trim() ||
     sentence.length > 300 ||
     // A missing space can join two sentences. Keep internal dots in names like Node.js.
-    /[\p{Ll}\p{N}]\.\p{Lu}/u.test(sentence) ||
+    /[\p{Ll}\p{N}]\.\p{Lu}|\p{L}\.\p{N}/u.test(sentence) ||
     /[\n\r@]|https?:\/\/|(?:[!?。！？]|\.(?![\p{L}\p{N}]))\s*\S|\b(?:password|token|secret|api[_ -]?key)\b|\d[\d ()+-]{6,}\d/iu.test(
       sentence,
     ) ||

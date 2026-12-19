@@ -12,6 +12,8 @@ Under **Settings → Members → Team bots**, the maintainer or Space owner can 
 
 New team bots start in **Shared chat**. Existing bots and personal bots shared for the first time keep **Private chats**. Switching modes preserves both histories and cancels pending requests for input tied to a member’s old grant. The [shared thread](../packages/db/src/member-chats.ts) has a separate access grant and unread state for each reader. It never imports private history, files or drafts. The [member executor](../packages/adapters/src/executor/member-chat.ts) uses the sender’s model access.
 
+Web and desktop keep each conversation’s draft in its tab. Mobile restores unsent text from memory when the same person reopens the same conversation in that session. Switching modes clears the mobile composer’s attachments and reply selection.
+
 [Bot and Space memory](../packages/db/src/team-memory.ts) carry team decisions across modes. Personal Markdown stays in private chats. In shared chat, managers can delegate editing. In private chats, managers review one-sentence suggestions in settings without seeing the author or the original conversation.
 
 The creator keeps their original private thread, memory and computer. [Upgrading a Team Computer used by multiple owners](../packages/db/prisma/migrations/20261217120000_member_team_computers/migration.sql) separates the other owners’ bots without copying the original disk. Shared chats and other members’ private chats have no computer. Member computers, private skills and private routines are planned.

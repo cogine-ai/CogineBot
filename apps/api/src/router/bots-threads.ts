@@ -464,7 +464,9 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       yield* streamThreadFrames({
         signal,
         heartbeatMs:
-          anchor.kind === "bot" && (anchor.memberGrant || anchor.checkMode) ? 2000 : HEARTBEAT_MS,
+          anchor.kind === "bot" && (anchor.memberGrant || anchor.bot.teamAccessKey)
+            ? 2000
+            : HEARTBEAT_MS,
         sources: targets.map(({ target, cursor }) =>
           deps.events.follow(
             target.threadId,
@@ -496,7 +498,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           // A second manager can switch the creator's open private chat into shared mode.
           if (
             anchor.kind === "bot" &&
-            anchor.checkMode &&
+            anchor.bot.teamAccessKey &&
             (await deps.prisma.bot.findFirst({
               where: {
                 id: anchor.botId,
@@ -1734,7 +1736,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         if (
           target.kind === "bot" &&
           (input.memberGrant !== target.memberGrant ||
-            (!input.threadId && (target.checkMode || target.memberGrant)))
+            (!input.threadId && (target.bot.teamAccessKey || target.memberGrant)))
         )
           throw new ORPCError("FORBIDDEN");
         await stopThreadRuns(deps, context.actor, target);

@@ -979,6 +979,9 @@ test("a team switches conversations without sharing a private draft or transcrip
     expect((await file.boundingBox())!.x).toBeCloseTo(left, 0);
     expect((await row.getByTestId("message-user-bubble").boundingBox())!.x).toBeCloseTo(left, 0);
     await captureScreenshot(page, testInfo, "space-shared-chat-memory");
+    await row.hover();
+    await row.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(page.getByTestId("reply-chip")).toContainText("Blair");
     if (!(await mode.isVisible())) await settings.click();
     await mode.selectOption("private");
     await access.getByRole("button", { name: "Confirm", exact: true }).click();

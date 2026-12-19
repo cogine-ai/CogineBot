@@ -376,8 +376,9 @@ export async function resolveChatTarget(
 ): Promise<ThreadTarget> {
   try {
     const original = await resolveThreadTarget(prisma, actor, input, options);
-    if (original.kind === "bot" && original.bot.teamAccessKey) {
-      if (original.bot.sharedChat) throw new IsolationError();
+    if (original.kind === "bot") {
+      if (original.bot.teamAccessKey && original.bot.sharedChat) throw new IsolationError();
+      // Sharing can start or resume between resolving the private chat and committing.
       original.checkMode = true;
     }
     return original;
@@ -1974,6 +1975,7 @@ export async function stopThreadRuns(
       data: { status: "cancelled", completedAt: new Date() },
       select: {
         id: true,
+        taskId: true,
         userId: true,
         botId: true,
         spaceId: true,
@@ -1983,6 +1985,12 @@ export async function stopThreadRuns(
       },
     });
     await clearEndedRunState(tx, cancelled);
+    if (target.kind === "bot" && target.memberGrant && cancelled.length) {
+      await tx.task.updateMany({
+        where: { id: { in: cancelled.map((run) => run.taskId) } },
+        data: { status: "cancelled" },
+      });
+    }
     const ids = cancelled.map((run) => run.id);
     await tx.steeringMessage.deleteMany({
       where: {

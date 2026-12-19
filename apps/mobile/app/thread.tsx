@@ -221,6 +221,7 @@ import {
   subscribeSessionGeneration,
 } from "../lib/session";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { threadDrafts } from "../lib/thread-drafts";
 import type { SendAttempt } from "../lib/thread-feedback";
 import { confirmEchoes, subscribeDelivered, useThreadFeedback } from "../lib/thread-feedback";
 import { ThreadJumpAnchor } from "../lib/thread-jump";
@@ -717,7 +718,7 @@ function Thread({
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
   const [snap, setSnap] = useState<MobileSnapshot | null>(null);
-  // Never carry a quote, attachment, unsent message or text draft across audiences.
+  // Remount for a different audience. Restore only text from the verified thread below.
   const threadKey = groupId ?? (snap?.sharedChat && snap.botId === botId ? snap.threadId : botId);
   const activeThreadKey = useRef(threadKey);
   activeThreadKey.current = threadKey;
@@ -2578,6 +2579,8 @@ function Thread({
     }
     if (
       !isCurrentTarget(initialBotTarget, initialGroupTarget) ||
+      originThreadKey !== activeThreadKey.current ||
+      grant !== snapRef.current?.memberGrant ||
       pageScope !== pageScopeKey() ||
       JSON.stringify(submitted) !== JSON.stringify(composerRef.current?.snapshot())
     )
@@ -3056,6 +3059,14 @@ function Thread({
     };
   }
 
+  function saveDraftText(text: string) {
+    const scope = verifiedDraftScope();
+    if (scope?.targetKind !== "bot" || scope.threadId !== snap?.threadId) return;
+    const key = JSON.stringify(scope);
+    if (text) threadDrafts.set(key, text);
+    else threadDrafts.delete(key);
+  }
+
   useLayoutEffect(() => {
     rejectedDraftCapture.current = () => {
       const scope = verifiedDraftScope();
@@ -3106,7 +3117,10 @@ function Thread({
 
   useLayoutEffect(() => {
     const scope = verifiedDraftScope();
-    if (!scope) return;
+    if (!scope || scope.threadId !== snap?.threadId) return;
+    const text = threadDrafts.get(JSON.stringify(scope));
+    if (text)
+      composerRef.current?.restoreEditableTextIfEmpty(text, () => verifiedDraftScope() !== null);
     restoreRejectedSessionDraft(scope, currentSessionGeneration(), (content) => {
       const composer = composerRef.current;
       if (
@@ -3748,7 +3762,7 @@ function Thread({
             <ComposerReplyPreview
               author={
                 replyTarget.role === "user"
-                  ? t("You")
+                  ? (replyTarget.teammate ?? t("You"))
                   : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot"))
               }
               quote={replyQuote}
@@ -3858,6 +3872,7 @@ function Thread({
           imageHandling={imageHandling}
           onImageQuery={hasPendingImages ? updateImageQuery : undefined}
           onEmptied={composerEmptied}
+          onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
           agentSkills={snap?.memberGrant ? [] : agentSkills}

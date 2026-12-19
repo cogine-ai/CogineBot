@@ -43,11 +43,12 @@ export async function botAudience(
     spaceMembershipTransaction(prisma, mayEnroll, async (tx) => {
       const me = await lockSpaceMember(tx, viewer);
       await tx.$queryRaw`SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId} FOR NO KEY UPDATE`;
-      async function read(): Promise<BotAudience> {
+      async function read(lockHistory = false): Promise<BotAudience> {
         const bot = await tx.bot.findFirst({
           where: { id: botId, spaceId, archivedAt: null, deletionPending: false },
           select: {
             ...sharedFields,
+            teamThread: lockHistory && { select: { id: true } },
             computerSwitching: true,
             computer: { select: { scope: true } },
           },
@@ -61,6 +62,13 @@ export async function botAudience(
           (!team || !(rights.manager || (rights.editor && bot.teamAccessKey)))
         )
           throw new IsolationError();
+        if (bot.teamThread) {
+          // First opens take the bot lock. Existing sends and uploads lock the thread
+          // and may need the Space row we hold, so ask for a retry instead of waiting.
+          const locked = await tx.$queryRaw<unknown[]>`SELECT id FROM threads
+            WHERE id=${bot.teamThread.id} FOR SHARE SKIP LOCKED`;
+          if (!locked.length) throw new ChatRevisionConflict("Access changed. Review it again.");
+        }
         const history = await tx.thread.findFirst({
           where: {
             teamBotId: botId,
@@ -110,11 +118,7 @@ export async function botAudience(
           restriction,
         };
       }
-      const current = await read();
-      if (!("change" in input)) return current;
-      if (input.revision !== current.revision)
-        throw new ChatRevisionConflict("Access changed. Review it again.");
-      if (await sharingPending(tx)) throw new IsolationError();
+      if (!("change" in input)) return read();
       const { change } = input;
       // A first message or note must prompt a new disclosure when widening access,
       // without invalidating unrelated actions such as returning to private chats.
@@ -123,6 +127,10 @@ export async function botAudience(
         change.kind === "assign" ||
         (change.kind === "audience" && change.audience === "everyone") ||
         change.kind === "resume";
+      const current = await read(addsPeople && input.existingContent !== "history");
+      if (input.revision !== current.revision)
+        throw new ChatRevisionConflict("Access changed. Review it again.");
+      if (await sharingPending(tx)) throw new IsolationError();
       if (
         (current.hasHistory &&
           (addsPeople || (change.kind === "mode" && change.sharedChat)) &&

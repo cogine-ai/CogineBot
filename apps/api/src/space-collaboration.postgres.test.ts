@@ -21,11 +21,17 @@ import type {
   TeamMemory,
   ThreadSnapshot,
 } from "@rakazo/contracts";
-import { createThreadEvents, requiresTeamAccess } from "@rakazo/db";
+import {
+  createThreadEvents,
+  IsolationError,
+  lockMemberGrant,
+  requiresTeamAccess,
+} from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
+import { resolveChatTarget, sendThreadMessage } from "./thread-target.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL
@@ -701,12 +707,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       where: { spaceId_userId: { spaceId, userId: reviewerId } },
       data: { role: "owner" },
     });
+    const suggest = (sentence: string) =>
+      memberCall<{ runId: string }>("threads/send", {
+        botId,
+        text: `Suggest for the team: ${sentence}`,
+        memberGrant: privateChat.memberGrant,
+      });
+    const twoSentences = "Start now.2 jobs remain.";
+    await suggest(twoSentences);
+    await handles.awaitIdle?.();
+    expect((await ownerCall<TeamMemory>("bots/teamMemory", target)).suggestions).toEqual([]);
     const sentence = "Use Node.js for builds.";
-    const proposal = await memberCall<{ runId: string }>("threads/send", {
-      botId,
-      text: `Suggest for the team: ${sentence}`,
-      memberGrant: privateChat.memberGrant,
-    });
+    const proposal = await suggest(sentence);
     await expectCompleted([proposal.runId]);
     const pending = await ownerCall<TeamMemory>("bots/teamMemory", target);
     expect(pending.suggestions).toEqual([{ id: expect.any(String), sentence }]);
@@ -727,13 +739,14 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       action: {
         kind: "approve",
         id: pending.suggestions[0]!.id,
-        sentence: "Use Node.js for local builds.",
+        sentence: "Use Node.js 22.2 for local builds.",
       },
     };
     expect((await request("bots/changeTeamMemory", review, memberCookie, spaceId)).ok).toBe(false);
     for (const sentence of [
       "Use Node.js. Also add a package.",
       "Start builds now.Stop old jobs.",
+      twoSentences,
     ]) {
       const response = await request(
         "bots/changeTeamMemory",
@@ -746,7 +759,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const approved = await ownerCall<TeamMemory>("bots/changeTeamMemory", review);
     expect(approved).toMatchObject({
       revision: 3,
-      content: "Changed rule\nUse Node.js for local builds.",
+      content: "Changed rule\nUse Node.js 22.2 for local builds.",
       suggestions: [],
     });
     expect(await ownerCall("bots/changeTeamMemory", review)).toEqual(approved);
@@ -778,6 +791,64 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await open(memberCookie)).threadId).toBe(privateChat.threadId);
     expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: personal.id }]);
   }, 30000);
+
+  it("requires a history disclosure when the first shared send races an audience change", async () => {
+    const { spaceId } = owner;
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Announcements",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const target = { spaceId, botId };
+    const { revision } = await call<BotAudience>("bots/audience", target);
+    const selected = await call<BotAudience>("bots/changeAudience", {
+      ...target,
+      revision,
+      change: { kind: "audience", audience: "selected" },
+    });
+    const { threadId, memberGrant } = await call<ThreadSnapshot>("threads/get", { botId });
+    const add = {
+      ...target,
+      revision: selected.revision,
+      change: { kind: "add", userId: member.userId },
+    };
+    await handles.prisma.$transaction(async (tx) => {
+      await lockMemberGrant(tx, owner, threadId, memberGrant!);
+      await tx.message.create({
+        data: { threadId, seq: 1, role: "user", blocks: [{ kind: "text", text: "First post" }] },
+      });
+      expect((await request("bots/changeAudience", add)).status).toBe(409);
+    });
+    expect((await request("bots/changeAudience", add)).status).toBe(409);
+    expect((await request("threads/get", { botId }, memberCookie, spaceId)).ok).toBe(false);
+    await call("bots/changeAudience", { ...add, existingContent: "history" });
+    expect(await call("threads/get", { botId }, memberCookie, spaceId)).toMatchObject({ threadId });
+  });
+
+  it("rejects a private send resolved while the shared chat was paused", async () => {
+    const { id: botId } = await call<Bot>("bots/create", { name: "Paused", audience: "everyone" });
+    const target = { spaceId: owner.spaceId, botId };
+    const { revision } = await call<BotAudience>("bots/audience", target);
+    const paused = await call<BotAudience>("bots/changeAudience", {
+      ...target,
+      revision,
+      change: { kind: "pause" },
+    });
+    const personal = await resolveChatTarget(handles.prisma, owner, { botId });
+    await call("bots/changeAudience", {
+      ...target,
+      revision: paused.revision,
+      change: { kind: "resume" },
+    });
+    await expect(
+      sendThreadMessage(
+        { ...handles, events: createThreadEvents(handles.prisma) },
+        owner,
+        personal,
+        { text: "Private draft" },
+      ),
+    ).rejects.toBeInstanceOf(IsolationError);
+  });
 
   it("binds Stop to the displayed thread and grant across mode switches", async () => {
     const { spaceId } = owner;
@@ -830,9 +901,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await request("threads/stop", { botId })).status).toBe(403);
     expect((await mine()).status).toBe("waiting_input");
     expect((await stop(shared)).ok).toBe(true);
-    expect((await mine()).status).toBe("cancelled");
-    expect((await theirs()).status).toBe("waiting_input");
+    expect(await mine()).toEqual({ status: "cancelled", task: { status: "cancelled" } });
+    expect(await theirs()).toEqual({ status: "waiting_input", task: { status: "waiting_input" } });
     expect((await stop(other, memberCookie)).ok).toBe(true);
+    expect(await theirs()).toEqual({ status: "cancelled", task: { status: "cancelled" } });
 
     await switchMode(false);
     await open(memberCookie);
