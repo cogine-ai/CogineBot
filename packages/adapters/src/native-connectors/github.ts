@@ -233,6 +233,15 @@ export function createGithubActions(): NativeAction[] {
       };
       const id = run.definition.id;
       if (id === "github.branches.create" || id === "github.pulls.create") {
+        const baseRef = String(args.base);
+        if (
+          baseRef.includes("..") ||
+          baseRef
+            .split("/")
+            .some((part) => !part || part.startsWith(".") || part.endsWith(".lock")) ||
+          baseRef.endsWith(".")
+        )
+          return invalid("Use a valid Git base branch.");
         if (args.base === args.branch || !pinned || !run.context.readProjectFile)
           return invalid("Use a new branch and a selected project.");
         const post = (path: string, body: Data) =>
@@ -289,7 +298,10 @@ export function createGithubActions(): NativeAction[] {
           )
             return invalid("Use distinct, regular project file paths.");
           paths.add(key);
-          const bytes = await run.context.readProjectFile(`${String(args.repo)}/${file.path}`);
+          const bytes = await run.context.readProjectFile(
+            `${String(args.repo)}/${file.path}`,
+            typeof args.thread_id === "string" ? args.thread_id : undefined,
+          );
           total += bytes.length;
           if (
             total > 524288 ||

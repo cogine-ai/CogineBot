@@ -197,7 +197,19 @@ test("branch delivery rejects missing selection, unsafe paths and changed T3 byt
     githubRepositoryId: 7,
     cloudDelivery: true,
   };
-  ctx.readProjectFile = async () => Buffer.from("changed");
+  let seenThread: string | undefined;
+  ctx.readProjectFile = async (_, thread) => {
+    seenThread = thread;
+    return Buffer.from("changed");
+  };
+  await assert.rejects(
+    commit.execute({ ...delivery, base: "release/1.2", thread_id: "bound" }, ctx),
+    failure("invalid_input"),
+  );
+  assert.equal(seenThread, "bound");
+  for (const base of ["release//test", "release/../test", "bad.lock", "bad."]) {
+    await assert.rejects(commit.execute({ ...delivery, base }, ctx), failure("invalid_input"));
+  }
   for (const path of ["../secret", ".github/workflows/run.yml", "tests/check.rs"]) {
     await assert.rejects(
       commit.execute({ ...delivery, files: [{ ...delivery.files[0], path }] }, ctx),
@@ -230,7 +242,7 @@ test("draft delivery rejects a moved branch without posting", async () => {
       {
         ...repo,
         branch: "chief/regression",
-        base: "main",
+        base: "release/1.2",
         title: "Test",
         body: "Test",
         head_sha: "a".repeat(40),

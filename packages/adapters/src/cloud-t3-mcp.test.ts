@@ -8,6 +8,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { expect, it } from "vitest";
 import {
   cloudAccess,
+  cloudDeliveryReader,
   cloudEndpoint,
   cloudIdentity,
   cloudModeSetting,
@@ -62,6 +63,15 @@ it("limits a background reader to its bound thread", () => {
   const watcher = { ...base, [cloudAccess]: { threadId: "bound" } };
   const call = { name: "t3_thread_read", args: { threadId: "bound" } };
   expect(permitsCloud(registration, server, watcher, call)).toBe(true);
+  const scoped = { ...base, [cloudAccess]: { threadId: "bound", environmentId: "desktop" } };
+  for (const environmentId of ["desktop", "other", undefined]) {
+    expect(
+      permitsCloud(registration, server, scoped, {
+        ...call,
+        args: { ...call.args, environmentId },
+      }),
+    ).toBe(environmentId === "desktop");
+  }
   expect(
     permitsCloud(registration, server, watcher, { ...call, args: { threadId: "other" } }),
   ).toBe(false);
@@ -237,4 +247,48 @@ it("reuses the desktop registration without enabling a disabled or altered serve
   ]) {
     expect(await ensure()).toBeUndefined();
   }
+});
+
+it("pins delivery to the watched worktree and never falls back on a failed lookup", async () => {
+  const path = "/home/rakazo/.rakazo-t3/worktrees/demo/t3-test";
+  const ctx = { ...base, [cloudAccess]: { threadId: "bound", environmentId: "local" } };
+  const binding = { t3ThreadId: "bound", environmentId: "local" };
+  const db = {
+    t3ThreadBinding: { findFirst: async () => binding },
+    bot: { findFirst: async () => ({ computer: { providerRef: "container", homeKey: "bot" } }) },
+  } as unknown as PrismaClient;
+  const calls: string[][] = [];
+  const sandbox = {
+    async *execute(_: ComputerRef, { argv }: CommandRequest) {
+      calls.push(argv.slice(-3));
+      yield { type: "stdout", data: "b2s=" };
+      yield { type: "exit", code: 0 };
+    },
+  } as unknown as SandboxProvider;
+  const reader = (worktreePath: unknown, threadId = "bound") =>
+    cloudDeliveryReader(db, { ...registration, sandbox }, ctx, async () => ({
+      ok: true,
+      data: { thread: { threadId, status: "completed", worktreePath } },
+    }));
+  const read = reader(path);
+  await read("demo/file");
+  await expect(read("demo/file", "other")).rejects.toThrow();
+  for (const bad of [
+    undefined,
+    "",
+    "/tmp",
+    "/home/rakazo/.rakazo-t3/worktrees/other/t3-test",
+    `${path}/../etc`,
+    `${path}/file`,
+  ]) {
+    await expect(reader(bad)("demo/file")).rejects.toThrow();
+  }
+  await expect(reader(path, "other")("demo/file")).rejects.toThrow();
+  await reader(null)("demo/file");
+  binding.environmentId = "another";
+  await expect(reader(path)("demo/file")).rejects.toThrow();
+  expect(calls).toEqual([
+    ["demo/file", path, "local"],
+    ["demo/file", "", "local"],
+  ]);
 });

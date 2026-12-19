@@ -115,8 +115,10 @@ desktop user's local programs.
    connection with Contents and Pull requests read/write. Request a PR in the
    owner chat. Ask T3 to report the tested base commit and SHA-256 for each
    reviewed file. The GitHub connector reads only the named files from the
-   matching desktop copy, verifies the hashes and remote base, and creates a
+   bound task's Git worktree, verifies the hashes and remote base, and creates a
    commit on a new `chief/` branch. The draft action checks the head SHA.
+   On a wake, delivery uses the bound thread and environment. In direct chat,
+   pass `thread_id` for a worktree or omit it for the root checkout.
    Review write approvals before publishing. Check the remote branch and PR
    before retrying any ambiguous write. No existing branch is updated.
    Only regular UTF-8 text files are supported (mode 100644, 20 files maximum,

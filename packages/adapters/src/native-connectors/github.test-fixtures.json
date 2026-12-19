@@ -1,5 +1,5 @@
 {
-  "contractSha256": "f9173a0c82cc3197259e4c4ede8319d6c8dd3259826f9fce203bc87ad615030f",
+  "contractSha256": "abefb40c17038968132d9ca1d391b903c76602d9eb1f01d423a7df47981d0c30",
   "subjectFixture": {
     "subject": "fixture-actor",
     "tenant": "fixture-tenant"

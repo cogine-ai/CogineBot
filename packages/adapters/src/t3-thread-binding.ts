@@ -402,6 +402,7 @@ export type T3ContinuationContext = {
    */
   bindingId?: string;
   t3ThreadId?: string;
+  environmentId?: string;
   serverId?: string;
   holdingId?: string | null;
   ownerMessageIds?: string[];
@@ -458,6 +459,7 @@ export async function loadT3ContinuationContext(
     const select = {
       id: true,
       t3ThreadId: true,
+      environmentId: true,
       serverId: true,
       holdingId: true,
       ownerMessageIds: true,
@@ -465,6 +467,7 @@ export async function loadT3ContinuationContext(
     let binding: {
       id: string;
       t3ThreadId: string;
+      environmentId: string | null;
       serverId: string;
       holdingId: string | null;
       ownerMessageIds: string[];
@@ -511,6 +514,7 @@ export async function loadT3ContinuationContext(
     return {
       bindingId: binding.id,
       t3ThreadId: binding.t3ThreadId,
+      ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
       serverId: binding.serverId,
       holdingId: binding.holdingId,
       ownerMessageIds: binding.ownerMessageIds,

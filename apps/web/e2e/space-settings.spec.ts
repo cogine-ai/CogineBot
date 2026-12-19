@@ -723,9 +723,11 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(member.getByText(/Bot creator invited you/)).toBeVisible();
     await captureScreenshot(member, testInfo, "space-members-join");
     await member.getByRole("button", { name: "Join", exact: true }).click();
-    await expect
-      .poll(() => member.evaluate(() => localStorage.getItem("rakazo:space-id")))
-      .toBe(owner.spaceId);
+    // Joining navigates away from the invite page. Retry in the new document.
+    await member.waitForFunction(
+      (spaceId) => localStorage.getItem("rakazo:space-id") === spaceId,
+      owner.spaceId,
+    );
     await inSpace(page, owner.spaceId, "bots/update", {
       botId,
       name: "Support",

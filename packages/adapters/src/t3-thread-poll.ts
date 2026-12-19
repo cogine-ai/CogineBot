@@ -155,7 +155,13 @@ export function createT3ThreadReader(deps: {
           route,
         },
         {
-          ...{ [cloudAccess]: { threadId: binding.t3ThreadId }, [cloudComputer]: computerId },
+          ...{
+            [cloudAccess]: {
+              threadId: binding.t3ThreadId,
+              environmentId: binding.environmentId ?? undefined,
+            },
+            [cloudComputer]: computerId,
+          },
           operationId: operation,
           traceId: operation,
           spaceId: binding.spaceId,

@@ -332,12 +332,12 @@ import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
 import {
   cloudAccess,
   cloudComputer,
+  cloudDeliveryReader,
   cloudIdentity,
   cloudModeSetting,
   cloudProjectFile,
   eligibleCloudComputer,
   ensureCloudServer,
-  readCloudProjectFile,
 } from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
@@ -746,6 +746,7 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
 import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
@@ -2880,7 +2881,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           continuation?.serverId === dedicatedT3 &&
           continuation.t3ThreadId;
         if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
-        else if (cloudWake) Object.assign(context, { [cloudAccess]: { threadId: cloudWake } });
+        else if (cloudWake)
+          Object.assign(context, {
+            [cloudAccess]: { threadId: cloudWake, environmentId: continuation?.environmentId },
+          });
         const cloudDelivery =
           dedicatedT3 &&
           modeSetting === "full-access" &&
@@ -2892,7 +2896,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               !thread.externalConversationId &&
               !channelId &&
               !messagingChannelRun));
-        if (cloudDelivery && desktop) {
+        if (cloudDelivery && desktop && deps.connector) {
           const registration = {
             mode: modeSetting,
             botId: bot.id,
@@ -2901,8 +2905,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             sandbox: deps.sandbox,
           };
           Object.assign(context, {
-            [cloudProjectFile]: (path: string) =>
-              readCloudProjectFile(deps.prisma, registration, context, path),
+            [cloudProjectFile]: cloudDeliveryReader(
+              deps.prisma,
+              registration,
+              context,
+              createT3ThreadReader({ prisma: deps.prisma, connector: deps.connector }),
+            ),
           });
         }
         const discoveredPromise = deps.connector
@@ -3861,7 +3869,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           computerKind === "docker"
             ? cloudInstruction +
               (cloudDelivery
-                ? "Only when the owner explicitly requests a PR: ask T3 to report the full base HEAD and sha256sum of each tested file. On completion review the result, then use the selected GitHub App github.branches.create with only reviewed paths and hashes, followed by github.pulls.create for a draft. The branch tool reads the T3 copy directly. Never publish unrelated edits. "
+                ? "Only when the owner explicitly requests a PR: ask T3 to report the full base HEAD and sha256sum of each tested file. On completion review the result, then use the selected GitHub App github.branches.create with only reviewed paths and hashes, followed by github.pulls.create for a draft. Pass thread_id to read the reviewed T3 worktree. A task wake already identifies its thread. Never publish unrelated edits. "
                 : "") +
               (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "

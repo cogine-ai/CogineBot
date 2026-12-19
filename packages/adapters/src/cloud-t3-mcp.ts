@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
 import type { Computer, McpServer, PrismaClient } from "@rakazo/db";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
+import { T3ThreadReadResult } from "./t3-thread-wake.js";
 
 // Reserved registration address. Never resolve it or take a destination from tool arguments.
 export const cloudEndpoint = "https://cloud-t3.invalid/mcp";
@@ -8,9 +10,9 @@ export const cloudComputer = Symbol("cloud computer ID");
 export const cloudAccess = Symbol("dedicated T3 access");
 export const cloudProjectFile = Symbol("dedicated T3 project file");
 export type CloudContext = AdapterContext & {
-  [cloudProjectFile]?: (path: string) => Promise<Uint8Array>;
+  [cloudProjectFile]?: (path: string, threadId?: string) => Promise<Uint8Array>;
   [cloudComputer]?: string;
-  [cloudAccess]?: "owner" | { threadId: string };
+  [cloudAccess]?: "owner" | { threadId: string; environmentId?: string };
 };
 export type CloudRegistration = {
   serverId?: string;
@@ -162,7 +164,7 @@ export function permitsCloud(
       (!call ||
         (call.name === "t3_thread_read" &&
           call.args.threadId === access.threadId &&
-          call.args.environmentId === undefined)),
+          call.args.environmentId === access.environmentId)),
   );
 }
 
@@ -257,12 +259,90 @@ async function dedicatedComputer(
   return id;
 }
 
+// Resolve the workspace from the bound MCP server, never from a caller-supplied path.
+export function cloudDeliveryReader(
+  prisma: PrismaClient,
+  config: CloudRegistration,
+  context: CloudContext,
+  read: T3ThreadReader,
+) {
+  const access = context[cloudAccess];
+  const resolve = async (threadId: string) => {
+    if (!config.botId || !config.serverId) throw new Error("Missing T3 registration.");
+    const binding = await prisma.t3ThreadBinding.findFirst({
+      where: {
+        botId: config.botId,
+        serverId: config.serverId,
+        t3ThreadId: threadId,
+        spaceId: context.spaceId,
+        userId: context.userId,
+      },
+      select: {
+        id: true,
+        botId: true,
+        serverId: true,
+        spaceId: true,
+        userId: true,
+        t3ThreadId: true,
+        environmentId: true,
+      },
+    });
+    if (
+      !binding ||
+      !access ||
+      (access !== "owner" && access.environmentId !== (binding.environmentId ?? undefined))
+    )
+      throw new Error("T3 delivery binding changed.");
+    const result = await read(binding);
+    const parsed = result.ok ? T3ThreadReadResult.safeParse(result.data) : undefined;
+    if (!parsed?.success || parsed.data.thread.threadId !== threadId)
+      throw new Error("Cannot verify T3 delivery thread.");
+    const path = parsed.data.thread.worktreePath;
+    if (path !== null && (typeof path !== "string" || !path))
+      throw new Error("Cannot verify T3 worktree.");
+    return { path, environmentId: binding.environmentId };
+  };
+  const workspaces = new Map<string, Awaited<ReturnType<typeof resolve>>>();
+  return async (path: string, requested?: string) => {
+    if (!access || (access !== "owner" && requested !== undefined && requested !== access.threadId))
+      throw new Error("Unexpected T3 delivery thread.");
+    const threadId = access === "owner" ? requested : access.threadId;
+    if (!threadId) return readCloudProjectFile(prisma, config, context, path);
+    const workspace = workspaces.get(threadId) ?? (await resolve(threadId));
+    workspaces.set(threadId, workspace);
+    return readCloudProjectFile(prisma, config, context, path, workspace);
+  };
+}
+
 // Traverse by directory descriptor. Never follow a link out of the reviewed checkout.
-const readTextFile = `import os, sys, stat, base64
+const readTextFile = String.raw`import os, sys, stat, base64
 parts = sys.argv[1].split("/")
-fd = os.open("/home/rakazo", os.O_DIRECTORY | os.O_NOFOLLOW)
-for part in ["t3-projects", *parts[:-1]]:
-    fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+root = os.open("/home/rakazo", os.O_DIRECTORY | os.O_NOFOLLOW)
+def directory(fd, *names):
+    for name in names:
+        fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    return fd
+
+def metadata(fd, name):
+    entry = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    if not stat.S_ISREG(os.fstat(entry).st_mode): sys.exit(1)
+    return os.read(entry, 4096).decode().rstrip("\n")
+
+repo = directory(root, "t3-projects", parts[0])
+worktree, environment = sys.argv[2:]
+if environment and metadata(directory(root, ".rakazo-t3", "userdata"), "environment-id") != environment:
+    sys.exit(1)
+fd = repo
+if worktree:
+    name = worktree.split("/")[-1]
+    fd = directory(root, ".rakazo-t3", "worktrees", parts[0], name)
+    link = metadata(fd, ".git")
+    entry = link.split("/")[-1]
+    if entry in ("", ".", "..") or link != f"gitdir: /home/rakazo/t3-projects/{parts[0]}/.git/worktrees/{entry}":
+        sys.exit(1)
+    if metadata(directory(repo, ".git", "worktrees", entry), "gitdir") != worktree + "/.git":
+        sys.exit(1)
+fd = directory(fd, *parts[1:-1])
 file = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
 info = os.fstat(file)
 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1: sys.exit(1)
@@ -275,7 +355,16 @@ export async function readCloudProjectFile(
   config: CloudRegistration,
   context: AdapterContext,
   path: string,
+  workspace?: { path: string | null; environmentId: string | null },
 ) {
+  const worktree = workspace?.path ?? "";
+  const prefix = `/home/rakazo/.rakazo-t3/worktrees/${path.split("/")[0]}/`;
+  if (
+    worktree &&
+    (!worktree.startsWith(prefix) ||
+      !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(worktree.slice(prefix.length)))
+  )
+    throw new Error("Invalid T3 worktree.");
   const { botId, computerId, sandbox } = config;
   if (
     !botId ||
@@ -290,7 +379,19 @@ export async function readCloudProjectFile(
   let ok = false;
   for await (const event of sandbox.execute(
     { id, botId, kind: "docker", providerRef: id },
-    { argv: ["/usr/bin/python3", "-I", "-S", "-c", readTextFile, path], timeoutMs: 10000 },
+    {
+      argv: [
+        "/usr/bin/python3",
+        "-I",
+        "-S",
+        "-c",
+        readTextFile,
+        path,
+        worktree,
+        workspace?.environmentId ?? "",
+      ],
+      timeoutMs: 10000,
+    },
     {
       ...context,
       botId,
