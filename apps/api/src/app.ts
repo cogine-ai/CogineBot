@@ -457,10 +457,12 @@ async function buildApp(
     settleComputerTeardown: groupRunTeardowns.settle,
   });
   const memory = new MarkdownMemoryStore(prisma);
+  const cloudT3 = { mode: process.env.CLOUD_T3_MODE };
   const mcp = new McpConnector(
     prisma,
     secrets,
     {
+      cloud: { sandbox, ...cloudT3 },
       stdioEnabled: env.mcpStdioEnabled,
       allowedCommands: env.mcpStdioAllowedCommands,
       network: remoteConnectors,
@@ -658,6 +660,7 @@ async function buildApp(
       network: remoteConnectors,
     }),
     projectGitAuth: native.oauth,
+    cloudT3,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");

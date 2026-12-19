@@ -169,10 +169,12 @@ async function main() {
     databaseUrl,
   };
   const mcpOAuth = new McpOAuthBroker(prisma, secrets, {}, allowPrivateEndpoint, stdio);
+  const cloudT3 = { mode: process.env.CLOUD_T3_MODE };
   const mcp = new McpConnector(
     prisma,
     secrets,
     {
+      cloud: { sandbox, ...cloudT3 },
       stdioEnabled: stdio.enabled,
       allowedCommands: stdio.allowedCommands,
       events,
@@ -275,7 +277,7 @@ async function main() {
     connector: mcp,
     allowPrivateEndpoint,
   });
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -299,6 +301,7 @@ async function main() {
       allowPrivateEndpoint,
     }),
     projectGitAuth: native.oauth,
+    cloudT3,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");

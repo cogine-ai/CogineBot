@@ -12,6 +12,8 @@ import type { ConnectionCatalogItem, NativeBeginInputSchema } from "@rakazo/cont
 import { NativeAppIdSchema, NativeRemainingAppIdSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import type { z } from "zod";
+import type { CloudContext } from "../cloud-t3-mcp.js";
+import { cloudAccess, cloudProjectFile } from "../cloud-t3-mcp.js";
 import {
   assertBoundConnectorAccount,
   connectionAuthorizationRevision,
@@ -44,7 +46,7 @@ import type { NativeConfigSettings } from "./config.js";
 import { NativeConfigSettingsSchema, NativeConfigStore } from "./config.js";
 import { docsActions } from "./docs.js";
 import { driveActions } from "./drive.js";
-import { nativeEffectCheckpoint } from "./effect.js";
+import { nativeEffectCheckpoint, requireWakeBranch } from "./effect.js";
 import { enterpriseApps } from "./enterprise/index.js";
 import { NativeEnterpriseHookStore } from "./enterprise-hooks.js";
 import { NativeRoutineEventApi } from "./events/api.js";
@@ -370,7 +372,12 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
         const suffix = createHash("sha256").update(selected.id).digest("hex").slice(0, 10);
         for (const action of app.actions) {
           if (
-            !this.permitted(action, scopes, settings.capabilities, this.principal(live, settings))
+            !this.permitted(
+              action,
+              scopes,
+              settings.capabilities,
+              this.principal(live, settings, context),
+            )
           )
             continue;
           result.push({
@@ -474,6 +481,12 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
           }
         : undefined;
       validateNativeInput(action.inputSchema, call.args);
+      if (
+        action.id === "github.pulls.create" &&
+        (context as CloudContext)[cloudAccess] !== "owner"
+      ) {
+        await requireWakeBranch(this.prisma, context, call);
+      }
       const bound = await this.oauth.authorization(selected.id, context);
       redactions.push(
         bound.auth.tokens.accessToken,
@@ -495,7 +508,7 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
             action,
             live.grant.scopes.filter((scope) => settings.scopes.includes(scope)),
             settings.capabilities,
-            this.principal(live, settings),
+            this.principal(live, settings, context),
           )
         )
           throw new NativeActionError(
@@ -635,7 +648,8 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
         operationId: call.executionId,
         signal: context.signal,
         ...checkpoint,
-        principal: this.principal(bound, settings),
+        principal: this.principal(bound, settings, context),
+        readProjectFile: (context as CloudContext)[cloudProjectFile],
         request: (request) => {
           if (bound.config.appId === "coginex")
             throw new NativeActionError("invalid_input", "CogineX uses its bound MCP transport.");
@@ -749,6 +763,7 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
   private principal(
     live: Awaited<ReturnType<NativeOAuthStore["authorization"]>>,
     settings: NativeConfigSettings,
+    context: CloudContext,
   ): NativeActionContext["principal"] {
     return {
       subject: live.grant.subject,
@@ -760,7 +775,10 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
         ...live.auth.identity.context,
         configuredScopes: settings.scopes,
         ...(live.config.appId === "github"
-          ? { githubRepositoryId: asRecord(live.connection.metadata)?.githubRepositoryId }
+          ? {
+              cloudDelivery: Boolean(context[cloudProjectFile]),
+              githubRepositoryId: asRecord(live.connection.metadata)?.githubRepositoryId,
+            }
           : {}),
       },
     };

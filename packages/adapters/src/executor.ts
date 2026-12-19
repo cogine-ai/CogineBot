@@ -328,6 +328,17 @@ import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import { executeCloudAgentTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
+import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
+import {
+  cloudAccess,
+  cloudComputer,
+  cloudDeliveryReader,
+  cloudIdentity,
+  cloudModeSetting,
+  cloudProjectFile,
+  eligibleCloudComputer,
+  ensureCloudServer,
+} from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -744,6 +755,8 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
 import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
@@ -965,6 +978,7 @@ const pendingRunConnection = {
 
 export interface ExecutorDeps {
   projectGitAuth?: ProjectGitAuth;
+  cloudT3?: { mode?: string };
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
   /** Routine schedule and model-visible current time. Leases use wall time. */
@@ -2922,6 +2936,124 @@ export function createRunExecutor(deps: ExecutorDeps) {
           lease: { owner: workerId, fence },
         });
 
+        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
+        const sourceClientNonce =
+          run.trigger === "user" || run.trigger === "follow_up"
+            ? (sourceMessage?.clientNonce ?? null)
+            : null;
+        // A hang-up run has no source message: its own nonce carries the call it closes.
+        const callEndRun = run.trigger === "call_end";
+        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
+        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
+        const directOwnedChat =
+          !voiceCall &&
+          !messagingChannelRun &&
+          !thread.groupId &&
+          !thread.externalConversationId &&
+          !channelId &&
+          thread.userId === run.userId &&
+          thread.botId === bot.id &&
+          (run.trigger === "user" || run.trigger === "follow_up") &&
+          sourceMessage?.role === "user" &&
+          sourceMessage.authorUserId === run.userId;
+        const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
+          const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
+          const currentRules = await loadApprovalRules(tx);
+          for (const alias of [toolName, "t3_thread_read"]) {
+            const policy = resolveActionApprovalDetail({
+              toolName: alias,
+              connectorKind: connectorKindFromToolName(alias, connectorProviders),
+              rules: currentRules,
+            });
+            if (policy.decision !== "allow") {
+              throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
+            }
+          }
+        };
+        const modeSetting = cloudModeSetting(deps.cloudT3?.mode);
+        const desktop = bot.computer;
+        let dedicatedT3: string | undefined;
+        if (
+          deps.connector &&
+          modeSetting &&
+          !heldForTakeover &&
+          bot.userId === run.userId &&
+          desktop &&
+          eligibleCloudComputer(desktop, context) &&
+          (directOwnedChat ||
+            (run.trigger === "cloud_agent" &&
+              continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
+        ) {
+          try {
+            const supportsT3 =
+              desktop.state === "running"
+                ? desktop.providerRef &&
+                  (await deps.sandbox.supportsCloudT3?.(context.signal, {
+                    id: desktop.providerRef,
+                    botId: bot.id,
+                    spaceId: run.spaceId,
+                  }))
+                : await deps.sandbox.supportsCloudT3?.(context.signal);
+            if (supportsT3) {
+              const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
+              if (serverId) {
+                if (desktop.state !== "running") {
+                  const computer = await provisionComputer(deps, desktop.id, context, "bot");
+                  screenRelease = { computer, context };
+                  scheduleComputerSleep(deps.jobs, desktop.id);
+                }
+                dedicatedT3 = serverId;
+                Object.assign(context, { [cloudComputer]: desktop.id });
+              }
+            }
+          } catch {
+            context.signal.throwIfAborted();
+            getLogger().warn("Dedicated T3 is unavailable for this run");
+          }
+        }
+        const cloudWake =
+          dedicatedT3 &&
+          run.trigger === "cloud_agent" &&
+          continuation?.serverId === dedicatedT3 &&
+          continuation.t3ThreadId;
+        if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
+        else if (cloudWake)
+          Object.assign(context, {
+            [cloudAccess]: { threadId: cloudWake, environmentId: continuation?.environmentId },
+          });
+        const cloudDelivery =
+          dedicatedT3 &&
+          modeSetting === "full-access" &&
+          (directOwnedChat ||
+            (cloudWake &&
+              thread.userId === run.userId &&
+              thread.botId === bot.id &&
+              !thread.groupId &&
+              !thread.externalConversationId &&
+              !channelId &&
+              !messagingChannelRun));
+        if (cloudDelivery && desktop && deps.connector) {
+          const registration = {
+            mode: modeSetting,
+            botId: bot.id,
+            computerId: desktop.id,
+            serverId: dedicatedT3,
+            sandbox: deps.sandbox,
+          };
+          Object.assign(context, {
+            [cloudProjectFile]: cloudDeliveryReader(
+              deps.prisma,
+              registration,
+              context,
+              createT3ThreadReader({
+                prisma: deps.prisma,
+                connector: deps.connector,
+                beforeDispatch: checkT3ReadRules,
+                signal: context.signal,
+              }),
+            ),
+          });
+        }
         // Use unified raw catalog discovery only when the runtime declares unifiedToolCatalog
         // (i.e. partitions all tools into the single 2-hop `find_tool` + `use_tool` registry).
         // Fall back to legacy 3-hop `discoverTools` for scripted/non-unified runtimes or in-flight
@@ -3609,11 +3741,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         // The user can hand back control while this attempt is setting up.
         registerRetainedScreen();
-        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
-        const sourceClientNonce =
-          run.trigger === "user" || run.trigger === "follow_up"
-            ? (sourceMessage?.clientNonce ?? null)
-            : null;
         const ownerStartedRun = isOwnerStartedRun(
           run.trigger,
           sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId,
@@ -3623,21 +3750,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           sourceMessage,
           Boolean(thread.externalConversationId || messagingChannelRun || channelId),
         );
-        // A hang-up run has no source message: its own nonce carries the call it closes.
-        const callEndRun = run.trigger === "call_end";
-        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
-        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const directOwnedChat =
-          !voiceCall &&
-          !messagingChannelRun &&
-          !thread.groupId &&
-          !thread.externalConversationId &&
-          !channelId &&
-          thread.userId === run.userId &&
-          thread.botId === bot.id &&
-          (run.trigger === "user" || run.trigger === "follow_up") &&
-          sourceMessage?.role === "user" &&
-          sourceMessage.authorUserId === run.userId;
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
@@ -3937,9 +4049,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerInstruction = dockerToolInstruction
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
+        const cloudMode = cloudT3Mode(modeSetting, {
+          selected: Boolean(dedicatedT3),
+          kind: computerKind,
+          mode: computerMode,
+          owner: bot.userId === run.userId,
+          direct: directOwnedChat,
+          held: heldForTakeover,
+        });
+        const cloudInstruction = cloudWake
+          ? "The dedicated T3 task has returned. Verify the latest assistant reply with t3_thread_read for the bound thread. Report the exact result. Shell /workspace is a different checkout. Do not use shell, desktop, screenshots or browsers to recheck this result. "
+          : dedicatedT3 && cloudMode === "inspect"
+            ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. "
+            : dedicatedT3 && cloudMode
+              ? 'Use the native T3 MCP tools for this computer and call skill_read with exactly {"name":"T3 使用说明"}. Ignore earlier CLI instructions. Shell /workspace is a different checkout. Use MCP project and thread data directly without probing filesystem paths. Only if a cloned project is missing from t3_project_list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD. No automatic sync back. For an explicitly requested coding task use t3_thread_send on the original thread or t3_thread_launch for a new task. After a successful dispatch end your turn immediately. The platform wakes you. Never poll, sleep, use the desktop or start a file server for T3. '
+              : "";
         const workspaceInstruction =
           computerKind === "docker"
-            ? (directOwnedChat && deps.projectGitAuth
+            ? cloudInstruction +
+              (cloudDelivery
+                ? "Only when the owner explicitly requests a PR: ask T3 to report the full base HEAD and sha256sum of each tested file. On completion review the result, then use the selected GitHub App github.branches.create with only reviewed paths and hashes, followed by github.pulls.create for a draft. Pass thread_id to read the reviewed T3 worktree. A task wake already identifies its thread. Never publish unrelated edits. "
+                : "") +
+              (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
                 : "") +
               "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
@@ -7718,19 +7849,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ) {
                     throw new ActionRuleDispatchError("The T3 registration is unavailable.");
                   }
-                  const currentRules = await loadApprovalRules(tx);
-                  for (const alias of [toolName, "t3_thread_read"]) {
-                    const policy = resolveActionApprovalDetail({
-                      toolName: alias,
-                      connectorKind: connectorKindFromToolName(alias, connectorProviders),
-                      rules: currentRules,
-                    });
-                    if (policy.decision !== "allow") {
-                      throw new ActionRuleDispatchError(
-                        "An action rule restricts T3 session reads.",
-                      );
-                    }
-                  }
+                  await checkT3ReadRules(toolName, route, tx);
                   const trusted = await trust.loadTrustedConnectors();
                   const keys = connectorTrustKeys(
                     undefined,
@@ -7929,6 +8048,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
                 throw new Error("Isolated project execution is unavailable on this computer");
               }
+              const t3Args = projectComputer
+                ? cloudT3Command(command, bot.id, cloudMode)
+                : undefined;
+              if (t3Args && cwd && cwd !== "." && cwd !== "/workspace")
+                throw new Error("Run cloud-t3 from the project root.");
               const gitRequest =
                 projectComputer && directOwnedChat && deps.projectGitAuth
                   ? parseProjectGit(command, cwd)
@@ -7947,37 +8071,48 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   git.accessToken,
                   Buffer.from(`x-access-token:${git.accessToken}`).toString("base64"),
                 ]);
-              const events = projectComputer
-                ? deps.sandbox.executeProject!(
+              const events = t3Args
+                ? deps.sandbox.execute(
                     computer,
-                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs(), ...(git ? { git } : {}) },
+                    { argv: t3Args, timeoutMs: sandboxCommandTimeoutMs() },
                     context,
                   )
-                : deps.sandbox.execute(
-                    computer,
-                    {
-                      argv: [
-                        "bash",
-                        "-c",
-                        BACKGROUND_WORK_LAUNCH,
-                        "rakazo-background-launch",
-                        // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
-                        // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
-                        storedComputer.id,
-                        runId,
-                        commandId,
+                : projectComputer
+                  ? deps.sandbox.executeProject!(
+                      computer,
+                      {
                         command,
-                      ],
-                      cwd,
-                      env:
-                        commandEnvironment && Object.keys(commandEnvironment.env).length > 0
-                          ? commandEnvironment.env
-                          : undefined,
-                      unsetEnv: commandEnvironment?.unsetEnv,
-                      timeoutMs: sandboxCommandTimeoutMs(),
-                    },
-                    context,
-                  );
+                        cwd,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                        ...(git ? { git } : {}),
+                      },
+                      context,
+                    )
+                  : deps.sandbox.execute(
+                      computer,
+                      {
+                        argv: [
+                          "bash",
+                          "-c",
+                          BACKGROUND_WORK_LAUNCH,
+                          "rakazo-background-launch",
+                          // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
+                          // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
+                          storedComputer.id,
+                          runId,
+                          commandId,
+                          command,
+                        ],
+                        cwd,
+                        env:
+                          commandEnvironment && Object.keys(commandEnvironment.env).length > 0
+                            ? commandEnvironment.env
+                            : undefined,
+                        unsetEnv: commandEnvironment?.unsetEnv,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                      },
+                      context,
+                    );
               const observed = await observeShellCommand(events, {
                 secrets: runSecrets,
                 onVerifiedExit: (code) => {

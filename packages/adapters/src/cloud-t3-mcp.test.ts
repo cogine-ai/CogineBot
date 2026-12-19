@@ -1,0 +1,308 @@
+import type {
+  AdapterContext,
+  CommandRequest,
+  ComputerRef,
+  SandboxProvider,
+} from "@rakazo/adapter-kit";
+import type { PrismaClient } from "@rakazo/db";
+import { expect, it } from "vitest";
+import {
+  cloudAccess,
+  cloudDeliveryReader,
+  cloudEndpoint,
+  cloudIdentity,
+  cloudModeSetting,
+  desktopMcpFetch,
+  eligibleCloudComputer,
+  ensureCloudServer,
+  permitsCloud,
+  readCloudProjectFile,
+} from "./cloud-t3-mcp.js";
+import { McpSession } from "./mcp-transport.js";
+
+const registration = {
+  serverId: "server",
+  botId: "bot",
+  computerId: "computer",
+  mode: "full-access",
+  sandbox: {} as SandboxProvider,
+};
+const server = { id: "server", endpoint: cloudEndpoint, transport: "streamable_http" };
+const base: AdapterContext = {
+  botId: "bot",
+  userId: "owner",
+  spaceId: "space",
+  operationId: "op",
+  traceId: "op",
+  signal: new AbortController().signal,
+};
+
+it("requires a trusted owner context and the configured dedicated registration", () => {
+  const owner = { ...base, [cloudAccess]: "owner" as const };
+  expect(permitsCloud(registration, server, owner)).toBe(true);
+  expect(permitsCloud(undefined, server, owner)).toBe(false);
+  expect(permitsCloud(registration, server, base)).toBe(false);
+  expect(permitsCloud(registration, server, { ...owner, botId: "other" })).toBe(false);
+  const inspect = { ...registration, mode: "inspect" };
+  expect(permitsCloud(inspect, server, owner, { name: "t3_thread_list", args: {} })).toBe(true);
+  expect(permitsCloud(inspect, server, owner, { name: "t3_thread_launch", args: {} })).toBe(false);
+  expect(permitsCloud(registration, { ...server, id: "other" }, owner)).toBe(false);
+  expect(
+    permitsCloud(registration, { ...server, endpoint: "https://example.org/mcp" }, owner),
+  ).toBe(false);
+  expect(
+    permitsCloud(
+      registration,
+      { ...server, id: "normal", endpoint: "https://example.org/mcp" },
+      base,
+    ),
+  ).toBe(true);
+});
+
+it("limits a background reader to its bound thread", () => {
+  const watcher = { ...base, [cloudAccess]: { threadId: "bound" } };
+  const call = { name: "t3_thread_read", args: { threadId: "bound" } };
+  expect(permitsCloud(registration, server, watcher, call)).toBe(true);
+  const scoped = { ...base, [cloudAccess]: { threadId: "bound", environmentId: "desktop" } };
+  for (const environmentId of ["desktop", "other", undefined]) {
+    expect(
+      permitsCloud(registration, server, scoped, {
+        ...call,
+        args: { ...call.args, environmentId },
+      }),
+    ).toBe(environmentId === "desktop");
+  }
+  expect(
+    permitsCloud(registration, server, watcher, { ...call, args: { threadId: "other" } }),
+  ).toBe(false);
+  expect(permitsCloud(registration, server, watcher, { ...call, name: "t3_thread_send" })).toBe(
+    false,
+  );
+  expect(
+    permitsCloud(registration, server, watcher, {
+      ...call,
+      args: { threadId: "bound", environmentId: "other" },
+    }),
+  ).toBe(false);
+});
+
+it("uses the MCP SDK handshake and call over the pinned desktop without a host network request", async () => {
+  const methods: string[] = [];
+  const sandbox = {
+    supportsCloudT3: async () => true,
+    async *execute(computer: ComputerRef, { argv }: CommandRequest) {
+      expect(computer.id).toBe("container");
+      expect(argv[0]).toBe("/usr/local/bin/rakazo-t3-mcp");
+      const packet = JSON.parse(Buffer.from(argv[1]!, "base64").toString());
+      const { method, id, params } = JSON.parse(packet.body);
+      expect(packet.grant).toBe("full-access");
+      methods.push(method);
+      if (method !== "initialize") expect(packet.session).toBe("session");
+      if (method === "tools/call") expect(params.name).toBe("t3_thread_read");
+      const result =
+        method === "initialize"
+          ? {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "fixture", version: "1" },
+            }
+          : { content: [{ type: "text", text: "done" }] };
+      yield {
+        type: "stdout",
+        data: JSON.stringify({
+          status: id === undefined ? 202 : 200,
+          type: "application/json",
+          session: "session",
+          body:
+            id === undefined
+              ? ""
+              : JSON.stringify({ jsonrpc: "2.0", id, result: method === "ping" ? {} : result }),
+        }),
+      };
+      yield { type: "exit", code: 0 };
+    },
+  } as unknown as SandboxProvider;
+  let active = true;
+  const prisma = {
+    bot: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        expect(where).toMatchObject({
+          id: "bot",
+          userId: "owner",
+          spaceId: "space",
+          computerId: "computer",
+          computer: { kind: "docker", scope: "dedicated", controlHolder: { not: "user" } },
+        });
+        return active ? { computer: { providerRef: "container", homeKey: "bot" } } : null;
+      },
+    },
+  } as unknown as PrismaClient;
+  const transport = desktopMcpFetch(prisma, { ...registration, sandbox }, base);
+  const client = new McpSession();
+  try {
+    await client.connectComputer(cloudEndpoint, transport, base.signal);
+    await client.ping(base.signal);
+    await expect(
+      client.callTool(
+        "t3_thread_read",
+        { threadId: "bound" },
+        {
+          beforeDispatch: async () => {
+            throw new Error("policy changed");
+          },
+        },
+      ),
+    ).rejects.toThrow();
+    expect(await client.callTool("t3_thread_read", { threadId: "bound" })).toMatchObject({
+      content: [{ text: "done" }],
+    });
+    active = false;
+    await expect(client.callTool("t3_thread_read", {})).rejects.toThrow();
+    await expect(transport("https://other.invalid/mcp")).rejects.toThrow();
+    expect(methods).toEqual(["initialize", "notifications/initialized", "ping", "tools/call"]);
+  } finally {
+    await client.close();
+  }
+});
+
+it("refuses traversal, inspection-only delivery and a switched computer before file reads", async () => {
+  let lookups = 0;
+  const prisma = {
+    bot: {
+      findFirst: async () => {
+        lookups++;
+        return null;
+      },
+    },
+  } as unknown as PrismaClient;
+  for (const path of ["repo/../file", "repo/.git/config", "/tmp/file", "repo//file", "repo/./a"]) {
+    await expect(readCloudProjectFile(prisma, registration, base, path)).rejects.toThrow(
+      "Invalid T3",
+    );
+  }
+  await expect(
+    readCloudProjectFile(prisma, { ...registration, mode: "inspect" }, base, "repo/src/main.rs"),
+  ).rejects.toThrow("Invalid T3");
+  expect(lookups).toBe(0);
+  await expect(
+    readCloudProjectFile(prisma, registration, base, "repo/src/main.rs"),
+  ).rejects.toThrow("unavailable");
+  expect(lookups).toBe(1);
+});
+
+it("binds each Bot and computer separately, never the team or a different owner", async () => {
+  const computer = {
+    id: "one",
+    scope: "dedicated",
+    kind: "docker",
+    homeKey: "bot",
+    userId: "owner",
+    spaceId: "space",
+    controlHolder: "none",
+    stopRequestedAt: null,
+    state: "running",
+  };
+  expect(eligibleCloudComputer(computer, base)).toBe(true);
+  expect(eligibleCloudComputer({ ...computer, state: "suspended" }, base)).toBe(true);
+  for (const diff of [
+    { scope: "team" },
+    { controlHolder: "user" },
+    { userId: "other" },
+    { homeKey: "else" },
+    { kind: "desktop" },
+    { spaceId: "other" },
+    { stopRequestedAt: new Date() },
+  ])
+    expect(eligibleCloudComputer({ ...computer, ...diff }, base)).toBe(false);
+  expect(cloudIdentity("bot", "one")).toEqual(cloudIdentity("bot", "one"));
+  expect(cloudIdentity("bot", "two").id).not.toBe(cloudIdentity("bot", "one").id);
+  expect(cloudIdentity("other", "one").id).not.toBe(cloudIdentity("bot", "one").id);
+  expect(cloudModeSetting("")).toBe("full-access");
+  expect(cloudModeSetting("inspect")).toBe("inspect");
+  expect(cloudModeSetting("off")).toBeUndefined();
+  expect(cloudModeSetting("invalid")).toBeUndefined();
+});
+
+it("reuses the desktop registration without enabling a disabled or altered server", async () => {
+  const identity = cloudIdentity("bot", "computer");
+  let overrides: Record<string, unknown> = {};
+  const prisma = {
+    mcpServer: {
+      async upsert({
+        where,
+        create,
+        update,
+      }: {
+        where: unknown;
+        create: Record<string, unknown>;
+        update: unknown;
+      }) {
+        expect(where).toEqual({ id: identity.id });
+        expect(update).toEqual({});
+        expect(create).toMatchObject({
+          ...identity,
+          userId: "owner",
+          spaceId: "space",
+          endpoint: cloudEndpoint,
+        });
+        return { ...create, enabled: true, ...overrides };
+      },
+    },
+  } as unknown as PrismaClient;
+  const ensure = () => ensureCloudServer(prisma, base, "computer");
+  expect(await ensure()).toBe(identity.id);
+  for (overrides of [
+    { enabled: false },
+    { userId: "other" },
+    { spaceId: "other" },
+    { endpoint: "https://example.org/mcp" },
+    { secretId: "other" },
+    { installId: "other" },
+    { slug: "other" },
+    { transport: "stdio" },
+  ]) {
+    expect(await ensure()).toBeUndefined();
+  }
+});
+
+it("pins delivery to the watched worktree and never falls back on a failed lookup", async () => {
+  const path = "/home/rakazo/.rakazo-t3/worktrees/demo/t3-test";
+  const ctx = { ...base, [cloudAccess]: { threadId: "bound", environmentId: "local" } };
+  const binding = { t3ThreadId: "bound", environmentId: "local" };
+  const db = {
+    t3ThreadBinding: { findFirst: async () => binding },
+    bot: { findFirst: async () => ({ computer: { providerRef: "container", homeKey: "bot" } }) },
+  } as unknown as PrismaClient;
+  const calls: string[][] = [];
+  const sandbox = {
+    supportsCloudT3: async () => true,
+    async *execute(_: ComputerRef, { argv }: CommandRequest) {
+      calls.push(argv.slice(-4));
+      yield { type: "stdout", data: "b2s=" };
+      yield { type: "exit", code: 0 };
+    },
+  } as unknown as SandboxProvider;
+  const reader = (worktreePath: unknown, threadId = "bound") =>
+    cloudDeliveryReader(db, { ...registration, sandbox }, ctx, async () => ({
+      ok: true,
+      data: { thread: { threadId, status: "completed", worktreePath } },
+    }));
+  const read = reader(path);
+  await read("demo/file", undefined, "org/demo");
+  await expect(read("demo/file", "other", "org/demo")).rejects.toThrow();
+  for (const bad of [
+    undefined,
+    "",
+    "/tmp",
+    "/home/rakazo/.rakazo-t3/worktrees/other/t3-test",
+    `${path}/../etc`,
+    `${path}/file`,
+  ]) {
+    await expect(reader(bad)("demo/file", undefined, "org/demo")).rejects.toThrow();
+  }
+  await expect(reader(path, "other")("demo/file", undefined, "org/demo")).rejects.toThrow();
+  await expect(reader(null)("demo/file", undefined, "org/demo")).rejects.toThrow();
+  binding.environmentId = "another";
+  await expect(reader(path)("demo/file", undefined, "org/demo")).rejects.toThrow();
+  expect(calls).toEqual([["demo/file", path, "local", "org/demo"]]);
+});

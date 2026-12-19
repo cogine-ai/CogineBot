@@ -27,6 +27,14 @@ import {
 
 test.describe.configure({ mode: "parallel" });
 
+// Joining or switching spaces can replace the document while storage is being read.
+async function waitForSpace(page: Page, expected: string) {
+  await page.waitForFunction(
+    (spaceId) => localStorage.getItem("rakazo:space-id") === spaceId,
+    expected,
+  );
+}
+
 test("the Space owner can enable and revoke website access", async ({ page }, testInfo) => {
   await signup(page, `website-access-${Date.now()}@example.test`, "password12", "Website Access");
   await completeOnboarding(page);
@@ -392,9 +400,7 @@ async function fixture(page: Page) {
   expect(personal).toBeDefined();
   expect(support).toBeDefined();
   const chatUrl = page.url();
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("rakazo:space-id")))
-    .toBe(support.id);
+  await waitForSpace(page, support.id);
   const composer = page.getByRole("combobox", { name: "Message Chief" });
   await composer.fill("Keep the current chat draft. 保留草稿。");
   await page
@@ -723,9 +729,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(member.getByText(/Bot creator invited you/)).toBeVisible();
     await captureScreenshot(member, testInfo, "space-members-join");
     await member.getByRole("button", { name: "Join", exact: true }).click();
-    await expect
-      .poll(() => member.evaluate(() => localStorage.getItem("rakazo:space-id")))
-      .toBe(owner.spaceId);
+    await waitForSpace(member, owner.spaceId);
     await inSpace(page, owner.spaceId, "bots/update", {
       botId,
       name: "Support",
@@ -890,9 +894,7 @@ test("email verification in another tab returns an invitee to the Space join pro
     await expect(verified.getByRole("heading", { name: "Join Studio?" })).toBeVisible();
     await captureScreenshot(verified, testInfo, "space-invite-after-verification");
     await verified.getByRole("button", { name: "Join", exact: true }).click();
-    await expect
-      .poll(() => verified.evaluate(() => localStorage.getItem("rakazo:space-id")))
-      .toBe(spaceId);
+    await waitForSpace(verified, spaceId);
   } finally {
     await guest.close();
   }

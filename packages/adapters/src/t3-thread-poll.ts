@@ -11,6 +11,13 @@ import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
+import {
+  cloudAccess,
+  cloudComputer,
+  cloudEndpoint,
+  cloudIdentity,
+  cloudModeSetting,
+} from "./cloud-t3-mcp.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import {
   applyT3Observation,
@@ -56,7 +63,7 @@ export type T3ReadDispatchCheck = (
 
 type T3ThreadReadOutcome =
   | { ok: true; data: unknown }
-  | { ok: false; reason: string; blockedByRule?: true };
+  | { ok: false; reason: string; blockedByRule?: true; paused?: true };
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
@@ -70,6 +77,9 @@ export type T3ThreadReader = (
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
 export function createT3ThreadReader(deps: {
+  beforeDispatch?: T3ReadDispatchCheck;
+  cloudMode?: string;
+  signal?: AbortSignal;
   prisma: PrismaClient;
   connector: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
@@ -84,11 +94,23 @@ export function createT3ThreadReader(deps: {
         enabled: true,
         ...(authorization ? { revision: authorization.serverRevision } : {}),
       },
-      select: { id: true, slug: true, revision: true },
+      select: { id: true, slug: true, revision: true, endpoint: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
+    let computerId: string | undefined;
+    if (server.endpoint === cloudEndpoint) {
+      if (!cloudModeSetting(deps.cloudMode))
+        return { ok: false, paused: true, reason: "Cloud T3 is disabled." };
+      const bot = await deps.prisma.bot.findFirst({
+        where: { id: binding.botId, userId: binding.userId, spaceId: binding.spaceId },
+        select: { computerId: true },
+      });
+      if (!bot?.computerId || cloudIdentity(binding.botId, bot.computerId).id !== server.id)
+        return { ok: false, reason: "The dedicated T3 computer changed." };
+      computerId = bot.computerId;
+    }
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
-    const callerSignal = authorization?.signal ?? page?.signal;
+    const callerSignal = authorization?.signal ?? page?.signal ?? deps.signal;
     const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
     const operation = `t3-watch:${binding.id}:${Date.now()}`;
     const tool = `mcp__${server.slug}__t3_thread_read`;
@@ -98,7 +120,7 @@ export function createT3ThreadReader(deps: {
       resourceId: server.id,
       resourceRevision: server.revision,
     };
-    const check = authorization?.beforeDispatch;
+    const check = deps.beforeDispatch ?? authorization?.beforeDispatch;
     let ruleError: ActionRuleDispatchError | undefined;
     const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
       try {
@@ -144,6 +166,13 @@ export function createT3ThreadReader(deps: {
           route,
         },
         {
+          ...{
+            [cloudAccess]: {
+              threadId: binding.t3ThreadId,
+              environmentId: binding.environmentId ?? undefined,
+            },
+            [cloudComputer]: computerId,
+          },
           operationId: operation,
           traceId: operation,
           spaceId: binding.spaceId,
@@ -217,6 +246,17 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         pushHealthy: deps.pushHealthy?.() ?? false,
         observedBindingAt: binding.updatedAt,
       });
+    } else if (!read.ok && read.paused) {
+      // An operator pause is not a failed read. Retain the watch and its idle hold.
+      const nextCheckAt = new Date(now + BASE_BACKOFF_MS);
+      const updated = await deps.prisma.t3ThreadBinding.updateMany({
+        where: { id: bindingId, watching: true, updatedAt: binding.updatedAt },
+        data: { nextCheckAt },
+      });
+      if (updated.count)
+        await deps.jobs
+          .enqueue(t3ThreadWatchJob({ bindingId }, nextCheckAt))
+          .catch(() => undefined);
     } else {
       await recordFailedRead(deps, binding, read, now);
     }

@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Forward a single SDK POST to the computer's T3 server without exporting its credential."""
+import base64
+from contextlib import closing
+import fcntl
+import http.client
+import time
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+os.environ.pop("RAKAZO_COMPUTER_CONTROL_TOKEN", None)
+state = Path("/home/rakazo/.rakazo-t3")
+packet = json.loads(base64.b64decode(sys.argv[1], validate=True))
+grant = packet["grant"]
+if grant not in ("read-only", "full-access"):
+    sys.exit("Invalid grant")
+token = state / ("mcp-" + grant + ".token")
+initializing = json.loads(packet["body"])["method"] == "initialize"
+
+
+def pair():
+    subprocess.run(
+        ["/usr/bin/python3", "-I", "/usr/local/lib/rakazo-pair-t3.py", "--grant", grant],
+        stdout=subprocess.DEVNULL, check=True, timeout=12,
+    )
+
+
+def send():
+    headers = {
+        "Authorization": "Bearer " + token.read_text().strip(),
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if packet["session"]:
+        headers["Mcp-Session-Id"] = packet["session"]
+    if packet["version"]:
+        headers["Mcp-Protocol-Version"] = packet["version"]
+    with closing(http.client.HTTPConnection("127.0.0.1", 3773, timeout=20)) as connection:
+        connection.request("POST", "/mcp", packet["body"].encode(), headers)
+        response = connection.getresponse()
+        return response, response.read(4 * 1024 * 1024 + 1)
+
+
+if initializing:
+    subprocess.run(
+        ["/usr/local/bin/rakazo-t3", "--serve"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=16,
+    )
+    with (state / "mcp.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # The listener can come up before OAuth and MCP finish loading.
+        for attempt in range(6):
+            try:
+                if not token.exists():
+                    pair()
+                response, body = send()
+                if response.status == 401:
+                    pair()
+                    response, body = send()
+                if response.status not in (502, 503, 504):
+                    break
+            except (ConnectionError, http.client.HTTPException, subprocess.CalledProcessError):
+                if attempt == 5:
+                    raise
+            time.sleep(0.3)
+else:
+    # Never replay a dispatched tool call, including after an ambiguous network error.
+    response, body = send()
+if response.status not in (200, 202, 204):
+    sys.exit(f"MCP request rejected ({response.status})")
+if len(body) > 4 * 1024 * 1024:
+    sys.exit("MCP response too large")
+print(json.dumps({
+    "status": response.status,
+    "type": response.getheader("Content-Type", "application/json"),
+    "session": response.getheader("Mcp-Session-Id"),
+    "body": body.decode(),
+}, ensure_ascii=False))

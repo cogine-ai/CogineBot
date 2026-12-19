@@ -187,6 +187,11 @@ app.use("/computers/*", async (c, next) => {
 app.use("/computers", limitSupervisorRequestBody);
 app.use("/computers/*", limitSupervisorRequestBody);
 
+app.get("/computers/image-capabilities", async (c) => {
+  const image = await docker.getImage(COMPUTER_IMAGE).inspect();
+  return c.json({ t3: image.Config.Labels?.["ai.cogine.computer.t3"] === "1" });
+});
+
 app.post("/computers", async (c) => {
   const body = z
     .object({
@@ -415,6 +420,7 @@ app.get("/computers/:id", async (c) => {
       id,
       running: Boolean(info.State.Running),
       image: info.Config.Image,
+      t3: Boolean(info.State.Running) && info.Config.Labels?.["ai.cogine.computer.t3"] === "1",
     });
   } catch (error) {
     if (error instanceof ComputerIdentityError)
