@@ -407,6 +407,27 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
       ? tools
       : lazyCatalogTools("native", "native", "native applications", catalogEntries(tools));
   }
+  async discoverCatalogTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    return this.authorizedTools(context);
+  }
+  async assertCallArgs(call: ConnectorCall, context: AdapterContext): Promise<boolean> {
+    if (call.route?.connectorId !== "native" || !call.route.resourceId) return false;
+    const selected = assertBoundConnectorAccount(call, context);
+    if (!selected) {
+      throw new NativeActionError(
+        "authorization_required",
+        "Select the original authorized account for this action.",
+      );
+    }
+    const action = APPS.find((app) => app.slug === selected.externalId)?.actions.find(
+      (candidate) => candidate.id === call.route?.toolName,
+    );
+    if (!action) {
+      throw new NativeActionError("invalid_input", "This native action is unavailable.");
+    }
+    validateNativeInput(action.inputSchema, call.args);
+    return true;
+  }
   async resolveCall(
     call: ConnectorCall,
     context: AdapterContext,

@@ -161,6 +161,10 @@ export class InstalledConnectorProvider implements ConnectorProvider {
     return lazyCatalogTools("installed", "installed", "API", catalogEntries(tools));
   }
 
+  async discoverCatalogTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    return this.authorizedTools(context);
+  }
+
   async resolveCall(
     call: ConnectorCall,
     context: AdapterContext,

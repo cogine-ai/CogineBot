@@ -232,6 +232,20 @@ export class McpConnector implements ConnectorProvider {
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly connecting = new Map<string, PendingSession>();
   private readonly discoveries = new Map<string, DiscoveryState>();
+  private readonly runDiscoveryCache = new WeakMap<
+    AdapterContext,
+    Map<
+      string,
+      {
+        revision: number;
+        allowedKey: string;
+        session: SessionEntry;
+        tools: ConnectorTool[];
+        health: McpHealthUpdate;
+        checkedAt: Date;
+      }
+    >
+  >();
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
   private readonly probes = new Map<string, Promise<McpServerHealth>>();
   private readonly shutdown = new AbortController();
@@ -278,7 +292,7 @@ export class McpConnector implements ConnectorProvider {
 
   async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
     const origins = new Set<string>();
-    const tools = await this.authorizedTools(context, origins);
+    const tools = await this.authorizedTools(context, origins, { useRunCache: false });
     this.offeredOrigins.set(context, origins);
     if (tools.length <= DIRECT_TOOL_LIMIT) return tools;
     // The catalog wrappers must not be named `mcp_*`: Anthropic rejects Claude Code OAuth
@@ -288,13 +302,23 @@ export class McpConnector implements ConnectorProvider {
     return lazyCatalogTools(catalogToolPrefix("mcp"), "mcp", "MCP", catalogEntries(tools));
   }
 
+  async discoverCatalogTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    const origins = new Set<string>();
+    const tools = await this.authorizedTools(context, origins, { useRunCache: false });
+    this.offeredOrigins.set(context, origins);
+    return tools;
+  }
+
   offeredMcpOrigins(context: AdapterContext): ReadonlySet<string> | undefined {
     return this.offeredOrigins.get(context);
   }
 
   async loadTools(ids: readonly string[], context: AdapterContext): Promise<ConnectorTool[]> {
     if (ids.length === 0) return [];
-    return loadCatalogTools(catalogEntries(await this.authorizedTools(context)), ids).filter(
+    return loadCatalogTools(
+      catalogEntries(await this.authorizedTools(context, undefined, { useRunCache: true })),
+      ids,
+    ).filter(
       // A server that could not be reached stands in as a status tool; it is not a tool to call.
       (tool) => tool.route?.toolName !== UNAVAILABLE_ROUTE,
     );
@@ -306,12 +330,16 @@ export class McpConnector implements ConnectorProvider {
   ): Promise<{ call: ConnectorCall; tool: ConnectorTool } | undefined> {
     // Wrappers have no resourceId; real tools always do.
     if (call.route?.resourceId || call.route?.toolName !== CATALOG_EXECUTE) return undefined;
-    return resolveCatalogCall(call, catalogEntries(await this.authorizedTools(context)));
+    return resolveCatalogCall(
+      call,
+      catalogEntries(await this.authorizedTools(context, undefined, { useRunCache: true })),
+    );
   }
 
   private async authorizedTools(
     context: CloudContext,
     origins?: Set<string>,
+    options: { useRunCache?: boolean } = {},
   ): Promise<ConnectorTool[]> {
     if (!context.botId) return [];
     const servers = await this.prisma.mcpServer.findMany({
@@ -336,7 +364,12 @@ export class McpConnector implements ConnectorProvider {
               const entry = this.sessions.get(key);
               if (entry && !entry.active) this.retire(key, entry);
             }
-            const { tools } = await this.discoverServer(server, context, managed);
+            const { tools } = await this.discoverServer(
+              server,
+              context,
+              managed,
+              options.useRunCache === true,
+            );
             if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner")
               return tools.filter((tool) => tool.route?.toolName === "t3_thread_read");
             if (server.endpoint === cloudEndpoint && this.options.cloud?.mode === "inspect")
@@ -383,7 +416,12 @@ export class McpConnector implements ConnectorProvider {
     return withAbort(probe, context.signal);
   }
 
-  private async discoverServer(server: McpServer, context: AdapterContext, force = false) {
+  private async discoverServer(
+    server: McpServer,
+    context: AdapterContext,
+    force = false,
+    useRunCache = false,
+  ) {
     context.signal.throwIfAborted();
     const key = this.sessionKey(server, context);
     const previous = this.discoveries.get(key);
@@ -443,6 +481,24 @@ export class McpConnector implements ConnectorProvider {
         tools: [unavailableTool(server)],
         health: backoff.health,
         checkedAt: backoff.checkedAt,
+      };
+    }
+    const allowedKey = server.allowAllTools
+      ? "*"
+      : JSON.stringify(Array.isArray(server.allowedTools) ? [...server.allowedTools].sort() : []);
+    const cachedDiscovery =
+      useRunCache && !force ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
+    if (
+      cachedDiscovery &&
+      cachedDiscovery.revision === server.revision &&
+      cachedDiscovery.allowedKey === allowedKey &&
+      this.sessions.get(key) === cachedDiscovery.session &&
+      !this.retired.has(cachedDiscovery.session)
+    ) {
+      return {
+        tools: cachedDiscovery.tools,
+        health: cachedDiscovery.health,
+        checkedAt: cachedDiscovery.checkedAt,
       };
     }
     this.startReaper();
@@ -587,6 +643,21 @@ export class McpConnector implements ConnectorProvider {
         }),
       )
       .map(t3LaunchDescription);
+    if (entry && this.sessions.get(key) === entry && !this.retired.has(entry)) {
+      let byServer = this.runDiscoveryCache.get(context);
+      if (!byServer) {
+        byServer = new Map();
+        this.runDiscoveryCache.set(context, byServer);
+      }
+      byServer.set(key, {
+        revision: server.revision,
+        allowedKey,
+        session: entry,
+        tools,
+        health,
+        checkedAt,
+      });
+    }
     return { tools, health, checkedAt };
   }
 
@@ -637,7 +708,7 @@ export class McpConnector implements ConnectorProvider {
       try {
         yield* executeLazyCatalogControl(
           call,
-          catalogEntries(await this.authorizedTools(context)),
+          catalogEntries(await this.authorizedTools(context, undefined, { useRunCache: true })),
           (resolved) => this.execute(resolved, context),
         );
       } catch (error) {

@@ -30,12 +30,7 @@ import { MAX_SELF_RECOVERIES_PER_RUN } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { uncertainEffectResult } from "./approval-effect.js";
 import { automated } from "./automated-messages.js";
-import {
-  FIND_TOOL,
-  isDeferredTool,
-  LEGACY_DIRECT_BUILTIN_TOOLS,
-  USE_TOOL,
-} from "./builtin-tool-bridge.js";
+import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
   ModelOutputRecoveryError,
@@ -46,7 +41,9 @@ import {
 import type { EventQueue, ToolCallBudget, ToolHost } from "./pi-agent-tools.js";
 import {
   describeToolActivity,
+  legacyDirectDeferredMap,
   maxToolCallsPerTurn,
+  partitionRuntimeTools,
   serializeToolResult,
   toAgentTools,
   toolCallBudgetExceededMessage,
@@ -197,6 +194,7 @@ export class PiAgentRuntime implements AgentRuntime {
         compaction: true,
         tools: true,
         scripted: false,
+        unifiedToolCatalog: true,
       },
     };
   }
@@ -327,9 +325,12 @@ export class PiAgentRuntime implements AgentRuntime {
         };
         resumeHost = host;
         const tools = toAgentTools(toolDefs, host);
-        const deferredNames = toolDefs
-          .filter((tool) => isDeferredTool(tool.name, request.deferComputerTools))
-          .map(({ name }) => name);
+        const { deferred: deferredTools } = partitionRuntimeTools(
+          toolDefs,
+          request.deferComputerTools,
+        );
+        const deferredNames = deferredTools.map(({ name }) => name);
+        const legacyDirectDeferred = legacyDirectDeferredMap(deferredTools);
         const hasToolBridge = deferredNames.length > 0;
         const bridgeToolNames = hasToolBridge
           ? new Set(
@@ -399,11 +400,14 @@ export class PiAgentRuntime implements AgentRuntime {
                 ...initialSteering.map((item) => item.messageId),
               ],
         );
-        const initialPrompt = initialSteering.length
+        const baseInitialPrompt = initialSteering.length
           ? `${request.prompt}\n\nAdditional user context:\n${initialSteering
               .map((item) => item.text)
               .join("\n")}`
           : request.prompt;
+        const initialPrompt = request.volatileContext
+          ? `${baseInitialPrompt}\n\n---\n${request.volatileContext}`
+          : baseInitialPrompt;
         const systemPrompt =
           restored?.systemPrompt ??
           (request.instructions ||
@@ -994,30 +998,37 @@ export class PiAgentRuntime implements AgentRuntime {
                 }
                 let invocation = call;
                 let tool = tools.find((candidate) => candidate.name === call.name);
-                // A saved call may predate a built-in moving behind the bridge.
-                if (
-                  !tool &&
-                  LEGACY_DIRECT_BUILTIN_TOOLS.has(call.name) &&
-                  deferredNames.includes(call.name)
-                ) {
+                // A saved call may predate a built-in or external connector tool moving behind
+                // the bridge (handling both raw and `namedAgentTools`-normalized wire names).
+                const legacyDeferredTarget = !tool
+                  ? legacyDirectDeferred.get(call.name)
+                  : undefined;
+                if (legacyDeferredTarget) {
                   tool = tools.find((candidate) => candidate.name === USE_TOOL);
                   invocation = {
                     ...call,
                     name: USE_TOOL,
-                    arguments: { name: call.name, arguments: call.arguments },
+                    arguments: { name: legacyDeferredTarget.name, arguments: call.arguments },
                   };
                 }
                 if (!tool) throw new Error("Pending checkpoint tool is no longer available");
+                const interactionTargetName =
+                  hasToolBridge && call.name === USE_TOOL && typeof call.arguments.name === "string"
+                    ? call.arguments.name
+                    : tool.name;
                 const interactionTool =
                   hasToolBridge && call.name === USE_TOOL && typeof call.arguments.name === "string"
                     ? tools.find((candidate) => candidate.name === call.arguments.name)
                     : tool;
+                const interactionTargetAvailable =
+                  Boolean(interactionTool) || deferredNames.includes(interactionTargetName);
                 const interaction =
                   call.id === restored.pendingToolCallId &&
-                  (interactionTool?.name === "ask_user" ||
-                    interactionTool?.name === "request_takeover") &&
+                  interactionTargetAvailable &&
+                  (interactionTargetName === "ask_user" ||
+                    interactionTargetName === "request_takeover") &&
                   !(
-                    interactionTool?.name === "request_takeover" &&
+                    interactionTargetName === "request_takeover" &&
                     request.resumeUnreleasedTakeoverExecutionId ===
                       JSON.stringify(["pi-tool", "main", call.id])
                   );
@@ -1030,7 +1041,7 @@ export class PiAgentRuntime implements AgentRuntime {
                     arguments: (tool.prepareArguments?.(invocation.arguments) ??
                       invocation.arguments) as typeof invocation.arguments,
                   });
-                  if (interaction && interactionTool !== tool) {
+                  if (interaction && interactionTool && interactionTool !== tool) {
                     const innerArgs = args.arguments;
                     validateToolArguments(interactionTool, {
                       ...call,

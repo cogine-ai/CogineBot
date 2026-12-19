@@ -18,7 +18,7 @@ export const BOT_MESSAGE_TOO_LONG = `message exceeds the ${BOT_MESSAGE_MAX_LENGT
 export const BOT_MESSAGE_MAX_HOPS = 6;
 
 /** Cap total description characters across the rendered teammate directory. */
-export const BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH = 8_000;
+export const BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH = 4_000;
 
 export interface BotAddress {
   id: string;

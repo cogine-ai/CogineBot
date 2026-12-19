@@ -1,7 +1,14 @@
 import { ORPCError } from "@orpc/server";
 import type { JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
-import { cancelComputerRunWork, screenLeaseIdForRun, toComputerRef } from "@rakazo/adapters";
+import {
+  cancelComputerRunWork,
+  emitTimingTraceRecord,
+  isRunTimingTraceEnabled,
+  returnBotMessageOutcome,
+  screenLeaseIdForRun,
+  toComputerRef,
+} from "@rakazo/adapters";
 import type {
   Actor,
   GroupMember,
@@ -68,6 +75,7 @@ import {
   Prisma,
   resolveOwnerMessageWork,
   revokePendingRoutineRetries,
+  runAsSystem,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
   writeWorkPoolConclusionInTransaction,
@@ -1143,9 +1151,12 @@ export async function sendThreadMessage(
     clientNonce?: string;
   },
 ) {
+  const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const existing = await replayExistingSend(deps, target.threadId, input.clientNonce);
   if (existing) return existing;
+  const beforeSendPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const modelRequired = (await deps.beforeSend?.()) === "model_required";
+  const beforeSendMs = isRunTimingTraceEnabled() ? performance.now() - beforeSendPerf : 0;
   const createRoutineRuns = await deps.prepareRoutines?.();
   // Live events carry the call id so a spoken turn joins the call card on first
   // paint; without it the bubble shows loose until a refetch reads the nonce.
@@ -1752,21 +1763,41 @@ export async function sendThreadMessage(
       return { message, runs, eventSeq: event.seq, routineRuns };
     });
 
+  const dbCommitPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const committed = await withSerializableRetry(commit).catch(async (error) => {
     const winner = await replayExistingSend(deps, target.threadId, input.clientNonce);
     if (winner) return { replay: winner } as const;
     throw error;
   });
+  const dbCommitMs = isRunTimingTraceEnabled() ? performance.now() - dbCommitPerf : 0;
   if ("replay" in committed) return committed.replay;
+  const notifyPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   await deps.events
     .notify(target.threadId, committed.notifySeq ?? committed.eventSeq)
     .catch((error) => {
       // Subscribers catch up from the durable event cursor after a missed realtime wake.
       getLogger().error("thread send realtime notification", error);
     });
+  const notifyMs = isRunTimingTraceEnabled() ? performance.now() - notifyPerf : 0;
+  const enqueuePerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const runsToWake = new Map(committed.routineRuns.map((run) => [run.id, run]));
   for (const run of committed.runs) runsToWake.set(run.id, run);
   await enqueueRunsNeedingContinue(deps.jobs, [...runsToWake.values()]);
+  const enqueueMs = isRunTimingTraceEnabled() ? performance.now() - enqueuePerf : 0;
+  if (isRunTimingTraceEnabled()) {
+    emitTimingTraceRecord({
+      kind: "api.send",
+      thread_id: target.threadId,
+      target_kind: target.kind,
+      message_id: committed.message.id,
+      run_ids: committed.runs.map((run) => run.id),
+      total_ms: Math.round((performance.now() - sendStartedPerf) * 10) / 10,
+      before_send_ms: Math.round(beforeSendMs * 10) / 10,
+      db_commit_ms: Math.round(dbCommitMs * 10) / 10,
+      notify_ms: Math.round(notifyMs * 10) / 10,
+      enqueue_ms: Math.round(enqueueMs * 10) / 10,
+    });
+  }
   return sendResult(committed.message, committed.runs, committed.eventSeq, modelRequired);
 }
 
@@ -1831,8 +1862,9 @@ export async function reactToThreadMessage(
 export async function stopThreadRuns(
   deps: {
     prisma: PrismaClient;
-    sandbox: SandboxProvider;
+    sandbox?: SandboxProvider;
     events: ThreadEvents;
+    jobs?: JobPublisher;
   },
   actor: Actor,
   target: ThreadTarget,
@@ -1849,7 +1881,15 @@ export async function stopThreadRuns(
         status: { in: [...ACTIVE_RUN_STATUSES] },
       },
       data: { status: "cancelled", completedAt: new Date() },
-      select: { id: true, userId: true, botId: true, spaceId: true, origin: true },
+      select: {
+        id: true,
+        userId: true,
+        botId: true,
+        spaceId: true,
+        origin: true,
+        trigger: true,
+        sourceMessageId: true,
+      },
     });
     await clearEndedRunState(tx, cancelled);
     const ids = cancelled.map((run) => run.id);
@@ -1922,12 +1962,15 @@ export async function stopThreadRuns(
         },
       });
     }
+    const delegatedCancelledRuns = cancelled.filter(
+      (run) => run.origin === "bot_peer" && run.trigger === "bot_message",
+    );
     const delegatedRunIds = cancelled
       .filter((run) => run.origin === "bot_peer")
       .map((run) => run.id);
-    return { runIds: ids, delegatedRunIds, computers, leases, eventSeq };
+    return { runIds: ids, delegatedRunIds, delegatedCancelledRuns, computers, leases, eventSeq };
   });
-  const { runIds, delegatedRunIds, computers, leases, eventSeq } = stopped;
+  const { runIds, delegatedRunIds, delegatedCancelledRuns, computers, leases, eventSeq } = stopped;
   if (eventSeq !== null) {
     // The events are durable; subscribers refetch from their persisted cursor.
     const notice = delegatedRunIds.length
@@ -1993,8 +2036,10 @@ export async function stopThreadRuns(
         signal: new AbortController().signal,
       };
       const ref = toComputerRef(computer);
-      await cancelComputerRunWork(deps.sandbox, ref, computer.id, runId, context);
-      await deps.sandbox.releaseScreen?.(ref, context).catch(() => undefined);
+      if (deps.sandbox) {
+        await cancelComputerRunWork(deps.sandbox, ref, computer.id, runId, context);
+        await deps.sandbox.releaseScreen?.(ref, context).catch(() => undefined);
+      }
     }),
   );
   await expireComputerExecutionLeases(deps.prisma, { runId: { in: runIds } });
@@ -2006,6 +2051,39 @@ export async function stopThreadRuns(
       executionLeaseExpiresAt: null,
     },
   });
+  if (delegatedCancelledRuns.length && deps.jobs) {
+    const jobs = deps.jobs;
+    await runAsSystem("notify requesters of cancelled peer runs", async () => {
+      const cancelledBotIds = [...new Set(delegatedCancelledRuns.map((r) => r.botId))];
+      const cancelledBots = await deps.prisma.bot
+        .findMany({
+          where: { id: { in: cancelledBotIds }, spaceId: actor.spaceId },
+          select: { id: true, name: true },
+        })
+        .catch(() => []);
+      const botNameMap = new Map(cancelledBots.map((b) => [b.id, b.name]));
+      await Promise.all(
+        delegatedCancelledRuns.map((cancelledRun) =>
+          returnBotMessageOutcome(
+            { prisma: deps.prisma, events: deps.events, jobs },
+            {
+              id: cancelledRun.id,
+              spaceId: cancelledRun.spaceId,
+              threadId: target.threadId,
+              botId: cancelledRun.botId,
+              userId: cancelledRun.userId,
+              sourceMessageId: cancelledRun.sourceMessageId,
+            },
+            { id: cancelledRun.botId, name: botNameMap.get(cancelledRun.botId) ?? "" },
+            "The delegated request was cancelled before completing.",
+            "status",
+          ).catch((error) => {
+            getLogger().error("cancelled peer run outcome return", error);
+          }),
+        ),
+      );
+    });
+  }
 }
 
 export async function setThreadUnreadState(

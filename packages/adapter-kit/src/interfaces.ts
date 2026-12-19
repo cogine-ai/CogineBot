@@ -239,6 +239,13 @@ export interface SandboxProvider {
 export interface ConnectorProvider {
   describe(): AdapterDescriptor<ConnectorCapabilities>;
   discoverTools(context: AdapterContext): Promise<ConnectorTool[]>;
+  /**
+   * Returns raw authorized tools for unified L0/L1/L2 registration inside the runtime
+   * `ToolRegistry` (`find_tool` + `use_tool`), without prematurely collapsing into per-provider
+   * 3-hop `*_search_tools/_load_tool/_execute_tool` wrappers. Every tool retains its canonical
+   * `route` so approval gates, revision checks, and execution stay authoritative.
+   */
+  discoverCatalogTools?(context: AdapterContext): Promise<ConnectorTool[]>;
   /** Resolve a lazy catalog call to its authoritative authorized tool before approval. */
   resolveCall?(
     call: ConnectorCall,

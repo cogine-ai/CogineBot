@@ -36,13 +36,9 @@ describe("built-in tool bridge", () => {
     expect(listed.map((tool) => tool.name).sort()).toEqual([
       "ask_user",
       "find_tool",
-      "holding_add",
-      "holding_close",
-      "holding_list",
       "holding_update",
       "message_bot",
       "message_user",
-      "notify_owner",
       "read_history",
       "remember",
       "request_takeover",
@@ -50,12 +46,11 @@ describe("built-in tool bridge", () => {
       "schedule_list",
       "search_history",
       "skill_read",
-      "update_preferences",
       "use_tool",
       "web_fetch",
       "web_search",
     ]);
-    expect(definitionBytes(listed)).toBeLessThanOrEqual(36_000);
+    expect(definitionBytes(listed)).toBeLessThanOrEqual(16_000);
     expect(definitionBytes(listed)).toBeLessThan(definitionBytes(ownerChat));
     expect(deferred.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
@@ -91,7 +86,8 @@ describe("built-in tool bridge", () => {
 
   it("lists app connection cards only when the runtime offers them and the bot permits them", () => {
     const options = { ...ownerOptions, appConnectionsEnabled: true };
-    expect(partitionTools(selectBuiltinToolsForRun(options)).listed).toContainEqual(
+    const partitioned = partitionTools(selectBuiltinToolsForRun(options));
+    expect([...partitioned.listed, ...partitioned.deferred]).toContainEqual(
       expect.objectContaining({ name: "connect_app" }),
     );
     expect(
@@ -110,7 +106,8 @@ describe("built-in tool bridge", () => {
 
   it("classifies only real built-ins and includes separately registered connection tools", () => {
     expect(isDeferredTool("ticket_create")).toBe(true);
-    expect(isDeferredTool("holding_add")).toBe(false);
+    expect(isDeferredTool("holding_add")).toBe(true);
+    expect(isDeferredTool("remember")).toBe(false);
     expect(isDeferredTool("holding_unknown")).toBe(false);
     expect(isDeferredTool("mcp__memory__save")).toBe(false);
     expect(isDeferredTool("shell", true)).toBe(true);
@@ -193,17 +190,27 @@ describe("built-in tool bridge", () => {
   it("declares and validates discovery input limits", () => {
     const tool = partitionTools(ownerChat).listed.find((entry) => entry.name === FIND_TOOL)!;
     expect(tool.inputSchema.properties).toEqual({
-      names: { type: "array", items: { type: "string" }, maxItems: 5 },
+      names: { type: "array", items: { type: "string", maxLength: 500 }, maxItems: 5 },
+      group: { type: "string", maxLength: 200, description: "Domain/group name to browse" },
       query: { type: "string", maxLength: 200, description: "Words describing the task" },
     });
     const names = Array.from({ length: 5 }, () => "render_plot");
-    expect(parseConnectorToolArgs(tool.inputSchema, { names, query: "x".repeat(200) })).toEqual({
+    expect(
+      parseConnectorToolArgs(tool.inputSchema, {
+        names,
+        group: "g".repeat(200),
+        query: "x".repeat(200),
+      }),
+    ).toEqual({
       names,
+      group: "g".repeat(200),
       query: "x".repeat(200),
     });
     expect(() =>
       parseConnectorToolArgs(tool.inputSchema, { names: [...names, "extra"] }),
     ).toThrow();
+    expect(() => parseConnectorToolArgs(tool.inputSchema, { names: ["n".repeat(501)] })).toThrow();
+    expect(() => parseConnectorToolArgs(tool.inputSchema, { group: "g".repeat(201) })).toThrow();
     expect(() => parseConnectorToolArgs(tool.inputSchema, { query: "x".repeat(201) })).toThrow();
   });
 

@@ -24,9 +24,15 @@ import { isToolPauseResult } from "./approval-effect.js";
 import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";
 import { connectionIdArgument, credentialArgument } from "./bot-secrets.js";
-import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
+import {
+  FIND_TOOL,
+  findTools,
+  LEGACY_DIRECT_BUILTIN_TOOLS,
+  partitionTools,
+  USE_TOOL,
+} from "./builtin-tool-bridge.js";
 import { compactBuiltinModelInput, prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
-import { DELEGATION_TOOL_NAMES } from "./builtin-tools.js";
+import { BUILTIN_AGENT_TOOL_NAMES, DELEGATION_TOOL_NAMES } from "./builtin-tools.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
   boundToolResult,
@@ -72,6 +78,7 @@ import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-con
 import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { REGISTRY_MAX_SCHEMA_BYTES } from "./tool-registry.js";
 import { textContentArg } from "./tool-text.js";
 import {
   isVerbatimMcpResult,
@@ -103,6 +110,28 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
   return Math.floor(parsed);
 }
 
+/**
+ * Maps legacy direct wire names (both raw `tool.name` and `namedAgentTools`-normalized names,
+ * e.g. `destination.write` -> `destination_write` or >64-char truncated names) to deferred tools
+ * so in-flight checkpoints survive built-ins or external connectors moving behind `use_tool`.
+ */
+export function legacyDirectDeferredMap(
+  deferred: readonly ConnectorTool[],
+): Map<string, ConnectorTool> {
+  const map = new Map<string, ConnectorTool>();
+  const eligible = deferred.filter(
+    (tool) =>
+      LEGACY_DIRECT_BUILTIN_TOOLS.has(tool.name) || !BUILTIN_AGENT_TOOL_NAMES.has(tool.name),
+  );
+  for (const tool of eligible) {
+    map.set(tool.name, tool);
+  }
+  for (const { name, tool } of namedAgentTools(eligible)) {
+    if (!map.has(name)) map.set(name, tool);
+  }
+  return map;
+}
+
 /** The same offered definitions and reserved bridge identity are used during recovery. */
 export function partitionRuntimeTools(
   toolDefs: readonly ConnectorTool[],
@@ -129,8 +158,21 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
     toAgentTool(tool, host, name, { deferred }),
   );
   if (!deferred.length) return tools;
+  const deferredSchemaOversized = new Set(
+    deferred
+      .filter(
+        (tool) =>
+          Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > REGISTRY_MAX_SCHEMA_BYTES,
+      )
+      .map((tool) => tool.name),
+  );
   const runnable = new Map(
-    [...tools, ...deferred.map((tool) => toAgentTool(tool, host, tool.name, { viaUseTool: true }))]
+    [
+      ...tools,
+      ...deferred
+        .filter((tool) => !deferredSchemaOversized.has(tool.name))
+        .map((tool) => toAgentTool(tool, host, tool.name, { viaUseTool: true })),
+    ]
       .filter((tool) => tool.name !== FIND_TOOL && tool.name !== USE_TOOL)
       .map((tool) => [tool.name, tool]),
   );
