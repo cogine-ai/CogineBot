@@ -941,11 +941,11 @@ describe("platform model target send authorization", () => {
               : null,
         ),
       },
-      task: { create: vi.fn(async () => ({ id: "unexpected-new-task" })) },
+      task: { create: vi.fn(async () => ({ id: "new-task" })) },
       run: {
         findMany: vi.fn(async () => [active]),
         findUnique: vi.fn(async () => ({ status: "running", startedAt: new Date(0) })),
-        create: vi.fn(async () => ({ id: "unexpected-new-run" })),
+        create: vi.fn(async () => ({ id: "new-run", taskId: "new-task" })),
       },
       steeringMessage: { create: vi.fn(async () => ({ id: "steering" })) },
       event: {
@@ -997,6 +997,57 @@ describe("platform model target send authorization", () => {
     });
     expect(f.createMessage).toHaveBeenCalledOnce();
   });
+
+  it.each(["none", "unavailable", "deployment"])(
+    "uses the sender's default (%s) even when the shared bot's creator has a private model",
+    async (source) => {
+      const f = targetSendFixture("owned");
+      const memberGrant = "reader-grant";
+      Object.assign(f.bot, { sharedChat: true, teamAccessKey: "published" });
+      Object.assign(f.prisma.thread, {
+        findFirst: async () => ({
+          id: "shared",
+          teamBot: f.bot,
+          teamReaders: [{ grant: memberGrant }],
+        }),
+      });
+      Object.assign(f.prisma, { $queryRaw: async () => [{ teamBotId: f.bot.id }] });
+      Object.assign(f.prisma.user, {
+        findMany: async () => [{ id: f.actor.userId, name: "Sender" }],
+      });
+      if (source === "unavailable") {
+        const modelDefaultHistory = [
+          {
+            value: { provider: "openai", modelId: "missing" },
+            revision: 1,
+            receipt: { clientNonce: "fixture", requestHash: "fixture" },
+          },
+        ];
+        Object.assign(f.prisma.spaceMember, {
+          findUnique: async () => ({ member: { user: { modelDefaultHistory } } }),
+        });
+        Object.assign(f.prisma.spaceModelPreference, { findMany: async () => [] });
+      }
+      const deps = {
+        ...f.deps,
+        env: {
+          ...f.deps.env,
+          platformModelAllowlist: [],
+          deploymentModelConfigured: source !== "none",
+        },
+      };
+      const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+      const result = await client.threads.send({ botId: f.bot.id, memberGrant, text: "hello" });
+      if (source === "deployment") {
+        expect(result).toMatchObject({ runIds: ["new-run"] });
+      } else {
+        expect(result).toMatchObject({ modelRequired: true, runIds: [] });
+        expect(f.prisma.run.create).not.toHaveBeenCalled();
+        expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+      }
+      expect(f.prisma.userModelCredential.findFirst).not.toHaveBeenCalled();
+    },
+  );
 
   it("accepts the message and posts model guidance when there is no deployment model", async () => {
     const f = targetSendFixture("missing-secret");

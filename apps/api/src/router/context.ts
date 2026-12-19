@@ -139,6 +139,18 @@ async function checkTargetModelAccess(
   allowGuidance: boolean,
 ): Promise<"model_required" | undefined> {
   const setup = await modelSetup(deps, actor);
+  function missingModel(): "model_required" {
+    if (target.kind === "bot" && allowGuidance) return "model_required";
+    if (!setup.platformAllowed)
+      throw new ORPCError("FORBIDDEN", {
+        message: "platform_model_forbidden",
+        data: { reason: "platform_model_forbidden", action: "add_key" },
+      });
+    throw new ORPCError("BAD_REQUEST", { message: "Connect a model to start a run." });
+  }
+  // Member turns use the sender's default, even when the creator opens shared chat.
+  if (target.kind === "bot" && target.memberGrant)
+    return setup.needsModel || setup.defaultUnavailable ? missingModel() : undefined;
   if (!setup.needsModel) return;
   const botIds =
     target.kind === "bot"
@@ -171,15 +183,7 @@ async function checkTargetModelAccess(
           select: { id: true },
         })
       : null;
-    if (!secret) {
-      if (target.kind === "bot" && allowGuidance) return "model_required";
-      if (!setup.platformAllowed)
-        throw new ORPCError("FORBIDDEN", {
-          message: "platform_model_forbidden",
-          data: { reason: "platform_model_forbidden", action: "add_key" },
-        });
-      throw new ORPCError("BAD_REQUEST", { message: "Connect a model to start a run." });
-    }
+    if (!secret) return missingModel();
   }
 }
 
