@@ -81,7 +81,8 @@ export class ComputerLimitError extends Error {
 }
 
 /**
- * Computers a user still backs with a live (non-archived) bot.
+ * Computers linked to live bots and all member computers. Retiring member
+ * computers lose their thread link before cleanup frees their quota slot.
  *
  * excludeBotId drops one bot's current reference: a bot being re-linked to a
  * new computer in the same transaction leaves its old row behind, so that
@@ -104,7 +105,7 @@ async function countInUseComputersForUser(
                 : { archivedAt: null },
             },
           },
-          { scope: "member", memberThreadId: { not: null } },
+          { scope: "member" },
         ],
       },
     });

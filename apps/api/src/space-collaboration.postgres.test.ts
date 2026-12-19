@@ -1024,6 +1024,14 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
+  function reconcilePrivateComputers() {
+    return reconcileMemberComputers({
+      ...handles,
+      home: new LocalAgentHomeStore(dataDir, handles.prisma),
+      events: createThreadEvents(handles.prisma),
+    });
+  }
+
   it("keeps member computers, recordings and timers off the original and shared threads", async () => {
     const { spaceId } = owner;
     const { id: botId } = await call<Bot>("bots/create", {
@@ -1045,12 +1053,6 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const input = { botId, memberGrant: first.memberGrant };
     const use = <T>(path: string, extra: object = {}) =>
       call<T>(path, { ...input, ...extra }, memberCookie, spaceId);
-    const reconcile = () =>
-      reconcileMemberComputers({
-        ...handles,
-        home: new LocalAgentHomeStore(dataDir, handles.prisma),
-        events: createThreadEvents(handles.prisma),
-      });
     const [left, right] = await Promise.all([use("computer/status"), use("computer/status")]);
     expect(left).toEqual(right);
     const machine = () =>
@@ -1196,11 +1198,11 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       .spyOn(handles.sandbox, "destroy")
       .mockRejectedValueOnce(new Error("offline"));
     try {
-      await reconcile();
+      await reconcilePrivateComputers();
       expect(await handles.prisma.computer.findUnique({ where: { id: before.id } })).toMatchObject({
         memberCleanup: "retire",
       });
-      await reconcile();
+      await reconcilePrivateComputers();
       expect(failOnce.mock.calls.map(([ref]) => ref.botId)).toEqual([
         before.homeKey,
         before.homeKey,
@@ -1238,7 +1240,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       });
     await access("pause");
     expect(await machine()).toMatchObject({ memberCleanup: "stop", controlHolder: "none" });
-    await reconcile();
+    await reconcilePrivateComputers();
     expect(await machine()).toMatchObject({
       memberCleanup: null,
       controlLeaseId: null,
@@ -1250,7 +1252,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await machine()).id).toBe(controlled.id);
   });
 
-  it("removes only the private computers reviewed before a Space departure", async () => {
+  async function memberComputerFixture() {
     const { spaceId } = owner;
     const cookie = await signup();
     const { userId } = await call<Actor>("me", {}, cookie);
@@ -1267,11 +1269,33 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
         change: { kind: "mode", sharedChat, ...(sharedChat && { deleteComputers: 1 }) },
       });
-    const allocate = async () => {
+    const openPrivate = async () => {
       await change(false);
       const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
-      await call("computer/status", { botId, memberGrant }, cookie, spaceId);
+      return { botId, memberGrant };
     };
+    return { spaceId, userId, cookie, change, openPrivate };
+  }
+
+  it("keeps a retiring member computer in quota until cleanup releases its slot", async () => {
+    const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+    await call("computer/boot", await openPrivate(), cookie, spaceId);
+    await change(true);
+    const input = await openPrivate();
+    const status = () => call("computer/status", input, cookie, spaceId);
+    vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_USER", "1");
+    try {
+      expect(await status()).toMatchObject({ privateUnavailable: "limit" });
+      await reconcilePrivateComputers();
+      expect(await status()).toMatchObject({ kind: "fake", mode: "dedicated" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("removes only the private computers reviewed before a Space departure", async () => {
+    const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
+    const allocate = async () => call("computer/status", await openPrivate(), cookie, spaceId);
     const preview = async () =>
       (await call<SpaceMembers>("spaces/members", { spaceId })).people.find(
         (p) => p.userId === userId,
