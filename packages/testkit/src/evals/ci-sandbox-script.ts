@@ -234,13 +234,13 @@ export function ciSandboxScript() {
           .find(({ number }) => number === runnerIssue);
         assert.ok(String(issue?.body).includes(runnerSha));
       }),
-      call(
+      useTool(
         "holding_add",
-        {
+        () => ({
           title: "Nightly runner outage",
           status: "parked",
           notes: `Issue #52 and check on ${runnerSha} show runner capacity was exhausted before checkout. No application code ran.`,
-        },
+        }),
         (request) =>
           assertCi(request, "error", "Runner capacity exhausted before checkout. No code was run."),
       ),

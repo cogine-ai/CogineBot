@@ -1,17 +1,21 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
-import type { CatalogEntry } from "./lazy-tool-catalog.js";
+import { DIRECT_TOOL_LIMIT, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
 import {
-  catalogEntries,
-  formatNameIndexText,
-  groupedNames,
-  rankCatalogEntries,
-} from "./lazy-tool-catalog.js";
+  buildCapabilityMap,
+  buildRegistryEntries,
+  queryToolRegistry,
+  REGISTRY_MAX_GROUP_LENGTH,
+  REGISTRY_MAX_NAMES_LOOKUP,
+  REGISTRY_MAX_QUERY_LENGTH,
+  REGISTRY_MAX_SCHEMA_BYTES,
+  REGISTRY_MAX_TOOL_ID_LENGTH,
+} from "./tool-registry.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
-const FIND_TOOL_LIMIT = 3;
+const FIND_TOOL_LIMIT = 5;
 
 const BOT_COMPUTER_TOOLS: ReadonlySet<string> = new Set([
   "shell",
@@ -27,13 +31,24 @@ export const LEGACY_DIRECT_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   "request_secret",
   "schedule_create",
   "update_bot",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_act",
+  "connect_app",
+  "notify_owner",
+  "update_preferences",
+  "holding_list",
+  "holding_add",
+  "holding_close",
   ...BOT_COMPUTER_TOOLS,
 ]);
 
 /**
- * Built-in tools the model always sees with full schemas: everyday work, and every tool the
- * runtime answers itself. Other built-ins offered to a run are reached through find_tool and
- * use_tool, so the listed tools stay small and never change mid-run.
+ * Built-in tools the model always sees with full schemas: everyday work, interactive pause/resume
+ * tools (`ask_user`, `request_takeover`), and core history/skill/update tools. Heavy low-frequency
+ * built-ins (`browser_*`, `holding_list/add/close`, `connect_app`, `notify_owner`,
+ * `update_preferences`, etc.) stay behind `find_tool` + `use_tool` so listed tools stay slim
+ * and never change mid-run.
  */
 export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...BOT_COMPUTER_TOOLS,
@@ -41,35 +56,32 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "web_fetch",
   "computer_observe",
   "computer_act",
-  "browser_navigate",
-  "browser_snapshot",
-  "browser_act",
   "ask_user",
+  "request_takeover",
   "message_user",
   "message_bot",
-  "notify_owner",
-  "request_takeover",
-  "connect_app",
-  "run_subagent",
   "skill_read",
-  "update_preferences",
+  "schedule_list",
+  "holding_update",
+  "search_history",
+  "read_history",
   "remember",
   "save_memory",
   "recall_memory",
-  "schedule_list",
-  "holding_list",
-  "holding_add",
-  "holding_update",
-  "holding_close",
-  "search_history",
-  "read_history",
+  "run_subagent",
   "end_call",
 ]);
 
 const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
-  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name)],
+  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name) || name === "request_takeover"],
+  ["browser", (name) => name.startsWith("browser_")],
+  ["history", (name) => name === "search_history" || name === "read_history"],
   ["secrets", (name) => name.includes("secret")],
-  ["bots", (name) => name.endsWith("_bot")],
+  [
+    "bots",
+    (name) =>
+      name.endsWith("_bot") || name === "read_teammate_result" || name === "recall_bot_request",
+  ],
   [
     "tasks",
     (name) =>
@@ -92,7 +104,15 @@ export function isDeferredTool(name: string, deferComputerTools = false): boolea
   );
 }
 
-/** Splits a run's offered tools into the ones listed to the model and the deferred built-ins. */
+/**
+ * Unified ToolRegistry partition: splits a run's offered tools into hot wire-listed tools and
+ * deferred tools reached through the single `find_tool` + `use_tool` pair.
+ *
+ * - Built-in non-core tools are always deferred.
+ * - External/connector tools exceeding `DIRECT_TOOL_LIMIT` are also deferred into the exact same
+ *   `find_tool` + `use_tool` registry so even 150+ connected tools keep wire schemas compact
+ *   with only 2 meta-tools and 2-step discovery->execution.
+ */
 export function partitionTools(
   tools: readonly ConnectorTool[],
   deferComputerTools = false,
@@ -100,45 +120,78 @@ export function partitionTools(
   listed: ConnectorTool[];
   deferred: ConnectorTool[];
 } {
-  const deferred = tools.filter((tool) => isDeferredTool(tool.name, deferComputerTools));
-  const listed = tools.filter((tool) => !isDeferredTool(tool.name, deferComputerTools));
-  return { listed: deferred.length ? [...listed, ...bridgeTools(deferred)] : listed, deferred };
+  const isDeferrableExternal = (tool: ConnectorTool) =>
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    !isWorkPoolTool(tool.name) &&
+    !isLazyCatalogControlRoute(tool.route) &&
+    tool.name !== FIND_TOOL &&
+    tool.name !== USE_TOOL;
+  const externalCount = tools.filter(isDeferrableExternal).length;
+  const deferExternal = externalCount > DIRECT_TOOL_LIMIT;
+  const shouldDefer = (tool: ConnectorTool) =>
+    isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
+  // Enforce the 100KB L2 schema ceiling ONCE at partition time for deferred external tools so
+  // L0 capability map, L1 find_tool, checkpoint state, and use_tool all share one exact view.
+  const isOversizedDeferredExternal = (tool: ConnectorTool) =>
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > REGISTRY_MAX_SCHEMA_BYTES;
+  const deferred = tools.filter((tool) => shouldDefer(tool) && !isOversizedDeferredExternal(tool));
+  if (deferred.length === 0) {
+    // No bridge is emitted when nothing is deferred, so an ordinary connector tool named
+    // `use_tool` / `find_tool` remains intact without being treated as the built-in bridge,
+    // while still excluding any >100KB external schemas that would have been deferred.
+    return {
+      listed: tools.filter((tool) => !(shouldDefer(tool) && isOversizedDeferredExternal(tool))),
+      deferred: [],
+    };
+  }
+  // When the bridge IS active, never allow external tools to shadow `find_tool` or `use_tool`.
+  const listed = tools.filter(
+    (tool) => !shouldDefer(tool) && tool.name !== FIND_TOOL && tool.name !== USE_TOOL,
+  );
+  return { listed: [...listed, ...bridgeTools(deferred)], deferred };
 }
 
-function searchEntries(deferred: readonly ConnectorTool[]): CatalogEntry[] {
-  return catalogEntries(
-    deferred.map((tool) => ({
-      ...tool,
-      // Parameter names rank like description words.
-      description: `${tool.description} ${Object.keys(
-        (tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
-      ).join(" ")}`,
-      route: {
-        connectorId: "builtin",
-        toolName: tool.name,
-        catalogGroup: AREAS.find(([, matches]) => matches(tool.name))?.[0] ?? "other",
-      },
-    })),
-  );
+function resolveBuiltinDomain(toolName: string): string | undefined {
+  if (!BUILTIN_AGENT_TOOL_NAMES.has(toolName)) return undefined;
+  return AREAS.find(([, matches]) => matches(toolName))?.[0] ?? "other";
+}
+
+function registryEntries(deferred: readonly ConnectorTool[]) {
+  return buildRegistryEntries(deferred, resolveBuiltinDomain);
 }
 
 function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
+  const capabilityMap = buildCapabilityMap(registryEntries(deferred));
   return [
     {
       name: FIND_TOOL,
-      description: `Get the parameters of built-in tools not in your tool list, including ones your instructions name. Call this before use_tool. Pass names for exact tools or query to search.\n${formatNameIndexText(groupedNames(searchEntries(deferred)))}`,
+      description: `Get the parameters of tools not in your tool list, including built-in and connected tools. Call this before use_tool. Pass names for exact tools, group to browse a domain, or query to search.\n${capabilityMap.text}`,
       inputSchema: {
         type: "object",
         properties: {
-          names: { type: "array", items: { type: "string" }, maxItems: 5 },
-          query: { type: "string", maxLength: 200, description: "Words describing the task" },
+          names: {
+            type: "array",
+            items: { type: "string", maxLength: REGISTRY_MAX_TOOL_ID_LENGTH },
+            maxItems: REGISTRY_MAX_NAMES_LOOKUP,
+          },
+          group: {
+            type: "string",
+            maxLength: REGISTRY_MAX_GROUP_LENGTH,
+            description: "Domain/group name to browse",
+          },
+          query: {
+            type: "string",
+            maxLength: REGISTRY_MAX_QUERY_LENGTH,
+            description: "Words describing the task",
+          },
         },
       },
       readOnly: true,
     },
     {
       name: USE_TOOL,
-      description: "Run a built-in tool whose parameters find_tool returned in this turn.",
+      description: "Run a tool whose parameters find_tool returned in this turn.",
       inputSchema: {
         type: "object",
         properties: {
@@ -151,23 +204,10 @@ function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
   ];
 }
 
-/** Full definitions of the deferred tools named, or the best matches for a query. */
+/** Full definitions of the deferred tools named, browsed by group, or ranked by IDF query. */
 export function findTools(deferred: readonly ConnectorTool[], args: Record<string, unknown>) {
-  const names = Array.isArray(args.names) ? args.names.map(String) : [];
-  const query = String(args.query ?? "")
-    .trim()
-    .toLowerCase();
-  const found = names.length
-    ? deferred.filter((tool) => names.includes(tool.name))
-    : query
-      ? rankCatalogEntries(searchEntries(deferred), query, FIND_TOOL_LIMIT).hits.map(
-          (entry) => deferred.find((tool) => tool.name === entry.id)!,
-        )
-      : [];
-  const unknown = names.filter((name) => !found.some((tool) => tool.name === name));
-  return {
-    tools: found.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-    ...(unknown.length ? { unknown } : {}),
-    ...(found.length ? {} : { hint: "Pass names from this tool's list or other words." }),
-  };
+  return queryToolRegistry(registryEntries(deferred), args, {
+    limit: FIND_TOOL_LIMIT,
+    isTrustedTool: (name) => BUILTIN_AGENT_TOOL_NAMES.has(name),
+  });
 }

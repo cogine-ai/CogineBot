@@ -1749,8 +1749,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "read-timezone",
-            name: "update_preferences",
-            arguments: {},
+            name: "use_tool",
+            arguments: { name: "update_preferences", arguments: {} },
           },
         },
         {
@@ -1762,8 +1762,8 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           response: {
             type: "tool",
             id: "write-timezone",
-            name: "update_preferences",
-            arguments: { timezone: "Pacific/Auckland" },
+            name: "use_tool",
+            arguments: { name: "update_preferences", arguments: { timezone: "Pacific/Auckland" } },
           },
         },
         {

@@ -1480,7 +1480,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         intent: {
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
-          description: "What the recipient should do with this message. Defaults to request.",
+          description:
+            "Use 'request' or 'question' whenever you want a reply (including asking a teammate for their status). 'status', 'result', and 'fyi' are one-way updates that do NOT trigger a reply. Defaults to request.",
         },
         handoff: {
           type: "boolean",

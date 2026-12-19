@@ -193,6 +193,13 @@ class ConfiguredIntegrationProvider implements ManagedConnectorProvider {
   async discoverTools(context: AdapterContext) {
     return (await this.resolve())?.discoverTools(context) ?? [];
   }
+  async discoverCatalogTools(context: AdapterContext) {
+    const provider = await this.resolve();
+    if (!provider) return [];
+    return provider.discoverCatalogTools
+      ? provider.discoverCatalogTools(context)
+      : provider.discoverTools(context);
+  }
   async listConnectedExternalIds(context: AdapterContext) {
     return (await this.resolve())?.listConnectedExternalIds(context) ?? [];
   }
@@ -213,6 +220,12 @@ class ConfiguredIntegrationProvider implements ManagedConnectorProvider {
   }
   async resolveCall(call: ConnectorCall, context: AdapterContext) {
     return (await this.required()).resolveCall?.(call, context);
+  }
+  async loadTools(ids: readonly string[], context: AdapterContext) {
+    return (await this.resolve())?.loadTools?.(ids, context) ?? [];
+  }
+  async assertCallArgs(call: ConnectorCall, context: AdapterContext) {
+    return (await this.required()).assertCallArgs?.(call, context) ?? false;
   }
   async *execute(call: ConnectorCall, context: AdapterContext) {
     yield* (await this.required()).execute(call, context);

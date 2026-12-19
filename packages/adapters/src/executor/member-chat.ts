@@ -331,7 +331,8 @@ export async function executeMemberTurn(
     groupContext: undefined,
     messagingContext: undefined,
     redactedScratchpadContext: undefined,
-    hasHistoricalContext: history.length > 0,
+    // Member turns pass recent messages directly, without summaries or semantic recall.
+    hasHistoricalContext: false,
     computerInstruction: shared
       ? "This chat is shared with teammates. Only use the tools provided."
       : "Only use the tools provided for this private chat.",

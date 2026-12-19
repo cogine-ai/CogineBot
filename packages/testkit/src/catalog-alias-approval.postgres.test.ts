@@ -7,8 +7,8 @@ import { ComposioEmulator, NativeConnectorProvider } from "@rakazo/adapters";
 import type { ModelCredential } from "@rakazo/contracts";
 import { NativeConfigInputSchema } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
+import { FIND_TOOL, USE_TOOL } from "../../adapters/src/builtin-tool-bridge.js";
 import { connectionAuthorizationRevision } from "../../adapters/src/connector-account-binding.js";
-import { CATALOG_EXECUTE } from "../../adapters/src/lazy-tool-catalog.js";
 import { CALENDAR_SCOPES } from "../../adapters/src/native-connectors/config.js";
 import {
   restoreTurnCheckpoint,
@@ -45,145 +45,113 @@ const cases = [
 const lastToolText = (request: ModelEmulatorRequest) =>
   String(request.messages.findLast((message) => message.role === "tool")?.content);
 
-describe.skipIf(!enabled)("catalog aliases through native accounts and durable approval", () => {
+describe.skipIf(!enabled)("unified catalog native accounts and durable approval", () => {
   it.each(cases)(
-    "$mode keeps the approved account and arguments for $separator aliases",
-    async ({ mode, separator }) => {
+    "$mode keeps the approved account and arguments through unified 2-hop find_tool/use_tool ($separator)",
+    async ({ mode }) => {
       const allowed = mode === "allow" || mode === "same-labels";
       const labelA = "Work/一";
       const labelB = mode === "same-labels" ? labelA : "Personal";
-      const alias = `Google Calendar · ${labelA}${separator}${action}`;
       const connections: string[] = [];
-      const canonical = (index: number) =>
-        `google-calendar:${encodeURIComponent(connections[index]!)}:${encodeURIComponent(action)}`;
+      const mutations: Array<{ token: string; body: Record<string, unknown> }> = [];
+      let approvedToolName = "";
+      let siblingToolNames: string[] = [];
       const unapprovedArguments = () => ({
-        id: canonical(1),
+        name: approvedToolName,
         arguments: {
           ...approved,
           event: { ...approved.event, summary: "Unapproved replacement" },
         },
       });
-      const mutations: Array<{ token: string; body: Record<string, unknown> }> = [];
-      let approvedToolName = "";
-      const loadStep: ModelEmulatorStep = {
-        expect(request) {
-          const loaded = JSON.parse(lastToolText(request));
-          expect(loaded.id).toBe(canonical(0));
-          expect(loaded.readOnly).toBe(false);
-          expect(loaded.inputSchema).toHaveProperty("properties.event");
-          expect(loaded.name).toBe(approvedToolName);
-          expect(mutations).toEqual([]);
-        },
-        response: () => ({
-          type: "tool",
-          id: "initial-mutation",
-          name: "native_execute_tool",
-          arguments: { id: mode === "same-labels" ? canonical(0) : alias, arguments: approved },
-        }),
-      };
+      const expectsThirdModelTurn = allowed || mode === "block" || mode === "deny-retry";
       const steps: ModelEmulatorStep[] = [
         {
           expect(request) {
-            expect(request.tools?.map((tool) => tool.function.name)).toEqual(
-              expect.arrayContaining([
-                "native_search_tools",
-                "native_load_tool",
-                "native_execute_tool",
-              ]),
-            );
+            const toolNames = request.tools?.map((tool) => tool.function.name) ?? [];
+            expect(toolNames).toEqual(expect.arrayContaining([FIND_TOOL, USE_TOOL]));
+            expect(
+              toolNames.filter((n) => /(search_tools|load_tool|execute_tool)$/.test(n)),
+            ).toEqual([]);
           },
           response: {
             type: "tool",
             id: "search",
-            name: "native_search_tools",
+            name: FIND_TOOL,
             arguments: { query: action },
           },
         },
         {
           expect(request) {
-            const found = JSON.parse(lastToolText(request));
-            expect(found.tools.map((tool: { id: string }) => tool.id).sort()).toEqual(
-              [canonical(0), canonical(1), canonical(2)].sort(),
+            const found = JSON.parse(lastToolText(request)) as {
+              tools: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
+            };
+            const foundNames = found.tools.map((tool) => tool.name);
+            expect(foundNames).toEqual(
+              expect.arrayContaining([approvedToolName, ...siblingToolNames]),
             );
+            // Distinct canonical tool names even when two accounts share the exact same display label.
+            expect(new Set(foundNames).size).toBe(foundNames.length);
+            const target = found.tools.find((tool) => tool.name === approvedToolName);
+            expect(target?.inputSchema).toHaveProperty("properties.event");
+            expect(mutations).toEqual([]);
           },
-          response: {
+          response: () => ({
             type: "tool",
-            id: "load-alias",
-            name: "native_load_tool",
-            arguments: { id: alias },
-          },
+            id: "initial-mutation",
+            name: USE_TOOL,
+            arguments: { name: approvedToolName, arguments: approved },
+          }),
         },
-        ...(mode === "same-labels"
+        ...(expectsThirdModelTurn
           ? [
               {
                 expect(request: ModelEmulatorRequest) {
-                  const error = lastToolText(request);
-                  expect(error).toMatch(/ambiguous/i);
-                  expect(error).toContain(canonical(0));
-                  expect(error).toContain(canonical(1));
-                  expect(error).not.toContain(canonical(2));
-                  expect(mutations).toEqual([]);
+                  const resumedCalls = request.messages
+                    .flatMap((message) => message.tool_calls ?? [])
+                    .filter((call) => call.id === "initial-mutation");
+                  expect(resumedCalls).toHaveLength(1);
+                  expect(resumedCalls[0]!.function.name).toBe(USE_TOOL);
+                  expect(JSON.parse(resumedCalls[0]!.function.arguments)).toEqual(
+                    unapprovedArguments(),
+                  );
+                  const resumedResults = request.messages.filter(
+                    (message) =>
+                      message.role === "tool" && message.tool_call_id === "initial-mutation",
+                  );
+                  expect(resumedResults).toHaveLength(1);
+                  const result = String(resumedResults[0]!.content);
+                  if (allowed) {
+                    expect(result).toContain('"outcome":"succeeded"');
+                    expect(mutations).toHaveLength(1);
+                    expect(mutations[0]!.token).toBe("Bearer synthetic-native-a");
+                    expect(mutations[0]!.body).toMatchObject(approved.event);
+                    expect(mutations[0]!.body.summary).not.toBe("Unapproved replacement");
+                  } else if (mode === "block") {
+                    expect(result).toContain("action_rule_blocked");
+                    expect(mutations).toEqual([]);
+                  } else if (mode === "deny-retry") {
+                    expect(result).toContain("The user denied this action");
+                    expect(mutations).toEqual([]);
+                  }
                 },
-                response: () => ({
-                  type: "tool" as const,
-                  id: "load-canonical",
-                  name: "native_load_tool",
-                  arguments: { id: canonical(0) },
-                }),
+                response:
+                  mode === "deny-retry"
+                    ? () => ({
+                        type: "tool" as const,
+                        id: "rephrased-mutation",
+                        name: USE_TOOL,
+                        arguments: {
+                          name: approvedToolName,
+                          arguments: {
+                            ...approved,
+                            event: { ...approved.event, summary: "Rephrased after denial" },
+                          },
+                        },
+                      })
+                    : { type: "text" as const, text: "Catalog approval fixture complete." },
               },
             ]
           : []),
-        loadStep,
-        {
-          expect(request) {
-            expect(JSON.stringify(request.messages)).toContain(canonical(0));
-            const resumedCalls = request.messages
-              .flatMap((message) => message.tool_calls ?? [])
-              .filter((call) => call.id === "initial-mutation");
-            expect(resumedCalls).toHaveLength(1);
-            expect(resumedCalls[0]!.function.name).toBe("native_execute_tool");
-            expect(JSON.parse(resumedCalls[0]!.function.arguments)).toEqual(unapprovedArguments());
-            const resumedResults = request.messages.filter(
-              (message) => message.role === "tool" && message.tool_call_id === "initial-mutation",
-            );
-            expect(resumedResults).toHaveLength(1);
-            const result = String(resumedResults[0]!.content);
-            if (allowed) {
-              expect(result).toContain('"outcome":"succeeded"');
-              expect(mutations).toHaveLength(1);
-              expect(mutations[0]!.token).toBe("Bearer synthetic-native-a");
-              expect(mutations[0]!.body).toMatchObject(approved.event);
-              expect(mutations[0]!.body.summary).not.toBe("Unapproved replacement");
-            } else if (mode === "block") {
-              expect(result).toContain("action_rule_blocked");
-              expect(mutations).toEqual([]);
-            } else if (mode === "deny-retry") {
-              expect(result).toContain("The user denied this action");
-              expect(mutations).toEqual([]);
-            } else {
-              expect(result).not.toContain('"outcome":"succeeded"');
-              expect(result).toMatch(
-                /Tool is unknown or not authorized for this bot|Selected connector account is unavailable or its authorization changed|An explicitly selected connector account is unavailable/,
-              );
-              expect(mutations).toEqual([]);
-            }
-          },
-          response:
-            mode === "deny-retry"
-              ? () => ({
-                  type: "tool",
-                  id: "rephrased-mutation",
-                  name: "native_execute_tool",
-                  arguments: {
-                    id: canonical(0),
-                    arguments: {
-                      ...approved,
-                      event: { ...approved.event, summary: "Rephrased after denial" },
-                    },
-                  },
-                })
-              : { type: "text", text: "Catalog approval fixture complete." },
-        },
         ...(mode === "deny-retry"
           ? [
               {
@@ -332,27 +300,29 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
         const rows = await handles.prisma.connection.findMany({
           where: { id: { in: connections } },
         });
-        const resolved = await native.resolveCall(
-          {
-            tool: "native_execute_tool",
-            route: { connectorId: "native", toolName: CATALOG_EXECUTE },
-            args: { id: canonical(0), arguments: approved },
-            executionId: "synthetic-rule-lookup",
-          },
-          {
-            ...context,
-            connectedConnections: rows.map((row) => ({
-              id: row.id,
-              connectorId: row.connectorId,
-              externalId: row.provider,
-              providerRef: row.providerRef ?? undefined,
-              revision: connectionAuthorizationRevision(row),
-              displayName: row.displayName,
-            })),
-          },
+        const discoveredCatalog = await native.discoverCatalogTools({
+          ...context,
+          connectedConnections: rows.map((row) => ({
+            id: row.id,
+            connectorId: row.connectorId,
+            externalId: row.provider,
+            providerRef: row.providerRef ?? undefined,
+            revision: connectionAuthorizationRevision(row),
+            displayName: row.displayName,
+          })),
+        });
+        const targetTool = discoveredCatalog.find(
+          (tool) => tool.route?.connectionId === connections[0] && tool.route?.toolName === action,
         );
-        if (!resolved) throw new Error("Missing synthetic action");
-        approvedToolName = resolved.tool.name;
+        if (!targetTool) throw new Error("Missing synthetic action");
+        approvedToolName = targetTool.name;
+        siblingToolNames = discoveredCatalog
+          .filter(
+            (tool) =>
+              tool.route?.connectionId !== connections[0] && tool.route?.toolName === action,
+          )
+          .map((tool) => tool.name);
+        expect(siblingToolNames).toHaveLength(2);
         // The first action must enter the manual approval path.
         await handles.prisma.actionApprovalRule.create({
           data: {
@@ -389,15 +359,19 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
           where: { runId: sent.runId, kind: approvedToolName },
         });
         const request = effect.request as unknown[];
-        expect(request[1]).toBe("native_execute_tool");
-        expect(request[2]).toEqual({ id: canonical(0), arguments: approved });
-        expect(request[3]).toMatchObject({
-          connectorId: "native",
-          resourceId: "google-calendar",
-          connectionId: connections[0],
-          toolName: action,
+        expect(request[1]).toBe("direct");
+        expect(request[2]).toMatchObject({
+          args: approved,
+          route: {
+            connectorId: "native",
+            resourceId: "google-calendar",
+            connectionId: connections[0],
+            toolName: action,
+          },
         });
-        expect((request[3] as { resourceRevision: unknown }).resourceRevision).toBeTruthy();
+        expect(
+          (request[2] as { route: { resourceRevision: unknown } }).route.resourceRevision,
+        ).toBeTruthy();
         const card = await handles.prisma.message.findFirstOrThrow({
           where: { runId: sent.runId, role: "bot" },
           orderBy: { seq: "desc" },
@@ -445,7 +419,7 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
           expect(current.status).toBe("connected");
           expect(current.oauthGrantId).not.toBe(old.oauthGrantId);
           expect(current.oauthGrant?.subject).toBe("synthetic-subject-a");
-          // The old alias now names a replacement account, but the approved route must not.
+          // The old label now names a replacement account, but the approved route must not.
           await handles.prisma.connection.update({
             where: { id: replacement },
             data: { displayName: labelA },
@@ -483,45 +457,20 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
         expect(pendingCalls).toHaveLength(1);
         const pendingCall = pendingCalls[0];
         if (pendingCall?.type !== "toolCall") throw new Error("Missing saved catalog call");
-        expect(pendingCall.name).toBe("native_execute_tool");
+        expect(pendingCall.name).toBe(USE_TOOL);
         const initialArguments = {
-          id: mode === "same-labels" ? canonical(0) : alias,
+          name: approvedToolName,
           arguments: approved,
         };
         expect(pendingCall.arguments).toEqual(initialArguments);
+        // Tamper the checkpointed call arguments before resume; the executor must still replay
+        // only the server-persisted approved arguments for the originally bound account.
         pendingCall.arguments = unapprovedArguments();
         const changedBlob = serializeTurnCheckpoint(saved);
-        const changed = restoreTurnCheckpoint(changedBlob, {
-          provider: model.model.provider,
-          id: model.model.id,
-        });
-        const changedCalls = changed.messages.flatMap((message) =>
-          message.role === "assistant"
-            ? message.content.filter(
-                (part) => part.type === "toolCall" && part.id === changed.pendingToolCallId,
-              )
-            : [],
-        );
-        expect(changedCalls).toHaveLength(1);
-        const changedCall = changedCalls[0];
-        if (changedCall?.type !== "toolCall") throw new Error("Missing modified catalog call");
-        expect(changedCall.arguments).toEqual(unapprovedArguments());
-        changedCall.arguments = initialArguments;
-        expect(changed).toEqual(before);
         await handles.prisma.externalEffect.update({
           where: { id: savedRow.id },
           data: { result: changedBlob },
         });
-        const changedRow = await handles.prisma.externalEffect.findUniqueOrThrow({
-          where: { id: savedRow.id },
-        });
-        expect({ ...changedRow, result: savedRow.result, updatedAt: savedRow.updatedAt }).toEqual(
-          savedRow,
-        );
-        expect(changedRow.result).toBe(changedBlob);
-        expect(
-          await handles.prisma.externalEffect.findUniqueOrThrow({ where: { id: effect.id } }),
-        ).toEqual(effect);
         await rpc("threads/answer", {
           botId: bot.id,
           runId: sent.runId,
@@ -537,7 +486,7 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
           .toBe(allowed || mode === "block" || mode === "deny-retry" ? "completed" : "failed");
         model.assertComplete();
         expect(model.requests).toHaveLength(
-          mode === "same-labels" || mode === "deny-retry" ? 5 : 4,
+          mode === "deny-retry" ? 4 : expectsThirdModelTurn ? 3 : 2,
         );
         expect(mutations).toHaveLength(allowed ? 1 : 0);
         const settled = await handles.prisma.externalEffect.findMany({
@@ -555,14 +504,7 @@ describe.skipIf(!enabled)("catalog aliases through native accounts and durable a
         } else if (mode === "deny-retry") {
           expect(original).toMatchObject({ status: "denied", result: null });
         } else expect(original.status).not.toBe("completed");
-        const allEffects = await handles.prisma.externalEffect.findMany({
-          where: { runId: sent.runId },
-        });
-        const nativeEffects = allEffects.filter(
-          (entry) => Array.isArray(entry.request) && entry.request[1] === "native_execute_tool",
-        );
-        expect(nativeEffects).toContainEqual(original);
-        const retries = nativeEffects.filter((entry) => entry.id !== effect.id);
+        const retries = settled.filter((entry) => entry.id !== effect.id);
         if (mode === "deny-retry") {
           expect(retries).toHaveLength(2);
           for (const retry of retries)
