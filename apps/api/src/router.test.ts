@@ -885,7 +885,6 @@ describe("platform model target send authorization", () => {
       trigger: "user",
     };
     const prisma = {
-      $queryRaw: vi.fn(async () => [{ id: bot.thread.id }]),
       user: { findUnique: vi.fn(async () => ({ email: actor.email, emailVerified: true })) },
       deploymentSettings: { findUnique: vi.fn(async () => ({ ownerUserId: "owner" })) },
       spaceMember: { findUnique: vi.fn(async () => null) },

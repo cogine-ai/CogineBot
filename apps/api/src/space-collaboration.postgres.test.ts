@@ -878,6 +878,12 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       change: { kind: "pause" },
     });
     const personal = await resolveChatTarget(handles.prisma, owner, { botId });
+    const privateHistory = () =>
+      handles.prisma.thread.findUniqueOrThrow({
+        where: { id: personal.threadId },
+        select: { nextMessageSeq: true, _count: { select: { messages: true } } },
+      });
+    const before = await privateHistory();
     await call("bots/changeAudience", {
       ...target,
       revision: paused.revision,
@@ -891,6 +897,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         { text: "Private draft" },
       ),
     ).rejects.toBeInstanceOf(IsolationError);
+    expect(await privateHistory()).toEqual(before);
   });
 
   it("binds Stop to the displayed thread and grant across mode switches", async () => {
