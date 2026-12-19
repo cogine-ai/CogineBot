@@ -163,7 +163,11 @@ export function SpaceMembersSection({ spaceId }: { spaceId: string }) {
                     .filter(Boolean)
                     .join("\n"),
                   async () => {
-                    await rpc("spaces/removeMember", { spaceId, userId: p.userId });
+                    await rpc("spaces/removeMember", {
+                      spaceId,
+                      userId: p.userId,
+                      computerRevision: p.computerRevision,
+                    });
                     if (self && isCurrent()) {
                       if (selectedSpaceId() === spaceId) await clearSpace();
                       home();

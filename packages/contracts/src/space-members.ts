@@ -16,7 +16,11 @@ export const SpaceMembersSchema = z.object({
   owner: z.boolean(),
   userId: Id,
   people: z.array(
-    Person.extend({ owner: z.boolean(), privateComputers: z.number().int().optional() }),
+    Person.extend({
+      owner: z.boolean(),
+      privateComputers: z.number().int().optional(),
+      computerRevision: z.string().optional(),
+    }),
   ),
   colleagues: z.array(Person),
   openInvites: z.number().int(),

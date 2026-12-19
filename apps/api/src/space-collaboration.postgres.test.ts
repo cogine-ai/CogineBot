@@ -1134,6 +1134,52 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await machine()).id).toBe(controlled.id);
   });
 
+  it("removes only the private computers reviewed before a Space departure", async () => {
+    const { spaceId } = owner;
+    const cookie = await signup();
+    const { userId } = await call<Actor>("me", {}, cookie);
+    await addMember(userId, "member");
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Notes",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const change = async (sharedChat: boolean) =>
+      call("bots/changeAudience", {
+        botId,
+        spaceId,
+        revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
+        change: { kind: "mode", sharedChat, ...(sharedChat && { deleteComputers: 1 }) },
+      });
+    const allocate = async () => {
+      await change(false);
+      const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+      await call("computer/status", { botId, memberGrant }, cookie, spaceId);
+    };
+    const preview = async () =>
+      (await call<SpaceMembers>("spaces/members", { spaceId })).people.find(
+        (p) => p.userId === userId,
+      )!;
+    const remove = (computerRevision?: string) =>
+      request("spaces/removeMember", { spaceId, userId, computerRevision });
+    const empty = await preview();
+    await allocate();
+    expect((await remove(empty.computerRevision)).status).toBe(409);
+    const first = await preview();
+    expect(first.privateComputers).toBe(1);
+    await change(true);
+    await allocate();
+    expect((await remove(first.computerRevision)).status).toBe(409);
+    const current = await preview();
+    expect(current.privateComputers).toBe(1);
+    expect((await remove(current.computerRevision)).ok).toBe(true);
+    expect(
+      await handles.prisma.computer.count({
+        where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
+      }),
+    ).toBe(0);
+  });
+
   it("resets only a failed member computer under the current private grant", async () => {
     const { spaceId } = owner;
     const { id: botId } = await call<Bot>("bots/create", {

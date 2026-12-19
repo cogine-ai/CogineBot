@@ -342,6 +342,8 @@ export async function ensureMemberComputer(
   const { spaceId, userId } = viewer;
   return withTransactionRetry(() =>
     prisma.$transaction(async (tx) => {
+      // Serialize the deletion preview check with allocation, before taking bot and thread locks.
+      await tx.$queryRaw`SELECT id FROM spaces WHERE id=${spaceId} FOR KEY SHARE`;
       const rows = await tx.$queryRaw<unknown[]>`
       SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId}
       AND "teamAccessKey" IS NOT NULL AND NOT "sharedChat" AND "archivedAt" IS NULL

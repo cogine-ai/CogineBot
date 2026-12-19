@@ -312,6 +312,7 @@ export function createRouter(deps: RouterDeps) {
             { ...actor, spaceId: input.spaceId },
             input.userId,
             "remove",
+            input.computerRevision,
           );
           await Promise.all([
             revokeDepartedControl(deps, input.spaceId, input.userId),

@@ -495,7 +495,9 @@ export const appContract = {
       .input(z.object({ spaceId: Id, userId: Id }))
       .output(z.object({ ok: z.literal(true) })),
     removeMember: oc
-      .input(z.object({ spaceId: Id, userId: Id }))
+      .input(
+        z.object({ spaceId: Id, userId: Id, computerRevision: z.string().length(64).optional() }),
+      )
       .output(z.object({ ok: z.literal(true) })),
     create: oc.input(z.object({ name: spaceName })).output(SpaceSchema),
     update: oc

@@ -97,7 +97,10 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
       await fn();
       if (current()) await refresh();
     } catch {
-      if (current()) setNotice(t`Something went wrong. Try again.`);
+      if (current()) {
+        setNotice(t`Something went wrong. Try again.`);
+        await refresh().catch(() => undefined);
+      }
     } finally {
       if (current()) setBusy(false);
     }
@@ -236,7 +239,11 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
                 )
                   return;
                 void act(async () => {
-                  await client.spaces.removeMember({ spaceId, userId: p.userId });
+                  await client.spaces.removeMember({
+                    spaceId,
+                    userId: p.userId,
+                    computerRevision: p.computerRevision,
+                  });
                   if (self && current()) {
                     if (selectedSpaceId() === spaceId) clearSpaceSelection();
                     window.location.replace("/app");
