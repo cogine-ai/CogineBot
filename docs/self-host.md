@@ -287,10 +287,14 @@ Before migrating to shared conversations, stop older API and worker instances.
 The migration updates the active thread and file policies and adds reader and
 memory policies. Existing bots stay in private mode. Verify isolation with
 `pnpm db:row-security verify` on the new release before restarting a deployment
-with row security. Before automatic rollback, Compose also verifies the database
-with the previous API and worker images. If either check fails, writers stay
-stopped. Choose a recovery release that supports the installed policies and
-shared conversations.
+with row security. Before automatic rollback, Compose checks for unfinished
+computer stops and determines what the cached writers must support. Shared chat,
+restricted team access or retained member chats without row policies require
+both cached images to pass `pnpm db:row-security verify --shared-chat-rollback`.
+This checks the installed policies even when the candidate could also read an
+older schema. If either writer fails, both stay stopped. For manual recovery
+with shared chat, use this same command on the target release instead of
+`--team-access-rollback`. Older releases reject the shared chat option.
 
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
