@@ -1,15 +1,15 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
-import type { CatalogEntry } from "./lazy-tool-catalog.js";
+import { DIRECT_TOOL_LIMIT, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
 import {
-  catalogEntries,
-  DIRECT_TOOL_LIMIT,
-  fitsNameIndexBudget,
-  formatNameIndexText,
-  groupedNames,
-  isLazyCatalogControlRoute,
-  rankCatalogEntries,
-} from "./lazy-tool-catalog.js";
+  buildCapabilityMap,
+  buildRegistryEntries,
+  queryToolRegistry,
+  REGISTRY_MAX_GROUP_LENGTH,
+  REGISTRY_MAX_NAMES_LOOKUP,
+  REGISTRY_MAX_QUERY_LENGTH,
+  REGISTRY_MAX_TOOL_ID_LENGTH,
+} from "./tool-registry.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export const FIND_TOOL = "find_tool";
@@ -132,55 +132,39 @@ export function partitionTools(
   return { listed: deferred.length ? [...listed, ...bridgeTools(deferred)] : listed, deferred };
 }
 
-function externalCatalogGroup(tool: ConnectorTool): string {
-  if (tool.route?.catalogGroup) return tool.route.catalogGroup;
-  const mcpMatch = /^mcp__([^_]+)__/.exec(tool.name);
-  if (mcpMatch?.[1]) return mcpMatch[1];
-  return tool.route?.connectorId ?? "external";
+function resolveBuiltinDomain(toolName: string): string | undefined {
+  if (!BUILTIN_AGENT_TOOL_NAMES.has(toolName)) return undefined;
+  return AREAS.find(([, matches]) => matches(toolName))?.[0] ?? "other";
 }
 
-function searchEntries(deferred: readonly ConnectorTool[]): CatalogEntry[] {
-  return catalogEntries(
-    deferred.map((tool) => {
-      const isBuiltin = BUILTIN_AGENT_TOOL_NAMES.has(tool.name);
-      return {
-        ...tool,
-        // Parameter names rank like description words.
-        description: `${tool.description} ${Object.keys(
-          (tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
-        ).join(" ")}`,
-        route: isBuiltin
-          ? {
-              connectorId: "builtin",
-              toolName: tool.name,
-              catalogGroup: AREAS.find(([, matches]) => matches(tool.name))?.[0] ?? "other",
-            }
-          : {
-              ...(tool.route ?? { connectorId: "external", toolName: tool.name }),
-              catalogGroup: externalCatalogGroup(tool),
-            },
-      };
-    }),
-  );
-}
-
-function formatDeferredIndex(groups: Array<{ group: string; names: string[] }>): string {
-  if (fitsNameIndexBudget(groups)) return formatNameIndexText(groups);
-  const summary = groups.map(({ group, names }) => `${group} (${names.length})`).join(", ");
-  return `Tool groups (${groups.reduce((sum, g) => sum + g.names.length, 0)} tools): ${summary}. Pass query to search and retrieve schemas.`;
+function registryEntries(deferred: readonly ConnectorTool[]) {
+  return buildRegistryEntries(deferred, resolveBuiltinDomain);
 }
 
 function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
-  const indexText = formatDeferredIndex(groupedNames(searchEntries(deferred)));
+  const capabilityMap = buildCapabilityMap(registryEntries(deferred));
   return [
     {
       name: FIND_TOOL,
-      description: `Get the parameters of tools not in your tool list, including built-in and connected tools. Call this before use_tool. Pass names for exact tools or query to search.\n${indexText}`,
+      description: `Get the parameters of tools not in your tool list, including built-in and connected tools. Call this before use_tool. Pass names for exact tools, group to browse a domain, or query to search.\n${capabilityMap.text}`,
       inputSchema: {
         type: "object",
         properties: {
-          names: { type: "array", items: { type: "string" }, maxItems: 5 },
-          query: { type: "string", maxLength: 200, description: "Words describing the task" },
+          names: {
+            type: "array",
+            items: { type: "string", maxLength: REGISTRY_MAX_TOOL_ID_LENGTH },
+            maxItems: REGISTRY_MAX_NAMES_LOOKUP,
+          },
+          group: {
+            type: "string",
+            maxLength: REGISTRY_MAX_GROUP_LENGTH,
+            description: "Domain/group name to browse",
+          },
+          query: {
+            type: "string",
+            maxLength: REGISTRY_MAX_QUERY_LENGTH,
+            description: "Words describing the task",
+          },
         },
       },
       readOnly: true,
@@ -200,24 +184,10 @@ function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
   ];
 }
 
-/** Full definitions of the deferred tools named, or the best matches for a query. */
+/** Full definitions of the deferred tools named, browsed by group, or ranked by IDF query. */
 export function findTools(deferred: readonly ConnectorTool[], args: Record<string, unknown>) {
-  const names = Array.isArray(args.names) ? args.names.map(String) : [];
-  const query = String(args.query ?? "")
-    .trim()
-    .toLowerCase();
-  const byName = new Map(deferred.map((tool) => [tool.name, tool]));
-  const found = names.length
-    ? deferred.filter((tool) => names.includes(tool.name))
-    : query
-      ? rankCatalogEntries(searchEntries(deferred), query, FIND_TOOL_LIMIT)
-          .hits.map((entry) => byName.get(entry.tool.name))
-          .filter((tool): tool is ConnectorTool => tool !== undefined)
-      : [];
-  const unknown = names.filter((name) => !found.some((tool) => tool.name === name));
-  return {
-    tools: found.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-    ...(unknown.length ? { unknown } : {}),
-    ...(found.length ? {} : { hint: "Pass names from this tool's list or other words." }),
-  };
+  return queryToolRegistry(registryEntries(deferred), args, {
+    limit: FIND_TOOL_LIMIT,
+    isTrustedTool: (name) => BUILTIN_AGENT_TOOL_NAMES.has(name),
+  });
 }

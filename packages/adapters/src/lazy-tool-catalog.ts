@@ -5,6 +5,12 @@ import type {
   ConnectorTool,
 } from "@rakazo/adapter-kit";
 import { z } from "zod";
+import {
+  buildCapabilityMap,
+  extractParamNames,
+  rankRegistryEntries,
+  type ToolRegistryEntry,
+} from "./tool-registry.js";
 
 export const DIRECT_TOOL_LIMIT = 20;
 export const TOOL_SEARCH_LIMIT = 10;
@@ -50,9 +56,20 @@ export function lazyCatalogTools(
 ): ConnectorTool[] {
   const indexText = formatNameIndexText(groupedNames(entries));
   const embedIndex = indexText.length > 0 && fitsNameIndexBudget(groupedNames(entries));
+  const domainMapSuffix =
+    !embedIndex && entries.length > 0
+      ? `\n${
+          buildCapabilityMap(toRegistryEntries(entries), {
+            nameIndexMaxTools: 0,
+            cardBudgetBytes: Math.min(NAME_INDEX_MAX_BYTES, 1_536),
+            suppressRawNamesOverGroupSize: NAME_INDEX_MAX_NAMES,
+            headerPrefix: `Available ${label} domains (${entries.length} tools):`,
+          }).text
+        }`
+      : "";
   const searchDescription = embedIndex
     ? `Search connected ${label} tools. Empty query lists names by source. Pass group to expand one source.\n${indexText}`
-    : `Search connected ${label} tools. Empty query lists sources. Pass group to list names in one source, or query to search.`;
+    : `Search connected ${label} tools. Empty query lists sources. Pass group to list names in one source, or query to search.${domainMapSuffix}`;
   return [
     {
       name: `${prefix}_search_tools`,
@@ -202,36 +219,33 @@ export function searchCatalog(
   };
 }
 
+function toRegistryEntries(entries: readonly CatalogEntry[]): ToolRegistryEntry[] {
+  return entries.map((entry) => ({
+    id: entry.id,
+    tool: entry.tool,
+    domain: entry.group,
+    shortName: catalogShortName(entry),
+    paramNames: extractParamNames(entry.tool.inputSchema),
+  }));
+}
+
 /** The best `limit` entries for a query; `complete` when they match every query word. */
 export function rankCatalogEntries(
   entries: CatalogEntry[],
   query: string,
   limit: number,
 ): { hits: CatalogEntry[]; complete: boolean } {
-  const words = searchWords(query);
-  const score = (inside: boolean) =>
-    entries.map((entry) => ({ entry, ...catalogScore(entry, query, words, inside) }));
-  let scored = score(false);
-  // Rank on the words that matched before the cap, so a tool that matches every word is
-  // not pushed out by tools that match one word and sort earlier by name.
-  let bestMatched = Math.max(0, ...scored.map(({ matched }) => matched));
-  // Matches inside a word ("mail" in gmail) count only when nothing matches every word at a
-  // word start; otherwise "tool_0" would also find tool_10.
-  if (bestMatched < words.length) {
-    scored = score(true);
-    bestMatched = Math.max(0, ...scored.map(({ matched }) => matched));
+  if (entries.length === 0 || limit <= 0) return { hits: [], complete: false };
+  const registryEntries = toRegistryEntries(entries);
+  const byRef = new Map<ToolRegistryEntry, CatalogEntry>();
+  for (let i = 0; i < entries.length; i += 1) {
+    byRef.set(registryEntries[i]!, entries[i]!);
   }
-  const hits = scored
-    .filter(({ matched }) => matched > 0 && matched === bestMatched)
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        left.entry.tool.name.localeCompare(right.entry.tool.name) ||
-        left.entry.id.localeCompare(right.entry.id),
-    )
-    .slice(0, limit)
-    .map(({ entry }) => entry);
-  return { hits, complete: bestMatched === words.length };
+  const ranked = rankRegistryEntries(registryEntries, query, limit);
+  return {
+    hits: ranked.hits.map((reg) => byRef.get(reg)!),
+    complete: ranked.complete,
+  };
 }
 
 export function loadCatalogEntry(
@@ -497,53 +511,4 @@ function listNames(entries: CatalogEntry[]): string[] {
   return [...new Set(entries.map(catalogShortName))].sort((left, right) =>
     left.localeCompare(right),
   );
-}
-
-function searchWords(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
-}
-
-function isExactName(entry: CatalogEntry, query: string): boolean {
-  return entry.tool.name.toLowerCase() === query || catalogShortName(entry).toLowerCase() === query;
-}
-
-/**
- * Score each query word on its best field: a name word outranks the source, which outranks
- * the description. A word matches the start of a word in that field, so "project" finds
- * list_projects, or with inside set anywhere in one. An exact tool name ranks above everything.
- */
-function catalogScore(
-  entry: CatalogEntry,
-  query: string,
-  words: string[],
-  inside: boolean,
-): { matched: number; score: number } {
-  if (isExactName(entry, query)) return { matched: words.length, score: Number.MAX_SAFE_INTEGER };
-  const fields = [
-    { words: searchWords(`${entry.tool.name} ${catalogShortName(entry)}`), weight: 3 },
-    { words: searchWords(entry.group), weight: 2 },
-    { words: searchWords(entry.tool.description), weight: 1 },
-  ];
-  let matched = 0;
-  let score = 0;
-  for (const word of words) {
-    const weight = Math.max(
-      0,
-      ...fields
-        .filter((field) =>
-          field.words.some((candidate) =>
-            inside ? candidate.includes(word) : candidate.startsWith(word),
-          ),
-        )
-        .map((field) => field.weight),
-    );
-    if (weight > 0) {
-      matched += 1;
-      score += weight;
-    }
-  }
-  return { matched, score };
 }

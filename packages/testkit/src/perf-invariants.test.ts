@@ -431,8 +431,11 @@ describe("M1–M6 Architectural Invariant Suite (Offline)", () => {
         `[M6a.1] 150 MCP tools unified: raw150Bytes=${raw150Bytes}, wireTools=${allWireTools.length}, deferred=${deferred.length}, wireBytes=${wireBytes} (~${Math.round(wireBytes / 4)} tok), metaTools=${JSON.stringify(metaTools)}`,
       );
 
-      // Invariant 1: wire payload stays compact even at 150 tools
+      // Invariant 1: wire payload stays strictly under 18KB even at 150 tools (18 core + L0 domain cards)
       expect(wireBytes).toBeLessThan(18_000);
+      // Invariant 1b (L0 Capability Map): exposes semantic domain cards instead of opaque count-only black box
+      const findToolDef = allWireTools.find((t) => t.name === FIND_TOOL)!;
+      expect(findToolDef.description).toContain("stripe (15):");
       // Invariant 2 (Layer 3): unified ToolRegistry exposes at most 2 meta-tools (find_tool + use_tool)
       expect(metaTools.length).toBeLessThanOrEqual(2);
       expect(deferred.length).toBeGreaterThanOrEqual(150);
