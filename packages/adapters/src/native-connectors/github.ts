@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NativeAction, NativeActionContext } from "./action.js";
 import { NativeActionError } from "./action.js";
 import type { CollaborationDefinition, Data } from "./collaboration-action.js";
@@ -6,6 +7,7 @@ import {
   collaborationActions,
   identity,
   incomplete,
+  invalid,
   object,
   segment,
   select,
@@ -50,6 +52,19 @@ function authorize(
   context: Pick<NativeActionContext, "principal">,
 ): void {
   const actor = context.principal.context.actorType;
+  if (def.id === "github.branches.create" || def.id === "github.pulls.create") {
+    const c = context.principal.context;
+    if (
+      actor !== "user" ||
+      !c.installationId ||
+      !Number.isSafeInteger(c.githubRepositoryId) ||
+      c.cloudDelivery !== true
+    )
+      throw new NativeActionError(
+        "authorization_required",
+        "A selected GitHub App repository and dedicated development computer are required.",
+      );
+  }
   if (!["installation", "user", "fine_grained_pat"].includes(String(actor)))
     throw new NativeActionError(
       "authorization_required",
@@ -217,6 +232,101 @@ export function createGithubActions(): NativeAction[] {
         };
       };
       const id = run.definition.id;
+      if (id === "github.branches.create" || id === "github.pulls.create") {
+        if (args.base === args.branch || !pinned || !run.context.readProjectFile)
+          return invalid("Use a new branch and a selected project.");
+        const post = (path: string, body: Data) =>
+          run.request(
+            {
+              method: "POST",
+              path: root + path,
+              headers: HEADERS,
+              body,
+            },
+            true,
+            path,
+          );
+        if (id === "github.pulls.create") {
+          const head = object((await call(`${root}/commits/${segment(args.branch)}`)).body);
+          if (head.sha !== args.head_sha)
+            return invalid("Review the current branch tip before opening a PR.");
+          const response = await post("/pulls", {
+            ...select(args, ["title", "body", "base"]),
+            head: args.branch,
+            draft: true,
+          });
+          const pull = project(response.body, PULL);
+          if (
+            response.status !== 201 ||
+            pull.draft !== true ||
+            !Number.isSafeInteger(pull.number) ||
+            object(pull.head).sha !== args.head_sha ||
+            object(pull.head).ref !== args.branch ||
+            object(pull.base).ref !== args.base ||
+            typeof pull.html_url !== "string"
+          )
+            return run.unknown("Check the pull request before retrying.");
+          return run.finish(
+            { pull: select(pull, ["number", "html_url", "draft", "title"]) },
+            { resource_id: pull.id },
+          );
+        }
+        const base = object((await call(`${root}/commits/${segment(args.base)}`)).body);
+        if (base.sha !== args.base_sha)
+          return invalid("Base moved. Refresh and retest before publishing.");
+        const treeSha = object(object(base.commit).tree).sha;
+        if (typeof treeSha !== "string" || !/^[0-9a-f]{40}$/.test(treeSha))
+          return incomplete("GitHub omitted the base tree.");
+        const tree = [];
+        let total = 0;
+        const paths = new Set<string>();
+        for (const file of args.files as { path: string; sha256: string }[]) {
+          const key = file.path.toLowerCase();
+          if (
+            paths.has(key) ||
+            key.split("/").some((part) => !/^[a-z0-9_][a-z0-9_.-]*$/.test(part)) ||
+            /[.](pem|key|p12|pfx)$/.test(key)
+          )
+            return invalid("Use distinct, regular project file paths.");
+          paths.add(key);
+          const bytes = await run.context.readProjectFile(`${String(args.repo)}/${file.path}`);
+          total += bytes.length;
+          if (
+            total > 524288 ||
+            bytes.includes(0) ||
+            createHash("sha256").update(bytes).digest("hex") !== file.sha256
+          )
+            return invalid("Check the file hashes and size before publishing.");
+          const content = Buffer.from(bytes).toString("utf8");
+          if (!Buffer.from(content).equals(bytes))
+            return invalid("Only UTF-8 text files are supported.");
+          tree.push({ path: file.path, mode: "100644", type: "blob", content });
+        }
+        const createObject = async (path: string, body: Data) => {
+          const result = await post(path, body);
+          const sha = object(result.body).sha;
+          if (result.status !== 201 || typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
+            return run.unknown("Check the created Git object before retrying.");
+          return sha;
+        };
+        const nextTree = await createObject("/git/trees", { base_tree: treeSha, tree });
+        if (nextTree === treeSha) return invalid("No changes to publish.");
+        const sha = await createObject("/git/commits", {
+          message: args.message,
+          tree: nextTree,
+          parents: [args.base_sha],
+        });
+        const ref = `refs/heads/${String(args.branch)}`;
+        await run.checkpoint({ ref, sha });
+        const created = await post("/git/refs", { ref, sha });
+        if (
+          created.status !== 201 ||
+          object(created.body).ref !== ref ||
+          object(object(created.body).object).sha !== sha
+        )
+          return run.unknown("Check the branch tip before retrying.");
+        return run.finish({ branch: args.branch, sha }, { resource_id: sha });
+      }
       if (id === "github.issues.list" || id === "github.pulls.list") {
         const issue = id === "github.issues.list";
         const result = await list(`${root}/${issue ? "issues" : "pulls"}`, issue ? ISSUE : PULL, {

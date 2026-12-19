@@ -49,3 +49,6 @@ COPY --chmod=555 smoke.sh /opt/rakazo-project/check-dev-tools
 RUN /opt/rakazo-project/check-dev-tools
 ENV LD_PRELOAD=/usr/local/lib/libnss_wrapper.so
 COPY --chmod=555 rakazo-t3 /usr/local/bin/rakazo-t3
+COPY --chmod=555 rakazo-t3-mcp /usr/local/bin/rakazo-t3-mcp
+COPY --chmod=555 pair-t3-mcp.py /usr/local/lib/rakazo-pair-t3.py
+LABEL ai.cogine.computer.t3="1"

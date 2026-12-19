@@ -329,6 +329,16 @@ import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import { executeCloudAgentTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
 import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
+import {
+  cloudAccess,
+  cloudComputer,
+  cloudIdentity,
+  cloudModeSetting,
+  cloudProjectFile,
+  eligibleCloudComputer,
+  ensureCloudServer,
+  readCloudProjectFile,
+} from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -957,7 +967,7 @@ const pendingRunConnection = {
 
 export interface ExecutorDeps {
   projectGitAuth?: ProjectGitAuth;
-  cloudT3?: { mode: string | undefined; botId: string | undefined };
+  cloudT3?: { mode?: string };
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
   /** Routine schedule and model-visible current time. Leases use wall time. */
@@ -2812,6 +2822,89 @@ export function createRunExecutor(deps: ExecutorDeps) {
           lease: { owner: workerId, fence },
         });
 
+        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
+        const sourceClientNonce =
+          run.trigger === "user" || run.trigger === "follow_up"
+            ? (sourceMessage?.clientNonce ?? null)
+            : null;
+        // A hang-up run has no source message: its own nonce carries the call it closes.
+        const callEndRun = run.trigger === "call_end";
+        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
+        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
+        const directOwnedChat =
+          !voiceCall &&
+          !messagingChannelRun &&
+          !thread.groupId &&
+          !thread.externalConversationId &&
+          !channelId &&
+          thread.userId === run.userId &&
+          thread.botId === bot.id &&
+          (run.trigger === "user" || run.trigger === "follow_up") &&
+          sourceMessage?.role === "user" &&
+          sourceMessage.authorUserId === run.userId;
+        const modeSetting = cloudModeSetting(deps.cloudT3?.mode);
+        const desktop = bot.computer;
+        let dedicatedT3: string | undefined;
+        if (
+          deps.connector &&
+          modeSetting &&
+          !heldForTakeover &&
+          bot.userId === run.userId &&
+          desktop &&
+          eligibleCloudComputer(desktop, context) &&
+          (directOwnedChat ||
+            (run.trigger === "cloud_agent" &&
+              continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
+        ) {
+          try {
+            if (await deps.sandbox.supportsCloudT3?.(context.signal)) {
+              const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
+              if (serverId) {
+                if (desktop.state !== "running") {
+                  const computer = await provisionComputer(deps, desktop.id, context, "bot");
+                  screenRelease = { computer, context };
+                  scheduleComputerSleep(deps.jobs, desktop.id);
+                }
+                dedicatedT3 = serverId;
+                Object.assign(context, { [cloudComputer]: desktop.id });
+              }
+            }
+          } catch {
+            context.signal.throwIfAborted();
+            getLogger().warn("Dedicated T3 is unavailable for this run");
+          }
+        }
+        const cloudWake =
+          dedicatedT3 &&
+          run.trigger === "cloud_agent" &&
+          continuation?.serverId === dedicatedT3 &&
+          continuation.t3ThreadId;
+        if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
+        else if (cloudWake) Object.assign(context, { [cloudAccess]: { threadId: cloudWake } });
+        const cloudDelivery =
+          dedicatedT3 &&
+          modeSetting === "full-access" &&
+          (directOwnedChat ||
+            (cloudWake &&
+              thread.userId === run.userId &&
+              thread.botId === bot.id &&
+              !thread.groupId &&
+              !thread.externalConversationId &&
+              !channelId &&
+              !messagingChannelRun));
+        if (cloudDelivery && desktop) {
+          const registration = {
+            mode: modeSetting,
+            botId: bot.id,
+            computerId: desktop.id,
+            serverId: dedicatedT3,
+            sandbox: deps.sandbox,
+          };
+          Object.assign(context, {
+            [cloudProjectFile]: (path: string) =>
+              readCloudProjectFile(deps.prisma, registration, context, path),
+          });
+        }
         const discoveredPromise = deps.connector
           ? deps.connector.discoverTools(context)
           : Promise.resolve([]);
@@ -3443,11 +3536,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         // The user can hand back control while this attempt is setting up.
         registerRetainedScreen();
-        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
-        const sourceClientNonce =
-          run.trigger === "user" || run.trigger === "follow_up"
-            ? (sourceMessage?.clientNonce ?? null)
-            : null;
         const ownerStartedRun = isOwnerStartedRun(
           run.trigger,
           sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId,
@@ -3457,21 +3545,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           sourceMessage,
           Boolean(thread.externalConversationId || messagingChannelRun || channelId),
         );
-        // A hang-up run has no source message: its own nonce carries the call it closes.
-        const callEndRun = run.trigger === "call_end";
-        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
-        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const directOwnedChat =
-          !voiceCall &&
-          !messagingChannelRun &&
-          !thread.groupId &&
-          !thread.externalConversationId &&
-          !channelId &&
-          thread.userId === run.userId &&
-          thread.botId === bot.id &&
-          (run.trigger === "user" || run.trigger === "follow_up") &&
-          sourceMessage?.role === "user" &&
-          sourceMessage.authorUserId === run.userId;
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
@@ -3769,23 +3842,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerInstruction = dockerToolInstruction
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
-        const cloudMode = cloudT3Mode(deps.cloudT3?.mode, {
-          selected: deps.cloudT3?.botId === bot.id,
+        const cloudMode = cloudT3Mode(modeSetting, {
+          selected: Boolean(dedicatedT3),
           kind: computerKind,
           mode: computerMode,
           owner: bot.userId === run.userId,
           direct: directOwnedChat,
           held: heldForTakeover,
         });
-        const cloudInstruction = cloudMode
-          ? "Cloud T3 runs on this dedicated desktop. Use shell at root: cloud-t3 list REPO creates a separate writable checkout from the project's committed HEAD under t3-projects/REPO once, then lists threads. It never syncs back automatically. Use cloud-t3 show REPO THREAD_ID for mcp: threads. " +
-            (cloudMode === "full-access"
-              ? "Only on explicit user request: cloud-t3 start REPO PROVIDER MODEL MESSAGE or cloud-t3 send REPO THREAD_ID MESSAGE. These run with full desktop access. Pass literal single-line text, no shell quoting. Check the result with show. "
-              : "")
-          : "";
+        const cloudInstruction = cloudWake
+          ? "The dedicated T3 task has returned. Verify the latest assistant reply with t3_thread_read for the bound thread. Report the exact result. Shell /workspace is a different checkout. Do not use shell, desktop, screenshots or browsers to recheck this result. "
+          : dedicatedT3 && cloudMode === "inspect"
+            ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. "
+            : dedicatedT3 && cloudMode
+              ? 'Use the native T3 MCP tools for this computer and call skill_read with exactly {"name":"T3 使用说明"}. Ignore earlier CLI instructions. Shell /workspace is a different checkout. Use MCP project and thread data directly without probing filesystem paths. Only if a cloned project is missing from t3_project_list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD. No automatic sync back. For an explicitly requested coding task use t3_thread_send on the original thread or t3_thread_launch for a new task. After a successful dispatch end your turn immediately. The platform wakes you. Never poll, sleep, use the desktop or start a file server for T3. '
+              : "";
         const workspaceInstruction =
           computerKind === "docker"
             ? cloudInstruction +
+              (cloudDelivery
+                ? "Only when the owner explicitly requests a PR: ask T3 to report the full base HEAD and sha256sum of each tested file. On completion review the result, then use the selected GitHub App github.branches.create with only reviewed paths and hashes, followed by github.pulls.create for a draft. The branch tool reads the T3 copy directly. Never publish unrelated edits. "
+                : "") +
               (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
                 : "") +

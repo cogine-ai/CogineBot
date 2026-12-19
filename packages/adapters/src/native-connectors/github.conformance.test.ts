@@ -172,3 +172,72 @@ test("a pinned write dispatches to the verified ID even if the name is reassigne
   await action("github.issues.create").execute({ ...repo, title: "Fixture" }, ctx);
   assert.deepEqual(paths, ["/user/installations/88/repositories", "/repositories/7/issues"]);
 });
+
+const delivery = {
+  ...repo,
+  branch: "chief/regression",
+  base: "main",
+  base_sha: "a".repeat(40),
+  message: "test: cover regression",
+  files: [{ path: "tests/check.rs", sha256: "f".repeat(64) }],
+};
+test("branch delivery rejects missing selection, unsafe paths and changed T3 bytes before writing", async () => {
+  const ctx = context("github", async (request) => {
+    assert.equal(request.method, "GET");
+    if (request.path.startsWith("/user/"))
+      return response({ repositories: [{ id: 7, full_name: "fixture-owner/fixture-repo" }] });
+    return response({ sha: delivery.base_sha, commit: { tree: { sha: "b".repeat(40) } } });
+  });
+  const commit = action("github.branches.create");
+  assert.ok(commit);
+  await assert.rejects(commit.execute(delivery, ctx), failure("authorization_required"));
+  ctx.principal.context = {
+    actorType: "user",
+    installationId: "8",
+    githubRepositoryId: 7,
+    cloudDelivery: true,
+  };
+  ctx.readProjectFile = async () => Buffer.from("changed");
+  for (const path of ["../secret", ".github/workflows/run.yml", "tests/check.rs"]) {
+    await assert.rejects(
+      commit.execute({ ...delivery, files: [{ ...delivery.files[0], path }] }, ctx),
+      failure("invalid_input"),
+    );
+  }
+  await assert.rejects(
+    commit.execute({ ...delivery, base_sha: "e".repeat(40) }, ctx),
+    failure("invalid_input"),
+  );
+});
+
+test("draft delivery rejects a moved branch without posting", async () => {
+  let writes = 0;
+  const ctx = context("github", async (request) => {
+    if (request.method !== "GET") writes++;
+    if (request.path.startsWith("/user/"))
+      return response({ repositories: [{ id: 7, full_name: "fixture-owner/fixture-repo" }] });
+    return response({ sha: "e".repeat(40) });
+  });
+  ctx.principal.context = {
+    actorType: "user",
+    installationId: "8",
+    githubRepositoryId: 7,
+    cloudDelivery: true,
+  };
+  ctx.readProjectFile = async () => Buffer.from("unused");
+  await assert.rejects(
+    action("github.pulls.create").execute(
+      {
+        ...repo,
+        branch: "chief/regression",
+        base: "main",
+        title: "Test",
+        body: "Test",
+        head_sha: "a".repeat(40),
+      },
+      ctx,
+    ),
+    failure("invalid_input"),
+  );
+  assert.equal(writes, 0);
+});

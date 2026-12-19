@@ -26,25 +26,19 @@ export function cloudT3Command(
   botId: string,
   mode: ReturnType<typeof cloudT3Mode>,
 ) {
-  if (!/^cloud-t3(?:\s|$)/.test(command)) return;
+  if (!/^cloud-t3(?:\s|$)/.test(command)) {
+    if (mode && /(?:&&|[;|\n])\s*cloud-t3(?:\s|$)/.test(command))
+      throw new Error(
+        "Retry cloud-t3 as a standalone shell call at the project root, without prefixes or quotes around IDs. It is a built-in, not a PATH executable.",
+      );
+    return;
+  }
   if (!mode || !/^[a-zA-Z0-9_-]+$/.test(botId))
     throw new Error("Cloud T3 is disabled for this computer.");
-  const match =
-    /^cloud-t3 (list|show|start|send) ([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99})(?: (.+))?$/.exec(command);
-  if (!match || /[\0\r\n]/.test(command) || command.length > 16384)
-    throw new Error("Invalid cloud T3 command.");
-  const [, op, repo, args] = match;
-  const argv = ["/usr/local/bin/rakazo-t3", botId, op!, repo!];
-  if (op === "list" && !args) return argv;
-  if (op === "show" && args && /^mcp:[a-zA-Z0-9-]+$/.test(args)) return [...argv, args];
-  if (mode === "full-access" && args) {
-    const input =
-      op === "start"
-        ? /^([\w][\w.-]*) ([\w][\w./:-]*) (.+)$/.exec(args)
-        : op === "send"
-          ? /^(mcp:[a-zA-Z0-9-]+) (.+)$/.exec(args)
-          : null;
-    if (input) return [...argv, ...input.slice(1)];
-  }
-  throw new Error("Invalid or unauthorized cloud T3 operation.");
+  const match = /^cloud-t3 prepare ([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99})$/.exec(command);
+  if (!match)
+    throw new Error(
+      "Use native T3 MCP tools for projects and threads. Shell only supports cloud-t3 prepare REPO.",
+    );
+  return ["/usr/local/bin/rakazo-t3", botId, "prepare", match[1]!];
 }

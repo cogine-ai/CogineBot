@@ -25,6 +25,15 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { catalogToolPrefix } from "./approval-effect.js";
+import type { CloudContext, CloudRegistration } from "./cloud-t3-mcp.js";
+import {
+  cloudAccess,
+  cloudEndpoint,
+  cloudRegistration,
+  desktopMcpFetch,
+  inspectTools,
+  permitsCloud,
+} from "./cloud-t3-mcp.js";
 import { composioToolBatch } from "./composio-batch.js";
 import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
 import { dispatchTransaction } from "./connector-dispatch.js";
@@ -238,6 +247,7 @@ export class McpConnector implements ConnectorProvider {
     private readonly prisma: PrismaClient,
     private readonly secrets: SecretStore,
     private readonly options: {
+      cloud?: Pick<CloudRegistration, "sandbox" | "mode">;
       stdioEnabled?: boolean;
       allowedCommands?: string[];
       network?: RemoteTransportDependencies;
@@ -300,7 +310,7 @@ export class McpConnector implements ConnectorProvider {
   }
 
   private async authorizedTools(
-    context: AdapterContext,
+    context: CloudContext,
     origins?: Set<string>,
   ): Promise<ConnectorTool[]> {
     if (!context.botId) return [];
@@ -312,29 +322,53 @@ export class McpConnector implements ConnectorProvider {
       },
     });
     const groups = await Promise.all(
-      servers.filter(hasAllowedTools).map(async (server) => {
-        try {
-          const { tools } = await this.discoverServer(server, context);
-          if (origins && tools.some(({ route }) => route && route.toolName !== UNAVAILABLE_ROUTE)) {
-            const origin = t3McpOrigin(server.endpoint);
-            if (origin) origins.add(origin);
+      servers
+        .filter(hasAllowedTools)
+        .filter((server) =>
+          permitsCloud(cloudRegistration(this.options.cloud, context), server, context),
+        )
+        .map(async (server) => {
+          try {
+            const managed = server.endpoint === cloudEndpoint;
+            if (managed) {
+              // A suspended desktop loses the loopback server and its MCP sessions.
+              const key = this.sessionKey(server, context);
+              const entry = this.sessions.get(key);
+              if (entry && !entry.active) this.retire(key, entry);
+            }
+            const { tools } = await this.discoverServer(server, context, managed);
+            if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner")
+              return tools.filter((tool) => tool.route?.toolName === "t3_thread_read");
+            if (server.endpoint === cloudEndpoint && this.options.cloud?.mode === "inspect")
+              return tools.filter((tool) => tool.route && inspectTools.has(tool.route.toolName));
+            if (
+              origins &&
+              tools.some(({ route }) => route && route.toolName !== UNAVAILABLE_ROUTE)
+            ) {
+              const origin = t3McpOrigin(server.endpoint);
+              if (origin) origins.add(origin);
+            }
+            return tools;
+          } catch (error) {
+            // A removed or inactive installation does not expose a stand-in.
+            getLogger().warn("MCP discovery was not available", {
+              reason: sanitizeConnectorError(error),
+            });
+            return [];
           }
-          return tools;
-        } catch (error) {
-          // A removed or inactive installation does not expose a stand-in.
-          getLogger().warn("MCP discovery was not available", {
-            reason: sanitizeConnectorError(error),
-          });
-          return [];
-        }
-      }),
+        }),
     );
     return groups.flat();
   }
 
   /** An explicit check can recover a server before its automatic cooldown expires. */
   async check(server: McpServer, context: AdapterContext): Promise<McpServerHealth> {
-    if (!server.enabled || server.spaceId !== context.spaceId || server.userId !== context.userId)
+    if (
+      !permitsCloud(cloudRegistration(this.options.cloud, context), server, context) ||
+      !server.enabled ||
+      server.spaceId !== context.spaceId ||
+      server.userId !== context.userId
+    )
       throw new Error("MCP server is unavailable");
     context.signal.throwIfAborted();
     this.shutdown.signal.throwIfAborted();
@@ -673,6 +707,10 @@ export class McpConnector implements ConnectorProvider {
     const statusOnly = call.route.toolName === UNAVAILABLE_ROUTE;
     if (
       !server ||
+      !permitsCloud(cloudRegistration(this.options.cloud, context), server, context, {
+        name: call.route.toolName,
+        args: call.args,
+      }) ||
       (t3Origin !== undefined &&
         (server.transport !== "streamable_http" || t3McpOrigin(server.endpoint) !== t3Origin)) ||
       (statusOnly
@@ -744,7 +782,7 @@ export class McpConnector implements ConnectorProvider {
           throw new Error("MCP stdio session changed; retry");
         dispatched = session.callTool(call.route!.toolName, call.args, {
           signal: context.signal,
-          beforeDispatch: stdio ? undefined : checkDispatch,
+          beforeDispatch: stdio || server.endpoint === cloudEndpoint ? undefined : checkDispatch,
         });
         // The transport may reject before the DB admission transaction has returned.
         void dispatched.catch(() => undefined);
@@ -790,6 +828,7 @@ export class McpConnector implements ConnectorProvider {
           }
         }
       } else {
+        if (server.endpoint === cloudEndpoint) await checkDispatch?.();
         if (stdio) {
           await checkDispatch?.();
           await this.assertCurrentStdioServer(server, context);
@@ -1134,7 +1173,21 @@ export class McpConnector implements ConnectorProvider {
       const args = Array.isArray(server.args) ? server.args.map(String) : [];
       const env = { ...(material.env ?? {}) };
       context.signal.throwIfAborted();
-      if (server.transport === "stdio") {
+      if (server.endpoint === cloudEndpoint) {
+        const registration = cloudRegistration(this.options.cloud, context);
+        if (
+          !registration ||
+          server.id !== registration.serverId ||
+          server.secretId ||
+          server.installId
+        )
+          throw new Error("Invalid dedicated registration");
+        await session.connectComputer(
+          cloudEndpoint,
+          desktopMcpFetch(this.prisma, registration, context),
+          context.signal,
+        );
+      } else if (server.transport === "stdio") {
         if (!this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
         const command = server.command?.trim() ?? "";
         const allowedCommands = this.options.allowedCommands ?? [];

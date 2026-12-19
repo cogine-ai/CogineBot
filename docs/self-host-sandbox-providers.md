@@ -85,27 +85,41 @@ to browse projects without signing in. Provider setup, if needed, belongs
 inside this desktop. The bridge settings below control Bot access, not the
 desktop user's local programs.
 
-1. Select a dedicated Docker computer with the development image. Keep team
-   computers and member chats outside this flow.
-2. Set `CLOUD_T3_BOT_ID` to the one Bot ID and `CLOUD_T3_MODE=inspect` on the API
-   and worker. Restart both. Omit these settings to disable the bridge.
-3. In an owner direct chat, clone the selected repository with project Git.
-   Ask the Bot to run `cloud-t3 list REPO` at the project root. The first call
-   copies the local committed HEAD to `~/t3-projects/REPO` and removes origin.
-   The copy persists independently. Later pulls, uncommitted project edits and
-   changes in T3 do not sync. Do not reuse a name for a different repository.
-4. For a trusted private machine only, sign into the provider inside the
-   desktop, for example with `codex login --device-auth`. T3 CLI launches with
-   full access to this computer, including its network, credentials and files.
-   Enable `CLOUD_T3_MODE=full-access` only if this is acceptable. This opt-in
-   permits the selected Bot to start and send tasks without a separate T3
-   approval. Keep it disabled for untrusted projects.
-5. Use `cloud-t3 start REPO PROVIDER MODEL MESSAGE` with a literal one-line
-   message. Use `cloud-t3 show REPO THREAD_ID` to check the result and
-   `cloud-t3 send REPO THREAD_ID MESSAGE` to continue. Only MCP thread IDs
-   listed for the project are accepted. A launch receipt is not a completed
-   turn. Check status before retrying. There is no automatic wake or sleep
-   lease for these threads. Keep the desktop awake during a task.
+1. Use the development image on a trusted dedicated Docker computer.
+   Configure the model provider inside the desktop. The image label
+   `ai.cogine.computer.t3=1` enables automatic connection for the owning
+   Bot in the owner's direct chat. Standard images and team computers
+   do not provide this integration.
+2. Full access is the development image default. Tasks can use files,
+   credentials and network on that desktop. Set `CLOUD_T3_MODE=inspect`
+   on both API and worker for read-only MCP or `off` to disable it.
+   Use only trusted projects and models with full access.
+3. On an owner message the platform wakes a sleeping development desktop
+   before tool discovery. The registration is scoped to the Bot and computer.
+   The bridge starts the local server and pairs using loopback OAuth PKCE
+   on first use or when the grant expires. The mode-specific grant stays
+   in the desktop home (0600). Replacing a computer does not migrate its
+   threads. Keep the computer running while an agent task is in progress.
+4. In an owner direct chat, clone the selected repository with project Git.
+   For a new checkout, `cloud-t3 prepare REPO` at the project root copies
+   committed HEAD to `~/t3-projects/REPO` and removes origin. The copy
+   persists independently. Pulls and edits do not sync between checkouts.
+5. Use native MCP project and thread tools. A successful `t3_thread_launch`
+   or `t3_thread_send` registers the normal thread watcher. End the turn.
+   The worker checks progress through MCP and wakes the Bot on completion
+   or when input is needed. The wake can read only the bound cloud thread.
+   This path does not require a push socket.
+6. For draft PR delivery, select a single working repository in a GitHub App
+   connection with Contents and Pull requests read/write. Request a PR in the
+   owner chat. Ask T3 to report the tested base commit and SHA-256 for each
+   reviewed file. The GitHub connector reads only the named files from the
+   matching desktop copy, verifies the hashes and remote base, and creates a
+   commit on a new `chief/` branch. The draft action checks the head SHA.
+   Review write approvals before publishing. Check the remote branch and PR
+   before retrying any ambiguous write. No existing branch is updated.
+   Only regular UTF-8 text files are supported (mode 100644, 20 files maximum,
+   256 KiB each, 512 KiB total). Omit deletions, executables and hidden paths.
+   Local checkouts stay unchanged. Refresh separately after merging.
 
 No GitHub write credential is passed to T3. Disabling the bridge prevents new
 calls but does not stop existing threads or revoke a provider login. Stop the

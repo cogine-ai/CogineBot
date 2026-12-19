@@ -284,6 +284,13 @@ export class McpSession {
     );
   }
 
+  async connectComputer(url: string, fetch: typeof globalThis.fetch, signal: AbortSignal) {
+    const transport = new StreamableHTTPClientTransport(new URL(url), { fetch });
+    this.transport = transport;
+    await this.connectTransport(transport, signal, 15000);
+    this.connected = true;
+  }
+
   async connectRemote(
     options: McpRemoteOptions,
   ): Promise<{ transport: McpRemoteTransport; usedFallback: boolean }> {

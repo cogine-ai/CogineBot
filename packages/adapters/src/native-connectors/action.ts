@@ -34,6 +34,7 @@ export interface NativeActionContext {
   };
   request(request: NativeRequest): Promise<NativeResponse>;
   callMcp(tool: string, args: Record<string, unknown>): Promise<unknown>;
+  readProjectFile?(path: string): Promise<Uint8Array>;
   readArtifact(id: string): Promise<{ bytes: Uint8Array; name: string; mimeType: string }>;
   writeArtifact?(input: { bytes: Uint8Array; name: string; mimeType: string }): Promise<{
     id: string;

@@ -1,5 +1,5 @@
 {
-  "contractSha256": "7cf75b1686e3dd81b9967848407f0f434dfa5794250920ca2030184a1d963c87",
+  "contractSha256": "f9173a0c82cc3197259e4c4ede8319d6c8dd3259826f9fce203bc87ad615030f",
   "subjectFixture": {
     "subject": "fixture-actor",
     "tenant": "fixture-tenant"
@@ -345,6 +345,246 @@
           "state": "success"
         },
         "hasMore": false
+      }
+    },
+    {
+      "id": "github.branches.create",
+      "cloudProject": true,
+      "firstWriteIndex": 2,
+      "input": {
+        "owner": "fixture-owner",
+        "repo": "fixture-repo",
+        "base": "main",
+        "branch": "chief/test",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message": "test: add check",
+        "files": [
+          {
+            "path": "tests/check.rs",
+            "sha256": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/installations/8/repositories",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "query": {
+              "page": 1,
+              "per_page": 100
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "repositories": [
+                {
+                  "id": 7,
+                  "full_name": "fixture-owner/fixture-repo"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/repositories/7/commits/main",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "commit": {
+                "tree": {
+                  "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/repositories/7/git/trees",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "body": {
+              "base_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "tree": [
+                {
+                  "path": "tests/check.rs",
+                  "mode": "100644",
+                  "type": "blob",
+                  "content": "fixture"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "sha": "cccccccccccccccccccccccccccccccccccccccc"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/repositories/7/git/commits",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "body": {
+              "message": "test: add check",
+              "tree": "cccccccccccccccccccccccccccccccccccccccc",
+              "parents": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/repositories/7/git/refs",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "body": {
+              "ref": "refs/heads/chief/test",
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "ref": "refs/heads/chief/test",
+              "object": {
+                "sha": "dddddddddddddddddddddddddddddddddddddddd"
+              }
+            }
+          }
+        }
+      ],
+      "expectedOutput": {
+        "sha": "dddddddddddddddddddddddddddddddddddddddd",
+        "branch": "chief/test",
+        "write_outcome": "confirmed"
+      }
+    },
+    {
+      "id": "github.pulls.create",
+      "cloudProject": true,
+      "firstWriteIndex": 2,
+      "input": {
+        "owner": "fixture-owner",
+        "repo": "fixture-repo",
+        "base": "main",
+        "branch": "chief/test",
+        "title": "Test",
+        "body": "Review",
+        "head_sha": "dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "upstream": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/user/installations/8/repositories",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "query": {
+              "page": 1,
+              "per_page": 100
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "repositories": [
+                {
+                  "id": 7,
+                  "full_name": "fixture-owner/fixture-repo"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/repositories/7/commits/chief%2Ftest",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/repositories/7/pulls",
+            "headers": {
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10"
+            },
+            "body": {
+              "title": "Test",
+              "body": "Review",
+              "head": "chief/test",
+              "base": "main",
+              "draft": true
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": 2,
+              "number": 1,
+              "draft": true,
+              "html_url": "https://github.com/fixture-owner/fixture-repo/pull/1",
+              "head": {
+                "sha": "dddddddddddddddddddddddddddddddddddddddd",
+                "ref": "chief/test"
+              },
+              "base": {
+                "ref": "main"
+              }
+            }
+          }
+        }
+      ],
+      "expectedOutput": {
+        "pull": {
+          "number": 1,
+          "draft": true
+        },
+        "write_outcome": "confirmed"
       }
     }
   ]

@@ -11,6 +11,7 @@ import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
+import { cloudAccess, cloudComputer, cloudEndpoint, cloudIdentity } from "./cloud-t3-mcp.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import {
   applyT3Observation,
@@ -84,9 +85,19 @@ export function createT3ThreadReader(deps: {
         enabled: true,
         ...(authorization ? { revision: authorization.serverRevision } : {}),
       },
-      select: { id: true, slug: true, revision: true },
+      select: { id: true, slug: true, revision: true, endpoint: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
+    let computerId: string | undefined;
+    if (server.endpoint === cloudEndpoint) {
+      const bot = await deps.prisma.bot.findFirst({
+        where: { id: binding.botId, userId: binding.userId, spaceId: binding.spaceId },
+        select: { computerId: true },
+      });
+      if (!bot?.computerId || cloudIdentity(binding.botId, bot.computerId).id !== server.id)
+        return { ok: false, reason: "The dedicated T3 computer changed." };
+      computerId = bot.computerId;
+    }
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
     const callerSignal = authorization?.signal ?? page?.signal;
     const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
@@ -144,6 +155,7 @@ export function createT3ThreadReader(deps: {
           route,
         },
         {
+          ...{ [cloudAccess]: { threadId: binding.t3ThreadId }, [cloudComputer]: computerId },
           operationId: operation,
           traceId: operation,
           spaceId: binding.spaceId,

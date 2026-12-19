@@ -4,3 +4,6 @@
 !smoke.sh
 !rustdoc
 !rakazo-t3
+
+!rakazo-t3-mcp
+!pair-t3-mcp.py

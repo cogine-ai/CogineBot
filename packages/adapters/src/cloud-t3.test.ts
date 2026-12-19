@@ -24,26 +24,27 @@ it("only exposes cloud execution to an owner on a dedicated Docker computer", ()
   expect(cloudT3Mode("true", allowed)).toBeUndefined();
 });
 
-it("keeps prompts as literal arguments and denies flags, traversal and writes without opt-in", () => {
-  const run = (command: string) => cloudT3Command(command, "bot", "full-access");
-  expect(run("git status")).toBeUndefined();
-  expect(run("cloud-t3 start demo codex model echo $(id); rm file")?.slice(-1)).toEqual([
-    "echo $(id); rm file",
+it("rejects unsafe project names and disabled preparation", () => {
+  for (const repo of ["../x", "x;id", "x\nid", "--help"]) {
+    expect(() => cloudT3Command(`cloud-t3 prepare ${repo}`, "bot", "full-access")).toThrow();
+  }
+  expect(() => cloudT3Command("cloud-t3 prepare demo", "bot", undefined)).toThrow();
+});
+
+it("redirects chained T3 calls to standalone tool use without executing fragments", () => {
+  const command = "pwd && ls -la && cloud-t3 show demo 'mcp:123'";
+  expect(() => cloudT3Command(command, "bot", "full-access")).toThrow(/standalone/);
+  expect(cloudT3Command(command, "bot", undefined)).toBeUndefined();
+  expect(cloudT3Command("echo cloud-t3", "bot", "inspect")).toBeUndefined();
+});
+
+it("leaves T3 operations to MCP and only prepares isolated projects via shell", () => {
+  for (const op of ["list repo", "show repo mcp:id", "send repo mcp:id hi", "start repo p m hi"])
+    expect(() => cloudT3Command(`cloud-t3 ${op}`, "bot", "full-access")).toThrow(/MCP/);
+  expect(cloudT3Command("cloud-t3 prepare repo", "bot", "full-access")).toEqual([
+    "/usr/local/bin/rakazo-t3",
+    "bot",
+    "prepare",
+    "repo",
   ]);
-  expect(cloudT3Command("cloud-t3 list demo", "bot", "inspect")?.slice(-2)).toEqual([
-    "list",
-    "demo",
-  ]);
-  for (const command of [
-    "cloud-t3 list ../x",
-    "cloud-t3 list x;id",
-    "cloud-t3 list x\nid",
-    "cloud-t3 start x --help m hello",
-    "cloud-t3 send x --version hi",
-    "cloud-t3 show x other",
-  ])
-    expect(() => run(command)).toThrow();
-  for (const command of ["cloud-t3 start demo codex m hi", "cloud-t3 send demo mcp:123 hi"])
-    expect(() => cloudT3Command(command, "bot", "inspect")).toThrow();
-  expect(() => cloudT3Command("cloud-t3 list demo", "bot", undefined)).toThrow();
 });

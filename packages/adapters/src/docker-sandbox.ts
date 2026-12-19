@@ -164,6 +164,15 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
+  async supportsCloudT3(signal: AbortSignal) {
+    const response = await fetch(this.url("/computers/image-capabilities"), {
+      headers: { authorization: `Bearer ${this.supervisorToken}` },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+      redirect: "error",
+    });
+    return response.ok && (await response.json()).t3 === true;
+  }
+
   private url(path: string) {
     return `${this.supervisorUrl.replace(/\/$/, "")}${path}`;
   }

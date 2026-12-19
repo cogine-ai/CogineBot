@@ -137,6 +137,7 @@ export interface SandboxProvider {
    * The kind provision() would return now, without starting anything. Only providers that
    * choose between kinds at provision time implement it.
    */
+  supportsCloudT3?(signal: AbortSignal): Promise<boolean>;
   provisionKind?(): Promise<ComputerRef["kind"]>;
   /** Read-only probe: true only when this exact reference is already running. */
   isRunning?(computer: ComputerRef, context: AdapterContext): Promise<boolean>;

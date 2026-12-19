@@ -12,6 +12,8 @@ interface Fixture {
   upstream: { request: NativeRequest; response: { status: number; body: unknown } }[];
   expectedOutput?: Data;
   fixtureId?: string;
+  cloudProject?: boolean;
+  firstWriteIndex?: number;
   expectedError?: { kind: string };
   scopes?: string[];
   binaryUpload?: { url: string; bytes: string; contentType: string };
@@ -138,6 +140,19 @@ export function conformance(
     }
   });
   for (const fixture of fixtures.fixtures) {
+    function bindProject(ctx: NativeActionContext) {
+      if (!fixture.cloudProject) return;
+      ctx.principal.context = {
+        actorType: "user",
+        installationId: "8",
+        githubRepositoryId: 7,
+        cloudDelivery: true,
+      };
+      ctx.readProjectFile = async (path) => {
+        assert.equal(path, "fixture-repo/tests/check.rs");
+        return Buffer.from("fixture");
+      };
+    }
     const action = actions.find((action) => action.id === fixture.id)!;
     test(`${app}: exact protocol fixture ${fixture.id} ${fixture.fixtureId ?? "default"}`, async () => {
       vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-18T00:00:00.000Z"));
@@ -158,6 +173,7 @@ export function conformance(
             },
           },
         );
+        bindProject(ctx);
         if (fixture.scopes) ctx.principal.scopes = fixture.scopes;
         if (fixture.binaryUpload)
           ctx.uploadResource = async (upload) => {
@@ -204,11 +220,12 @@ export function conformance(
         let index = 0;
         let receipt: Data | undefined;
         const firstWriteIndex =
-          fixture.id === "linear.issues.update" ||
+          fixture.firstWriteIndex ??
+          (fixture.id === "linear.issues.update" ||
           fixture.id === "slack.messages.update" ||
           fixture.id === "slack.messages.delete"
             ? 1
-            : 0;
+            : 0);
         try {
           const ctx = context(
             app,
@@ -224,6 +241,7 @@ export function conformance(
               },
             },
           );
+          bindProject(ctx);
           await assert.rejects(
             action.execute(structuredClone(fixture.input), ctx),
             failure("result_unknown"),
@@ -272,6 +290,7 @@ export function conformance(
               },
             },
           );
+          bindProject(ctx);
           await action.execute(structuredClone(fixture.input), ctx);
           const replay = await action.execute(structuredClone(fixture.input), {
             ...ctx,

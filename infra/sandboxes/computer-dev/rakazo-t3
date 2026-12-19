@@ -15,7 +15,8 @@ import time
 os.umask(0o077)
 os.environ.pop("RAKAZO_COMPUTER_CONTROL_TOKEN", None)
 os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin"
-desktop = sys.argv[1:] == ["--desktop"]
+serve = sys.argv[1:] == ["--serve"]
+desktop = serve or sys.argv[1:] == ["--desktop"]
 if desktop:
     # Fluxbox has a disposable HOME. Share the desktop user's persisted T3 state.
     os.environ["HOME"] = "/home/rakazo"
@@ -165,7 +166,8 @@ with (state / "startup.lock").open("a") as lock:
             sys.exit("T3 startup timed out")
     if desktop:
         fcntl.flock(lock, fcntl.LOCK_UN)
-        open_desktop()
+        if not serve:
+            open_desktop()
         sys.exit(0)
     rows = None if new_checkout else threads()
     if rows is None:
@@ -176,6 +178,9 @@ with (state / "startup.lock").open("a") as lock:
     if rows is None:
         sys.exit("T3 project unavailable")
 
+if action == "prepare":
+    print("Project ready. Use t3_project_list via MCP.")
+    sys.exit(0)
 if action == "list":
     print(
         json.dumps(

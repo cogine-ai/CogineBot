@@ -4,7 +4,6 @@ x-app-environment: &app-environment
   DATA_DIR: /data
   ENCRYPTION_KEY: topology-only-encryption-key-at-least-32-characters
   CLOUD_T3_MODE: ${CLOUD_T3_MODE:-}
-  CLOUD_T3_BOT_ID: ${CLOUD_T3_BOT_ID:-}
   SANDBOX_SUPERVISOR_URL: http://supervisor:7091
   SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
   SANDBOX_SUPERVISOR_TOKEN: topology-only-supervisor-token-at-least-32-characters
