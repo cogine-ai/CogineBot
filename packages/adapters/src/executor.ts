@@ -405,6 +405,7 @@ import {
   protectedActivateScriptWriteRefusal,
   protectedComputerLifecycleRefusal,
 } from "./executor/command-guard.js";
+import { compileRunContext } from "./executor/context-compiler.js";
 import { executeMemberTurn } from "./executor/member-chat.js";
 import {
   botRoleOf,
@@ -433,7 +434,6 @@ import {
   selectRunConnections,
   settleSteeringAttachmentLoads,
   threadContextForRun,
-  userTurnInstructions,
   withRecentTurnImages,
 } from "./executor/model-request.js";
 import type { LoopGuardStop } from "./executor/tool-dispatch.js";
@@ -568,6 +568,11 @@ import {
   returnDeferredPeerOutcome,
   servedPeerRequest,
 } from "./peer-delegations.js";
+import {
+  formatPeerWaitSetContext,
+  isWaitSetBarrierSafeToSkip,
+  loadPeerWaitSet,
+} from "./peer-waitset.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
 import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
@@ -645,6 +650,7 @@ import {
   secretPausedToolResult,
   tryCompleteConnectionWithCode,
 } from "./run-secret.js";
+import { createRunTimingTracer } from "./run-timing-trace.js";
 import {
   connectorBatchActions,
   connectorTrustKeys,
@@ -1586,12 +1592,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
         where: { id: runId },
         include: {
           space: { select: { allowAllWebsites: true } },
+          sourceMessage: { select: { createdAt: true } },
           thread: {
             select: { botId: true, memberBotId: true, groupId: true, externalConversationId: true },
           },
         },
       });
       if (!run) return;
+      const trace = createRunTimingTracer({
+        runId: run.id,
+        botId: run.botId,
+        threadId: run.threadId,
+        trigger: run.trigger,
+        fence: run.leaseFence + 1,
+        runCreatedAtMs: run.createdAt?.getTime(),
+        sourceCreatedAtMs: run.sourceMessage?.createdAt?.getTime(),
+      });
+      const stopClaimTimer = trace.startTimer("claim_lease_ms");
       const quotaWait =
         run.quotaWait === null ? undefined : runQuotaWaitStateSchema.safeParse(run.quotaWait).data;
       if (
@@ -1778,6 +1795,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return started.count === 1;
       };
+      // Do not run a bot_message wake concurrently with an active run on the same (thread, bot).
+      // Leaving it queued lets startNextWaitingRun wake it cleanly against committed history.
+      const peerThreadBusy = async (tx: Prisma.TransactionClient) => {
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+        const now = new Date();
+        const competing = await tx.run.findFirst({
+          where: {
+            threadId: run.threadId,
+            botId: run.botId,
+            id: { not: runId },
+            status: { in: ["leased", "running"] },
+            OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { gt: now } }],
+          },
+          select: { id: true },
+        });
+        return competing !== null;
+      };
       // Runs about one list item start one at a time; a later one waits and sees the newer record.
       const holdingBusy = async (tx: Prisma.TransactionClient, holdingId: string) => {
         await tx.$queryRaw`SELECT id FROM scratchpad_items WHERE id = ${holdingId} FOR UPDATE`;
@@ -1799,10 +1833,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const admission = await runAsSystem("admit an approved bot collaboration run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
-                if (holdingId && (await holdingBusy(tx, holdingId)))
-                  return { started: false, notices: [] };
+                // Always acquire locks in canonical order: spaces (via authorizeCollaborationRunStart)
+                // -> threads (via peerThreadBusy) -> scratchpad_items (via holdingBusy) to avoid 40P01 deadlocks.
                 const gate = await authorizeCollaborationRunStart(tx, runId);
                 if (!gate.allowed || admissionStopped())
+                  return { started: false, notices: gate.notices };
+                // Only serialize returning peer replies (`peer_return`) on the same (thread, bot);
+                // inbound `bot_peer` requests from distinct senders must remain free to run concurrently.
+                if (run.origin === "peer_return" && (await peerThreadBusy(tx)))
+                  return { started: false, notices: gate.notices };
+                if (holdingId && (await holdingBusy(tx, holdingId)))
                   return { started: false, notices: gate.notices };
                 if (isDirectPeerRun(run) && !run.startedAt) await separateLegacyPeerInbox(tx, run);
                 return { started: await claimAndStart(tx), notices: gate.notices };
@@ -2040,6 +2080,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           await pause;
           return;
         }
+        stopClaimTimer();
         getLogger().info("run.execution_started", {
           ...(await readRunTimingFields(deps.prisma, runId)),
         });
@@ -2225,6 +2266,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             threadId: run.threadId,
           });
         }
+        trace.markModelEnd();
+        trace.finish("failed", { error: displayMessage.slice(0, 200) });
       };
       const parkScriptedProgress = async (error: unknown) => {
         const failed = await failScriptedRunPreservingSteering(deps.prisma, {
@@ -2411,9 +2454,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             leaseFence: fence,
             ...result,
           });
-          if (finished) endRunAfterFinalization();
+          if (finished) {
+            endRunAfterFinalization();
+            trace.setMeta({ member_chat: true });
+            trace.finish(result.outcome);
+          }
           return;
         }
+        const stopCoreDbTimer = trace.startTimer("setup_db_core_ms");
         const continuation = await loadT3ContinuationContext(deps.prisma, run);
         const deferredPeerRun =
           continuation?.bindingId || (run.origin === "peer_return" && run.peerRequestRunId);
@@ -2454,6 +2502,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 role: true,
                 blocks: true,
                 authorUserId: true,
+                replyToMessageId: true,
                 steeringMessages: { where: { runId: run.id }, select: { id: true }, take: 1 },
               },
             })
@@ -2538,6 +2587,57 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const peerWaitSet =
+          run.origin === "peer_return"
+            ? await loadPeerWaitSet(
+                deps.prisma,
+                { spaceId: run.spaceId, userId: run.userId, botId: bot.id, threadId: thread.id },
+                run,
+                peerInbox,
+                sourceMessage,
+              ).catch(() => undefined)
+            : undefined;
+        if (peerWaitSet && isWaitSetBarrierSafeToSkip(peerWaitSet, peerInbox)) {
+          const skipped = await deps.events.finalizeRun({
+            spaceId: run.spaceId,
+            threadId: thread.id,
+            botId: bot.id,
+            runId,
+            taskId: run.taskId,
+            attemptId: attempt.id,
+            leaseOwner: workerId,
+            leaseFence: fence,
+            outcome: "completed",
+            blocks: [],
+            ...(storeDeferredPeerOutcome && { peerOutcomeText: "" }),
+            markUnread: false,
+          });
+          if (skipped) {
+            endRunAfterFinalization();
+            await settleLocalPeerDelivery();
+            // Mark outcome returned so `peerRequestWorkInFlight` does not block a 3-level
+            // cascade relay (`A -> B -> {C, D}`) when the final sibling finishes.
+            if (run.peerRequestRunId) {
+              await markBotOutcomeReturned(deps.prisma, runId).catch((error) =>
+                getLogger().error("waitset skip mark outcome returned", error),
+              );
+            }
+            if (skipped.continuationRunId) {
+              await deps.jobs
+                .enqueue(runContinueJob(skipped.continuationRunId))
+                .catch((error) => getLogger().error("waitset skip continuation enqueue", error));
+            }
+            trace.setMeta({
+              bot_name: bot.name,
+              waitset_skipped: peerWaitSet.alreadySynthesizedByLaterRun
+                ? "already_synthesized"
+                : "barrier_in_flight",
+              waitset_in_flight: peerWaitSet.inFlightCount,
+            });
+            trace.finish("completed");
+          }
+          return;
+        }
         const taskOwnerMessages = await loadTaskOwnerMessages(deps.prisma, run, [
           ...(run.ownerMessageIds ?? []),
           ...(continuation?.ownerMessageIds ?? []),
@@ -2604,6 +2704,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               thread.nextMessageSeq)
             : thread.nextMessageSeq;
         const agentEnvironment = await decryptAgentEnvironment(agentSecretRows, deps.secretStore);
+        stopCoreDbTimer();
+        trace.setMeta({
+          bot_name: bot.name,
+          has_computer: Boolean(bot.computer),
+          group_chat: Boolean(thread.groupId),
+          stored_connections: storedConnections.length,
+        });
         runSecrets.push(...Object.values(agentEnvironment));
         // Encoded forms too: read_file redacts with these values before any shell command runs.
         runSecrets.push(...commandCredentialRedactions(initialBotCommandEnvironment));
@@ -2691,6 +2798,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const composioRows = storedConnections.filter(
           (connection) => connection.connectorId === "composio",
         );
+        const stopPluginSyncTimer = trace.startTimer("setup_plugins_sync_ms");
         let liveSlugs: string[] = [];
         if (needsLivePluginSync(composioRows)) {
           const listing = await loadLivePluginSlugs(deps.listConnectedPluginSlugs, run.userId);
@@ -2701,6 +2809,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
           }
         }
+        stopPluginSyncTimer();
         const connectedComposio = mergeConnectedPlugins(composioRows, liveSlugs);
         const connectedPlugins = selectExplicitConnectorAccounts(
           selectRunConnections(
@@ -2886,7 +2995,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ...peerInbox.flatMap(({ blocks }) => blocks),
               ]
             : currentTurnMessage?.blocks;
-        const allowSilentEmptyRun = messagingChannelRun || runAllowsSilentEmpty(run.trigger);
+        // When a human-facing requester receives the final settled WaitSet batch, require a synthesis
+        // reply instead of allowing NO_RESPONSE to swallow all teammates' results.
+        const waitSetRequiresOwnerReply = Boolean(
+          peerWaitSet?.settled && !deferredPeerRun && !messagingChannelRun,
+        );
+        const allowSilentEmptyRun = waitSetRequiresOwnerReply
+          ? false
+          : messagingChannelRun || runAllowsSilentEmpty(run.trigger);
         const peerReports = peerInbox.map(({ context }) => context);
         if (
           !peerReports.length &&
@@ -2918,6 +3034,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               )
             : Promise.resolve(null);
         const userTimezonePromise = savedUserTimezone(deps.prisma, bot.userId);
+        const stopContextParallelTimer = trace.startTimer("setup_context_parallel_ms");
         const [
           discovered,
           currentTurnImages,
@@ -2927,11 +3044,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ticketContext,
           recalled,
         ] = await Promise.all([
-          discoveredPromise,
+          (() => {
+            const stop = trace.startTimer("setup_discover_tools_ms");
+            return discoveredPromise.finally(() => stop());
+          })(),
           loadCurrentTurnImages(deps, turnBlocks, context),
           messagingChannelRun || !ownerMemory
             ? Promise.resolve([])
-            : loadAgentMemoryDocuments(deps.memory, bot.id, context),
+            : (() => {
+                const stop = trace.startTimer("setup_memory_docs_ms");
+                return loadAgentMemoryDocuments(deps.memory, bot.id, context).finally(() => stop());
+              })(),
           // A turn about one item opens with that item's record instead of the list.
           messagingChannelRun || scopedTask || taskHoldingId
             ? Promise.resolve("")
@@ -2955,8 +3078,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 spaceId: run.spaceId,
                 text: ownerTaskPrompt,
               }),
-          recallPromise,
+          (() => {
+            const stop = trace.startTimer("setup_semantic_recall_ms");
+            return recallPromise.finally(() => stop());
+          })(),
         ]);
+        stopContextParallelTimer();
         let whileYouWaited: string | undefined;
         if (resumedFromHumanWait && !messagingChannelRun && !scopedTask) {
           const pauseEvent =
@@ -3130,6 +3257,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         );
         // An incompatible saved model is a configuration error. Record it on the run.
         // Leaving it for the setup catch would retry and replace the message.
+        const stopModelResolveTimer = trace.startTimer("setup_model_resolve_ms");
         let resolved: Awaited<ReturnType<typeof resolveModelKey>>;
         try {
           resolved = await resolveModelKey(
@@ -3146,6 +3274,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             preferences ? "wait" : undefined,
           );
         } catch (error) {
+          stopModelResolveTimer();
           // A dead or account-switched credential is already deleted. Retrying
           // setup would requeue the run and might fall back to another model.
           if (!isTerminalModelSetupError(error)) throw error;
@@ -3166,6 +3295,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           return;
         }
+        stopModelResolveTimer();
         runSecrets.push(...resolved.redact);
         if (
           quotaTarget &&
@@ -3955,6 +4085,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? { delta: pendingProgress, streaming: true }
               : { text: pendingProgress, streaming: true },
           });
+          trace.markFirst("first_progress_emit_ms");
+          trace.inc("progress_flushes");
           hasStreamedText = true;
           pendingProgress = "";
           lastProgressAt = Date.now();
@@ -4127,7 +4259,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             blob: turnCheckpoint,
             model: { provider: runModelProvider ?? "", id: runModelId ?? "" },
             tools,
-            deferComputerTools: true,
+            deferComputerTools: false,
             instructionsBaseline: settingsBaseline?.instructions ?? bot.instructions,
             counts: mutatingEffectOccurrences,
             recoveredMemoryApprovals,
@@ -10448,14 +10580,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
           route?: unknown,
           observer?: AgentToolExecutionObserver,
         ) => {
+          const toolStartPerf = trace.enabled ? performance.now() : 0;
+          trace.markFirst("first_tool_call_ms");
+          let toolStatus: "ok" | "error" | "paused" = "ok";
+          let toolResultChars = 0;
           let finishFailure:
             | ((result: { error: string }, outcome: "error") => Promise<unknown>)
             | undefined;
           try {
-            return await dispatchTool(name, args, executionId, route, observer, (finish) => {
+            const res = await dispatchTool(name, args, executionId, route, observer, (finish) => {
               finishFailure = finish;
             });
+            if (trace.enabled) {
+              try {
+                toolResultChars = JSON.stringify(res)?.length ?? 0;
+              } catch {
+                toolResultChars = 0;
+              }
+              if (approvalPausePending) toolStatus = "paused";
+            }
+            return res;
           } catch (error) {
+            toolStatus = "error";
             if (
               openedModelStream &&
               error instanceof ComputerBusyError &&
@@ -10486,6 +10632,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 args.bot_id === null ||
                 String(args.bot_id).trim() === "");
             if (toolResultTaintsRun(name) && !ownProfile) trust.state.tainted = true;
+            if (trace.enabled) {
+              trace.recordTool({
+                name,
+                duration_ms: performance.now() - toolStartPerf,
+                result_chars: toolResultChars,
+                status: toolStatus,
+              });
+            }
           }
         };
 
@@ -10715,6 +10869,91 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
         try {
           openedModelStream = true;
+          const assembledPrompt =
+            run.trigger === WORK_POOL_TRIGGER ? redactSecrets(prompt, runSecrets) : prompt;
+          const hasWebFetch = tools.some(({ name }) => name === "web_fetch");
+          const compiledContext = compileRunContext({
+            stable: {
+              role: botRoleOf(bot.role),
+              silentReplyAllowed: allowSilentEmptyRun,
+              botInstructions: runIdentityInstruction(
+                { ...bot, instructions: settingsBaseline?.instructions ?? bot.instructions },
+                run.trigger,
+              ),
+              groupContext,
+              messagingContext,
+              redactedMemoryContext: renderAgentMemoryContext(memoryDocuments, runSecrets),
+              continuationInstruction:
+                [
+                  taskOwnerContext ? redactSecrets(taskOwnerContext, runSecrets) : undefined,
+                  continuationInstruction
+                    ? redactSecrets(continuationInstruction, runSecrets)
+                    : undefined,
+                  whileYouWaited ? redactSecrets(whileYouWaited, runSecrets) : undefined,
+                ]
+                  .filter(Boolean)
+                  .join("\n\n") || undefined,
+              t3ModelContext: t3ModelContext
+                ? redactSecrets(t3ModelContext, runSecrets)
+                : undefined,
+              hasHistoricalContext: historicalContext.length > 0,
+              historyRetrievalEnabled:
+                !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
+              crossChatHistory: directHistorySource,
+              computerInstruction,
+              workspaceInstruction,
+              agentEnvironmentInstruction,
+              pluginLine,
+              agentSkillsLine,
+              taughtSkillsLine,
+              websiteAccessInstruction: hasWebFetch
+                ? [
+                    `Space setting “Allow access to all websites” is ${run.space?.allowAllWebsites ? "on" : "off"}. It applies to unauthenticated web_fetch reads. Webhook runs still cannot ask for access to new websites.`,
+                    `Websites supplied by the owner for this task: ${JSON.stringify(
+                      [...(await trust.loadOwnerWebsiteSites())].map((site) =>
+                        redactSecrets(site, runSecrets),
+                      ),
+                    )}.`,
+                  ].join("\n")
+                : undefined,
+              replyGuidance: runReplyGuidance(run.trigger),
+              disabledBuiltinTools,
+            },
+            volatile: {
+              botDirectory:
+                [botDirectory, botGroupDirectory].filter(Boolean).join("\n\n") || undefined,
+              redactedScratchpadContext: scratchpadContext
+                ? redactSecrets(scratchpadContext, runSecrets)
+                : undefined,
+              redactedTicketContext: ticketContext
+                ? redactSecrets(ticketContext, runSecrets)
+                : undefined,
+              peerWaitSetContext: peerWaitSet
+                ? formatPeerWaitSetContext(peerWaitSet, {
+                    redact: (value) => redactSecrets(value, runSecrets),
+                    relayToRequester: Boolean(deferredPeerRun),
+                  })
+                : undefined,
+            },
+          });
+          const assembledInstructions = compiledContext.instructions;
+          if (trace.enabled) {
+            trace.markModelStart({
+              model_provider: runModelProvider,
+              model_id: runModelId,
+              thinking_level: effort.level ?? null,
+              context_strategy: deps.contextStrategy ?? contextStrategy,
+              system_chars: assembledInstructions.length,
+              volatile_chars: compiledContext.volatileContext?.length ?? 0,
+              prompt_chars: assembledPrompt.length,
+              history_msgs: runtimeHistory.length,
+              history_chars: runtimeHistory.reduce((sum, m) => sum + m.content.length, 0),
+              tool_count: tools.length,
+              tool_schema_chars: JSON.stringify(tools).length,
+              connected_plugins: connectedPlugins.length,
+              discovered_tools: discovered.length,
+            });
+          }
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -10730,6 +10969,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               onUsage: async (event) => {
+                trace.recordUsage(event);
                 await recordUsage(deps.prisma, event, {
                   spaceId: run.spaceId,
                   botId: bot.id,
@@ -10739,68 +10979,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   operationId: runId,
                 });
               },
-              prompt:
-                run.trigger === WORK_POOL_TRIGGER ? redactSecrets(prompt, runSecrets) : prompt,
+              prompt: assembledPrompt,
+              volatileContext: compiledContext.volatileContext,
               userTimezone,
               // Keep an explicit executor override, but let the runtime select
               // cache-aware context for connections declaring a cache window.
               contextStrategy: deps.contextStrategy,
-              instructions: userTurnInstructions({
-                role: botRoleOf(bot.role),
-                silentReplyAllowed: allowSilentEmptyRun,
-                botInstructions: runIdentityInstruction(
-                  { ...bot, instructions: settingsBaseline?.instructions ?? bot.instructions },
-                  run.trigger,
-                ),
-                groupContext,
-                messagingContext,
-                redactedMemoryContext: renderAgentMemoryContext(memoryDocuments, runSecrets),
-                redactedScratchpadContext: scratchpadContext
-                  ? redactSecrets(scratchpadContext, runSecrets)
-                  : undefined,
-                redactedTicketContext: ticketContext
-                  ? redactSecrets(ticketContext, runSecrets)
-                  : undefined,
-                continuationInstruction:
-                  [
-                    taskOwnerContext ? redactSecrets(taskOwnerContext, runSecrets) : undefined,
-                    continuationInstruction
-                      ? redactSecrets(continuationInstruction, runSecrets)
-                      : undefined,
-                    whileYouWaited ? redactSecrets(whileYouWaited, runSecrets) : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join("\n\n") || undefined,
-                t3ModelContext: t3ModelContext
-                  ? redactSecrets(t3ModelContext, runSecrets)
-                  : undefined,
-                hasHistoricalContext: historicalContext.length > 0,
-                historyRetrievalEnabled:
-                  !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
-                crossChatHistory: directHistorySource,
-                computerInstruction,
-                workspaceInstruction,
-                agentEnvironmentInstruction,
-                botDirectory:
-                  [botDirectory, botGroupDirectory].filter(Boolean).join("\n\n") || undefined,
-                pluginLine,
-                agentSkillsLine,
-                taughtSkillsLine,
-                websiteAccessInstruction: tools.some(({ name }) => name === "web_fetch")
-                  ? [
-                      `Space setting “Allow access to all websites” is ${run.space?.allowAllWebsites ? "on" : "off"}. It applies to unauthenticated web_fetch reads. Webhook runs still cannot ask for access to new websites.`,
-                      `Websites supplied by the owner for this task: ${JSON.stringify(
-                        [...(await trust.loadOwnerWebsiteSites())].map((site) =>
-                          redactSecrets(site, runSecrets),
-                        ),
-                      )}.`,
-                    ].join("\n")
-                  : undefined,
-                replyGuidance: runReplyGuidance(run.trigger),
-                disabledBuiltinTools,
-              })
-                .filter((instruction): instruction is string => Boolean(instruction))
-                .join("\n\n"),
+              instructions: assembledInstructions,
               history: runtimeHistory,
               currentTurnImages,
               currentRunRequiresImageInput,
@@ -10975,7 +11160,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
               reportActivity: true,
-              deferComputerTools: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
                 ? undefined
@@ -11118,8 +11302,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }
             }
             if (deps.shutdownSignal?.aborted) return;
-            if (approvalPausePending) return;
-            if (!leaseValid) return;
+            if (approvalPausePending) {
+              trace.markModelEnd();
+              trace.finish("paused_approval");
+              return;
+            }
+            if (!leaseValid) {
+              trace.markModelEnd();
+              trace.finish("cancelled_or_lease_lost");
+              return;
+            }
             const now = Date.now();
             if (now - lastLeaseCheckAt >= 1_000) {
               lastLeaseCheckAt = now;
@@ -11146,6 +11338,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
 
             if (event.type === "model_activity") {
+              if (event.phase === "start") trace.markFirst(`first_model_${event.kind}_ms`);
               const key = `model:${event.kind}`;
               if (event.phase === "start") await activity.start(key, { kind: event.kind });
               else await activity.end(key);
@@ -11154,6 +11347,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (event.activity) await activity.start(key, event.activity);
               else await activity.end(key);
             } else if (event.type === "text") {
+              trace.markFirst("first_text_delta_ms");
+              trace.inc("text_deltas");
               const separator =
                 assistantTurnBreakPending &&
                 assembled &&
@@ -11174,6 +11369,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 await flushProgress();
               }
             } else if (event.type === "steered") {
+              trace.inc("steering_claims");
               assistantTurnBreakPending = true;
               if (!scripted && event.progressResetAt) {
                 await serializeProgress(async () => {
@@ -11248,10 +11444,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 return true;
               });
               if (historyEvidence !== undefined && pause.owned && !pause.result) continue;
+              trace.markModelEnd();
+              trace.finish("paused_ask");
               return;
             } else if (event.type === "takeover") {
               if (historyEvidence !== undefined && !(await canReadMyChats())) continue;
               await requestTakeover(event.reason, event.executionId);
+              trace.markModelEnd();
+              trace.finish("paused_takeover");
               return;
             } else if (event.type === "tool") {
               // Preserve event ordering when the throttle still holds recent narration: the
@@ -11481,9 +11681,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
 
           if (toolLoopStopText !== undefined) {
+            trace.markModelEnd();
             // Breaking the iterator aborts and awaits admitted parallel tools.
             // Keep the lease alive until their writes finish, then expose terminal.
-            if (deps.shutdownSignal?.aborted || approvalPausePending || !leaseValid) return;
+            if (deps.shutdownSignal?.aborted || approvalPausePending || !leaseValid) {
+              trace.finish("aborted", { reason: "tool_loop_stop_preempted" });
+              return;
+            }
             approvedEffectReplays.assertDrained();
             flushPendingTools("stopped");
             if (!(await renewRunLease(deps, runId, workerId, fence))) return;
@@ -11540,11 +11744,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 .catch((error) => getLogger().error("steering continuation enqueue", error));
             }
             await returnCompletedPeerOutcome({ text: stopNotice, intent: "result" });
+            trace.finish("loop_guard_stopped", { loop_stop: toolLoopStop });
             return;
           }
 
+          trace.markModelEnd();
           runComputer.throwIfFailed();
-          if (approvalPausePending || !leaseValid) return;
+          if (approvalPausePending || !leaseValid) {
+            trace.markModelEnd();
+            trace.finish(approvalPausePending ? "paused_approval" : "cancelled_or_lease_lost");
+            return;
+          }
           try {
             approvedEffectReplays.assertDrained();
           } catch (error) {
@@ -11762,6 +11972,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               threadId: thread.id,
             });
           }
+          trace.finish("completed", {
+            reply_chars: text.length,
+            mid_turn_messages: midTurnUserTexts.length,
+            continuation_run_id: completed.continuationRunId,
+          });
           // Last, and never fatal: the run is already finalized, so a failure here must not reach
           // the catch block below, where a second finalizeRun would match no rows and silently
           // skip the completion notification.
@@ -12045,6 +12260,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
             await startNextWaitingRun(deps, run.botId, runId).catch((error) =>
               getLogger().error("start next waiting run", error),
             );
+          }
+        } else if (!deps.shutdownSignal?.aborted) {
+          // Even when pausing for takeover (retaining computer lease), wake any queued
+          // peer collaboration run on this bot that was deferred by `peerThreadBusy`.
+          const nextQueuedPeer = await deps.prisma.run
+            .findFirst?.({
+              where: {
+                threadId: run.threadId,
+                botId: run.botId,
+                id: { not: runId },
+                status: "queued",
+                trigger: "bot_message",
+              },
+              orderBy: { createdAt: "asc" },
+              select: { id: true },
+            })
+            .catch(() => null);
+          if (nextQueuedPeer) {
+            await deps.jobs
+              .enqueue(runContinueJob(nextQueuedPeer.id))
+              .catch((error) => getLogger().error("takeover queued peer run enqueue", error));
           }
         }
         if (deps.shutdownSignal?.aborted) {

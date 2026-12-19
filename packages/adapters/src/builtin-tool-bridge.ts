@@ -3,15 +3,18 @@ import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
 import type { CatalogEntry } from "./lazy-tool-catalog.js";
 import {
   catalogEntries,
+  DIRECT_TOOL_LIMIT,
+  fitsNameIndexBudget,
   formatNameIndexText,
   groupedNames,
+  isLazyCatalogControlRoute,
   rankCatalogEntries,
 } from "./lazy-tool-catalog.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
 
 export const FIND_TOOL = "find_tool";
 export const USE_TOOL = "use_tool";
-const FIND_TOOL_LIMIT = 3;
+const FIND_TOOL_LIMIT = 5;
 
 const BOT_COMPUTER_TOOLS: ReadonlySet<string> = new Set([
   "shell",
@@ -27,13 +30,24 @@ export const LEGACY_DIRECT_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   "request_secret",
   "schedule_create",
   "update_bot",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_act",
+  "connect_app",
+  "notify_owner",
+  "update_preferences",
+  "holding_list",
+  "holding_add",
+  "holding_close",
   ...BOT_COMPUTER_TOOLS,
 ]);
 
 /**
- * Built-in tools the model always sees with full schemas: everyday work, and every tool the
- * runtime answers itself. Other built-ins offered to a run are reached through find_tool and
- * use_tool, so the listed tools stay small and never change mid-run.
+ * Built-in tools the model always sees with full schemas: everyday work, interactive pause/resume
+ * tools (`ask_user`, `request_takeover`), and core history/skill/update tools. Heavy low-frequency
+ * built-ins (`browser_*`, `holding_list/add/close`, `connect_app`, `notify_owner`,
+ * `update_preferences`, etc.) stay behind `find_tool` + `use_tool` so listed tools stay slim
+ * and never change mid-run.
  */
 export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...BOT_COMPUTER_TOOLS,
@@ -41,35 +55,32 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "web_fetch",
   "computer_observe",
   "computer_act",
-  "browser_navigate",
-  "browser_snapshot",
-  "browser_act",
   "ask_user",
+  "request_takeover",
   "message_user",
   "message_bot",
-  "notify_owner",
-  "request_takeover",
-  "connect_app",
-  "run_subagent",
   "skill_read",
-  "update_preferences",
+  "schedule_list",
+  "holding_update",
+  "search_history",
+  "read_history",
   "remember",
   "save_memory",
   "recall_memory",
-  "schedule_list",
-  "holding_list",
-  "holding_add",
-  "holding_update",
-  "holding_close",
-  "search_history",
-  "read_history",
+  "run_subagent",
   "end_call",
 ]);
 
 const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
-  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name)],
+  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name) || name === "request_takeover"],
+  ["browser", (name) => name.startsWith("browser_")],
+  ["history", (name) => name === "search_history" || name === "read_history"],
   ["secrets", (name) => name.includes("secret")],
-  ["bots", (name) => name.endsWith("_bot")],
+  [
+    "bots",
+    (name) =>
+      name.endsWith("_bot") || name === "read_teammate_result" || name === "recall_bot_request",
+  ],
   [
     "tasks",
     (name) =>
@@ -92,7 +103,15 @@ export function isDeferredTool(name: string, deferComputerTools = false): boolea
   );
 }
 
-/** Splits a run's offered tools into the ones listed to the model and the deferred built-ins. */
+/**
+ * Unified ToolRegistry partition: splits a run's offered tools into hot wire-listed tools and
+ * deferred tools reached through the single `find_tool` + `use_tool` pair.
+ *
+ * - Built-in non-core tools are always deferred.
+ * - External/connector tools exceeding `DIRECT_TOOL_LIMIT` are also deferred into the exact same
+ *   `find_tool` + `use_tool` registry so even 150+ connected tools keep wire schemas compact
+ *   with only 2 meta-tools and 2-step discovery->execution.
+ */
 export function partitionTools(
   tools: readonly ConnectorTool[],
   deferComputerTools = false,
@@ -100,33 +119,63 @@ export function partitionTools(
   listed: ConnectorTool[];
   deferred: ConnectorTool[];
 } {
-  const deferred = tools.filter((tool) => isDeferredTool(tool.name, deferComputerTools));
-  const listed = tools.filter((tool) => !isDeferredTool(tool.name, deferComputerTools));
+  const isDeferrableExternal = (tool: ConnectorTool) =>
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    !isWorkPoolTool(tool.name) &&
+    !isLazyCatalogControlRoute(tool.route);
+  const externalCount = tools.filter(isDeferrableExternal).length;
+  const deferExternal = externalCount > DIRECT_TOOL_LIMIT;
+  const shouldDefer = (tool: ConnectorTool) =>
+    isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
+  const deferred = tools.filter(shouldDefer);
+  const listed = tools.filter((tool) => !shouldDefer(tool));
   return { listed: deferred.length ? [...listed, ...bridgeTools(deferred)] : listed, deferred };
+}
+
+function externalCatalogGroup(tool: ConnectorTool): string {
+  if (tool.route?.catalogGroup) return tool.route.catalogGroup;
+  const mcpMatch = /^mcp__([^_]+)__/.exec(tool.name);
+  if (mcpMatch?.[1]) return mcpMatch[1];
+  return tool.route?.connectorId ?? "external";
 }
 
 function searchEntries(deferred: readonly ConnectorTool[]): CatalogEntry[] {
   return catalogEntries(
-    deferred.map((tool) => ({
-      ...tool,
-      // Parameter names rank like description words.
-      description: `${tool.description} ${Object.keys(
-        (tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
-      ).join(" ")}`,
-      route: {
-        connectorId: "builtin",
-        toolName: tool.name,
-        catalogGroup: AREAS.find(([, matches]) => matches(tool.name))?.[0] ?? "other",
-      },
-    })),
+    deferred.map((tool) => {
+      const isBuiltin = BUILTIN_AGENT_TOOL_NAMES.has(tool.name);
+      return {
+        ...tool,
+        // Parameter names rank like description words.
+        description: `${tool.description} ${Object.keys(
+          (tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
+        ).join(" ")}`,
+        route: isBuiltin
+          ? {
+              connectorId: "builtin",
+              toolName: tool.name,
+              catalogGroup: AREAS.find(([, matches]) => matches(tool.name))?.[0] ?? "other",
+            }
+          : {
+              ...(tool.route ?? { connectorId: "external", toolName: tool.name }),
+              catalogGroup: externalCatalogGroup(tool),
+            },
+      };
+    }),
   );
 }
 
+function formatDeferredIndex(groups: Array<{ group: string; names: string[] }>): string {
+  if (fitsNameIndexBudget(groups)) return formatNameIndexText(groups);
+  const summary = groups.map(({ group, names }) => `${group} (${names.length})`).join(", ");
+  return `Tool groups (${groups.reduce((sum, g) => sum + g.names.length, 0)} tools): ${summary}. Pass query to search and retrieve schemas.`;
+}
+
 function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
+  const indexText = formatDeferredIndex(groupedNames(searchEntries(deferred)));
   return [
     {
       name: FIND_TOOL,
-      description: `Get the parameters of built-in tools not in your tool list, including ones your instructions name. Call this before use_tool. Pass names for exact tools or query to search.\n${formatNameIndexText(groupedNames(searchEntries(deferred)))}`,
+      description: `Get the parameters of tools not in your tool list, including built-in and connected tools. Call this before use_tool. Pass names for exact tools or query to search.\n${indexText}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -138,7 +187,7 @@ function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
     },
     {
       name: USE_TOOL,
-      description: "Run a built-in tool whose parameters find_tool returned in this turn.",
+      description: "Run a tool whose parameters find_tool returned in this turn.",
       inputSchema: {
         type: "object",
         properties: {
@@ -157,12 +206,13 @@ export function findTools(deferred: readonly ConnectorTool[], args: Record<strin
   const query = String(args.query ?? "")
     .trim()
     .toLowerCase();
+  const byName = new Map(deferred.map((tool) => [tool.name, tool]));
   const found = names.length
     ? deferred.filter((tool) => names.includes(tool.name))
     : query
-      ? rankCatalogEntries(searchEntries(deferred), query, FIND_TOOL_LIMIT).hits.map(
-          (entry) => deferred.find((tool) => tool.name === entry.id)!,
-        )
+      ? rankCatalogEntries(searchEntries(deferred), query, FIND_TOOL_LIMIT)
+          .hits.map((entry) => byName.get(entry.tool.name))
+          .filter((tool): tool is ConnectorTool => tool !== undefined)
       : [];
   const unknown = names.filter((name) => !found.some((tool) => tool.name === name));
   return {

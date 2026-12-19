@@ -79,7 +79,7 @@ export async function loadPeerInbox(db: Pick<PrismaClient, "message">, run: Peer
   });
 }
 
-type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
+export type PeerInput = Awaited<ReturnType<typeof loadPeerInbox>>[number];
 
 export function peerInboxPrompt(
   inbox: readonly PeerInput[],
@@ -780,6 +780,7 @@ export async function messageBot(
       getLogger().error("bot message enqueue", error);
     });
   }
+  const isRelay = Boolean(served && run.trigger === "bot_message");
   return {
     ok: true as const,
     botId: target.id,
@@ -789,7 +790,11 @@ export async function messageBot(
     ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
       ? `${target.name} received the task. Their replies go directly to the user.`
-      : `Sent to ${target.name}. Delivery is asynchronous.`,
+      : expectsReply
+        ? isRelay
+          ? `Sent to ${target.name}. Delivery is asynchronous—the platform has automatically deferred your reply to the requester until ${target.name} responds. End this turn quietly with NO_RESPONSE; do NOT send an interim message back to the requester or poll.`
+          : `Sent to ${target.name}. Delivery is asynchronous—the platform will wake you in a new turn when ${target.name} replies. End this turn now after any brief update to the user; do not sleep, wait, poll, or re-send this request.`
+        : `Sent to ${target.name}. Delivery is asynchronous.`,
   };
 }
 

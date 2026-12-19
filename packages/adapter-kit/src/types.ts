@@ -608,6 +608,12 @@ export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 export interface AgentRunRequest {
   /** Persistent Bot turns discover their local shell and file tools on demand. */
   deferComputerTools?: true;
+  /**
+   * Per-turn volatile runtime context (e.g. teammate directory, open holdings, delegation waitset)
+   * appended only to the final LLM turn message so systemPrompt & history keep prompt-cache prefix
+   * stability without polluting request.prompt (scripted regexes, toHistory dedup, ask_user recovery).
+   */
+  volatileContext?: string;
   /** Product thread activity is opt-in for runtimes consumed by the executor. */
   reportActivity?: true;
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */

@@ -22,8 +22,11 @@ export type LoopGuardStop = { kind: "identical" | "similar" | "same_result"; cou
 export function loopGuardStop(streak: LoopGuardStreak): LoopGuardStop | undefined {
   const shapeCount = streak.shapeCount ?? 0;
   const failed = (streak.failures ?? 0) >= MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS - 1;
+  const sameResultLimit = isSearchOrLookupTool(streak.name)
+    ? MAX_CONSECUTIVE_SAME_RESULT_SEARCH_CALLS
+    : MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS;
   if (!failed && shapeCount < MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS)
-    return (streak.sameResultCount ?? 0) >= MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS
+    return (streak.sameResultCount ?? 0) >= sameResultLimit
       ? { kind: "same_result", count: streak.sameResultCount! }
       : undefined;
   // Short of the similar limit, only a repeated failure stops a run, and that is an identical one.
@@ -54,8 +57,22 @@ const MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS = 6;
 // does an identical call that keeps succeeding with the same answer: it may be waiting on a page,
 // and one tool that keeps getting the same answer whatever its input.
 const MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS = 25;
+// Search/lookup tools that keep returning the exact same answer (e.g. empty matches) across
+// query variations are thrashing rather than polling a changing resource, so stop them early.
+const MAX_CONSECUTIVE_SAME_RESULT_SEARCH_CALLS = 5;
 const FAILED_RESULT = "failed:";
 const MAX_REPEATED_INPUT_ERRORS = 3;
+
+function isSearchOrLookupTool(name: string | undefined): boolean {
+  if (!name) return false;
+  return (
+    name === "search_history" ||
+    name === "web_search" ||
+    name === "find_tool" ||
+    name === "recall_memory" ||
+    name.endsWith("_search_tools")
+  );
+}
 
 /** The longer of the two runs, for the stop message. */
 export function toolCallStreakLength(streak: ToolCallStreak): number {
