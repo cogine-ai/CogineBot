@@ -259,7 +259,14 @@ export function contactsReplaySteps(record: ContactsRecording): ModelEmulatorSte
           args = { actions: [{ kind: "click", ref: candidates![0]!.ref }] };
         }
       }
-      return { type: "tool" as const, id: `recorded-${index}`, name, arguments: args };
+      return name.startsWith("browser_")
+        ? {
+            type: "tool" as const,
+            id: `recorded-${index}`,
+            name: "use_tool",
+            arguments: { name, arguments: args },
+          }
+        : { type: "tool" as const, id: `recorded-${index}`, name, arguments: args };
     },
   }));
 }

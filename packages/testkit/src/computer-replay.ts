@@ -39,11 +39,10 @@ export async function runComputerReplay(
   computer: ComputerRef,
   context: AdapterContext,
 ) {
-  const tool = (
-    id: string,
-    name: string,
-    args: Record<string, unknown>,
-  ): ModelEmulatorResponse => ({ type: "tool", id, name, arguments: args });
+  const tool = (id: string, name: string, args: Record<string, unknown>): ModelEmulatorResponse =>
+    name.startsWith("browser_")
+      ? { type: "tool", id, name: "use_tool", arguments: { name, arguments: args } }
+      : { type: "tool", id, name, arguments: args };
   const step = (
     response: ModelEmulatorStep["response"],
     expectedId?: string,
