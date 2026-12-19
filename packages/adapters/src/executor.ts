@@ -755,6 +755,7 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
 import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
@@ -2955,6 +2956,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
+        const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
+          const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
+          const currentRules = await loadApprovalRules(tx);
+          for (const alias of [toolName, "t3_thread_read"]) {
+            const policy = resolveActionApprovalDetail({
+              toolName: alias,
+              connectorKind: connectorKindFromToolName(alias, connectorProviders),
+              rules: currentRules,
+            });
+            if (policy.decision !== "allow") {
+              throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
+            }
+          }
+        };
         const modeSetting = cloudModeSetting(deps.cloudT3?.mode);
         const desktop = bot.computer;
         let dedicatedT3: string | undefined;
@@ -2970,16 +2985,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
               continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
         ) {
           try {
-            if (
-              (await deps.sandbox.supportsCloudT3?.(context.signal)) &&
-              (desktop.state !== "running" ||
-                (desktop.providerRef &&
+            const supportsT3 =
+              desktop.state === "running"
+                ? desktop.providerRef &&
                   (await deps.sandbox.supportsCloudT3?.(context.signal, {
                     id: desktop.providerRef,
                     botId: bot.id,
                     spaceId: run.spaceId,
-                  }))))
-            ) {
+                  }))
+                : await deps.sandbox.supportsCloudT3?.(context.signal);
+            if (supportsT3) {
               const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
               if (serverId) {
                 if (desktop.state !== "running") {
@@ -3030,7 +3045,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               deps.prisma,
               registration,
               context,
-              createT3ThreadReader({ prisma: deps.prisma, connector: deps.connector }),
+              createT3ThreadReader({
+                prisma: deps.prisma,
+                connector: deps.connector,
+                beforeDispatch: checkT3ReadRules,
+                signal: context.signal,
+              }),
             ),
           });
         }
@@ -7829,19 +7849,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ) {
                     throw new ActionRuleDispatchError("The T3 registration is unavailable.");
                   }
-                  const currentRules = await loadApprovalRules(tx);
-                  for (const alias of [toolName, "t3_thread_read"]) {
-                    const policy = resolveActionApprovalDetail({
-                      toolName: alias,
-                      connectorKind: connectorKindFromToolName(alias, connectorProviders),
-                      rules: currentRules,
-                    });
-                    if (policy.decision !== "allow") {
-                      throw new ActionRuleDispatchError(
-                        "An action rule restricts T3 session reads.",
-                      );
-                    }
-                  }
+                  await checkT3ReadRules(toolName, route, tx);
                   const trusted = await trust.loadTrustedConnectors();
                   const keys = connectorTrustKeys(
                     undefined,

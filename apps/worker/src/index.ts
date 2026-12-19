@@ -277,7 +277,7 @@ async function main() {
     connector: mcp,
     allowPrivateEndpoint,
   });
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
   const executor = createRunExecutor({
     prisma,
     runtime,

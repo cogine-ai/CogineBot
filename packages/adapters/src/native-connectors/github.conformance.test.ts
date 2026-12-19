@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it as test } from "vitest";
 import { conformance, context, failure, response } from "./collaboration-conformance.js";
+import { requireWakeBranch } from "./effect.js";
 import { githubActions } from "./github.js";
 import fixtures from "./github.test-fixtures.json" with { type: "json" };
 
@@ -252,4 +253,40 @@ test("draft delivery rejects a moved branch without posting", async () => {
     failure("invalid_input"),
   );
   assert.equal(writes, 0);
+});
+
+test("a wake may draft only its own confirmed branch on the same account", async () => {
+  const route = {
+    connectorId: "native",
+    resourceId: "github",
+    resourceRevision: 1,
+    connectionId: "github-test",
+    toolName: "github.branches.create",
+  };
+  const args = { ...repo, branch: "chief/test", base: "main", head_sha: "b".repeat(40) };
+  const result = { write_outcome: "confirmed", branch: args.branch, sha: args.head_sha };
+  const request = ["__rakazoCatalogTool", "direct", { route, args }];
+  const db = {
+    externalEffect: {
+      findMany: async ({ where }: { where: { runId: string } }) =>
+        where.runId === "wake" ? [{ request, result }] : [],
+    },
+  };
+  const check = (runId: string, connectionId = route.connectionId, branch = args.branch) =>
+    requireWakeBranch(
+      db as never,
+      { runId, botId: "bot", userId: "owner", spaceId: "space" } as never,
+      {
+        executionId: "test",
+        tool: "test",
+        route: { ...route, connectionId, toolName: "github.pulls.create" },
+        args: { ...args, branch },
+      },
+    );
+  await check("wake");
+  await assert.rejects(check("other"));
+  await assert.rejects(check("wake", "other"));
+  await assert.rejects(check("wake", route.connectionId, "chief/other"));
+  result.write_outcome = "unknown";
+  await assert.rejects(check("wake"));
 });
