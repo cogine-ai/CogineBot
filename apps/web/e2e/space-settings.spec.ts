@@ -784,11 +784,38 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await member.keyboard.press("Escape");
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
     const computerButton = member.getByTitle("Agent computer", { exact: true });
+    // Simulate an unconfirmed provider stop on the first read only. A confirmed
+    // reset must refresh the member's status before the preview can be opened.
+    await member.route(
+      "**/rpc/computer/status",
+      async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await member.route("**/rpc/computer/reset", (reset) => reset.fulfill({ json: body }), {
+          times: 1,
+        });
+        await route.fulfill({
+          response,
+          json: { json: { ...body.json, state: "error", powerState: "quarantined" } },
+        });
+      },
+      { times: 1 },
+    );
     const status = member.waitForResponse(
       (response) => response.url().includes("/rpc/computer/status") && response.ok(),
     );
     await computerButton.click();
-    await status;
+    const { memberGrant } = (await status).request().postDataJSON().json;
+    expect(memberGrant).toBeTruthy();
+    await member.getByTestId("computer-more-button").click();
+    await expect(member.getByRole("menuitem")).toHaveCount(1);
+    await member.getByRole("menuitem", { name: "Reset computer", exact: true }).click();
+    const dialog = member.getByRole("alertdialog");
+    await expect(dialog.getByRole("heading")).toHaveText("Reset computer?");
+    await captureScreenshot(member, testInfo, "space-member-computer-reset");
+    const reset = member.waitForRequest("**/rpc/computer/reset");
+    await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+    expect((await reset).postDataJSON().json).toEqual({ botId, memberGrant });
     await expect(member.getByRole("button", { name: "Create Routine", exact: true })).toBeVisible();
     await expect(member.getByText("Computer is stopped", { exact: true })).toBeVisible();
     await captureScreenshot(member, testInfo, "space-member-private-computer");
@@ -797,6 +824,10 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
     await chrome.getByRole("button", { name: "Take control", exact: true }).click();
     await expect(chrome.getByText("You have control", { exact: true })).toBeVisible();
+    const release = member.waitForResponse("**/rpc/computer/release");
+    await chrome.getByRole("button", { name: "I’m done", exact: true }).click();
+    expect((await release).ok()).toBe(true);
+    await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
     await chrome.getByRole("button", { name: "Close computer", exact: true }).click();
     await computerButton.click();
     await member.getByTestId("bot-settings-trigger").click();

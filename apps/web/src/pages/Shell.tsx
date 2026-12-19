@@ -1151,6 +1151,7 @@ export function ShellPage() {
   useEffect(() => {
     if (!privateGrant) return;
     return () => {
+      invalidateComputerBoot();
       setPrivatePanel(undefined);
       setComputerOpen(false);
       setComputerBotId(undefined);
@@ -5743,6 +5744,7 @@ export function ShellPage() {
     };
   }, [
     watchingComputer,
+    privateGrant,
     computerBot?.id,
     active?.id,
     userId,
@@ -5848,7 +5850,7 @@ export function ShellPage() {
         setFailedComputerRelease({ botId, reason, ...(released ? { released: true } : {}) });
       }
     },
-    [t],
+    [t, privateGrant],
   );
 
   function dismissComposerError() {
@@ -7972,14 +7974,16 @@ export function ShellPage() {
                   {active &&
                   panel === "computer" &&
                   !computerOpen &&
-                  !isMemberChat &&
                   computerPanelNeedsMaintenance(computer?.state, booting) ? (
                     <ComputerMaintenanceActions
+                      key={privateGrant ?? active.id}
                       botId={active.id}
+                      memberGrant={privateGrant}
                       computer={computer}
                       onChanging={invalidateComputerBoot}
                       onChanged={async () => {
-                        await refreshThread(active.id);
+                        if (privateGrant) recheckComputerStatus.current?.(active.id);
+                        else await refreshThread(active.id);
                       }}
                     />
                   ) : null}
@@ -9154,13 +9158,16 @@ export function ShellPage() {
                     onRefresh={refreshActiveTeaching}
                   />
                 ) : null}
-                {computerBot && !isMemberChat && !recordingSkill ? (
+                {computerBot && !recordingSkill ? (
                   <ComputerMaintenanceActions
+                    key={privateGrant ?? computerBot.id}
                     botId={computerBot.id}
+                    memberGrant={privateGrant}
                     computer={computer}
                     onChanging={invalidateComputerBoot}
                     onChanged={async () => {
-                      await refreshComputerFor(computerBot.id);
+                      if (privateGrant) recheckComputerStatus.current?.(computerBot.id);
+                      else await refreshComputerFor(computerBot.id);
                     }}
                   />
                 ) : null}

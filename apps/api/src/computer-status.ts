@@ -205,7 +205,11 @@ export function toComputerStatus(
     screenHeight: screen.height,
     homeRevision: computer?.homeRevision ?? null,
     busyBotName,
-    canUpdate: !unavailable && !recoveryBlocked && computerSupportsUpdate(kind),
+    canUpdate:
+      computer?.scope !== "member" &&
+      !unavailable &&
+      !recoveryBlocked &&
+      computerSupportsUpdate(kind),
     terminalAvailable: computerSupportsTerminal(kind),
   };
 }

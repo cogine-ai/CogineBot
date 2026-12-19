@@ -14,7 +14,7 @@ import {
 } from "@rakazo/adapter-kit";
 import type { ComputerUpdate } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, parseScreenLeaseId, screenLeaseId } from "@rakazo/core";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Computer, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { expireComputerExecutionLeases, Prisma, parseComputerMode } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { computerActiveDeadline, scheduleComputerActiveLimit } from "./computer-active-limit.js";
@@ -259,6 +259,33 @@ async function guardComputerBoot(
 
 export { toComputerRef } from "./computer-support.js";
 
+type ComputerContext = AdapterContext & { memberGrant?: string };
+
+function memberComputerLink(context: ComputerContext, computer: Computer) {
+  if (
+    !context.memberGrant ||
+    !context.botId ||
+    !computer.memberThreadId ||
+    computer.memberCleanup ||
+    computer.kind === "desktop" ||
+    computer.userId !== context.userId ||
+    computer.spaceId !== context.spaceId
+  )
+    throw new ComputerBusyError();
+  return {
+    scope: "member",
+    memberThreadId: computer.memberThreadId,
+    memberCleanup: null,
+    userId: context.userId,
+    spaceId: context.spaceId,
+    memberThread: {
+      userId: context.userId,
+      memberBotId: context.botId,
+      memberGrant: context.memberGrant,
+    },
+  };
+}
+
 export async function provisionComputer(
   deps: {
     prisma: PrismaClient;
@@ -269,36 +296,20 @@ export async function provisionComputer(
     dataDir?: string;
   },
   computerId: string,
-  context: AdapterContext & { memberGrant?: string },
+  context: ComputerContext,
   controlHolder: "bot" | "none" = "none",
   onProgress?: ComputerUpdateProgress,
 ): Promise<ComputerRef> {
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
   const linked =
     existing.scope === "member"
-      ? {
-          memberCleanup: null,
-          userId: context.userId,
-          spaceId: context.spaceId,
-          memberThread: {
-            userId: context.userId,
-            memberBotId: context.botId,
-            memberGrant: context.memberGrant,
-          },
-        }
+      ? memberComputerLink(context, existing)
       : context.botId
         ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
         : {};
   if (
     existing.scope === "member" &&
-    (!context.botId ||
-      !context.memberGrant ||
-      !existing.memberThreadId ||
-      existing.memberCleanup ||
-      existing.userId !== context.userId ||
-      existing.spaceId !== context.spaceId ||
-      existing.kind === "desktop" ||
-      ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id) === "desktop")
+    ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id) === "desktop"
   )
     throw new ComputerBusyError();
   await guardComputerBoot(deps.prisma, existing, context);
@@ -1206,7 +1217,7 @@ export async function replaceComputer(
   },
   computerId: string,
   mode: ComputerReplaceMode,
-  context: AdapterContext,
+  context: ComputerContext,
   controlHolder: "bot" | "none" = "none",
   onProgress?: ComputerUpdateProgress,
   options?: { handBackIdleTakeover?: boolean },
@@ -1214,6 +1225,12 @@ export async function replaceComputer(
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
   if (existing.maintenanceId && existing.maintenanceId !== context.operationId)
     throw new ComputerBusyError();
+  const member = existing.scope === "member";
+  const linked = member ? memberComputerLink(context, existing) : {};
+  if (!member && context.memberGrant) throw new ComputerBusyError();
+  const runTarget = existing.memberThreadId
+    ? { threadId: existing.memberThreadId }
+    : { bot: { computerId } };
   requireComputerRecoveryProvider(deps.sandbox, existing);
   const recoveryRequired =
     existing.stopRequestedAt ||
@@ -1278,13 +1295,21 @@ export async function replaceComputer(
     const activeBootRun = await deps.prisma.run.findFirst({
       where: {
         status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
-        bot: { computerId },
+        ...runTarget,
       },
       select: { id: true },
     });
     if (activeBootRun) throw new ComputerBusyError();
   }
 
+  // A delayed confirmation must never reset a member computer that has already recovered.
+  if (member) {
+    const pendingSince =
+      existing.stopRequestedAt ?? (existing.state === "restoring" ? existing.updatedAt : null);
+    const failed = existing.state === "needs_recovery" || existing.state === "quarantined";
+    if (mode !== "reset" || !(failed || computerStopClaimIsStale(pendingSince)))
+      throw new ComputerBusyError();
+  }
   const previousState = existing.state;
   const previousControl = handBackIdleTakeover
     ? {
@@ -1301,6 +1326,7 @@ export async function replaceComputer(
     where: {
       id: computerId,
       state: previousState,
+      ...linked,
       maintenanceId: existing.maintenanceId ?? null,
       providerRef: existing.providerRef,
       kind: existing.kind,
@@ -1359,7 +1385,7 @@ export async function replaceComputer(
   const activeRun = await deps.prisma.run.findFirst({
     where: {
       status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
-      bot: { computerId },
+      ...runTarget,
     },
     select: { id: true },
   });
@@ -1392,14 +1418,18 @@ export async function replaceComputer(
   }
   if (previousControl) {
     try {
-      const bot = await deps.prisma.bot.findFirst({
-        where: { id: botId },
-        select: { thread: { select: { id: true } } },
-      });
-      if (bot?.thread) {
+      const threadId =
+        existing.memberThreadId ??
+        (
+          await deps.prisma.bot.findFirst({
+            where: { id: botId },
+            select: { thread: { select: { id: true } } },
+          })
+        )?.thread?.id;
+      if (threadId) {
         await deps.events.append({
           spaceId: context.spaceId,
-          threadId: bot.thread.id,
+          threadId,
           botId,
           type: "computer.takeover.released",
           payload: {

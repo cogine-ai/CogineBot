@@ -621,9 +621,12 @@ export default function Computer() {
           />
         ) : null}
       </View>
-      {computer && !memberGrant ? (
+      {computer &&
+      (!memberGrant || (viewVisible && computerStateRequiresRecovery(computer.state))) ? (
         <ComputerMaintenanceActions
+          key={targetKey}
           botId={botId ?? ""}
+          memberGrant={memberGrant}
           computer={computer}
           onChanged={refreshAfterMaintenance}
         />

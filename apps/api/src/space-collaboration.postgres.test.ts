@@ -1134,6 +1134,65 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await machine()).id).toBe(controlled.id);
   });
 
+  it("resets only a failed member computer under the current private grant", async () => {
+    const { spaceId } = owner;
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Recovery",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const change = async (change: ChangeAudience["change"]) =>
+      call("bots/changeAudience", {
+        botId,
+        spaceId,
+        revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
+        change,
+      });
+    await change({ kind: "mode", sharedChat: false });
+    const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
+    const { memberGrant, threadId } = await open();
+    const input = { botId, memberGrant };
+    const reset = (grant = memberGrant, cookie = memberCookie) =>
+      request("computer/reset", { botId, memberGrant: grant }, cookie, spaceId);
+    const machine = () =>
+      handles.prisma.computer.findUniqueOrThrow({ where: { memberThreadId: threadId } });
+    const personal = () =>
+      handles.prisma.computer.findFirstOrThrow({ where: { bots: { some: { id: botId } } } });
+    const original = await personal();
+    expect((await reset()).ok).toBe(false);
+    expect(await handles.prisma.computer.count({ where: { memberThreadId: threadId } })).toBe(0);
+    await call("computer/boot", input, memberCookie, spaceId);
+    const { id, homeKey } = await machine();
+    const fail = (state: string) =>
+      handles.prisma.computer.update({
+        where: { id },
+        data: { state, restorePending: true },
+      });
+    await fail("needs_recovery");
+    expect((await reset(memberGrant, ownerCookie)).ok).toBe(false);
+    expect((await request("computer/boot", input, memberCookie, spaceId)).status).toBe(409);
+    expect(await call("computer/reset", input, memberCookie, spaceId)).toMatchObject({
+      botId,
+      state: "running",
+    });
+    expect((await reset()).status).toBe(409);
+    await fail("quarantined");
+    await change({ kind: "pause" });
+    await reconcileMemberComputers({
+      ...handles,
+      home: new LocalAgentHomeStore(dataDir, handles.prisma),
+      events: createThreadEvents(handles.prisma),
+    });
+    await change({ kind: "resume" });
+    const next = await open();
+    expect(next.memberGrant).not.toBe(memberGrant);
+    expect((await reset()).ok).toBe(false);
+    expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: null });
+    expect((await reset(next.memberGrant)).status).toBe(200);
+    expect(await machine()).toMatchObject({ id, homeKey, state: "running", userId: member.userId });
+    expect(await personal()).toEqual(original);
+  });
+
   it("binds Stop to the displayed thread and grant across mode switches", async () => {
     const { spaceId } = owner;
     const { id: botId } = await call<Bot>("bots/create", {

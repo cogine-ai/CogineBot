@@ -90,7 +90,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
             where: {
               id,
               memberCleanup,
-              state: { in: ["stopped", "suspended", "needs_recovery"] },
+              state: { in: ["stopped", "suspended", "needs_recovery", "quarantined"] },
               controlLeaseId: null,
             },
             data: { memberCleanup: null },

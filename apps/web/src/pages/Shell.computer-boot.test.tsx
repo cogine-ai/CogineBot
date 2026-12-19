@@ -1117,6 +1117,7 @@ it.each(["stopping", "needs_recovery", "quarantined"] as const)(
       computerBotIdRef: { current: "chief" },
       invalidateComputerBoot: vi.fn(),
       setComputerBotId: vi.fn(),
+      privateGrant: undefined,
       computerCacheRef: { current: new Map([["worker", { computer: target, screenUrl: null }]]) },
       computer: status("chief", "running"),
       screenUrl: "http://localhost/screen",
@@ -3081,6 +3082,7 @@ it.each(["stale-retry", "late-failure", "late-success"] as const)(
     const values = {
       useCallback: (fn: unknown) => fn,
       computerControlEpoch: { current: 0 },
+      privateGrant: undefined,
       computerBotIdRef: { current: scenario === "stale-retry" ? "worker" : "chief" },
       activeBotId: { current: "chief" },
       setComputerError: vi.fn(),
@@ -3125,6 +3127,7 @@ it("stops a release's status and screen refresh when computer selection changes 
   const values = {
     useCallback: (fn: unknown) => fn,
     computerControlEpoch: { current: 0 },
+    privateGrant: "private-grant",
     computerBotIdRef: selected,
     activeBotId: { current: "chief" },
     setComputerError: vi.fn(),
@@ -3146,6 +3149,11 @@ it("stops a release's status and screen refresh when computer selection changes 
     `${stripTypeScriptTypes(shellSource.slice(start, end))}\nreturn releaseComputer;`,
   )(...Object.values(values));
   const work = release("done", "chief");
+  expect(values.rpc.computer.release).toHaveBeenCalledExactlyOnceWith({
+    botId: "chief",
+    memberGrant: "private-grant",
+    reason: "done",
+  });
   await entered.promise;
   selected.current = "worker";
   expect(stillCurrent()).toBe(false);

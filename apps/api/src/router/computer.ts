@@ -57,11 +57,10 @@ import {
   foldComputerCommands,
 } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Computer, PrismaClient } from "@rakazo/db";
 import {
   bindWaitingTakeoverControl,
   ComputerLimitError,
-  createRepos,
   IsolationError,
   parseComputerMode,
   privateToolThread,
@@ -178,50 +177,37 @@ async function releaseComputerControl(
   scheduleComputerSleep(deps.jobs, bot.computer.id);
 }
 
-async function runComputerReplace(
+async function resetComputer(
   deps: RouterDeps,
-  context: { actor: Actor },
+  actor: Actor,
   botId: string,
-  mode: "recover" | "reset" | "update",
-  operationId: string,
+  computer: Computer,
+  memberGrant?: string,
 ): Promise<ComputerStatus> {
-  const repos = createRepos(deps.prisma);
-  const bot = await repos.getBot(context.actor, botId);
-  if (!bot.computer) throw new IsolationError();
-  if (mode === "update" && !computerSupportsUpdate(bot.computer.kind)) {
-    throw new ORPCError("BAD_REQUEST", {
-      message: "Computer update is not available on this device",
-    });
-  }
-  const manualRunId = `${mode}:${randomUUID()}`;
-  let lease: ComputerExecutionLease | null;
+  const computerId = computer.id;
+  const manualRunId = `reset:${randomUUID()}`;
+  let lease: ComputerExecutionLease | null = null;
   try {
-    requireComputerRecoveryProvider(deps.sandbox, bot.computer);
+    requireComputerRecoveryProvider(deps.sandbox, computer);
     lease = await acquireComputerExecutionLease(deps.prisma, {
-      computerId: bot.computer.id,
+      computerId,
       runId: manualRunId,
-      botId: bot.id,
+      botId,
     });
-  } catch (error) {
-    if (error instanceof ComputerBusyError) {
-      throw new ORPCError("CONFLICT", { message: "Computer is busy" });
-    }
-    throw mapComputerCheckpointError(error);
-  }
-  try {
     await replaceComputer(
       deps,
-      bot.computer.id,
-      mode,
+      computerId,
+      "reset",
       {
-        ...computerContext(context.actor, bot.id, operationId),
+        ...computerContext(actor, botId, "reset"),
+        memberGrant,
         screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
       },
       "none",
       undefined,
       { handBackIdleTakeover: true },
     );
-    scheduleComputerSleep(deps.jobs, bot.computer.id);
+    scheduleComputerSleep(deps.jobs, computerId);
   } catch (error) {
     if (error instanceof ComputerBusyError) {
       throw new ORPCError("CONFLICT", { message: "Computer is busy" });
@@ -230,7 +216,7 @@ async function runComputerReplace(
   } finally {
     await releaseComputerExecutionLease(deps.prisma, lease);
   }
-  return computerStatus(deps, context.actor, botId);
+  return computerStatus(deps, actor, botId, memberGrant);
 }
 
 async function expireStaleComputerControl(
@@ -618,9 +604,23 @@ export function createComputerRoutes({
         throw mapComputerCheckpointError(error);
       }
     }),
-    reset: newWork.computer.reset.handler(async ({ context, input }) =>
-      runComputerReplace(deps, context, input.botId, "reset", "reset"),
-    ),
+    reset: newWork.computer.reset.handler(async ({ context: { actor }, input }) => {
+      const { botId, memberGrant } = input;
+      // Only reset an existing workspace. A stale confirmation must never create a new one.
+      const computer = memberGrant
+        ? await deps.prisma.computer.findUnique({
+            where: {
+              memberThreadId: (await privateToolThread(deps.prisma, actor, botId, memberGrant)).id,
+              spaceId: actor.spaceId,
+              userId: actor.userId,
+              scope: "member",
+              memberCleanup: null,
+            },
+          })
+        : (await repos.getBot(actor, botId)).computer;
+      if (!computer) throw new IsolationError();
+      return resetComputer(deps, actor, botId, computer, memberGrant);
+    }),
     update: newWork.computer.update.handler(async ({ context, input }) => {
       const bot = await repos.getBot(context.actor, input.botId);
       if (!bot.computer) throw new IsolationError();
