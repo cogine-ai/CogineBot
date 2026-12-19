@@ -1,9 +1,13 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
+import type { Computer } from "@rakazo/db";
 import { IsolationError } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import * as lifecycle from "../computer-lifecycle.js";
 import type { ExecutorDeps } from "../executor.js";
+import { FakeSandboxProvider } from "../fake-sandbox.js";
+import * as computers from "../member-computers.js";
 import { executeMemberTurn } from "./member-chat.js";
 import * as workspace from "./member-workspace.js";
 
@@ -258,6 +262,57 @@ describe("private member execution", () => {
       outcome: "completed",
       blocks: [{ kind: "text", text: "Reply" }],
     });
+  });
+
+  it("retries a busy screen lease in the same turn and shares the successful lease", async () => {
+    const sandbox = new FakeSandboxProvider();
+    const context = {
+      ...viewer,
+      botId: run.botId,
+      runId: run.id,
+      operationId: "screen",
+      traceId: "trace",
+      signal: new AbortController().signal,
+    };
+    const ref = await sandbox.provision({ botId: "private", homePath: "" }, context);
+    const deps = {
+      sandbox,
+      jobs: { enqueue: async () => {} },
+      prisma: {
+        actionApprovalRule: { findMany: async () => [] },
+        computer: { findFirst: async () => ({ screenGeneration: 2 }) },
+      },
+    } as unknown as ExecutorDeps;
+    const machine = vi
+      .spyOn(computers, "privateComputer")
+      .mockResolvedValue({ id: "private" } as Computer);
+    const provision = vi.spyOn(lifecycle, "provisionComputer").mockResolvedValue(ref);
+    const acquire = vi
+      .spyOn(lifecycle, "acquireDedicatedScreenLeaseFence")
+      .mockRejectedValueOnce(new lifecycle.ComputerBusyError())
+      .mockResolvedValue({ computerId: "private", botId: run.botId, runId: run.id, fence: 2 });
+    try {
+      const tool = workspace.memberWorkspace(
+        deps,
+        context,
+        { threadId: run.threadId, grant: run.memberGrant, lease: { owner: "worker", fence: 1 } },
+        async () => {},
+        [],
+        vi.fn(),
+      );
+      await expect(tool("computer_observe", {}, "first")).rejects.toThrow(
+        lifecycle.ComputerBusyError,
+      );
+      await Promise.all([
+        tool("computer_observe", {}, "retry"),
+        tool("computer_observe", {}, "again"),
+      ]);
+      expect(acquire).toHaveBeenCalledTimes(2);
+    } finally {
+      machine.mockRestore();
+      provision.mockRestore();
+      acquire.mockRestore();
+    }
   });
 
   it("reserves the last attachment slot across parallel reads and releases it on failure", async () => {

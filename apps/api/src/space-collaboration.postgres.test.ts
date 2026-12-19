@@ -1273,20 +1273,125 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       audience: "everyone",
       computerMode: "dedicated",
     });
-    const change = async (sharedChat: boolean) =>
+    const change = async (change: ChangeAudience["change"]) =>
       call("bots/changeAudience", {
         botId,
         spaceId,
         revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
-        change: { kind: "mode", sharedChat, ...(sharedChat && { deleteComputers: 1 }) },
+        change,
       });
     const openPrivate = async () => {
-      await change(false);
+      await change({ kind: "mode", sharedChat: false });
       const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
       return { botId, memberGrant };
     };
-    return { spaceId, userId, cookie, change, openPrivate };
+    const machine = () =>
+      handles.prisma.computer.findFirstOrThrow({
+        where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
+      });
+    return { spaceId, userId, cookie, change, openPrivate, machine };
   }
+
+  it("protects a slow member boot and releases the screen after a cold start", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/status", target, cookie, spaceId);
+    const { id: computerId } = await machine();
+    const release = vi.spyOn(handles.sandbox, "releaseScreen");
+    const run = handles.runtime.run.bind(handles.runtime);
+    let otherBoot: number | undefined;
+    const runtime = vi
+      .spyOn(handles.runtime, "run")
+      .mockImplementation(async function* (input, context) {
+        if (input.botId !== target.botId) return yield* run(input, context);
+        const where = { id: computerId };
+        await handles.prisma.computer.update({
+          where,
+          data: { state: "booting", updatedAt: new Date(0) },
+        });
+        otherBoot = (await request("computer/boot", target, cookie, spaceId)).status;
+        await handles.prisma.computer.update({ where, data: { state: "stopped" } });
+        yield { type: "tool", name: "computer_observe", args: {}, executionId: "observe" };
+        yield { type: "text", text: "Ready." };
+      });
+    try {
+      const { runId } = await call<{ runId: string }>(
+        "threads/send",
+        { ...target, text: "Check the screen." },
+        cookie,
+        spaceId,
+      );
+      await handles.awaitIdle!();
+      expect(otherBoot).toBe(409);
+      await expectCompleted([runId]);
+      expect(release).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId }), {
+        onlyIfRunning: true,
+      });
+    } finally {
+      runtime.mockRestore();
+      release.mockRestore();
+    }
+  });
+
+  it("rolls back a fresh private computer when access ends during provider startup", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    let candidate: string | null = null;
+    const prepare = vi.spyOn(handles.sandbox, "prepare").mockImplementationOnce(async () => {
+      candidate = (await machine()).providerRef;
+      await change({ kind: "pause" });
+    });
+    const destroy = vi.spyOn(handles.sandbox, "destroy");
+    try {
+      expect((await request("computer/boot", target, cookie, spaceId)).ok).toBe(false);
+      expect(candidate).toBeTruthy();
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(destroy.mock.calls[0]?.[0].providerRef).toBe(candidate);
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({
+        state: "stopped",
+        memberCleanup: null,
+        providerRef: null,
+      });
+    } finally {
+      prepare.mockRestore();
+      destroy.mockRestore();
+    }
+  });
+
+  it("keeps an abandoned private restore queued until the provider confirms shutdown", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    await call("computer/boot", await openPrivate(), cookie, spaceId);
+    const { id, providerRef, homeKey } = await machine();
+    await handles.prisma.computer.update({
+      where: { id },
+      data: { state: "restoring", updatedAt: new Date(0) },
+    });
+    await change({ kind: "pause" });
+    const stop = vi
+      .spyOn(handles.sandbox, "stop")
+      .mockRejectedValueOnce(new Error("unconfirmed stop"));
+    try {
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      await reconcilePrivateComputers();
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providerRef }),
+        expect.anything(),
+      );
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      await reconcilePrivateComputers();
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(await machine()).toMatchObject({
+        state: "quarantined",
+        memberCleanup: null,
+        homeKey,
+        providerRef,
+      });
+    } finally {
+      stop.mockRestore();
+    }
+  });
 
   it("delivers the accepted files and text when a private reply reaches the attachment limit", async () => {
     const { spaceId, cookie, openPrivate } = await memberComputerFixture();
@@ -1341,7 +1446,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   it("keeps a retiring member computer in quota until cleanup releases its slot", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
     await call("computer/boot", await openPrivate(), cookie, spaceId);
-    await change(true);
+    await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
     const input = await openPrivate();
     const status = () => call("computer/status", input, cookie, spaceId);
     vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_USER", "1");
@@ -1368,7 +1473,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await remove(empty.computerRevision)).status).toBe(409);
     const first = await preview();
     expect(first.privateComputers).toBe(1);
-    await change(true);
+    await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
     await allocate();
     expect((await remove(first.computerRevision)).status).toBe(409);
     const current = await preview();
@@ -1423,6 +1528,12 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       state: "running",
     });
     expect((await reset()).status).toBe(409);
+    await fail("error");
+    await handles.prisma.computer.update({ where: { id }, data: { stopRequestedAt: new Date() } });
+    expect((await reset()).status).toBe(409);
+    await handles.prisma.computer.update({ where: { id }, data: { stopRequestedAt: null } });
+    expect((await reset()).status).toBe(200);
+    expect(await machine()).toMatchObject({ id, homeKey, state: "running" });
     await fail("quarantined");
     await change({ kind: "pause" });
     await reconcileMemberComputers({

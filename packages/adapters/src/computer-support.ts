@@ -3,6 +3,16 @@ import path from "node:path";
 import type { ComputerAction, ComputerObservation, ComputerRef } from "@rakazo/adapter-kit";
 import type { ComputerMode } from "@rakazo/contracts";
 
+// Private runs use their thread's computer even when their bot has a computer of its own.
+export function runsOnComputer(computerId: string) {
+  return {
+    OR: [
+      { bot: { computerId }, thread: { memberBotId: null } },
+      { thread: { memberComputer: { id: computerId } } },
+    ],
+  };
+}
+
 export function toComputerRef(computer: {
   homeKey: string;
   kind: string;

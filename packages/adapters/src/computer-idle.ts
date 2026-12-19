@@ -27,7 +27,7 @@ import {
   stoppedComputerControl,
 } from "./computer-power.js";
 import { notifyWorkspaceSaveChanged } from "./computer-save-status.js";
-import { toComputerRef } from "./computer-support.js";
+import { runsOnComputer, toComputerRef } from "./computer-support.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
 import { ComputerCheckpointChangedError } from "./computer-workspace.js";
 import { isSandboxGoneError } from "./e2b-sandbox.js";
@@ -239,19 +239,31 @@ export async function sleepComputerIfIdle(
   },
   computerId: string,
   activeSince?: string,
-  withdrawn = false,
+  withdrawnGeneration?: number,
 ): Promise<void> {
+  const withdrawn = withdrawnGeneration !== undefined;
   if (!withdrawn && !activeSince && !computerIdleSleepEnabled()) return;
   let computer = await loadComputer(deps.prisma, computerId);
-  const canSuspend = (row: NonNullable<typeof computer>) =>
-    row.state === "running" ||
-    (withdrawn && row.state === "error") ||
-    Boolean(
-      (withdrawn || activeSince) &&
-        row.state === "suspending" &&
-        !row.stopRequestedAt &&
-        Date.now() - row.updatedAt.getTime() >= ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
+  const canSuspend = (row: NonNullable<typeof computer>) => {
+    // Withdrawal increments the screen generation even if the provider keeps the same id.
+    if (
+      withdrawn &&
+      (row.scope !== "member" ||
+        row.memberCleanup !== "stop" ||
+        row.screenGeneration !== withdrawnGeneration)
+    )
+      return false;
+    return (
+      row.state === "running" ||
+      (withdrawn && row.state === "error") ||
+      Boolean(
+        (withdrawn || activeSince) &&
+          row.state === "suspending" &&
+          !row.stopRequestedAt &&
+          Date.now() - row.updatedAt.getTime() >= ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
+      )
     );
+  };
   if (!computer?.providerRef || !canSuspend(computer) || computer.kind === "desktop") return;
 
   const epoch = computerActiveEpoch(computer);
@@ -330,10 +342,7 @@ export async function sleepComputerIfIdle(
     activeSince
       ? deps.prisma.run.findFirst({
           where: {
-            OR: [
-              { bot: { computerId }, thread: { memberBotId: null } },
-              { thread: { memberComputer: { id: computerId } } },
-            ],
+            ...runsOnComputer(computerId),
             ...executingRun(new Date()),
           },
           select: { id: true },
@@ -390,9 +399,11 @@ export async function sleepComputerIfIdle(
           ],
         }
       : {};
+  const withdrawalGuard = withdrawn ? { scope: "member", memberCleanup: "stop" } : {};
   const recorded = await deps.prisma.computer.updateMany({
     where: {
       id: computerId,
+      ...withdrawalGuard,
       state: computer.state,
       maintenanceId: null,
       providerRef: computer.providerRef,
@@ -415,6 +426,7 @@ export async function sleepComputerIfIdle(
   }
   const suspensionClaim = {
     id: computerId,
+    ...withdrawalGuard,
     state: "suspending",
     providerRef: computer.providerRef,
     kind: computer.kind,
@@ -525,6 +537,7 @@ export async function sleepComputerIfIdle(
         ...(pauseReason ? { suspensionReason: pauseReason } : {}),
         ...(damaged || stopped === "gone" ? { restorePending: true } : {}),
         ...(stopped === "gone" ? { providerRef: null } : {}),
+        ...(withdrawn && { memberCleanup: null }),
         ...stoppedComputerControl,
       },
     });
@@ -551,6 +564,7 @@ function loadComputer(prisma: PrismaClient, computerId: string) {
       id: true,
       homeKey: true,
       scope: true,
+      memberCleanup: true,
       providerRef: true,
       providerAuthority: true,
       kind: true,
@@ -611,10 +625,7 @@ async function parkedTakeoverLeases(
 function findActiveRun(prisma: PrismaClient, computerId: string, statuses: readonly string[]) {
   return prisma.run.findFirst({
     where: {
-      OR: [
-        { bot: { computerId }, thread: { memberBotId: null } },
-        { thread: { memberComputer: { id: computerId } } },
-      ],
+      ...runsOnComputer(computerId),
       status: { in: statuses as (typeof COMPUTER_ACTIVE_RUN_STATUSES)[number][] },
     },
     select: { id: true },

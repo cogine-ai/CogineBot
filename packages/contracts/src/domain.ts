@@ -1215,8 +1215,13 @@ export function currentComputerStatus(status: ComputerStatus): ComputerStatus {
     : status;
 }
 
-export function computerStateRequiresRecovery(state: ComputerStatus["state"] | undefined): boolean {
+export function computerStateRequiresRecovery(state: string | undefined): boolean {
   return state === "needs_recovery" || state === "quarantined";
+}
+
+// A failed boot can also be retried normally. Reset is an explicit alternative.
+export function canResetMemberComputer(state: string): boolean {
+  return state === "error" || computerStateRequiresRecovery(state);
 }
 
 export const ComputerReleaseReasonSchema = z.enum(["done", "skipped"]);

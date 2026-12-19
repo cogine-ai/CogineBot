@@ -1,5 +1,9 @@
 import type { ComputerMode, ComputerReleaseReason } from "@rakazo/contracts";
-import { computerStateRequiresRecovery, currentComputerStatus } from "@rakazo/contracts";
+import {
+  canResetMemberComputer,
+  computerStateRequiresRecovery,
+  currentComputerStatus,
+} from "@rakazo/contracts";
 import { createComputerHeartbeat, formatFileSize } from "@rakazo/core";
 import { useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
@@ -621,8 +625,7 @@ export default function Computer() {
           />
         ) : null}
       </View>
-      {computer &&
-      (!memberGrant || (viewVisible && computerStateRequiresRecovery(computer.state))) ? (
+      {computer && (!memberGrant || (viewVisible && canResetMemberComputer(computer.state))) ? (
         <ComputerMaintenanceActions
           key={targetKey}
           botId={botId ?? ""}

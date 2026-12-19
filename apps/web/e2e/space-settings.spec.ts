@@ -784,7 +784,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await member.keyboard.press("Escape");
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
     const computerButton = member.getByTitle("Agent computer", { exact: true });
-    // Simulate an unconfirmed provider stop on the first read only. A confirmed
+    // Simulate a failed boot on the first read only. A confirmed
     // reset must refresh the member's status before the preview can be opened.
     await member.route(
       "**/rpc/computer/status",
@@ -796,7 +796,7 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
         });
         await route.fulfill({
           response,
-          json: { json: { ...body.json, state: "error", powerState: "quarantined" } },
+          json: { json: { ...body.json, state: "error" } },
         });
       },
       { times: 1 },

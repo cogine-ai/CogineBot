@@ -1,7 +1,7 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
-import { SandboxKind } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import { computerStateRequiresRecovery, SandboxKind } from "@rakazo/contracts";
+import type { Computer, PrismaClient } from "@rakazo/db";
 import {
   createRepos,
   ensureMemberComputer,
@@ -17,7 +17,13 @@ import {
   quarantineAbandonedComputerOperation,
   requireComputerRecoveryProvider,
 } from "./computer-lifecycle.js";
-import { powerProvider } from "./computer-power.js";
+import {
+  confirmComputerStop,
+  inspectComputerPower,
+  markClaimedComputerStop,
+  powerProvider,
+  stoppedComputerControl,
+} from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
 import { reconcileComputerUpdates } from "./computer-update.js";
 import type { LocalAgentHomeStore } from "./home.js";
@@ -86,6 +92,76 @@ export async function reconcileComputerMaintenance(deps: CleanupDeps) {
     throw new AggregateError(failures, "Computer updates and private computer cleanup both failed");
 }
 
+async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
+  const { id, state, providerRef, screenGeneration, spaceId, userId } = machine;
+  if (machine.stopRequestedAt || state === "restoring" || state === "booting") {
+    // Quarantine fences an abandoned operation. The next pass still owes the provider stop.
+    await quarantineAbandonedComputerOperation(deps.prisma, machine);
+    return;
+  }
+  const guard = {
+    id,
+    scope: "member",
+    memberCleanup: "stop",
+    state,
+    providerRef,
+    kind: machine.kind,
+    providerAuthority: machine.providerAuthority,
+    screenGeneration,
+    controlLeaseId: null,
+    stopRequestedAt: null,
+  };
+  if (state === "stopped" || state === "suspended" || (state === "error" && !providerRef)) {
+    await deps.prisma.computer.updateMany({
+      where: guard,
+      data: { memberCleanup: null, ...(state === "error" && { state: "stopped" }) },
+    });
+    return;
+  }
+  if (!computerStateRequiresRecovery(state)) {
+    await sleepComputerIfIdle(deps, id, undefined, screenGeneration);
+    return;
+  }
+
+  // Never export a partially restored workspace over the last good save.
+  const claim = { ...guard, updatedAt: machine.updatedAt };
+  let requested = false;
+  if (providerRef) {
+    const ref = toComputerRef(machine);
+    const context = {
+      spaceId,
+      userId,
+      operationId: id,
+      traceId: id,
+      signal: new AbortController().signal,
+    };
+    const power = await inspectComputerPower(deps.sandbox, ref, context);
+    if (power !== "stopped" && power !== "gone") {
+      await markClaimedComputerStop(deps.prisma, claim, context);
+      requested = true;
+      try {
+        await confirmComputerStop(deps.sandbox, ref, context);
+      } catch (error) {
+        await deps.prisma.computer.updateMany({
+          where: { ...claim, stopRequestedAt: { not: null } },
+          data: { state: "quarantined", stopRequestedAt: null },
+        });
+        throw error;
+      }
+    }
+  }
+  await deps.prisma.computer.updateMany({
+    where: { ...claim, stopRequestedAt: requested ? { not: null } : null },
+    data: {
+      memberCleanup: null,
+      stopRequestedAt: null,
+      runningSince: null,
+      runningObservedAt: null,
+      ...stoppedComputerControl,
+    },
+  });
+}
+
 // The queue lives on the old computer row. A later allocation gets a new id,
 // home and provider reference even if this deletion needs several attempts.
 export async function reconcileMemberComputers(deps: CleanupDeps) {
@@ -101,32 +177,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
       try {
         if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
         if (memberCleanup === "stop") {
-          if (machine.stopRequestedAt || machine.state === "restoring") {
-            await quarantineAbandonedComputerOperation(deps.prisma, machine);
-          } else if (machine.state === "error" && !providerRef) {
-            await deps.prisma.computer.updateMany({
-              where: {
-                id,
-                memberCleanup,
-                state: "error",
-                providerRef: null,
-                updatedAt: machine.updatedAt,
-              },
-              data: { state: "stopped" },
-            });
-          } else {
-            await sleepComputerIfIdle(deps, id, undefined, true);
-          }
-          await deps.prisma.computer.updateMany({
-            where: {
-              id,
-              memberCleanup,
-              state: { in: ["stopped", "suspended", "needs_recovery", "quarantined"] },
-              stopRequestedAt: null,
-              controlLeaseId: null,
-            },
-            data: { memberCleanup: null },
-          });
+          await stopWithdrawnComputer(deps, machine);
           continue;
         }
         if (memberCleanup !== "retire" || machine.memberThreadId) continue;
@@ -165,7 +216,14 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
       } catch (error) {
         // Keep the row queued for the next reconciliation and continue with other homes.
         await deps.prisma.computer.updateMany({
-          where: { id, memberCleanup },
+          where: {
+            id,
+            memberCleanup,
+            ...(memberCleanup === "stop" && {
+              screenGeneration: machine.screenGeneration,
+              updatedAt: machine.updatedAt,
+            }),
+          },
           data: { updatedAt: new Date(), ...(memberCleanup === "retire" && { state: "retired" }) },
         });
         getLogger().warn("Private computer cleanup pending", {

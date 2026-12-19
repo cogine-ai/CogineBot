@@ -100,10 +100,7 @@ describe("background computer maintenance", () => {
       reconcileComputerMaintenance(deps as Parameters<typeof reconcileComputerMaintenance>[0]),
     ).rejects.toBe(failure);
     expect(computer.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { state: "stopped" } }),
-    );
-    expect(computer.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { memberCleanup: null } }),
+      expect.objectContaining({ data: { state: "stopped", memberCleanup: null } }),
     );
   });
 

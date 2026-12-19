@@ -2466,9 +2466,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 openedModelStream = await mayDispatchModel(signal);
                 return openedModelStream;
               },
-              registerScreen: ({ lease, ...release }) => {
+              registerScreen: (lease, release) => {
                 computerLease = lease;
-                screenRelease = release;
+                if (release) screenRelease = release;
               },
               onWork: () => {
                 memberWorkStarted = true;

@@ -27,12 +27,14 @@ export const memberWorkspaceTools = new Set([
   "computer_act",
 ]);
 
-export type RegisterMemberScreen = (screen: {
-  lease: ComputerExecutionLease;
-  computer: ComputerRef;
-  context: AdapterContext;
-  retained: { computerId: string; screenGeneration: number };
-}) => void;
+export type RegisterMemberScreen = (
+  lease: ComputerExecutionLease,
+  screen?: {
+    computer: ComputerRef;
+    context: AdapterContext;
+    retained: { computerId: string; screenGeneration: number };
+  },
+) => void;
 
 export function memberWorkspace(
   deps: ExecutorDeps,
@@ -69,16 +71,15 @@ export function memberWorkspace(
         workerId: member.lease.owner,
         runFence: member.lease.fence,
         memberGrant: member.grant,
+      }).catch((error: unknown) => {
+        screenLease = undefined;
+        throw error;
       });
       lease = await screenLease;
       if (lease.computerId !== computerId) throw new IsolationError();
       context.screenLeaseId = screenLeaseIdForRun(lease, runId);
-      registerScreen({
-        lease,
-        computer: ref,
-        context,
-        retained: { computerId, screenGeneration: machine.screenGeneration },
-      });
+      // Release the lease even if the final authorization check fails.
+      registerScreen(lease);
     }
     await authorize();
     const current = await deps.prisma.computer.findFirst({
@@ -114,9 +115,16 @@ export function memberWorkspace(
         controlLeaseId: null,
         stopRequestedAt: null,
       },
-      select: { id: true },
+      select: { screenGeneration: true },
     });
     if (!current) throw new IsolationError();
+    if (lease) {
+      registerScreen(lease, {
+        computer: ref,
+        context,
+        retained: { computerId, screenGeneration: current.screenGeneration },
+      });
+    }
     return ref;
   }
   let pendingAttachments = 0;

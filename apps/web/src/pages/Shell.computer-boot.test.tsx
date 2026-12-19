@@ -376,6 +376,45 @@ async function openPanelAndStartComputer() {
   expect(bootCalls).toEqual(["chief"]);
 }
 
+it("opens a private member computer directly from its transcript card", async () => {
+  const memberGrant = "private-grant";
+  const initial = bootstrap();
+  initial.bots[0] = {
+    ...chief,
+    chatAccess: { kind: "member", grant: memberGrant, revision: "1", canWithdraw: false },
+  };
+  const thread: ThreadSnapshot = {
+    ...snapshot(currentComputer),
+    memberGrant,
+    cursor: 1,
+    messages: [
+      {
+        id: "card",
+        threadId: chief.threadId!,
+        seq: 1,
+        runId: "run-1",
+        botId: chief.id,
+        role: "bot",
+        blocks: [{ kind: "computer", text: "Check the preview", state: "Done" }],
+        createdAt: chief.createdAt,
+      },
+    ],
+  };
+  boundary.bootstrap.mockResolvedValue({ ...initial, thread });
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation((path, ...args) =>
+    path === "threads.get" ? Promise.resolve(thread) : fallback(path, ...args),
+  );
+  await render();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-card-open"]')!);
+  expect(callsTo("computer.boot")[0]?.[1]).toMatchObject({ botId: chief.id, memberGrant });
+  currentComputer = status(chief.id, "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  expect(document.querySelector('[data-testid="computer-chrome"]')?.textContent).toContain(
+    "Watching",
+  );
+});
+
 it("restores a tool already running when switching to another Bot's chat", async () => {
   const worker = snapshot(status("worker"));
   const run: NonNullable<ThreadSnapshot["run"]> = {

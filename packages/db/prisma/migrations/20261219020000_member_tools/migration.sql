@@ -41,7 +41,9 @@ BEGIN
     "controlBotId"=NULL, "controlRunId"=NULL, "controlFence"="controlFence"+1,
     "memberCleanup"=CASE WHEN retire THEN 'retire' ELSE 'stop' END,
     "memberThreadId"=CASE WHEN NOT retire THEN OLD.id END,
-    "scopeKey"=CASE WHEN retire THEN 'retired:' || id ELSE "scopeKey" END, "updatedAt"=now()
+    "scopeKey"=CASE WHEN retire THEN 'retired:' || id ELSE "scopeKey" END,
+    -- The grant blocks activation. Keep the boot claim so its worker can record and stop the candidate.
+    "updatedAt"=CASE WHEN state IN ('booting','restoring') THEN "updatedAt" ELSE now() END
   WHERE "memberThreadId"=OLD.id;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
@@ -56,11 +58,13 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF TG_TABLE_NAME='space_members' THEN
     UPDATE public.computers SET "memberCleanup"='retire', "memberThreadId"=NULL,
-      "scopeKey"='retired:' || id, "updatedAt"=now()
+      "scopeKey"='retired:' || id,
+      "updatedAt"=CASE WHEN state IN ('booting','restoring') THEN "updatedAt" ELSE now() END
     WHERE scope='member' AND "spaceId"=OLD."spaceId" AND "userId"=OLD."userId";
   ELSE
     UPDATE public.computers SET "memberCleanup"='retire', "memberThreadId"=NULL,
-      "scopeKey"='retired:' || id, "updatedAt"=now()
+      "scopeKey"='retired:' || id,
+      "updatedAt"=CASE WHEN state IN ('booting','restoring') THEN "updatedAt" ELSE now() END
     WHERE "memberThreadId" IN (SELECT id FROM public.threads WHERE "memberBotId"=OLD.id);
   END IF;
   RETURN NULL;

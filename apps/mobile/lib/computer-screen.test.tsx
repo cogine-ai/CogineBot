@@ -285,32 +285,35 @@ describe("computer screen", () => {
     );
   }
 
-  it("only resets a failed member computer after confirmation and refreshes its private status", async () => {
-    route.memberGrant = "current-grant";
-    respond({
-      ...botWorking,
-      busyBotName: null,
-      state: "error",
-      powerState: "needs_recovery",
-      screenAvailable: false,
-    });
-    const view = await render();
-    const reset = Array.from(view.querySelectorAll("button")).find(
-      (button) => button.textContent === "Reset computer",
-    );
-    expect(view.textContent).not.toContain("Recover computer");
-    expect(view.textContent).not.toContain("Update computer");
-    await act(async () => reset!.click());
-    expect(calls("computer/reset")).toHaveLength(0);
-    expect(alert.mock.calls[0]?.[0]).toBe("Reset computer?");
-    respond(botWorking);
-    await act(async () => alert.mock.calls[0]![2][1].onPress());
-    await settle();
-    const target = { botId: "bot-1", memberGrant: "current-grant" };
-    expect(calls("computer/reset")).toEqual([["computer/reset", target]]);
-    expect(calls("computer/status").at(-1)?.[1]).toEqual(target);
-    expect(view.textContent).not.toContain("Reset computer");
-  });
+  it.each(["needs_recovery", undefined] as const)(
+    "confirms a failed member reset and refreshes private status (powerState=%s)",
+    async (powerState) => {
+      route.memberGrant = "current-grant";
+      respond({
+        ...botWorking,
+        busyBotName: null,
+        state: "error",
+        powerState,
+        screenAvailable: false,
+      });
+      const view = await render();
+      const reset = Array.from(view.querySelectorAll("button")).find(
+        (button) => button.textContent === "Reset computer",
+      );
+      expect(view.textContent).not.toContain("Recover computer");
+      expect(view.textContent).not.toContain("Update computer");
+      await act(async () => reset!.click());
+      expect(calls("computer/reset")).toHaveLength(0);
+      expect(alert.mock.calls[0]?.[0]).toBe("Reset computer?");
+      respond(botWorking);
+      await act(async () => alert.mock.calls[0]![2][1].onPress());
+      await settle();
+      const target = { botId: "bot-1", memberGrant: "current-grant" };
+      expect(calls("computer/reset")).toEqual([["computer/reset", target]]);
+      expect(calls("computer/status").at(-1)?.[1]).toEqual(target);
+      expect(view.textContent).not.toContain("Reset computer");
+    },
+  );
 
   it("opens the full window from the preview without taking control from the bot", async () => {
     respond(botWorking);

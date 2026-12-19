@@ -13,6 +13,7 @@ import {
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
 import type { ComputerUpdate } from "@rakazo/contracts";
+import { canResetMemberComputer } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, parseScreenLeaseId, screenLeaseId } from "@rakazo/core";
 import type { Computer, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { expireComputerExecutionLeases, Prisma, parseComputerMode } from "@rakazo/db";
@@ -39,7 +40,7 @@ import {
   saveComputerBeforeStop,
   stoppedComputerControl,
 } from "./computer-power.js";
-import { toComputerRef } from "./computer-support.js";
+import { runsOnComputer, toComputerRef } from "./computer-support.js";
 import {
   ComputerCheckpointChangedError,
   ensureComputerWorkspaceLayout,
@@ -151,7 +152,7 @@ async function hasLiveForeignRunLease(
   const live = await prisma.run.findFirst({
     where: {
       status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
-      bot: { computerId },
+      ...runsOnComputer(computerId),
       leaseExpiresAt: { gt: new Date() },
       ...(exceptRunId ? { id: { not: exceptRunId } } : {}),
     },
@@ -197,6 +198,7 @@ export async function quarantineAbandonedComputerOperation(
   computer: {
     id: string;
     state: string;
+    memberCleanup?: string | null;
     kind: string;
     providerRef: string | null;
     screenGeneration: number;
@@ -205,8 +207,10 @@ export async function quarantineAbandonedComputerOperation(
   },
   context?: AdapterContext,
 ): Promise<boolean> {
-  const startedAt =
-    computer.stopRequestedAt ?? (computer.state === "restoring" ? computer.updatedAt : null);
+  const starting =
+    computer.state === "restoring" ||
+    (computer.state === "booting" && computer.memberCleanup === "stop");
+  const startedAt = computer.stopRequestedAt ?? (starting ? computer.updatedAt : null);
   if (
     !startedAt ||
     !computerStopClaimIsStale(startedAt) ||
@@ -230,7 +234,7 @@ export async function quarantineAbandonedComputerOperation(
     data: {
       state: "quarantined",
       stopRequestedAt: null,
-      ...(state === "restoring" ? { restorePending: true } : {}),
+      ...(starting ? { restorePending: true } : {}),
       ...stoppedComputerControl,
     },
   });
@@ -588,6 +592,13 @@ export async function provisionComputer(
     );
     const providerAuthority = authorityFor(ref);
     provisioned = providerAuthority ? { ...ref, providerAuthority } : ref;
+    // A withdrawn boot may never reach restore. Record its new resource before provider setup.
+    if (
+      existing.scope === "member" &&
+      (ref.providerRef !== claimRef.providerRef || ref.kind !== claimRef.kind)
+    ) {
+      await markRestorePending(provisioned);
+    }
     runtimeStartedAt = undefined;
     if (
       ref.kind !== "desktop" &&
@@ -680,7 +691,11 @@ export async function provisionComputer(
       const target = { providerRef: ref.providerRef, kind: ref.kind };
       const startedAt = new Date(Math.max(Date.now(), claimStamp.getTime() + 1));
       const current = await deps.prisma.computer.updateMany({
-        where: { ...bootClaim(), stopRequestedAt: null },
+        where: {
+          ...bootClaim(),
+          stopRequestedAt: null,
+          ...(existing.scope === "member" && linked),
+        },
         data: {
           ...target,
           ...(ref.providerAuthority ? { providerAuthority: ref.providerAuthority } : {}),
@@ -700,7 +715,11 @@ export async function provisionComputer(
         const stamp = new Date(Math.max(Date.now(), claimStamp.getTime() + 1));
         renewal = deps.prisma.computer
           .updateMany({
-            where: { ...bootClaim(), stopRequestedAt: null },
+            where: {
+              ...bootClaim(),
+              stopRequestedAt: null,
+              ...(existing.scope === "member" && linked),
+            },
             data: { updatedAt: stamp },
           })
           .then(({ count }) => {
@@ -1320,9 +1339,10 @@ export async function replaceComputer(
   if (member) {
     const pendingSince =
       existing.stopRequestedAt ?? (existing.state === "restoring" ? existing.updatedAt : null);
-    const failed = existing.state === "needs_recovery" || existing.state === "quarantined";
-    if (mode !== "reset" || !(failed || computerStopClaimIsStale(pendingSince)))
-      throw new ComputerBusyError();
+    const allowed = pendingSince
+      ? computerStopClaimIsStale(pendingSince)
+      : canResetMemberComputer(existing.state);
+    if (mode !== "reset" || !allowed) throw new ComputerBusyError();
   }
   const previousState = existing.state;
   const previousControl = handBackIdleTakeover

@@ -51,12 +51,29 @@ describe("sandbox idle", () => {
       const h = idleHarness();
       Object.assign(h.computer, {
         scope: "member",
+        memberCleanup: "stop",
         state,
         updatedAt: new Date(Date.now() - 61 * 60_000),
       });
-      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, true);
+      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, h.computer.screenGeneration);
       expect(h.sandbox.stop).toHaveBeenCalledOnce();
-      expect(h.computer.state).toBe("suspended");
+      expect(h.computer).toMatchObject({ state: "suspended", memberCleanup: null });
+    },
+  );
+
+  it.each([null, "stop"])(
+    "ignores a previous withdrawal after reauthorization (cleanup=%s)",
+    async (memberCleanup) => {
+      const h = idleHarness();
+      const generation = h.computer.screenGeneration;
+      Object.assign(h.computer, {
+        scope: "member",
+        memberCleanup,
+        screenGeneration: memberCleanup ? generation + 1 : generation,
+      });
+      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, generation);
+      expect(h.sandbox.stop).not.toHaveBeenCalled();
+      expect(h.computer).toMatchObject({ state: "running", memberCleanup });
     },
   );
 

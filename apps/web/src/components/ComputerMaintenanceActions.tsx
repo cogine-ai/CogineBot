@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ComputerStatus } from "@rakazo/contracts";
-import { computerStateRequiresRecovery } from "@rakazo/contracts";
+import { canResetMemberComputer } from "@rakazo/contracts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,14 +48,14 @@ export function ComputerMaintenanceActions({
   const blocked = computer.recoveryBlocked === true;
   const busy =
     Boolean(computer.busyBotName) || computer.state === "booting" || computer.state === "stopping";
+  const failed = canResetMemberComputer(computer.state);
   const canReplace =
-    computerStateRequiresRecovery(computer.state) ||
-    computer.state === "error" ||
+    failed ||
     computer.state === "running" ||
     computer.state === "suspended" ||
     computer.state === "stopped";
   const showRecover = !memberGrant && canReplace;
-  const showReset = memberGrant ? computerStateRequiresRecovery(computer.state) : canReplace;
+  const showReset = memberGrant ? failed : canReplace;
   const showUpdate = !memberGrant && computer.canUpdate;
   const hasActions = showRecover || showReset || showUpdate;
   if (!hasActions) return null;

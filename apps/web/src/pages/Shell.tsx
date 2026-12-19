@@ -5784,6 +5784,10 @@ export function ShellPage() {
     if (!id) return false;
     const bot = botsRef.current.find((candidate) => candidate.id === id);
     if (!bot) return false;
+    if (privateGrant) {
+      if (id !== active?.id) return false;
+      setPrivatePanel(privateGrant);
+    }
     if (computerBotIdRef.current !== id) {
       invalidateComputerBoot();
       setComputerError(null);
