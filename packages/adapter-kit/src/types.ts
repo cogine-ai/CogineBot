@@ -860,6 +860,8 @@ export interface AgentRuntimeCapabilities {
   compaction: boolean;
   tools: boolean;
   scripted: boolean;
+  /** True when the runtime partitions large toolsets into a single unified 2-hop `find_tool` + `use_tool` registry. */
+  unifiedToolCatalog?: boolean;
 }
 
 export interface VoiceInfo {

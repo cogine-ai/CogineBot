@@ -30,7 +30,7 @@ import { MAX_SELF_RECOVERIES_PER_RUN } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { uncertainEffectResult } from "./approval-effect.js";
 import { automated } from "./automated-messages.js";
-import { FIND_TOOL, LEGACY_DIRECT_BUILTIN_TOOLS, USE_TOOL } from "./builtin-tool-bridge.js";
+import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { withCloudflareGatewayAuth } from "./cloudflare-ai-gateway.js";
 import {
   ModelOutputRecoveryError,
@@ -41,6 +41,7 @@ import {
 import type { EventQueue, ToolCallBudget, ToolHost } from "./pi-agent-tools.js";
 import {
   describeToolActivity,
+  legacyDirectDeferredMap,
   maxToolCallsPerTurn,
   partitionRuntimeTools,
   serializeToolResult,
@@ -193,6 +194,7 @@ export class PiAgentRuntime implements AgentRuntime {
         compaction: true,
         tools: true,
         scripted: false,
+        unifiedToolCatalog: true,
       },
     };
   }
@@ -328,6 +330,7 @@ export class PiAgentRuntime implements AgentRuntime {
           request.deferComputerTools,
         );
         const deferredNames = deferredTools.map(({ name }) => name);
+        const legacyDirectDeferred = legacyDirectDeferredMap(deferredTools);
         const hasToolBridge = deferredNames.length > 0;
         const bridgeToolNames = hasToolBridge
           ? new Set(
@@ -995,17 +998,17 @@ export class PiAgentRuntime implements AgentRuntime {
                 }
                 let invocation = call;
                 let tool = tools.find((candidate) => candidate.name === call.name);
-                // A saved call may predate a built-in moving behind the bridge.
-                if (
-                  !tool &&
-                  LEGACY_DIRECT_BUILTIN_TOOLS.has(call.name) &&
-                  deferredNames.includes(call.name)
-                ) {
+                // A saved call may predate a built-in or external connector tool moving behind
+                // the bridge (handling both raw and `namedAgentTools`-normalized wire names).
+                const legacyDeferredTarget = !tool
+                  ? legacyDirectDeferred.get(call.name)
+                  : undefined;
+                if (legacyDeferredTarget) {
                   tool = tools.find((candidate) => candidate.name === USE_TOOL);
                   invocation = {
                     ...call,
                     name: USE_TOOL,
-                    arguments: { name: call.name, arguments: call.arguments },
+                    arguments: { name: legacyDeferredTarget.name, arguments: call.arguments },
                   };
                 }
                 if (!tool) throw new Error("Pending checkpoint tool is no longer available");

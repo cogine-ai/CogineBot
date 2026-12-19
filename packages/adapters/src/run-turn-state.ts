@@ -7,10 +7,14 @@ import {
 import type { PrismaClient } from "@rakazo/db";
 import { dropRunTurnCheckpoint, saveRunTurnCheckpoint } from "@rakazo/db";
 import { approvedEffectOccurrence } from "./approval-effect.js";
-import { FIND_TOOL, LEGACY_DIRECT_BUILTIN_TOOLS, USE_TOOL } from "./builtin-tool-bridge.js";
+import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { SEMANTIC_MEMORY_MUTATION_TOOLS } from "./memory-tools.js";
 import { preparePageToolRequest, SAVE_PAGE_TOOL } from "./page-tool-request.js";
-import { namedAgentTools, partitionRuntimeTools } from "./pi-runtime.js";
+import {
+  legacyDirectDeferredMap,
+  namedAgentTools,
+  partitionRuntimeTools,
+} from "./pi-agent-tools.js";
 import { createProtectedToolTranscriptSanitizer } from "./protected-tool-checkpoint.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
 import { restoreTurnCheckpoint, unresolvedTurnCheckpointCalls } from "./turn-checkpoint.js";
@@ -87,6 +91,39 @@ export interface RunTurnCheckpointState {
 }
 
 /** Restore saved assignments and tool availability; execution still rechecks parameters and policy. */
+const LEGACY_CATALOG_TOOL_RE =
+  /^(?:mcp|connectors|native|installed|pipedream)_(?:search_tools|load_tool|execute_tool)$/;
+
+export function isLegacyCatalogToolName(name: string): boolean {
+  return LEGACY_CATALOG_TOOL_RE.test(name);
+}
+
+/**
+ * Inspects an actual persisted Pi turn checkpoint (`external_effects.kind = "runtime_checkpoint"`)
+ * to determine whether any unresolved tool call targets a legacy 3-hop catalog wrapper.
+ * Never regex-scans raw assistant/user prose.
+ */
+export function checkpointHasLegacyCatalogTool(blob: string | undefined, runId: string): boolean {
+  if (!blob) return false;
+  try {
+    const connectionApproval = readConnectionApprovalCheckpoint(blob);
+    const sharedPageApproval = connectionApproval
+      ? undefined
+      : readSharedPageApprovalCheckpoint(blob, runId);
+    const transcript =
+      connectionApproval || sharedPageApproval
+        ? (connectionApproval ?? sharedPageApproval)?.transcript
+        : blob;
+    if (!transcript) return false;
+    const parsed = JSON.parse(transcript) as { messages?: unknown };
+    if (!Array.isArray(parsed.messages)) return false;
+    const unresolved = unresolvedTurnCheckpointCalls(parsed.messages as never);
+    return unresolved.some((call) => isLegacyCatalogToolName(call.name));
+  } catch {
+    return false;
+  }
+}
+
 export function createRunTurnCheckpointState(input: {
   runId: string;
   blob?: string;
@@ -131,11 +168,10 @@ export function createRunTurnCheckpointState(input: {
   const unresolved = new Set(unresolvedTurnCheckpointCalls(saved.messages));
   if (![...unresolved].some((call) => call.id === saved.pendingToolCallId))
     throw new Error("Unsupported turn checkpoint");
-  // A checkpoint from before a built-in became deferred can still name it directly.
+  // A checkpoint from before a built-in or external connector tool became deferred can still
+  // name it directly (either by raw name or by its `namedAgentTools`-normalized wire name).
   const available = new Map([
-    ...deferred
-      .filter(({ name }) => LEGACY_DIRECT_BUILTIN_TOOLS.has(name))
-      .map((tool) => [tool.name, tool] as const),
+    ...legacyDirectDeferredMap(deferred),
     ...namedTools.map(({ name, tool }) => [name, tool] as const),
   ]);
   const isBridge = (tool: ConnectorTool) =>

@@ -292,6 +292,13 @@ export class McpConnector implements ConnectorProvider {
     return lazyCatalogTools(catalogToolPrefix("mcp"), "mcp", "MCP", catalogEntries(tools));
   }
 
+  async discoverCatalogTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    const origins = new Set<string>();
+    const tools = await this.authorizedTools(context, origins, { useRunCache: false });
+    this.offeredOrigins.set(context, origins);
+    return tools;
+  }
+
   offeredMcpOrigins(context: AdapterContext): ReadonlySet<string> | undefined {
     return this.offeredOrigins.get(context);
   }

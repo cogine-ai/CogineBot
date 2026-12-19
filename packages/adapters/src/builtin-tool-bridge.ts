@@ -8,6 +8,7 @@ import {
   REGISTRY_MAX_GROUP_LENGTH,
   REGISTRY_MAX_NAMES_LOOKUP,
   REGISTRY_MAX_QUERY_LENGTH,
+  REGISTRY_MAX_SCHEMA_BYTES,
   REGISTRY_MAX_TOOL_ID_LENGTH,
 } from "./tool-registry.js";
 import { isWorkPoolTool } from "./work-pool-tools.js";
@@ -122,14 +123,33 @@ export function partitionTools(
   const isDeferrableExternal = (tool: ConnectorTool) =>
     !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
     !isWorkPoolTool(tool.name) &&
-    !isLazyCatalogControlRoute(tool.route);
+    !isLazyCatalogControlRoute(tool.route) &&
+    tool.name !== FIND_TOOL &&
+    tool.name !== USE_TOOL;
   const externalCount = tools.filter(isDeferrableExternal).length;
   const deferExternal = externalCount > DIRECT_TOOL_LIMIT;
   const shouldDefer = (tool: ConnectorTool) =>
     isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
-  const deferred = tools.filter(shouldDefer);
-  const listed = tools.filter((tool) => !shouldDefer(tool));
-  return { listed: deferred.length ? [...listed, ...bridgeTools(deferred)] : listed, deferred };
+  // Enforce the 100KB L2 schema ceiling ONCE at partition time for deferred external tools so
+  // L0 capability map, L1 find_tool, checkpoint state, and use_tool all share one exact view.
+  const isOversizedDeferredExternal = (tool: ConnectorTool) =>
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > REGISTRY_MAX_SCHEMA_BYTES;
+  const deferred = tools.filter((tool) => shouldDefer(tool) && !isOversizedDeferredExternal(tool));
+  if (deferred.length === 0) {
+    // No bridge is emitted when nothing is deferred, so an ordinary connector tool named
+    // `use_tool` / `find_tool` remains intact without being treated as the built-in bridge,
+    // while still excluding any >100KB external schemas that would have been deferred.
+    return {
+      listed: tools.filter((tool) => !(shouldDefer(tool) && isOversizedDeferredExternal(tool))),
+      deferred: [],
+    };
+  }
+  // When the bridge IS active, never allow external tools to shadow `find_tool` or `use_tool`.
+  const listed = tools.filter(
+    (tool) => !shouldDefer(tool) && tool.name !== FIND_TOOL && tool.name !== USE_TOOL,
+  );
+  return { listed: [...listed, ...bridgeTools(deferred)], deferred };
 }
 
 function resolveBuiltinDomain(toolName: string): string | undefined {

@@ -573,6 +573,7 @@ import {
   isWaitSetBarrierSafeToSkip,
   loadPeerWaitSet,
 } from "./peer-waitset.js";
+import { partitionRuntimeTools } from "./pi-agent-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
 import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
@@ -660,8 +661,10 @@ import {
 } from "./run-trust.js";
 import type { RunTurnCheckpointState } from "./run-turn-state.js";
 import {
+  checkpointHasLegacyCatalogTool,
   claimTurnEffectOccurrence,
   createRunTurnCheckpointState,
+  isLegacyCatalogToolName,
   persistRunTurnCheckpoint,
 } from "./run-turn-state.js";
 import {
@@ -2916,8 +2919,43 @@ export function createRunExecutor(deps: ExecutorDeps) {
           lease: { owner: workerId, fence },
         });
 
+        // Use unified raw catalog discovery only when the runtime declares unifiedToolCatalog
+        // (i.e. partitions all tools into the single 2-hop `find_tool` + `use_tool` registry).
+        // Fall back to legacy 3-hop `discoverTools` for scripted/non-unified runtimes or in-flight
+        // pre-2.2 runs that already hold a persisted legacy catalog checkpoint or approved effect.
+        const runtimeSupportsUnifiedCatalog = Boolean(
+          !scripted && deps.runtime.describe().capabilities.unifiedToolCatalog,
+        );
+        const canCheckUnifiedCatalog = Boolean(
+          runtimeSupportsUnifiedCatalog && deps.connector?.discoverCatalogTools,
+        );
+        const [preloadedTurnCheckpointResult, preloadedApprovedEffects] = canCheckUnifiedCatalog
+          ? await Promise.all([
+              loadRunTurnCheckpoint(deps.prisma, run).then(
+                (blob) => ({ ok: true as const, blob }),
+                (error: unknown) => ({ ok: false as const, error }),
+              ),
+              deps.prisma.externalEffect.findMany({
+                where: { runId, status: "approved" },
+                orderBy: APPROVED_EFFECT_REPLAY_ORDER,
+                select: { id: true, idempotencyKey: true, kind: true, request: true },
+              }),
+            ])
+          : [undefined, undefined];
+        const hasLegacyCatalogCheckpoint = Boolean(
+          (preloadedTurnCheckpointResult?.ok &&
+            checkpointHasLegacyCatalogTool(preloadedTurnCheckpointResult.blob, runId)) ||
+            preloadedApprovedEffects?.some(
+              (effect) =>
+                isLegacyCatalogToolName(effect.kind) ||
+                Boolean(catalogApprovalDetails(effect.request, CATALOG_APPROVAL_TOOL)),
+            ),
+        );
+        const useUnifiedCatalog = Boolean(canCheckUnifiedCatalog && !hasLegacyCatalogCheckpoint);
         const discoveredPromise = deps.connector
-          ? deps.connector.discoverTools(context)
+          ? useUnifiedCatalog
+            ? deps.connector.discoverCatalogTools!(context)
+            : deps.connector.discoverTools(context)
           : Promise.resolve([]);
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
@@ -3790,11 +3828,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         const pageToolOffered = tools.some((tool) => tool.name === SAVE_PAGE_TOOL);
         const t3ModelContext = tools.length ? deps.t3ModelContext?.(context) : undefined;
-        const loadedApprovedEffects = await deps.prisma.externalEffect.findMany({
-          where: { runId, status: "approved" },
-          orderBy: APPROVED_EFFECT_REPLAY_ORDER,
-          select: { id: true, idempotencyKey: true, kind: true, request: true },
-        });
+        const loadedApprovedEffects =
+          preloadedApprovedEffects ??
+          (await deps.prisma.externalEffect.findMany({
+            where: { runId, status: "approved" },
+            orderBy: APPROVED_EFFECT_REPLAY_ORDER,
+            select: { id: true, idempotencyKey: true, kind: true, request: true },
+          }));
         if (
           isSteeringContinuation &&
           loadedApprovedEffects.some(
@@ -4251,9 +4291,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let turnState: RunTurnCheckpointState;
         let markerOnlyPageEffect: Awaited<ReturnType<typeof loadRestoredSharedPageEffect>>;
         try {
-          const turnCheckpoint = scripted
-            ? undefined
-            : await loadRunTurnCheckpoint(deps.prisma, run);
+          let turnCheckpoint: string | undefined;
+          if (!scripted) {
+            if (preloadedTurnCheckpointResult) {
+              if (!preloadedTurnCheckpointResult.ok) throw preloadedTurnCheckpointResult.error;
+              turnCheckpoint = preloadedTurnCheckpointResult.blob;
+            } else {
+              turnCheckpoint = await loadRunTurnCheckpoint(deps.prisma, run);
+            }
+          }
           turnState = createRunTurnCheckpointState({
             runId,
             blob: turnCheckpoint,
@@ -5160,10 +5206,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             nextApprovedTool,
             sameBoundResource || sameCatalogTarget,
           );
+          let isApprovedReplay = false;
           if (
             nextApprovedTool &&
             (nextApprovedTool === name || sameBoundResource || sameCatalogTarget)
           ) {
+            isApprovedReplay = true;
             const pathError = approvalReplayPathError(
               name,
               catalogRemapped,
@@ -5517,6 +5565,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
               };
             args = { ...args, url: outboundUrl };
             effectRequest = args;
+          }
+          if (
+            viaConnector &&
+            useUnifiedCatalog &&
+            !isApprovedReplay &&
+            !catalogRemapped &&
+            !resolvedTool &&
+            liveRoute?.resourceId
+          ) {
+            try {
+              const validated = await deps.connector?.assertCallArgs?.(
+                { ...connectorCall, tool: name, args, route: liveRoute },
+                connectorContext,
+              );
+              if (!validated && connectorTool?.inputSchema) {
+                assertConnectorToolArgs(connectorTool.inputSchema, args);
+              }
+            } catch (error) {
+              return { error: sanitizeConnectorError(error) };
+            }
           }
           const rules = await loadApprovalRules();
           const siteTrusted = Boolean(
@@ -10696,10 +10764,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 )
               ? peerInboxPrompt(peerInbox, (text) => redactSecrets(text, runSecrets))
               : initialPrompt;
+        const approvalPartition = runtimeSupportsUnifiedCatalog
+          ? partitionRuntimeTools(tools, false)
+          : undefined;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
           (request) => redactSecrets(JSON.stringify(request), runSecrets),
-          { exposedToolNames: new Set(tools.map((tool) => tool.name)) },
+          approvalPartition
+            ? {
+                exposedToolNames: new Set(approvalPartition.listed.map((tool) => tool.name)),
+                deferredToolNames: new Set(approvalPartition.deferred.map((tool) => tool.name)),
+              }
+            : { exposedToolNames: new Set(tools.map((tool) => tool.name)) },
         );
         // A helper cannot persist the parent's transcript. Resolve its exact saved call
         // before other requests even when its status is no longer in the approval queue.

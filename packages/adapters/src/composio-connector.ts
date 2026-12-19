@@ -882,21 +882,11 @@ export class ConnectorRegistry implements ConnectorProvider {
     };
   }
 
-  async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
+  private mergeDiscoveredTools(
+    providerTools: readonly (readonly [string, readonly ConnectorTool[]])[],
+  ): ConnectorTool[] {
     const discovered: ConnectorTool[] = [];
     const used = new Set<string>();
-    const providerTools = await Promise.all(
-      [...this.providers].map(async ([connectorId, provider]) => {
-        try {
-          return [connectorId, await provider.discoverTools(context)] as const;
-        } catch (error) {
-          getLogger().error("connector discovery failed", sanitizeComposioError(error), {
-            "connector.id": connectorId,
-          });
-          return [connectorId, []] as const;
-        }
-      }),
-    );
     for (const [connectorId, tools] of providerTools) {
       for (const tool of tools) {
         let name = tool.name;
@@ -915,6 +905,41 @@ export class ConnectorRegistry implements ConnectorProvider {
       }
     }
     return discovered;
+  }
+
+  async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    const providerTools = await Promise.all(
+      [...this.providers].map(async ([connectorId, provider]) => {
+        try {
+          return [connectorId, await provider.discoverTools(context)] as const;
+        } catch (error) {
+          getLogger().error("connector discovery failed", sanitizeComposioError(error), {
+            "connector.id": connectorId,
+          });
+          return [connectorId, []] as const;
+        }
+      }),
+    );
+    return this.mergeDiscoveredTools(providerTools);
+  }
+
+  async discoverCatalogTools(context: AdapterContext): Promise<ConnectorTool[]> {
+    const providerTools = await Promise.all(
+      [...this.providers].map(async ([connectorId, provider]) => {
+        try {
+          const tools = provider.discoverCatalogTools
+            ? await provider.discoverCatalogTools(context)
+            : await provider.discoverTools(context);
+          return [connectorId, tools] as const;
+        } catch (error) {
+          getLogger().error("connector catalog discovery failed", sanitizeComposioError(error), {
+            "connector.id": connectorId,
+          });
+          return [connectorId, []] as const;
+        }
+      }),
+    );
+    return this.mergeDiscoveredTools(providerTools);
   }
 
   /** Catalog tools by id from every provider that can list them; one that fails adds none. */

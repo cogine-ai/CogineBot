@@ -184,7 +184,10 @@ export function approvalReplayEffectToolName(
 export function buildApprovalContinuation(
   approvedEffects: readonly { kind: string; request: unknown }[],
   formatRequest: (request: unknown) => string,
-  options?: { exposedToolNames?: ReadonlySet<string> },
+  options?: {
+    exposedToolNames?: ReadonlySet<string>;
+    deferredToolNames?: ReadonlySet<string>;
+  },
 ): string | undefined {
   if (approvedEffects.length === 0) return undefined;
   return [
@@ -236,10 +239,14 @@ export function buildApprovalContinuation(
         if (!exposed || exposed.has(wrapper)) {
           return `${wrapper}: ${formatRequest(catalogApprovalArguments(catalog))}`;
         }
-        // Catalog shrank: wrapper is gone — resume as the matching direct tool.
+        // Catalog shrank or migrated to unified registry: resume as direct or `use_tool`.
         const innerArgs = catalogApprovalInnerArgs(catalog) ?? {};
+        const deferred = options?.deferredToolNames;
         if (exposed.has(effect.kind)) {
           return `${effect.kind}: ${formatRequest(innerArgs)}`;
+        }
+        if (deferred?.has(effect.kind)) {
+          return `${USE_TOOL}: ${formatRequest({ name: effect.kind, arguments: innerArgs })}`;
         }
         const target = parseCatalogApprovalTarget(catalog.args);
         const connectorId = catalogApprovalConnectorId(catalog.toolName);
@@ -250,13 +257,20 @@ export function buildApprovalContinuation(
         if (uniquified && exposed.has(uniquified)) {
           return `${uniquified}: ${formatRequest(innerArgs)}`;
         }
+        if (uniquified && deferred?.has(uniquified)) {
+          return `${USE_TOOL}: ${formatRequest({ name: uniquified, arguments: innerArgs })}`;
+        }
         return `${effect.kind}: ${formatRequest(innerArgs)}`;
       }
       const bound = boundDirectApprovalDetails(effect.request, CATALOG_APPROVAL_TOOL);
       if (bound) {
         const exposed = options?.exposedToolNames;
+        const deferred = options?.deferredToolNames;
         if (!exposed || exposed.has(effect.kind)) {
           return `${effect.kind}: ${formatRequest(bound.args)}`;
+        }
+        if (deferred?.has(effect.kind)) {
+          return `${USE_TOOL}: ${formatRequest({ name: effect.kind, arguments: bound.args })}`;
         }
         // Name collision uniquify can rename the direct tool while the catalog is still
         // small — prefer that exposed name over a catalog wrapper that does not exist yet.
@@ -266,6 +280,9 @@ export function buildApprovalContinuation(
             : undefined;
         if (uniquified && exposed.has(uniquified)) {
           return `${uniquified}: ${formatRequest(bound.args)}`;
+        }
+        if (uniquified && deferred?.has(uniquified)) {
+          return `${USE_TOOL}: ${formatRequest({ name: uniquified, arguments: bound.args })}`;
         }
         const wrapper = catalogExecuteToolName(bound.route.connectorId);
         if (exposed.has(wrapper)) {
