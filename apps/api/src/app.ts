@@ -765,6 +765,7 @@ async function buildApp(
     peer: deploymentTransferPeer ?? createDeploymentTransferPeer(),
   });
   const router = createRouter({
+    email,
     routineClock,
     deploymentTransfer,
     pageSharingEnabled: env.pageSharingEnabled,

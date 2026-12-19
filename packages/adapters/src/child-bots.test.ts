@@ -1904,7 +1904,13 @@ describe("archiveBot", () => {
         home: {} as AgentHomeStore,
         jobs: { cancel } as unknown as JobPublisher,
       },
-      { id: "bot-1", spaceId: "workspace-1", name: "Researcher", archivedAt: null },
+      {
+        id: "bot-1",
+        spaceId: "workspace-1",
+        name: "Researcher",
+        archivedAt: null,
+        teamMaintainerId: null,
+      },
       context,
     );
 
@@ -1982,6 +1988,8 @@ describe("archiveBot", () => {
           updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         },
         bot: {
+          findUniqueOrThrow: vi.fn().mockResolvedValue({ screenGeneration: 1 }),
+          findUnique: vi.fn().mockResolvedValue({ id: "bot-1" }),
           updateMany: vi
             .fn()
             .mockResolvedValueOnce({ count: 0 })
@@ -2027,7 +2035,13 @@ describe("archiveBot", () => {
           home,
           jobs: { cancel: vi.fn() } as unknown as JobPublisher,
         },
-        { id: "bot-1", spaceId: "workspace-1", name: "Researcher", archivedAt },
+        {
+          id: "bot-1",
+          spaceId: "workspace-1",
+          name: "Researcher",
+          archivedAt,
+          teamMaintainerId: null,
+        },
         { ...context, botId: "parent", runId: "parent-run", screenLeaseId: "parent-run:3" },
       ),
     ).rejects.toMatchObject({
@@ -2092,7 +2106,11 @@ describe("archiveBot", () => {
           findFirst: vi.fn().mockResolvedValue({ id: "computer-1" }),
           updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         },
-        bot: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        bot: {
+          findUniqueOrThrow: vi.fn().mockResolvedValue({ screenGeneration: 1 }),
+          findUnique: vi.fn().mockResolvedValue({ id: "bot-1" }),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        },
       }),
     );
     const prisma = {
@@ -2120,7 +2138,13 @@ describe("archiveBot", () => {
         home,
         jobs: { cancel: vi.fn() } as unknown as JobPublisher,
       },
-      { id: "bot-1", spaceId: "workspace-1", name: "Researcher", archivedAt: null },
+      {
+        id: "bot-1",
+        spaceId: "workspace-1",
+        name: "Researcher",
+        archivedAt: null,
+        teamMaintainerId: null,
+      },
       context,
     );
 
@@ -2204,6 +2228,7 @@ describe("archiveBot", () => {
           spaceId: "workspace-1",
           name: "Scout",
           archivedAt: null,
+          teamMaintainerId: null,
           computerId: team.id,
         },
         { ...context, botId: "parent-1", screenLeaseId: "run-parent:4" },

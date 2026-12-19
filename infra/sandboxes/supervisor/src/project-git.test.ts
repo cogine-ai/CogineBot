@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -65,6 +65,12 @@ it.skipIf(process.platform === "win32")(
       };
       commit("first");
       git("clone", "-q", "--bare", "source", "source.git");
+      git("init", "-q", "-b", "main", ".");
+      git("remote", "add", "origin", "https://github.com/org/repo.git");
+      mkdirSync(join(cwd, "repo"));
+      expect(run("fetch").status).not.toBe(0);
+      expect(git("branch", "-r")).toBe("");
+      rmSync(join(cwd, "repo"), { recursive: true });
       const interrupted = importGit.replace(
         'git -C "$stage/checkout" remote',
         'exit 42; git -C "$stage/checkout" remote',

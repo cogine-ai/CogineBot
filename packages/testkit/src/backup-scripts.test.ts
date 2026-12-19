@@ -323,7 +323,8 @@ process.exit(process.env.LOCK_BUSY === "1" ? 1 : 0);
         cwd: root,
         env: { ...env, ...overrides },
         encoding: "utf8",
-        timeout: 10_000,
+        // The production script runs a full archive, verification and retention pass.
+        timeout: script === "infra/compose/backup-prod.sh" ? 20_000 : 10_000,
       });
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();

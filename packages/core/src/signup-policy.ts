@@ -1,3 +1,5 @@
+import { InviteToken } from "@rakazo/contracts";
+
 export function parseAllowlist(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
@@ -52,6 +54,13 @@ export function emailAllowed(email: string, allowlist: string[]): boolean {
 /** Internal messaging users have no mailbox and cannot authenticate by email. */
 export function isMessagingEmail(email: string): boolean {
   return email.trim().toLowerCase().endsWith("@messaging.invalid");
+}
+
+export function spaceInvitationToken(hash: string): string | undefined {
+  const prefix = "#/join/";
+  return hash.startsWith(prefix)
+    ? InviteToken.safeParse(hash.slice(prefix.length)).data
+    : undefined;
 }
 
 /** A successful signup with an explicit null token awaits mailbox proof. */

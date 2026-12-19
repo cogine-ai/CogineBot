@@ -12,7 +12,7 @@ import type {
 } from "@rakazo/contracts";
 import { COMPUTER_DISK_USAGE_TIMEOUT_MS } from "@rakazo/contracts";
 import type { createRepos } from "@rakazo/db";
-import { computerScopeKey, IsolationError } from "@rakazo/db";
+import { computerScopeKey, IsolationError, memberTeamKey } from "@rakazo/db";
 
 type GetBot = ReturnType<typeof createRepos>["getBot"];
 type Bot = Awaited<ReturnType<GetBot>>;
@@ -26,8 +26,10 @@ export function ownedWorkspace(
   if (
     computer.spaceId !== actor.spaceId ||
     (computer.scope !== "team" && computer.scope !== "dedicated") ||
-    computer.scopeKey !== computerScopeKey(computer.scope, actor.spaceId, bot.id) ||
-    (computer.scope === "dedicated" && computer.userId !== actor.userId)
+    computer.userId !== actor.userId ||
+    (computer.scopeKey !== computerScopeKey(computer.scope, actor.spaceId, bot.id) &&
+      (computer.scope !== "team" ||
+        computer.scopeKey !== memberTeamKey(actor.spaceId, actor.userId)))
   )
     throw new IsolationError();
   if (computer.scope === "dedicated") return { kind: "dedicated" };

@@ -829,6 +829,7 @@ export function PluginsOverlay({
       const result = await refresh();
       if (!result) return;
       const { rows } = result;
+      setToolsTick((tick) => tick + 1);
       setCatalogError(
         unconfirmedRemovalId && connectionRemovalState(rows, unconfirmedRemovalId) === "revoked"
           ? t`Local access stopped · Provider confirmation pending`

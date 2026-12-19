@@ -42,6 +42,8 @@ import {
   CannotDeleteSpaceAsNonOwnerError,
   CannotRenameSpaceAsNonOwnerError,
   CollaborationRevisionConflictError,
+  cancelSpaceInvitations,
+  changeSpaceMember,
   claimEmptySpaceDeletionForMember,
   createExternalConversationRepos,
   createSpaceForMember,
@@ -61,6 +63,7 @@ import {
   readVoiceDefaults,
   recordCredentialAudit,
   recordSpaceVoiceChoice,
+  redeemSpaceInvitation,
   releaseSpaceDeletionClaim,
   renameSpaceForMember,
   renewSpaceDeletionClaim,
@@ -72,6 +75,7 @@ import {
   SpaceNotEmptyError,
   SpaceNotFoundError,
   selectSpaceVoicePreference,
+  spaceMembers,
   updateReadAloud,
   updateSpaceCollaborationForMember,
   updateSpaceWebsiteAccessForMember,
@@ -121,6 +125,12 @@ import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js"
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
 import { createHoldingRoutes } from "./router/holdings.js";
+import {
+  membershipAction,
+  revokeDepartedControl,
+  sendSpaceInvitation,
+  syncSpaceSeats,
+} from "./router/members.js";
 import { createModelRoutes } from "./router/models.js";
 import type { RouterDeps } from "./router/shared.js";
 import {
@@ -259,6 +269,56 @@ export function createRouter(deps: RouterDeps) {
       }),
     },
     spaces: {
+      members: authed.spaces.members.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          spaceMembers(deps.prisma, { ...actor, spaceId: input.spaceId }, Boolean(deps.email)),
+        ),
+      ),
+      invite: authed.spaces.invite.handler(({ context, input }) =>
+        membershipAction(context, (actor) => sendSpaceInvitation(deps, actor, input)),
+      ),
+      invitation: authed.spaces.invitation.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          redeemSpaceInvitation(deps.prisma, actor.userId, input.token, false),
+        ),
+      ),
+      join: authed.spaces.join.handler(({ context, input }) =>
+        membershipAction(context, async (actor) => {
+          const { spaceId, joined } = await redeemSpaceInvitation(
+            deps.prisma,
+            actor.userId,
+            input.token,
+            true,
+          );
+          if (!joined) await syncSpaceSeats(deps, spaceId);
+          return { spaceId };
+        }),
+      ),
+      cancelInvites: authed.spaces.cancelInvites.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          cancelSpaceInvitations(deps.prisma, { ...actor, spaceId: input.spaceId }),
+        ),
+      ),
+      addMember: authed.spaces.addMember.handler(({ context, input }) =>
+        membershipAction(context, (actor) =>
+          changeSpaceMember(deps.prisma, { ...actor, spaceId: input.spaceId }, input.userId, "add"),
+        ),
+      ),
+      removeMember: authed.spaces.removeMember.handler(({ context, input }) =>
+        membershipAction(context, async (actor) => {
+          const result = await changeSpaceMember(
+            deps.prisma,
+            { ...actor, spaceId: input.spaceId },
+            input.userId,
+            "remove",
+          );
+          await Promise.all([
+            revokeDepartedControl(deps, input.spaceId, input.userId),
+            syncSpaceSeats(deps, input.spaceId),
+          ]);
+          return result;
+        }),
+      ),
       list: authed.spaces.list.handler(async ({ context }) =>
         spaceNavigationDto(deps, context.actor, repos, groupRepos),
       ),
@@ -2163,20 +2223,18 @@ async function memberSpaceNavigation(
   repos: ReturnType<typeof createRepos>,
   groupRepos: ReturnType<typeof createGroupRepos>,
 ): Promise<SpaceNavigation> {
-  const currentSpace = await deps.prisma.space.findUnique({
-    where: { id: actor.spaceId },
-    select: { organizationId: true },
-  });
-  if (!currentSpace) throw new IsolationError();
-  const memberships = await deps.prisma.spaceMember.findMany({
-    where: { userId: actor.userId, organizationId: currentSpace.organizationId },
+  const joined = await deps.prisma.spaceMember.findMany({
+    where: { userId: actor.userId },
     select: {
       spaceId: true,
+      organizationId: true,
+      member: { select: { role: true } },
       role: true,
       space: {
         select: {
           name: true,
           isDefault: true,
+          createdByUserId: true,
           deletingAt: true,
           allowBotCollaboration: true,
           collaborationRevision: true,
@@ -2187,6 +2245,20 @@ async function memberSpaceNavigation(
     },
     orderBy: { createdAt: "asc" },
   });
+  const currentMembership = joined.find((membership) => membership.spaceId === actor.spaceId);
+  if (!currentMembership) throw new IsolationError();
+  // Invited guests can switch back home. Other organizations keep their own navigation.
+  const home = joined.find(
+    ({ space }) => space.isDefault && space.createdByUserId === actor.userId,
+  );
+  const includeGuests =
+    currentMembership.member.role === "guest" ||
+    currentMembership.organizationId === home?.organizationId;
+  const memberships = joined.filter(
+    ({ organizationId, member }) =>
+      organizationId === currentMembership.organizationId ||
+      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
+  );
   const spaceIds = memberships.map((membership) => membership.spaceId);
   const inactiveSpaceIds = spaceIds.filter((spaceId) => spaceId !== actor.spaceId);
   const [
@@ -2223,8 +2295,6 @@ async function memberSpaceNavigation(
     ...contentBots.map((row) => row.spaceId),
     ...contentGroups.map((row) => row.spaceId),
   ]);
-  const currentMembership = memberships.find((membership) => membership.spaceId === actor.spaceId);
-  if (!currentMembership) throw new IsolationError();
   const botsBySpace = partitionBySpace([...currentBots, ...inactiveBots]);
   const groupsBySpace = partitionBySpace([...currentGroups, ...inactiveGroups]);
   const sectionsBySpace = partitionBySpace(botSections);

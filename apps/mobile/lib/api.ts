@@ -1310,6 +1310,7 @@ export type MobileBotSection = BotSection;
 
 export type MobileMe = Pick<
   Me,
+  | "canCreateTeamBots"
   | "userId"
   | "name"
   | "email"

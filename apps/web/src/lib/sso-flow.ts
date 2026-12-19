@@ -50,7 +50,10 @@ export async function runSsoFlow(
   const callbackURL = (url: string) => {
     const callback = new URL(SSO_CALLBACK_PATH, window.location.origin);
     callback.searchParams.set("nonce", nonce);
-    callback.searchParams.set("returnTo", new URL(url, window.location.href).href);
+    // Keep fragments such as invitation tokens out of the callback request.
+    const target = new URL(url, window.location.href);
+    target.hash = "";
+    callback.searchParams.set("returnTo", target.href);
     return callback.href;
   };
   // Subscribe before opening the popup, as completion can arrive immediately.
@@ -110,14 +113,12 @@ export async function runSsoFlow(
           } catch {
             return;
           }
-          if (
-            returned.origin !== window.location.origin ||
-            !callbacks.some(
-              (callback) =>
-                callback.origin === returned.origin && callback.pathname === returned.pathname,
-            )
-          )
-            return;
+          const destination = callbacks.find(
+            (callback) =>
+              callback.origin === returned.origin && callback.pathname === returned.pathname,
+          );
+          if (returned.origin !== window.location.origin || !destination) return;
+          returned.hash = destination.hash;
           window.location.assign(returned.href);
           resolve();
         };

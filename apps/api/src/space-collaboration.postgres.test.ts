@@ -2,16 +2,26 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { localArtifactPath, piSessionsRoot, piSessionUserRoot } from "@rakazo/adapters";
+import {
+  expireComputerControl,
+  localArtifactPath,
+  piSessionsRoot,
+  piSessionUserRoot,
+} from "@rakazo/adapters";
 import type {
   Actor,
   Bot,
+  BotAudience,
+  ChangeAudience,
   Group,
   SpaceCollaborationPolicy,
+  SpaceInvitation,
+  SpaceMembers,
   SpaceNavigation,
   ThreadSnapshot,
 } from "@rakazo/contracts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createThreadEvents, requiresTeamAccess } from "@rakazo/db";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -160,6 +170,352 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await handles?.stop();
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
+
+  it("shares the last daily invitation across concurrent requests in different Spaces", async () => {
+    const cookie = await signup();
+    const inviter = await call<Actor>("me", {}, cookie);
+    const other = await call<{ id: string }>("spaces/create", { name: "Other" }, cookie);
+    const { organizationId } = await handles.prisma.space.findUniqueOrThrow({
+      where: { id: inviter.spaceId },
+      select: { organizationId: true },
+    });
+    await handles.prisma.invitation.createMany({
+      data: Array.from({ length: 99 }, () => ({
+        id: randomUUID(),
+        organizationId,
+        spaceId: inviter.spaceId,
+        inviterId: inviter.userId,
+        status: "pending",
+        email: "",
+        expiresAt: new Date(Date.now() + 86_400_000),
+      })),
+    });
+    const responses = await Promise.all(
+      [inviter.spaceId, other.id].map((spaceId) => request("spaces/invite", { spaceId }, cookie)),
+    );
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
+  });
+
+  it.each(["before", "during"] as const)(
+    "serializes a Space owner's restore %s the maintainer's dedicated computer stop",
+    async (timing) => {
+      const { spaceId } = owner;
+      const { id: botId } = await call<Bot>(
+        "bots/create",
+        { name: "Planner", computerMode: "dedicated", audience: "everyone" },
+        memberCookie,
+        spaceId,
+      );
+      const { computerId } = await handles.prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+      await handles.prisma.computer.update({
+        where: { id: computerId! },
+        data: { kind: "fake", providerRef: randomUUID(), state: "running", restorePending: true },
+      });
+      const routine = await handles.prisma.routine.create({
+        data: {
+          spaceId,
+          userId: member.userId,
+          botId,
+          name: "Daily",
+          prompt: "Plan",
+          crons: [],
+          active: true,
+        },
+      });
+      const restore = () => request("bots/restore", { botId }, ownerCookie, spaceId);
+      let status: number | undefined;
+      const cancel = vi.spyOn(handles.jobs, "cancel").mockImplementation(async (key) => {
+        if (timing === "before" && key === `routine:${routine.id}`)
+          status = (await restore()).status;
+      });
+      const stop = vi.spyOn(handles.sandbox, "stop").mockImplementation(async () => {
+        if (timing === "during") status = (await restore()).status;
+      });
+      try {
+        await call("bots/archive", { botId }, memberCookie, spaceId);
+        if (timing === "before") {
+          expect(status).toBe(200);
+          expect(stop).not.toHaveBeenCalled();
+        } else {
+          expect(status).toBe(409);
+          expect(stop).toHaveBeenCalledOnce();
+          expect((await restore()).status).toBe(200);
+        }
+        expect(
+          await handles.prisma.bot.findUniqueOrThrow({
+            where: { id: botId },
+            include: { computer: true },
+          }),
+        ).toMatchObject({
+          archivedAt: null,
+          computer: { state: timing === "before" ? "running" : "stopped" },
+        });
+      } finally {
+        cancel.mockRestore();
+        stop.mockRestore();
+      }
+    },
+  );
+
+  it("revokes a departing member's screen and retains a failed provider release for retry", async () => {
+    const cookie = await signup();
+    const { userId } = await call<Actor>("me", {}, cookie);
+    const { spaceId } = owner;
+    await addMember(userId, "member");
+    const { id: botId } = await call<Bot>(
+      "bots/create",
+      { name: "Planner", audience: "everyone" },
+      cookie,
+      spaceId,
+    );
+    const { computerId } = await handles.prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+    const lease = randomUUID();
+    const computer = await handles.prisma.computer.update({
+      where: { id: computerId! },
+      data: {
+        kind: "fake",
+        providerRef: randomUUID(),
+        state: "running",
+        controlHolder: "user",
+        controlLeaseId: lease,
+        controlBotId: botId,
+        executionBotId: botId,
+        controlLeaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const control = vi
+      .spyOn(handles.sandbox, "setScreenControl")
+      .mockRejectedValueOnce(new Error("offline"));
+    try {
+      await call("spaces/removeMember", { spaceId, userId });
+      expect(control).toHaveBeenCalledWith(
+        expect.objectContaining({ providerRef: computer.providerRef }),
+        false,
+        expect.objectContaining({ spaceId, userId }),
+        lease,
+      );
+      const read = () => handles.prisma.computer.findUniqueOrThrow({ where: { id: computer.id } });
+      expect(await read()).toMatchObject({
+        controlHolder: "none",
+        controlBotId: null,
+        controlLeaseExpiresAt: null,
+        controlLeaseId: lease,
+        controlFence: computer.controlFence + 1,
+      });
+      await call("bots/archive", { botId });
+      expect(await read()).toMatchObject({ executionBotId: null, controlLeaseId: lease });
+      const deps = { ...handles, events: createThreadEvents(handles.prisma) };
+      expect(await expireComputerControl(deps, computer.id, lease)).toBe(true);
+      expect((await read()).controlLeaseId).toBeNull();
+    } finally {
+      control.mockRestore();
+    }
+  });
+
+  it("redeems a forwarded link once without adding the guest to the default Space", async () => {
+    const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Studio" });
+    const invite = async () =>
+      (await call<{ link: string }>("spaces/invite", { spaceId })).link.split("#/join/")[1]!;
+    const old = await invite();
+    await call("spaces/cancelInvites", { spaceId });
+    const a = await signup(),
+      b = await signup();
+    expect((await request("spaces/join", { token: old }, a)).ok).toBe(false);
+    const token = await invite();
+    expect(await call<SpaceInvitation>("spaces/invitation", { token }, a)).toMatchObject({
+      name: "Studio",
+      joined: false,
+    });
+    const responses = await Promise.all(
+      [a, b].map((cookie) => request("spaces/join", { token }, cookie)),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 404]);
+    const cookie = responses[0]!.ok ? a : b;
+    expect(await requiresTeamAccess(handles.prisma)).toBe(true);
+    const guest = await call<Actor>("me", {}, cookie);
+    const nav = await call<SpaceNavigation>("spaces/list", {}, cookie);
+    expect(nav.spaces.map((s) => s.id).sort()).toEqual([guest.spaceId, spaceId].sort());
+    const visiting = await call<SpaceNavigation>("spaces/list", {}, cookie, spaceId);
+    expect(visiting.current.id).toBe(spaceId);
+    expect(visiting.spaces.map((s) => s.id).sort()).toEqual([guest.spaceId, spaceId].sort());
+    expect((await request("spaces/members", { spaceId: owner.spaceId }, cookie)).status).toBe(404);
+    expect((await request("spaces/invite", { spaceId }, cookie, spaceId)).ok).toBe(false);
+    expect((await request("spaces/create", { name: "Unexpected" }, cookie, spaceId)).ok).toBe(
+      false,
+    );
+    expect(
+      (await request("spaces/removeMember", { spaceId, userId: owner.userId }, cookie, spaceId)).ok,
+    ).toBe(false);
+    const target = {
+      spaceId,
+      botId: (
+        await call<Bot>("bots/create", { name: "Support", audience: "everyone" }, cookie, spaceId)
+      ).id,
+    };
+    const own = await call<ThreadSnapshot>("threads/get", { botId: target.botId }, cookie, spaceId);
+    const shared = await call<ThreadSnapshot>(
+      "threads/get",
+      { botId: target.botId },
+      ownerCookie,
+      spaceId,
+    );
+    expect(own.threadId).not.toBe(shared.threadId);
+    const local = await call<Bot>("bots/create", { name: "Personal" }, ownerCookie, spaceId);
+    const computers = await handles.prisma.bot.findMany({
+      where: { id: { in: [local.id, target.botId] } },
+      select: { computer: true },
+    });
+    expect(new Set(computers.map((b) => b.computer!.homeKey)).size).toBe(2);
+    const before = await call<BotAudience>("bots/audience", target, ownerCookie, spaceId);
+    expect(before.maintainerId).toBe(guest.userId);
+    await call(
+      "bots/update",
+      { botId: target.botId, instructions: "Personal draft", expectedInstructions: "" },
+      cookie,
+      spaceId,
+    );
+    expect(await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)).toMatchObject({
+      revision: before.revision,
+      profile: { instructions: "" },
+    });
+    expect(
+      (
+        await request(
+          "bots/changeAudience",
+          {
+            ...target,
+            revision: (
+              await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)
+            ).revision,
+            change: { kind: "audience", audience: "selected" },
+          },
+          ownerCookie,
+          spaceId,
+        )
+      ).status,
+    ).toBe(409);
+    await call("spaces/removeMember", { spaceId, userId: guest.userId }, cookie, spaceId);
+    expect((await request("threads/get", { botId: target.botId }, cookie, spaceId)).ok).toBe(false);
+    const after = await call<BotAudience>("bots/audience", target, ownerCookie, spaceId);
+    expect(after.maintainerId).toBe(owner.userId);
+    await call(
+      "bots/changeAudience",
+      {
+        ...target,
+        revision: after.revision,
+        change: { kind: "definition", profile: { ...after.profile, name: "New team name" } },
+      },
+      ownerCookie,
+      spaceId,
+    );
+    expect((await call<Bot>("bots/get", { botId: target.botId }, ownerCookie, spaceId)).name).toBe(
+      "New team name",
+    );
+    expect((await handles.prisma.bot.findUniqueOrThrow({ where: { id: target.botId } })).name).toBe(
+      "Support",
+    );
+    expect(
+      (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, ownerCookie, spaceId))
+        .threadId,
+    ).toBe(shared.threadId);
+    const botId = target.botId;
+    await call("bots/archive", { botId }, ownerCookie, spaceId);
+    expect(
+      (await call<SpaceMembers>("spaces/members", { spaceId }, ownerCookie, spaceId)).managedBots,
+    ).toContainEqual(expect.objectContaining({ botId, archived: true, name: "New team name" }));
+    const next = await invite();
+    await call("spaces/join", { token: next }, cookie);
+    expect((await request("bots/restore", { botId }, cookie, spaceId)).status).toBe(403);
+    await call("bots/restore", { botId }, ownerCookie, spaceId);
+    expect(await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)).toMatchObject({
+      paused: true,
+      maintainerId: owner.userId,
+    });
+    expect((await request("bots/audience", target, cookie, spaceId)).status).toBe(404);
+    expect((await request("bots/archive", { botId: target.botId }, cookie, spaceId)).status).toBe(
+      403,
+    );
+    expect(
+      (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, cookie, spaceId))
+        .threadId,
+    ).toBe(own.threadId);
+    expect(
+      (await call<BotAudience>("bots/audience", target, ownerCookie, spaceId)).profile.name,
+    ).toBe("New team name");
+  }, 30000);
+
+  it("assigns a colleague atomically, checks revisions and revokes only the removed member", async () => {
+    const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Design" });
+    const roster = () => call<SpaceMembers>("spaces/members", { spaceId });
+    expect((await roster()).colleagues.map((p) => p.userId)).toContain(member.userId);
+    const target = {
+      spaceId,
+      botId: (
+        await call<Bot>(
+          "bots/create",
+          { name: "Planner", computerMode: "dedicated", audience: "everyone" },
+          ownerCookie,
+          spaceId,
+        )
+      ).id,
+    };
+    const before = await call<BotAudience>("bots/audience", target, ownerCookie, spaceId);
+    expect(before.spaceRole).toBe("editor");
+    const change = (previous: BotAudience, change: ChangeAudience["change"]) =>
+      call<BotAudience>(
+        "bots/changeAudience",
+        { ...target, revision: previous.revision, change },
+        ownerCookie,
+        spaceId,
+      );
+    const assigned = await change(before, { kind: "assign", userId: member.userId });
+    expect(assigned.spaceRole).toBe("user");
+    expect((await request("bots/audience", target, memberCookie, spaceId)).ok).toBe(false);
+    expect(
+      (
+        await request(
+          "bots/changeAudience",
+          { ...target, revision: before.revision, change: { kind: "pause" } },
+          ownerCookie,
+          spaceId,
+        )
+      ).status,
+    ).toBe(409);
+    const open = () =>
+      call<ThreadSnapshot>("threads/get", { botId: target.botId }, memberCookie, spaceId);
+    const first = await open();
+    const selected = await change(assigned, { kind: "audience", audience: "selected" });
+    expect((await request("threads/get", { botId: target.botId }, memberCookie, spaceId)).ok).toBe(
+      false,
+    );
+    const added = await change(selected, { kind: "add", userId: member.userId });
+    const next = await open();
+    expect(next.threadId).toBe(first.threadId);
+    expect(next.memberGrant).not.toBe(first.memberGrant);
+    const other = await signup();
+    const token = (await call<{ link: string }>("spaces/invite", { spaceId })).link.split(
+      "#/join/",
+    )[1];
+    await call("spaces/join", { token }, other);
+    const otherId = (await call<Actor>("me", {}, other)).userId;
+    const refreshed = await call<BotAudience>("bots/audience", target, ownerCookie, spaceId);
+    expect(refreshed.revision).not.toBe(added.revision);
+    const both = await change(refreshed, { kind: "add", userId: otherId });
+    const otherThread = await call<ThreadSnapshot>(
+      "threads/get",
+      { botId: target.botId },
+      other,
+      spaceId,
+    );
+    await change(both, { kind: "remove", userId: member.userId });
+    expect((await request("threads/get", { botId: target.botId }, memberCookie, spaceId)).ok).toBe(
+      false,
+    );
+    expect(
+      (await call<ThreadSnapshot>("threads/get", { botId: target.botId }, other, spaceId))
+        .memberGrant,
+    ).toBe(otherThread.memberGrant);
+  }, 30000);
 
   it("isolates a shared bot by member and fences withdrawn chats", async () => {
     const { id: botId } = await createQuietBot("Private assistant");

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { botAudience } from "./bot-audience.js";
 import type { PrismaClient } from "./client.js";
 import { createDb } from "./client.js";
 import {
@@ -13,7 +14,17 @@ import {
   updateSpaceCollaborationForMember,
 } from "./collaboration.js";
 import { createThreadMessageInTransaction } from "./messages.js";
-import { SpaceNotFoundError } from "./spaces.js";
+import {
+  changeSpaceMember,
+  createSpaceInvitation,
+  redeemSpaceInvitation,
+} from "./space-members.js";
+import {
+  createSpaceForMember,
+  MAX_SPACES_PER_MEMBER,
+  SpaceLimitError,
+  SpaceNotFoundError,
+} from "./spaces.js";
 
 const describePostgres =
   process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL
@@ -89,7 +100,7 @@ describePostgres("Space collaboration policy and atomic dispatch", () => {
           spaceId: targetSpace,
           userId,
           name: "Fixture",
-          color: "slate",
+          color: "#123",
           thread: { create: { spaceId: targetSpace, userId } },
         },
         include: { thread: true },
@@ -132,6 +143,74 @@ describePostgres("Space collaboration policy and atomic dispatch", () => {
     await prisma.$disconnect();
     await pool.end();
   });
+
+  it.each(["invitation", "direct addition", "bot assignment"])(
+    "enforces the last Space slot when %s commits during creation",
+    async (method) => {
+      const viewer = { userId: other, spaceId: otherSpaceId };
+      const where = { organizationId, userId: member };
+      await prisma.spaceMember.delete({
+        where: { spaceId_userId: { spaceId: otherSpaceId, userId: member } },
+      });
+      const extra = Array.from({ length: MAX_SPACES_PER_MEMBER - 2 }, () => ({
+        id: randomUUID(),
+        organizationId,
+        name: "Existing",
+      }));
+      await prisma.space.createMany({ data: extra });
+      await prisma.spaceMember.createMany({
+        data: extra.map(({ id }) => ({
+          ...where,
+          id: randomUUID(),
+          spaceId: id,
+          createdAt: new Date(),
+        })),
+      });
+      async function enroll() {
+        if (method === "invitation") {
+          const invite = await createSpaceInvitation(prisma, viewer);
+          return redeemSpaceInvitation(prisma, member, invite.token, true);
+        }
+        if (method === "direct addition") return changeSpaceMember(prisma, viewer, member, "add");
+
+        const target = { spaceId: otherSpaceId, botId: external.id };
+        await prisma.bot.update({
+          where: { id: external.id },
+          data: { teamAccessKey: randomUUID(), teamMaintainerId: other },
+        });
+        const { revision } = await botAudience(prisma, viewer, target);
+        return botAudience(prisma, viewer, {
+          ...target,
+          revision,
+          change: { kind: "assign", userId: member },
+        });
+      }
+      let enrolled = false;
+      const creating = prisma.$extends({
+        query: {
+          space: {
+            async create({ args, query }) {
+              // Commit the final slot on a second connection after creation checked the limit.
+              if (!enrolled) {
+                await enroll();
+                enrolled = true;
+              }
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await expect(
+        createSpaceForMember(creating, {
+          currentSpaceId: spaceId,
+          userId: member,
+          name: "Concurrent",
+        }),
+      ).rejects.toBeInstanceOf(SpaceLimitError);
+      expect(enrolled).toBe(true);
+      expect(await prisma.spaceMember.count({ where })).toBe(MAX_SPACES_PER_MEMBER);
+    },
+  );
 
   const update = (allowed: boolean, revision: number, userId = owner, target = spaceId) =>
     updateSpaceCollaborationForMember(prisma, {
