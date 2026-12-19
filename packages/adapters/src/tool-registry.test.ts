@@ -506,4 +506,33 @@ describe("ToolRegistry (L0 Capability Map + L1 Discovery & Disambiguation + Secu
     ];
     expect(allSurfacedNames).toContain("ext__magnetic_field__calculate");
   });
+
+  it("never advertises a Tier-1 shortName that would resolve to another tool's canonical name", () => {
+    const mailSend = makeTool("mcp__mail__send", "Send mail", {
+      connectorId: "mcp",
+      resourceId: "mail",
+      toolName: "send",
+      catalogGroup: "mail",
+    });
+    const bareSend = makeTool("send", "Bare canonical send tool", {
+      connectorId: "installed",
+      resourceId: "bare",
+      toolName: "dispatch",
+      catalogGroup: "ops",
+    });
+    const entries = buildRegistryEntries([mailSend, bareSend]);
+    const map = buildCapabilityMap(entries, { nameIndexMaxTools: 10 });
+    expect(map.mode).toBe("names");
+    // Even though shortNames ("send" vs "dispatch") are distinct, mail's tool must NOT be
+    // advertised as bare `send` because canonical lookup for `send` resolves to `bareSend`!
+    expect(map.text).toContain("mail:\n  mail:send");
+    expect(map.text).toContain("ops:\n  dispatch");
+    // Round-trip lookup via advertised labels resolves each to its own tool
+    expect(queryToolRegistry(entries, { names: ["mail:send"] }).tools.map((t) => t.name)).toEqual([
+      "mcp__mail__send",
+    ]);
+    expect(queryToolRegistry(entries, { names: ["dispatch"] }).tools.map((t) => t.name)).toEqual([
+      "send",
+    ]);
+  });
 });

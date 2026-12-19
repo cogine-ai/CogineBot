@@ -130,9 +130,11 @@ export async function loadPeerWaitSet(
     return undefined;
 
   // 1. Collect receipt message IDs that the incoming peer reply(s) answer.
+  //    Each reply's `replyToMessageId` identifies the original requester-thread receipt
+  //    (whereas `context.returnToMessageId` carries the replying bot's outbound message ID).
   const incomingReceiptIds = new Set<string>();
   for (const entry of peerInbox) {
-    if (entry.context.returnToMessageId) incomingReceiptIds.add(entry.context.returnToMessageId);
+    if (entry.replyToMessageId) incomingReceiptIds.add(entry.replyToMessageId);
   }
   if (sourceMessage?.replyToMessageId) incomingReceiptIds.add(sourceMessage.replyToMessageId);
   if (incomingReceiptIds.size === 0 && run.sourceMessageId) {
@@ -201,12 +203,24 @@ export async function loadPeerWaitSet(
       replyToMessageId: { in: receiptIds },
     },
     orderBy: [{ seq: "desc" }],
-    select: { id: true, seq: true, replyToMessageId: true, blocks: true },
+    select: { id: true, seq: true, createdAt: true, replyToMessageId: true, blocks: true },
   });
-  type ReplyRecord = { id: string; seq: number; text: string; intent: string; fromBotName: string };
+  type ReplyRecord = {
+    id: string;
+    seq: number;
+    createdAt?: Date;
+    text: string;
+    intent: string;
+    fromBotName: string;
+  };
   const resultByReceiptId = new Map<string, ReplyRecord>();
   const statusByReceiptId = new Map<string, ReplyRecord>();
+  const waveReplyMessageIds = new Set<string>(replyRows.map((r) => r.id));
+  let maxReplyCreatedAtMs = 0;
   for (const row of replyRows) {
+    if (row.createdAt instanceof Date) {
+      maxReplyCreatedAtMs = Math.max(maxReplyCreatedAtMs, row.createdAt.getTime());
+    }
     if (!row.replyToMessageId) continue;
     const ctx = Array.isArray(row.blocks)
       ? botMessageContext(row.blocks as MessageBlock[])
@@ -215,6 +229,7 @@ export async function loadPeerWaitSet(
     const rec: ReplyRecord = {
       id: row.id,
       seq: row.seq,
+      createdAt: row.createdAt,
       text: ctx.text,
       intent: ctx.intent ?? "result",
       fromBotName: ctx.fromBotName,
@@ -274,6 +289,46 @@ export async function loadPeerWaitSet(
             .catch(() => null)
         : null;
 
+      // If the target run finished between the initial reply read and the run read,
+      // re-read replies for this receipt once before classifying as "completed without reply".
+      if (isTerminalTargetRun(targetRun ?? null)) {
+        const freshRows = await prisma.message
+          .findMany({
+            where: {
+              threadId: scope.threadId,
+              role: "user",
+              replyToMessageId: receipt.id,
+            },
+            orderBy: [{ seq: "desc" }],
+            select: { id: true, seq: true, createdAt: true, blocks: true },
+            take: 5,
+          })
+          .catch(() => []);
+        for (const fresh of freshRows) {
+          waveReplyMessageIds.add(fresh.id);
+          if (fresh.createdAt instanceof Date) {
+            maxReplyCreatedAtMs = Math.max(maxReplyCreatedAtMs, fresh.createdAt.getTime());
+          }
+          const freshCtx = Array.isArray(fresh.blocks)
+            ? botMessageContext(fresh.blocks as MessageBlock[])
+            : undefined;
+          if (freshCtx && (freshCtx.intent ?? "result") === "result") {
+            return {
+              receiptMessageId: receipt.id,
+              toBotId: receipt.block.toBotId,
+              toBotName: receipt.block.toBotName,
+              requestText: receipt.block.text,
+              state: "arrived" as const,
+              statusLabel: "replied",
+              replyText: freshCtx.text,
+              replyIntent: "result",
+              replyMessageId: fresh.id,
+              replySeq: fresh.seq,
+            };
+          }
+        }
+      }
+
       const statusReply = statusByReceiptId.get(receipt.id);
       if (statusReply && isTerminalTargetRun(targetRun ?? null)) {
         return {
@@ -315,54 +370,52 @@ export async function loadPeerWaitSet(
   const failedOrCancelledCount = items.filter((i) => i.state === "failed_or_cancelled").length;
   const settled = inFlightCount === 0;
 
-  // 6. Wave-scoped duplicate synthesis check: ONLY consider earlier completed peer_return runs
-  //    whose sourceMessage answered a receipt belonging to THIS EXACT wave (`receiptIds`),
-  //    preventing concurrent Wave 2 from ever swallowing Wave 1.
+  // 6. Wave-scoped duplicate synthesis check: ONLY consider completed peer_return runs
+  //    for THIS exact wave that started at or after the latest wave reply committed (so a
+  //    partial wave run whose output landed late never suppresses the final sibling wake),
+  //    and scope the message check directly to those run IDs before any limit.
   let alreadySynthesizedByLaterRun = false;
   if (settled && items.length > 1) {
     const maxReplySeq = Math.max(0, ...items.map((i) => i.replySeq ?? 0));
-    if (maxReplySeq > 0) {
-      const waveReplyMessageIds = replyRows.map((r) => r.id);
-      const laterBotMsgs = await prisma.message
+    const replyIds = [...waveReplyMessageIds];
+    if (maxReplySeq > 0 && replyIds.length > 0 && typeof prisma.run.findMany === "function") {
+      const candidateRuns = await prisma.run
         .findMany({
           where: {
-            threadId: scope.threadId,
-            botId: scope.botId,
-            role: "bot",
-            seq: { gt: maxReplySeq },
-            runId: { not: run.id },
+            id: { not: run.id },
+            origin: "peer_return",
+            status: "completed",
+            sourceMessageId: { in: replyIds },
           },
-          select: { runId: true, blocks: true },
-          take: 10,
+          select: { id: true, startedAt: true },
         })
         .catch(() => []);
-      const textRunIds = [
-        ...new Set(
-          laterBotMsgs
-            .filter(
-              (m) =>
-                Boolean(m.runId) &&
-                Array.isArray(m.blocks) &&
-                (m.blocks as MessageBlock[]).some(
-                  (b) => b.kind === "text" && b.text.trim().length > 0,
-                ),
-            )
-            .map((m) => m.runId!),
-        ),
-      ];
-      if (textRunIds.length > 0 && waveReplyMessageIds.length > 0) {
-        const completedSameWaveRun = await prisma.run
-          .findFirst({
+      const eligibleRunIds = candidateRuns
+        .filter((candidate) => {
+          if (!(candidate.startedAt instanceof Date)) return false;
+          return maxReplyCreatedAtMs === 0 || candidate.startedAt.getTime() >= maxReplyCreatedAtMs;
+        })
+        .map((candidate) => candidate.id);
+      if (eligibleRunIds.length > 0) {
+        const synthesisMsgs = await prisma.message
+          .findMany({
             where: {
-              id: { in: textRunIds },
-              origin: "peer_return",
-              status: "completed",
-              sourceMessageId: { in: waveReplyMessageIds },
+              threadId: scope.threadId,
+              botId: scope.botId,
+              role: "bot",
+              seq: { gt: maxReplySeq },
+              runId: { in: eligibleRunIds },
             },
-            select: { id: true },
+            select: { runId: true, blocks: true },
           })
-          .catch(() => null);
-        if (completedSameWaveRun) alreadySynthesizedByLaterRun = true;
+          .catch(() => []);
+        const hasNonEmptySynthesis = synthesisMsgs.some(
+          (m) =>
+            Boolean(m.runId) &&
+            Array.isArray(m.blocks) &&
+            (m.blocks as MessageBlock[]).some((b) => b.kind === "text" && b.text.trim().length > 0),
+        );
+        if (hasNonEmptySynthesis) alreadySynthesizedByLaterRun = true;
       }
     }
   }

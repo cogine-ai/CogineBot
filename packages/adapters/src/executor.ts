@@ -11953,22 +11953,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? []
             : finalBlocksAfterMidTurnProgress(
                 redactBlocks(completionBlocks, runSecrets),
-                publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
+                publishedMidTurnUserMessage || allowSilentEmptyRun,
               );
           let completionText = finalBoundary.text;
+          const hasOwnerFacingContent = blocks.some(
+            (block) => !isToolActivityBlock(block) && (block.kind !== "text" || block.text.trim()),
+          );
           if (
-            directReplyRequired &&
+            (directReplyRequired || waitSetRequiresOwnerReply) &&
             !handedOff &&
             !publishedMidTurnUserMessage &&
-            !blocks.some(
-              (block) =>
-                !isToolActivityBlock(block) && (block.kind !== "text" || block.text.trim()),
-            )
+            !hasOwnerFacingContent
           ) {
-            completionText = redactSecrets(
-              "I received your message. I don’t have a next step to share.",
-              runSecrets,
-            );
+            const fallbackSummary =
+              waitSetRequiresOwnerReply && peerWaitSet
+                ? peerWaitSet.items
+                    .map((item) =>
+                      item.replyText
+                        ? `${item.toBotName}: ${item.replyText}`
+                        : `${item.toBotName}: ${item.statusLabel}`,
+                    )
+                    .join("\n")
+                : "I received your message. I don’t have a next step to share.";
+            completionText = redactSecrets(fallbackSummary, runSecrets);
             blocks.push({ kind: "text", text: completionText });
           }
           const references = historyEvidence?.originals.length

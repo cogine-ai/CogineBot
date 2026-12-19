@@ -681,9 +681,14 @@ export function buildCapabilityMap(
   const sortedDomains = [...byDomain.entries()].sort(([a], [b]) => a.localeCompare(b));
 
   // Tier 1: full grouped name list (matches legacy `domain:\n  a, b, c` format).
-  // Any shortName that collides across/within domains is rendered unambiguously as
-  // `domain:shortName` (or canonical wire `tool.name` if same-domain collision).
+  // Any shortName that collides across/within domains — or shadows another tool's canonical
+  // id/wire name — is rendered unambiguously so copying it into `find_tool` always round-trips.
   if (normalizedEntries.length <= nameIndexMaxTools) {
+    const canonicalNameOwners = new Map<string, string>();
+    for (const item of normalizedEntries) {
+      canonicalNameOwners.set(item.id.toLowerCase(), item.id);
+      canonicalNameOwners.set(item.tool.name.toLowerCase(), item.id);
+    }
     const nameLines = sortedDomains.map(([domain, list]) => {
       const sameDomainShortCounts = new Map<string, number>();
       for (const item of list) {
@@ -695,12 +700,18 @@ export function buildCapabilityMap(
       const displayNames = [
         ...new Set(
           list.map((item) => {
+            const canonicalWire = sanitizeDisplayLabel(item.tool.name, REGISTRY_MAX_TOOL_ID_LENGTH);
             if ((sameDomainShortCounts.get(item.shortName) ?? 0) > 1) {
-              // Keep full canonical wire name up to tool id limit so it always resolves unambiguously
-              return sanitizeDisplayLabel(item.tool.name, REGISTRY_MAX_TOOL_ID_LENGTH);
+              return canonicalWire;
             }
-            if ((shortNameDomainCounts.get(item.shortName) ?? 0) > 1) {
-              return `${domain}:${item.shortName}`;
+            const shortOwner = canonicalNameOwners.get(item.shortName.toLowerCase());
+            const shadowsOtherCanonical = shortOwner !== undefined && shortOwner !== item.id;
+            if ((shortNameDomainCounts.get(item.shortName) ?? 0) > 1 || shadowsOtherCanonical) {
+              const qualified = `${domain}:${item.shortName}`;
+              const qualifiedOwner = canonicalNameOwners.get(qualified.toLowerCase());
+              return qualifiedOwner !== undefined && qualifiedOwner !== item.id
+                ? canonicalWire
+                : qualified;
             }
             return item.shortName;
           }),

@@ -219,19 +219,24 @@ const searchableTextArray = Prisma.sql`(
 )`;
 
 const CJK_SCRIPT_RE = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
+const SEARCHABLE_LEXEME_RE = /\p{L}|\p{N}/u;
 
 /**
  * PostgreSQL's 'simple' text-search configuration tokenizes only on whitespace/punctuation, so
  * unspaced CJK text fails `plainto_tsquery`. For terms containing CJK characters, match against
  * unescaped JSON string elements via `jsonb_array_elements_text` (avoiding raw JSON escape misses
  * and `[]`/`"` syntax false positives), while keeping space-delimited ASCII terms on the
- * GIN-indexed `to_tsvector('simple', ...)` path.
+ * GIN-indexed `to_tsvector('simple', ...)` path and skipping punctuation-only tokens that would
+ * otherwise yield an empty `plainto_tsquery` predicate matching zero rows.
  */
 function historyQueryMatchSql(word: string): Prisma.Sql {
   if (!CJK_SCRIPT_RE.test(word)) {
     return Prisma.sql`to_tsvector('simple', ${searchableText}) @@ plainto_tsquery('simple', ${word})`;
   }
-  const terms = word.trim().split(/\s+/).filter(Boolean);
+  const terms = word
+    .trim()
+    .split(/\s+/)
+    .filter((term) => CJK_SCRIPT_RE.test(term) || SEARCHABLE_LEXEME_RE.test(term));
   const clauses = terms.map((term) =>
     CJK_SCRIPT_RE.test(term)
       ? Prisma.sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${searchableTextArray}) AS elem(val) WHERE strpos(lower(elem.val), lower(${term})) > 0)`

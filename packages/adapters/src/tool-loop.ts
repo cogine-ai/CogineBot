@@ -97,15 +97,52 @@ export type LoopGuardStreak = ToolCallStreak & {
   inputErrorCount?: number;
 };
 
+function stripEchoedSearchQuery(value: unknown): unknown {
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      const normalized = stripEchoedSearchQuery(parsed);
+      return normalized === parsed ? value : normalized;
+    } catch {
+      return value;
+    }
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const part = item as Record<string, unknown>;
+        if (part.type === "text" && typeof part.text === "string") {
+          const normalized = stripEchoedSearchQuery(part.text);
+          if (normalized !== part.text) {
+            return { ...part, text: JSON.stringify(normalized) };
+          }
+        }
+      }
+      return item;
+    });
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const hasSearchPayload =
+      "matches" in obj || "results" in obj || "tools" in obj || "items" in obj || "hits" in obj;
+    if (hasSearchPayload && ("query" in obj || "queries" in obj)) {
+      const { query: _q, queries: _qs, ...rest } = obj;
+      return rest;
+    }
+  }
+  return value;
+}
+
 /**
  * What the model saw: content rather than details, which can carry timings. Failures are marked
- * so a repeat of one stops sooner.
+ * so a repeat of one stops sooner. Search responses strip echoed `query`/`queries` metadata so
+ * fruitless query variants with identical empty matches produce the same fingerprint.
  */
 export function toolResultFingerprint(result: unknown, error?: unknown): string {
   const record = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
   // Screen results compare by frame: their text carries the capture time.
   const frameId = (record.details as { frameId?: unknown } | undefined)?.frameId;
-  const seen =
+  const rawSeen =
     error !== undefined
       ? error instanceof Error
         ? error.message
@@ -115,6 +152,8 @@ export function toolResultFingerprint(result: unknown, error?: unknown): string 
         : "content" in record
           ? record.content
           : result;
+  const seen =
+    error !== undefined || typeof frameId === "string" ? rawSeen : stripEchoedSearchQuery(rawSeen);
   const failed = error !== undefined || toolResultError(result) !== undefined;
   return `${failed ? FAILED_RESULT : ""}${createHash("sha256")
     .update(JSON.stringify(seen) ?? "")

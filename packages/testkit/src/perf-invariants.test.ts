@@ -66,10 +66,7 @@ function buildOwnerCompiledContext(opts: {
     updatedAt: Date;
   }>;
 }) {
-  const botDirectory = renderBotDirectory(opts.teammates, {
-    includeDescriptions: true,
-    includeIds: true,
-  });
+  const botDirectory = renderBotDirectory(opts.teammates);
   return compileRunContext({
     stable: {
       role: botRoleOf("general"),
@@ -534,13 +531,23 @@ describe("M1–M6 Architectural Invariant Suite (Offline)", () => {
       ];
       let streak: { key: string; count: number } = { key: "", count: 0 };
       let trippedAt = -1;
-      const emptyFp = toolResultFingerprint({ matches: [] });
       for (let i = 0; i < queries.length; i += 1) {
+        const prevFp =
+          i === 0
+            ? undefined
+            : toolResultFingerprint({
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ query: queries[i - 1], matches: [] }),
+                  },
+                ],
+              });
         const res = advanceToolCallLoopGuard(
           streak,
           "search_history",
           { query: queries[i] },
-          i === 0 ? undefined : emptyFp,
+          prevFp,
           i + 1,
         );
         streak = res.streak;
