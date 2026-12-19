@@ -97,8 +97,9 @@ export async function assertTeachingSendAllowed(
   spaceId: string,
   botId: string,
   userId?: string,
+  memberThreadId?: string,
 ): Promise<void> {
-  const active = await getActiveTeachingSession(prisma, spaceId, botId, userId);
+  const active = await getActiveTeachingSession(prisma, spaceId, botId, userId, memberThreadId);
   if (active) {
     throw new ORPCError("CONFLICT", { message: "Stop teaching first" });
   }

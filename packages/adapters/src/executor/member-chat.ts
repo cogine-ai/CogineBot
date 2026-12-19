@@ -208,9 +208,22 @@ export async function executeMemberTurn(
       t.name === "read_file"
         ? {
             ...t,
-            description: workspace
-              ? "Read a UTF-8 file on your private computer, or a chat attachment by exact name."
-              : "Read a UTF-8 attachment in this chat by its exact file name.",
+            description: !workspace
+              ? "Read a UTF-8 attachment in this chat by its exact file name."
+              : deps.artifacts
+                ? "Choose workspace to read a UTF-8 file on your private computer, including files from write_file. Choose attachment for an exact chat file name."
+                : "Read a UTF-8 file on your private computer.",
+            ...(workspace &&
+              deps.artifacts && {
+                inputSchema: {
+                  type: "object",
+                  properties: {
+                    path: { type: "string" },
+                    source: { type: "string", enum: ["workspace", "attachment"] },
+                  },
+                  required: ["path", "source"],
+                },
+              }),
           }
         : t.name === "attach_file"
           ? {
@@ -262,29 +275,37 @@ export async function executeMemberTurn(
     await authorize();
     if (!offered.has(name)) throw new IsolationError();
     control.onWork();
-    if (name === "read_file" && deps.artifacts && typeof args.path === "string") {
-      const file = await deps.prisma.artifact.findFirst({
-        where: {
-          spaceId,
-          ...(!shared && { userId }),
-          botId,
-          memberThreadId: threadId,
-          name: args.path,
-        },
-        orderBy: { createdAt: "desc" },
-        select: { storageKey: true, size: true, userId: true },
-      });
-      if (file) {
-        if (file.size > 128 * 1024) throw new Error("Attachment is too large for text preview.");
-        const data = await deps.artifacts.get(
-          file.storageKey,
-          shared ? { ...context, userId: file.userId } : context,
-        );
-        await authorize();
-        readAttachment = true;
-        return new TextDecoder("utf-8", { fatal: true }).decode(data);
+    if (name === "read_file") {
+      if (
+        typeof args.path !== "string" ||
+        (args.source === "workspace" && !workspace) ||
+        (args.source === "attachment" && !deps.artifacts)
+      )
+        throw new IsolationError();
+      if (args.source !== "workspace" && deps.artifacts) {
+        const file = await deps.prisma.artifact.findFirst({
+          where: {
+            spaceId,
+            ...(!shared && { userId }),
+            botId,
+            memberThreadId: threadId,
+            name: args.path,
+          },
+          orderBy: { createdAt: "desc" },
+          select: { storageKey: true, size: true, userId: true },
+        });
+        if (file) {
+          if (file.size > 128 * 1024) throw new Error("Attachment is too large for text preview.");
+          const data = await deps.artifacts.get(
+            file.storageKey,
+            shared ? { ...context, userId: file.userId } : context,
+          );
+          await authorize();
+          readAttachment = true;
+          return new TextDecoder("utf-8", { fatal: true }).decode(data);
+        }
+        if (!workspace || args.source === "attachment") throw new IsolationError();
       }
-      if (!workspace) throw new IsolationError();
     }
     if (workspace && memberWorkspaceTools.has(name)) {
       const result = await workspace(name, args, executionId).catch((error) => {
@@ -418,7 +439,8 @@ export async function executeMemberTurn(
     computerInstruction: shared
       ? "This chat is shared with teammates. Only use the tools provided."
       : workspace
-        ? "This computer belongs only to the current member in this private chat. Use attach_file to deliver completed files."
+        ? "This computer belongs only to the current member in this private chat." +
+          (offered.has("attach_file") ? " Use attach_file to deliver completed files." : "")
         : "Only use the tools provided for this private chat.",
     workspaceInstruction: "",
     agentEnvironmentInstruction: undefined,

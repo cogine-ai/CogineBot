@@ -67,6 +67,7 @@ export function memberWorkspace(
     if (!current) throw new IsolationError();
     return ref;
   }
+  let pendingAttachments = 0;
   return async (name: string, args: Record<string, unknown>, executionId: string) => {
     const rules = (await deps.prisma.actionApprovalRule.findMany({
       where: { spaceId, createdByUserId: userId },
@@ -103,33 +104,38 @@ export function memberWorkspace(
       return new TextDecoder("utf-8", { fatal: true }).decode(
         await deps.sandbox.readFile(await computer(), path, context, { maxBytes: 128 * 1024 }),
       );
-    if (name !== "attach_file" || attachments.length >= ATTACHMENT_MAX_COUNT)
+    if (name !== "attach_file" || attachments.length + pendingAttachments >= ATTACHMENT_MAX_COUNT)
       throw new IsolationError();
-    const read = await readWorkspaceFile(deps, {
-      context,
-      computer,
-      computerMode: "dedicated",
-      botId,
-      filePath: path,
-    });
-    if ("error" in read) return read;
-    await authorize();
-    const result = await attachWorkspaceFileToThread(
-      { prisma: deps.prisma, artifacts: read.artifacts },
-      {
-        spaceId,
-        userId,
+    pendingAttachments++;
+    try {
+      const read = await readWorkspaceFile(deps, {
+        context,
+        computer,
+        computerMode: "dedicated",
         botId,
-        runId,
-        member,
         filePath: path,
-        bytes: read.bytes,
-        operationId: executionId,
-        name: typeof args.name === "string" ? args.name : undefined,
-        description: typeof args.description === "string" ? args.description : undefined,
-      },
-    );
-    attachments.push(result.block);
-    return { ok: true, artifactId: result.artifactId };
+      });
+      if ("error" in read) return read;
+      await authorize();
+      const result = await attachWorkspaceFileToThread(
+        { prisma: deps.prisma, artifacts: read.artifacts },
+        {
+          spaceId,
+          userId,
+          botId,
+          runId,
+          member,
+          filePath: path,
+          bytes: read.bytes,
+          operationId: executionId,
+          name: typeof args.name === "string" ? args.name : undefined,
+          description: typeof args.description === "string" ? args.description : undefined,
+        },
+      );
+      attachments.push(result.block);
+      return { ok: true, artifactId: result.artifactId };
+    } finally {
+      pendingAttachments--;
+    }
   };
 }

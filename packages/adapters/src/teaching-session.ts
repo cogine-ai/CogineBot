@@ -184,13 +184,15 @@ export async function getActiveTeachingSession(
   spaceId: string,
   botId: string,
   userId?: string,
+  memberThreadId: string | null = null,
 ) {
   return prisma.taughtSkill.findFirst({
     where: {
       spaceId,
       botId,
       status: "recording",
-      ...(userId ? { userId } : { memberThreadId: null }),
+      memberThreadId,
+      ...(userId && { userId }),
     },
   });
 }
@@ -604,7 +606,15 @@ export async function recordTeachingInputEvent(
   mapped: TeachComputerInput,
   expectedComputer?: InteractiveComputerSnapshot,
 ): Promise<"recorded" | "idle" | "stale"> {
-  const skill = await getActiveTeachingSession(deps.prisma, actor.spaceId, botId, actor.userId);
+  const recording = () =>
+    getActiveTeachingSession(
+      deps.prisma,
+      actor.spaceId,
+      botId,
+      actor.userId,
+      expectedComputer?.memberThreadId,
+    );
+  const skill = await recording();
   // Protected input names the recording it was queued for, so a later one cannot receive it.
   if (protectedInputMissesRecording(mapped, skill?.id)) return "stale";
   if (!skill) return "idle";
@@ -660,12 +670,7 @@ export async function recordTeachingInputEvent(
     // The row lock above does not cover sandbox IO. Only protected input is
     // bound to a recording, so ordinary events skip this extra read.
     if (mapped.sensitive === true && mapped.skillId) {
-      const active = await getActiveTeachingSession(
-        deps.prisma,
-        actor.spaceId,
-        botId,
-        actor.userId,
-      );
+      const active = await recording();
       if (protectedInputMissesRecording(mapped, active?.id)) return "stale";
     }
     if (

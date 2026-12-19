@@ -830,6 +830,19 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
     await chrome.getByRole("button", { name: "Close computer", exact: true }).click();
     await computerButton.click();
+    const routine = await inSpace<{ id: string }>(member, owner.spaceId, "routines/create", {
+      botId,
+      memberGrant,
+      name: "Private reminder",
+      prompt: "Summarize the week",
+      crons: ["0 9 * * 1"],
+      timezone: "UTC",
+      active: false,
+    });
+    await member.goto(`/app/${botId}?routine=${routine.id}`);
+    await expect(member.getByTestId("side-panel")).toHaveAttribute("data-panel", "routine");
+    await expect(member.locator("label:has-text('Name') input")).toHaveValue("Private reminder");
+    await expect(member).not.toHaveURL(/routine=/);
     await member.getByTestId("bot-settings-trigger").click();
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
     await expect(member.getByLabel("Who can use")).toHaveCount(0);

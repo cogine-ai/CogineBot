@@ -612,7 +612,13 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.sharedChat) {
-      await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId, actor.userId);
+      await assertTeachingSendAllowed(
+        deps.prisma,
+        actor.spaceId,
+        target.botId,
+        actor.userId,
+        target.memberGrant ? target.threadId : undefined,
+      );
     }
     return sendThreadMessage(
       {

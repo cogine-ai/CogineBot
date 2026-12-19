@@ -2472,7 +2472,8 @@ export function ShellPage() {
           commitSnapshot(bootstrap.thread);
           commitComputer(bootstrap.thread.computer ?? null);
           setRoutines(bootstrap.routines);
-          setRoutinesBotId(bootstrap.thread.botId ?? null);
+          // Member bootstrap omits routines until the private grant is available.
+          setRoutinesBotId(bootstrap.thread.memberGrant ? null : (bootstrap.thread.botId ?? null));
           markOnce("rk:renderer:bots-response");
           markOnce("rk:renderer:thread-response");
         }
@@ -3639,7 +3640,22 @@ export function ShellPage() {
   const attentionDeepLink = searchParams.get("attention") === "1";
 
   useEffect(() => {
-    if (inGroup || !active || !routineDeepLink || routinesBotId !== active.id) return;
+    if (inGroup || !active || !routineDeepLink || (isMemberChat && !privateGrant)) return;
+    if (routinesBotId !== active.id) {
+      if (!privateGrant) return;
+      const abort = new AbortController();
+      const botId = active.id;
+      void rpc.routines
+        .list({ botId, memberGrant: privateGrant }, { signal: abort.signal })
+        .then((rows) => {
+          if (abort.signal.aborted || snapshotRef.current?.memberGrant !== privateGrant) return;
+          setRoutines(rows);
+          setRoutinesBotId(botId);
+        })
+        .catch(() => undefined);
+      return () => abort.abort();
+    }
+    setPrivatePanel(privateGrant);
     const routine = routines.find((item) => item.id === routineDeepLink);
     if (routine) {
       resetRoutineEditor(routine);
@@ -3650,7 +3666,16 @@ export function ShellPage() {
     const next = new URLSearchParams(searchParamsRef.current);
     next.delete("routine");
     panelSearch.current.setSearchParams(next, { replace: true });
-  }, [active?.id, inGroup, resetRoutineEditor, routines, routinesBotId, routineDeepLink]);
+  }, [
+    active?.id,
+    inGroup,
+    isMemberChat,
+    privateGrant,
+    resetRoutineEditor,
+    routines,
+    routinesBotId,
+    routineDeepLink,
+  ]);
 
   // Routine metadata refreshes must not restart a pending message-page read.
   useEffect(() => {

@@ -39,6 +39,7 @@ export function hasActiveComputerControl(
 
 export type InteractiveComputerSnapshot = {
   id: string;
+  memberThreadId?: string | null;
   providerRef: string | null;
   screenGeneration: number;
   controlLeaseId: string | null;

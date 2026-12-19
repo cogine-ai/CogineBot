@@ -1,9 +1,11 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import { IsolationError } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import type { ExecutorDeps } from "../executor.js";
 import { executeMemberTurn } from "./member-chat.js";
+import * as workspace from "./member-workspace.js";
 
 const viewer = { userId: "member", spaceId: "space" };
 const run = {
@@ -37,6 +39,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
     description: "Help with issues",
     instructions: "Use short replies.",
     disabledBuiltinTools,
+    computer: null as { kind: string } | null,
   };
   const execute = (
     during: (input: AgentRunRequest) => Promise<void>,
@@ -45,7 +48,9 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
     const deps = {
       secrets: [],
       sandbox: {
+        describe: () => ({ capabilities: { graphical: false } }),
         provisionKind: async () => {
+          if (bot.computer?.kind === "fake") return bot.computer.kind;
           throw new Error("Provider unavailable");
         },
       },
@@ -237,9 +242,61 @@ describe("private member execution", () => {
     });
     expect(f.commit).not.toHaveBeenCalled();
   });
+  it("reserves the last attachment slot across parallel reads and releases it on failure", async () => {
+    const deps = {
+      prisma: { actionApprovalRule: { findMany: async () => [] } },
+    } as unknown as ExecutorDeps;
+    const tool = workspace.memberWorkspace(
+      deps,
+      {
+        ...viewer,
+        botId: run.botId,
+        runId: run.id,
+        operationId: "file",
+        traceId: "trace",
+        signal: new AbortController().signal,
+      },
+      { threadId: run.threadId, grant: run.memberGrant, lease: { owner: "worker", fence: 1 } },
+      async () => {},
+      Array(ATTACHMENT_MAX_COUNT - 1).fill({ kind: "file" }),
+    );
+    const attach = (id: string) => tool("attach_file", { path: "report.md" }, id);
+    const [first, second] = await Promise.allSettled([attach("first"), attach("second")]);
+    expect(first).toMatchObject({
+      status: "fulfilled",
+      value: { error: "artifact storage unavailable" },
+    });
+    expect(second).toMatchObject({ status: "rejected", reason: expect.any(IsolationError) });
+    await expect(attach("retry")).resolves.toEqual({ error: "artifact storage unavailable" });
+  });
+
+  it("separates same-name workspace files and attachments and skips disabled delivery", async () => {
+    const f = fixture(["attach_file"]);
+    f.bot.computer = { kind: "fake" };
+    const read = vi.fn(async () => "Updated");
+    const stub = vi.spyOn(workspace, "memberWorkspace").mockReturnValue(read);
+    try {
+      await f.execute(async (input) => {
+        expect(input.instructions).toContain("only to the current member");
+        expect(input.instructions).not.toContain("Use attach_file");
+        const get = (source: string) =>
+          input.executeTool!("read_file", { path: "notes.txt", source }, source);
+        expect(await get("workspace")).toBe("Updated");
+        expect(await get("attachment")).toBe("Text");
+        expect(read).toHaveBeenCalledOnce();
+        expect(f.file).toHaveBeenCalledOnce();
+      });
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
   it("scopes attachment reads and refuses a subsequent unapproved memory write", async () => {
     const f = fixture();
     const reply = await f.execute(async (input) => {
+      await expect(
+        input.executeTool!("read_file", { path: "notes.txt", source: "workspace" }, "missing"),
+      ).rejects.toThrow(IsolationError);
       expect(await input.executeTool!("read_file", { path: "notes.txt" }, "file")).toBe("Text");
       await expect(
         input.executeTool!("remember", { content: "From file" }, "write"),
