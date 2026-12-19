@@ -1,6 +1,8 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
+import type { ActionApprovalRule } from "@rakazo/core";
+import { toolRequiresApproval } from "@rakazo/core";
 import type { Computer } from "@rakazo/db";
 import { IsolationError } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +38,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
   const read = vi.fn(async () => ({ documents }));
   const commit = vi.fn(async () => ({ revision: 1 }));
   const file = vi.fn(async () => ({ storageKey: "private-file", size: 4 }));
+  const rules: ActionApprovalRule[] = [];
   const bot = {
     name: "Support",
     title: "Assistant",
@@ -59,7 +62,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
         },
       },
       prisma: {
-        actionApprovalRule: { findMany: async () => [] },
+        actionApprovalRule: { findMany: async () => rules },
         thread: { findFirst: grant },
         bot: { findFirstOrThrow: async () => bot },
         message: {
@@ -91,7 +94,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
       { beforeDispatch: async () => true, onWork: vi.fn(), registerScreen: vi.fn() },
     );
   };
-  return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents };
+  return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents, rules };
 }
 
 describe("private member execution", () => {
@@ -247,6 +250,27 @@ describe("private member execution", () => {
     });
     expect(f.commit).not.toHaveBeenCalled();
   });
+  it("offers only workspace tools that need no built-in approval", () => {
+    for (const name of workspace.memberWorkspaceTools)
+      expect(toolRequiresApproval(name, false), name).toBe(false);
+  });
+
+  it.each(["deny", "require_approval"] as const)(
+    "blocks a private write under a member's %s rule",
+    async (effect) => {
+      const f = fixture();
+      f.bot.computer = { kind: "fake" };
+      f.rules.push({ effect, matchKind: "tool", matchValue: "write_file" });
+      await f.execute(async (input) => {
+        await expect(
+          input.executeTool!("write_file", { path: "draft.md", content: "Draft" }, "write"),
+        ).resolves.toEqual({
+          error: "This action is not allowed in this private chat.",
+        });
+      });
+    },
+  );
+
   it("lets a private turn continue after a write with invalid content", async () => {
     const f = fixture();
     f.bot.computer = { kind: "fake" };

@@ -2,7 +2,7 @@ import type { AdapterContext, ComputerRef } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
-import { resolveActionApproval, toolRequiresApproval } from "@rakazo/core";
+import { resolveActionApproval } from "@rakazo/core";
 import type { RunLease } from "@rakazo/db";
 import { IsolationError } from "@rakazo/db";
 import { scheduleComputerSleep } from "../computer-idle.js";
@@ -134,8 +134,7 @@ export function memberWorkspace(
       select: { effect: true, matchKind: true, matchValue: true },
     })) as ActionApprovalRule[];
     const policy = resolveActionApproval({ toolName: name, rules });
-    if (policy !== "allow" || toolRequiresApproval(name, false))
-      return { error: "This action is not allowed in this private chat." };
+    if (policy !== "allow") return { error: "This action is not allowed in this private chat." };
     if (name === "computer_observe")
       return observationToolResult(await deps.sandbox.observe(await computer("screen"), context));
     if (name === "computer_act") {
