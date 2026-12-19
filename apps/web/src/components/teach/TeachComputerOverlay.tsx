@@ -10,7 +10,7 @@ import { errorText } from "../../lib/user-error";
  * Compact Teach a task control for the computer chrome bar above the screen
  * (not painted on the framebuffer, and not in the agent sidepanel).
  *
- * Mount with key={botId} from Shell so a bot switch remounts clean state.
+ * Shell keys the toolbar by member grant or bot ID so switching computers clears local state.
  * Async completions still check botIdRef so a late response from bot A cannot
  * mutate bot B if the instance is reused.
  */

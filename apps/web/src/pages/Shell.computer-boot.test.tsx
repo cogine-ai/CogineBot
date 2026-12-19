@@ -1646,6 +1646,7 @@ it("keeps the successful Chief Open boot when the full computer opens again befo
   expect(boundary.call.mock.calls.filter(([path]) => path === "computer.takeover")).toHaveLength(0);
   await click(button("Take control", chrome));
   expect(chrome.textContent).toContain("You have control");
+  expect(chrome.querySelectorAll('[data-testid="teach-start-button"]')).toHaveLength(1);
 });
 
 it("abandons a former bot's boot without letting its finally clear the new bot's attempt", async () => {

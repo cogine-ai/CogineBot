@@ -9145,7 +9145,7 @@ export function ShellPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-3">
+              <div key={privateGrant ?? computerBot.id} className="flex items-center gap-3">
                 {composerRunning ? (
                   <Button
                     type="button"
@@ -9180,7 +9180,6 @@ export function ShellPage() {
                 ) : null}
                 {computerBot && !recordingSkill ? (
                   <TeachComputerOverlayControl
-                    key={computerBot.id}
                     botId={computerBot.id}
                     computer={computer}
                     busy={teachBusy}
@@ -9189,7 +9188,6 @@ export function ShellPage() {
                 ) : null}
                 {computerBot && !recordingSkill ? (
                   <ComputerMaintenanceActions
-                    key={privateGrant ?? computerBot.id}
                     botId={computerBot.id}
                     memberGrant={privateGrant}
                     computer={computer}
