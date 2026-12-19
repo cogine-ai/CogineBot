@@ -63,6 +63,7 @@ services:
       DATA_DIR: /data
       SUPERVISOR_HOST: "0.0.0.0"
       SUPERVISOR_PORT: "7091"
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       DOCKER_SOCKET: /var/run/docker.sock
       RAKAZO_COMPUTER_IMAGE: ${RAKAZO_COMPUTER_IMAGE:-rakazo/computer}:${RAKAZO_COMPUTER_IMAGE_TAG:-local}
       RAKAZO_COMPUTER_MEMORY: ${RAKAZO_COMPUTER_MEMORY:-2g}
@@ -82,6 +83,7 @@ services:
       AXIOM_EDGE: ${AXIOM_EDGE:-}
       AXIOM_EDGE_URL: ${AXIOM_EDGE_URL:-}
     volumes:
+      - git-bridge:/run/git-bridge
       - /var/run/docker.sock:/var/run/docker.sock
       - appdata:/data
     networks:
@@ -102,6 +104,8 @@ services:
       retries: 20
 
   api:
+    volumes:
+      - git-bridge:/run/git-bridge:ro
     environment:
       SECRET_STORE: ${SECRET_STORE:-encrypted}
       INFISICAL_URL: ${INFISICAL_URL:-}
@@ -116,6 +120,7 @@ services:
       # hardcoded like docker-compose.images.yml so a copied dev .env
       # (127.0.0.1) cannot point containers at their own loopback.
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN in .env}
       SANDBOX_MAX_COMPUTERS_PER_USER: ${SANDBOX_MAX_COMPUTERS_PER_USER:-0}
       SANDBOX_IDLE_MS: ${SANDBOX_IDLE_MS:-600000}
@@ -126,6 +131,8 @@ services:
         condition: service_healthy
 
   worker:
+    volumes:
+      - git-bridge:/run/git-bridge:ro
     environment:
       SECRET_STORE: ${SECRET_STORE:-encrypted}
       INFISICAL_URL: ${INFISICAL_URL:-}
@@ -137,6 +144,7 @@ services:
       INFISICAL_FOLDER: ${INFISICAL_FOLDER:-}
       SANDBOX_PROVIDER: ${SANDBOX_PROVIDER:-docker}
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN in .env}
       SANDBOX_MAX_COMPUTERS_PER_USER: ${SANDBOX_MAX_COMPUTERS_PER_USER:-0}
       SANDBOX_IDLE_MS: ${SANDBOX_IDLE_MS:-600000}
@@ -145,3 +153,6 @@ services:
         condition: service_completed_successfully
       supervisor:
         condition: service_healthy
+
+volumes:
+  git-bridge:

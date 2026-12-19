@@ -8282,6 +8282,66 @@ msgstr "Data e hora"
 msgid "Total tokens"
 msgstr "Total de tokens"
 
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App slug"
+msgstr "Slug do GitHub App"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Setup URL"
+msgstr "URL de configuração"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App private key (.pem)"
+msgstr "Chave privada do GitHub App (.pem)"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Invalid GitHub App private key"
+msgstr "Chave privada do GitHub App inválida"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect GitHub"
+msgstr "Conectar GitHub"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manual installation"
+msgstr "Instalação manual"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Switch to GitHub App"
+msgstr "Mudar para GitHub App"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "To rotate credentials, replace both the secret and private key."
+msgstr "Para renovar as credenciais, substitua o segredo e a chave privada."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Working repository"
+msgstr "Repositório de trabalho"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "All authorized repositories"
+msgstr "Todos os repositórios autorizados"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Manage access on GitHub"
+msgstr "Gerenciar acesso no GitHub"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "No repositories are available for this account."
+msgstr "Nenhum repositório disponível para esta conta."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "The selected repository is no longer accessible."
+msgstr "O repositório selecionado não está mais acessível."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Ask the GitHub App owner to enable Contents read access."
+msgstr "Peça ao proprietário do GitHub App para habilitar a leitura de Contents."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Could not verify repository access. Refresh to try again."
+msgstr "Não foi possível verificar o acesso. Atualize para tentar novamente."
+
 #: src/pages/shell/bot-settings.tsx
 msgid "Who can chat"
 msgstr "Quem pode conversar"

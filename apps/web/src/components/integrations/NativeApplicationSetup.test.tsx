@@ -308,3 +308,17 @@ it("owner editing distinguishes the enterprise ticket callback from the OAuth re
   expect(control("Verification token").value).toBe("");
   expect(control("Encryption key").value).toBe("");
 });
+
+it("shows managed GitHub credentials before typing a slug and keeps plain OAuth separate", async () => {
+  await render("github");
+  expect(control("Authorization").value).toBe("managed_github");
+  expect(control("GitHub App slug").required).toBe(true);
+  expect(control("GitHub App private key (.pem)").required).toBe(true);
+  expect(control("Setup URL").value).toContain("/api/connectors/oauth/github/setup");
+  await enter("GitHub App slug", "fixture");
+  await choose("Authorization", "oauth");
+  expect(container.querySelector("input[type=file]")).toBeNull();
+  expect(control("Client ID")).toBeTruthy();
+  await choose("Authorization", "managed_github");
+  expect(control("GitHub App slug").value).toBe("");
+});

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { serve } from "@hono/node-server";
+import { getRequestListener, serve } from "@hono/node-server";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
@@ -64,6 +64,7 @@ import {
 } from "./computer-spec.js";
 import { assertComputerHomeWritable } from "./home-ownership.js";
 import { projectCommandCwd, projectContainerOptions } from "./project-execution.js";
+import { cloneBare, importGit, projectGitSchema, transferBare } from "./project-git.js";
 import {
   assertRequestIdentity,
   attemptComputerControl,
@@ -427,7 +428,12 @@ app.get("/computers/:id", async (c) => {
 async function withProjectContainer<T>(
   c: Context,
   lifetimeMs: number,
-  work: (job: Docker.Container) => Promise<T>,
+  work: (
+    job: Docker.Container,
+    options: ReturnType<typeof projectContainerOptions>,
+    network: string,
+  ) => Promise<T>,
+  gitImport = false,
 ) {
   const homeKey = c.req.header("x-rakazo-bot-id");
   const owner = c.req.header("x-rakazo-screen-id") ?? homeKey;
@@ -447,19 +453,19 @@ async function withProjectContainer<T>(
     await inspectSupervisorContainer(),
   );
   if (storage.homeVolume) assertVolumeSubpathSupport((await docker.version()).ApiVersion);
-  const job = await docker.createContainer(
-    projectContainerOptions({
-      image: (await docker.getImage(COMPUTER_IMAGE).inspect()).Id,
-      user: info.Config.User,
-      storage,
-      lifetimeMs,
-    }),
-  );
+  const options = projectContainerOptions({
+    image: (await docker.getImage(COMPUTER_IMAGE).inspect()).Id,
+    user: info.Config.User,
+    storage,
+    lifetimeMs,
+  });
+  if (gitImport) options.HostConfig.Tmpfs["/tmp"] = "rw,nosuid,nodev,size=512m,mode=1777";
+  const job = await docker.createContainer(options);
   try {
     c.req.raw.signal.throwIfAborted();
     await job.start();
     c.req.raw.signal.throwIfAborted();
-    return await work(job);
+    return await work(job, options, info.HostConfig.NetworkMode ?? "none");
   } finally {
     await job.remove({ force: true }).catch((error: { statusCode?: number }) => {
       if (error.statusCode !== 404 && error.statusCode !== 409) throw error;
@@ -468,15 +474,90 @@ async function withProjectContainer<T>(
 }
 
 app.post("/computers/:id/project-exec", async (c) => {
-  const body = z
-    .strictObject({
-      command: z.string().min(1),
-      cwd: z.string().optional(),
-      timeoutMs: z.number().int().positive().optional(),
-    })
-    .parse(await c.req.json());
+  const timeout = z.number().int().positive().optional();
+  const parsed = z
+    .union([
+      z.strictObject({
+        command: z.string().min(1),
+        cwd: z.string().optional(),
+        timeoutMs: timeout,
+      }),
+      z.strictObject({ git: projectGitSchema, timeoutMs: timeout }),
+    ])
+    .safeParse(await c.req.json());
+  if (!parsed.success) return c.json({ error: "Invalid project command" }, 400);
+  const body = parsed.data;
   const timeoutMs = boundedSandboxCommandTimeoutMs(body.timeoutMs);
+  let stage = "prepare";
   try {
+    if ("git" in body) {
+      const { git } = body;
+      const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(timeoutMs)]);
+      const result = await withProjectContainer(
+        c,
+        timeoutMs + 10_000,
+        async (job, options, network) => {
+          stage = "isolate";
+          const source = await docker.createContainer({
+            ...options,
+            WorkingDir: "/tmp",
+            HostConfig: { ...options.HostConfig, NetworkMode: network, Mounts: [] },
+          });
+          try {
+            await source.start();
+            stage = "clone";
+            const cloned = await runContainerCommand(
+              source,
+              [
+                "/usr/bin/env",
+                "-i",
+                "HOME=/tmp",
+                "PATH=/usr/bin:/bin",
+                "/bin/sh",
+                "-c",
+                cloneBare,
+                "git-read",
+                git.fullName,
+              ],
+              {
+                workingDir: "/tmp",
+                env: [],
+                signal,
+                stdin: `${git.accessToken}\n`,
+                maxOutputBytes: 4096,
+              },
+            );
+            if (cloned.code !== 0 || !cloned.terminalStateVerified)
+              throw new Error("GitHub read failed");
+            stage = "transfer";
+            await transferBare(source, job, signal);
+          } finally {
+            await source.remove({ force: true }).catch((error: { statusCode?: number }) => {
+              if (error.statusCode !== 404 && error.statusCode !== 409) throw error;
+            });
+          }
+          stage = "checkout";
+          return runContainerCommand(
+            job,
+            [
+              "/usr/bin/env",
+              "-i",
+              "HOME=/tmp",
+              "PATH=/usr/bin:/bin",
+              "/bin/sh",
+              "-c",
+              importGit,
+              "git-import",
+              git.fullName,
+              git.operation,
+            ],
+            { workingDir: "/workspace", env: [], signal, timeoutMs, maxOutputBytes: 65536 },
+          );
+        },
+        true,
+      );
+      return c.json(result);
+    }
     const workingDir = projectCommandCwd(body.cwd);
     const result = await withProjectContainer(c, timeoutMs + 10_000, (job) =>
       runContainerCommand(
@@ -505,7 +586,14 @@ app.post("/computers/:id/project-exec", async (c) => {
     return c.json(result);
   } catch (error) {
     return c.json(
-      { error: error instanceof Error ? error.message : "Project execution unavailable" },
+      {
+        error:
+          "git" in body
+            ? `GitHub project read failed at ${stage}`
+            : error instanceof Error
+              ? error.message
+              : "Project execution unavailable",
+      },
       503,
     );
   }
@@ -1365,6 +1453,22 @@ function startSupervisor() {
   void reclaimIdleComputerNetworks().catch((error) => {
     logger.error("computer network reclaim failed", error);
   });
+  const socket = process.env.SANDBOX_GIT_SOCKET;
+  let gitServer: http.Server | undefined;
+  if (socket) {
+    if (!path.isAbsolute(socket)) throw new Error("Expected an absolute supervisor socket path");
+    if (lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) unlinkSync(socket);
+    // Only the supervisor can write this volume. Clients mount it read-only.
+    gitServer = http.createServer(
+      getRequestListener((request) =>
+        request.method === "POST" &&
+        /^\/computers\/[^/]+\/project-exec$/.test(new URL(request.url).pathname)
+          ? app.fetch(request)
+          : new Response(null, { status: 404 }),
+      ),
+    );
+    gitServer.listen({ path: socket, writableAll: true });
+  }
   const port = Number(process.env.SUPERVISOR_PORT ?? 7091);
   const hostname = process.env.SUPERVISOR_HOST ?? "127.0.0.1";
   const server = serve({ fetch: app.fetch, hostname, port }, () => {
@@ -1374,6 +1478,7 @@ function startSupervisor() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
+    if (gitServer) await closeListeningServer(gitServer);
     await closeListeningServer(server);
     await logger.flush({ timeoutMs: 2_000 });
     process.exit(0);

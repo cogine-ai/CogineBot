@@ -26,7 +26,7 @@ a hosted authorization service.
 | App | Authorization and identity |
 | --- | --- |
 | Google Calendar, Gmail, Drive, Docs, Sheets, Slides, Tasks | User OAuth. Each app has its own permission selection and account connection. Start with the displayed defaults; enable write permissions only for actions that need them. |
-| GitHub | Personal access token, user OAuth, or GitHub App installation. For an installation, the owner sets **GitHub App ID** and **Installation ID**. The member connects in the Web app with JSON containing `appId`, `installationId` and `privateKeyPem` for that installation; mobile directs this setup to Web. |
+| GitHub | [Managed GitHub App](#managed-github-app), personal access token, user OAuth, or manual GitHub App installation. For a manual installation, the owner sets **GitHub App ID** and **Installation ID**. The member connects in the Web app with JSON containing `appId`, `installationId` and `privateKeyPem` for that installation; mobile directs this setup to Web. |
 | Linear | Personal API key acts as a user. OAuth can act as **User** or **Application**; select the intended identity before connecting. |
 | Slack | Bot token, user token, or OAuth acting as **Bot** or **User**. Configure the matching bot or user scopes; one identity's permissions do not authorize the other. |
 | Notion | OAuth, internal integration token or personal access token. Match the integration's capabilities and share the required pages with it. |
@@ -76,3 +76,68 @@ real provider OAuth, event delivery, platform eligibility or distribution approv
 Validate those with your registered applications and test accounts before enabling
 the methods for other users. Saving configuration or verifying a callback alone does
 not prove that a Routine receives the intended events.
+
+## Managed GitHub App
+
+1. Register a GitHub App for the deployment. Enable expiring user access tokens.
+   Leave **Request user authorization (OAuth) during installation** off. The
+   setup redirect starts a separate authorization with PKCE. Choose the minimum
+   repository permissions needed for the enabled actions. Read-only Git access
+   requires Contents read. Restrict installation to selected repositories.
+2. In **Application credentials**, choose GitHub and **GitHub App**.
+   Enter the slug from the public App URL. Register the displayed **Setup URL**
+   and **Callback URL** in their respective GitHub settings. Enter the client ID,
+   client secret and RSA PEM file, then save. Only the deployment owner provides
+   signing material. To rotate credentials, supply both the secret and PEM again.
+   Choose **OAuth** for legacy user authorization.
+3. Each member connects from Apps. Install and choose repositories on GitHub,
+   or enter the user or organization that already installed the App. If the
+   organization requires approval, reconnect to the existing installation after
+   approval. Complete user authorization in the initiating signed-in browser.
+4. Change repository access in GitHub installation settings. Bot actions use the
+   user's authority within the selected installation. The connector scans up to
+   100 pages of 100 entries and denies access if it cannot verify the target.
+   Disconnecting removes this member's local grant. It does not uninstall the
+   App or affect another member. Remove the installation on GitHub to end its
+   access for everyone.
+
+### Git in Docker projects
+
+In a direct chat, select one GitHub App account and a working repository.
+Use these standalone shell commands from the project root, substituting the
+selected owner and repository name. The destination must be new for clone.
+
+```sh
+git clone https://github.com/OWNER/REPO.git
+git -C REPO fetch origin
+git -C REPO pull --ff-only
+```
+
+Each read rechecks the member's task account and repository selection. The
+server issues a short-lived installation token for that repository with
+read-only Contents permission. The trusted Docker supervisor receives it
+over its authenticated internal connection. Use a private network or TLS
+for that connection. A disposable Git process uses a path-scoped credential
+helper in memory-backed storage without mounting the project. Only the bare
+repository crosses into the offline project, where checkout and fast-forward
+updates run. Each read transfers the full history and must fit in 512 MiB of
+temporary storage. Disconnect prevents future issuance but does not erase
+files already copied to the project or revoke an outstanding token.
+
+This does not sign a desktop terminal or `gh` in, enable push, or give
+ordinary project commands network access. Other providers keep their
+existing shell behavior.
+
+### Working repository
+
+In Integrations, open GitHub and select a working repository under the connected
+account. Save to limit that connection's repository discovery, repository
+actions and short-lived read tokens to the selected GitHub repository ID.
+The selection is per member, space and connection. Existing connections default
+to all authorized repositories. Changing the selection invalidates prior action
+approvals. If access is removed, the selection stays pinned until explicitly
+changed. Reconnecting creates a separate connection with a new selection.
+
+Use **Manage access on GitHub** to change the installation, then **Refresh**.
+An installation administrator may need to approve changes. Installation changes
+can affect other users. The picker does not grant new GitHub permissions.

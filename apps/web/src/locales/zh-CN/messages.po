@@ -9179,6 +9179,66 @@ msgstr "已回复"
 msgid "for {0}"
 msgstr "来自 {0}"
 
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App slug"
+msgstr "GitHub App 网址标识"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Setup URL"
+msgstr "安装回调地址"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App private key (.pem)"
+msgstr "GitHub App 私钥 (.pem)"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Invalid GitHub App private key"
+msgstr "GitHub App 私钥无效"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect GitHub"
+msgstr "连接 GitHub"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manual installation"
+msgstr "手动安装"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Switch to GitHub App"
+msgstr "切换到 GitHub App"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "To rotate credentials, replace both the secret and private key."
+msgstr "如需更换凭据，请同时更新客户端密钥和私钥。"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Working repository"
+msgstr "工作仓库"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "All authorized repositories"
+msgstr "全部已授权仓库"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Manage access on GitHub"
+msgstr "在 GitHub 管理仓库权限"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "No repositories are available for this account."
+msgstr "当前账号没有可用仓库。"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "The selected repository is no longer accessible."
+msgstr "已选仓库无法访问，请重新选择。"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Ask the GitHub App owner to enable Contents read access."
+msgstr "请联系 GitHub App 管理员开启 Contents 读取权限。"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Could not verify repository access. Refresh to try again."
+msgstr "无法验证仓库权限，请刷新重试。"
+
 #: src/pages/shell/bot-settings.tsx
 msgid "Who can chat"
 msgstr "谁可以聊天"

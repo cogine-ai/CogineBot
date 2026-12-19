@@ -298,6 +298,7 @@ async function main() {
       origin: process.env.T3_EVENTS_ORIGIN?.trim(),
       allowPrivateEndpoint,
     }),
+    projectGitAuth: native.oauth,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");

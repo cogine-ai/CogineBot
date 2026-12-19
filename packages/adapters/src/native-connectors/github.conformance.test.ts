@@ -87,3 +87,88 @@ test("GitHub successful HTTP create missing resource identity is unknown", async
     failure("result_unknown"),
   );
 });
+
+test("GitHub App user actions stay within the bound installation, including public repositories", async () => {
+  const paths: string[] = [];
+  const ctx = context("github", async (request) => {
+    paths.push(request.path);
+    return response({
+      total_count: 1,
+      repositories: [{ id: 7, full_name: "fixture-owner/fixture-repo" }],
+    });
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88" };
+  await action("github.repositories.list").execute({}, ctx);
+  await assert.rejects(
+    action("github.issues.create").execute({ ...repo, repo: "outside", title: "fixture" }, ctx),
+    failure("resource_unavailable"),
+  );
+  assert.deepEqual(paths, Array(2).fill("/user/installations/88/repositories"));
+});
+
+test("managed GitHub checks later repository pages without following arbitrary Link URLs", async () => {
+  const paths: string[] = [];
+  const ctx = context("github", async (request) => {
+    paths.push(request.path);
+    if (paths.length === 1)
+      return response(
+        { repositories: [] },
+        200,
+        new Headers({ link: '<https://untrusted.example.test/>; rel="next"' }),
+      );
+    if (paths.length === 2) {
+      assert.equal(request.query?.page, 2);
+      return response({ repositories: [{ id: 1, full_name: "fixture-owner/fixture-repo" }] });
+    }
+    return response({ id: 1, number: 2 });
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88" };
+  await action("github.issues.get").execute({ ...repo, issue_number: 2 }, ctx);
+  assert.deepEqual(paths, [
+    "/user/installations/88/repositories",
+    "/user/installations/88/repositories",
+    "/repos/fixture-owner/fixture-repo/issues/2",
+  ]);
+});
+
+test("a selected working repository rejects another repository with the same name before writing", async () => {
+  const ctx = context("github", async (request) => {
+    assert.equal(request.method, "GET");
+    return response({ repositories: [{ id: 9, full_name: "fixture-owner/fixture-repo" }] });
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88", githubRepositoryId: 7 };
+  await assert.rejects(
+    action("github.issues.create").execute({ ...repo, title: "Fixture" }, ctx),
+    failure("resource_unavailable"),
+  );
+});
+
+test("a pinned repository on the second installation page is the only discovery result", async () => {
+  const ctx = context("github", async (req) => {
+    assert.equal(req.path, "/user/installations/88/repositories");
+    if (req.query?.page === 1)
+      return response(
+        { repositories: [{ id: 6, full_name: "fixture-owner/other" }] },
+        200,
+        new Headers({ link: '<https://example.test/>; rel="next"' }),
+      );
+    return response({ repositories: [{ id: 7, full_name: "fixture-owner/chosen" }] });
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88", githubRepositoryId: 7 };
+  const result = JSON.stringify(await action("github.repositories.list").execute({}, ctx));
+  assert.ok(result.includes("fixture-owner/chosen"));
+  assert.ok(!result.includes("fixture-owner/other"));
+});
+
+test("a pinned write dispatches to the verified ID even if the name is reassigned", async () => {
+  const paths: string[] = [];
+  const ctx = context("github", async (req) => {
+    paths.push(req.path);
+    return req.method === "GET"
+      ? response({ repositories: [{ id: 7, full_name: "fixture-owner/fixture-repo" }] })
+      : response({ id: 22, number: 3 }, 201);
+  });
+  ctx.principal.context = { actorType: "user", installationId: "88", githubRepositoryId: 7 };
+  await action("github.issues.create").execute({ ...repo, title: "Fixture" }, ctx);
+  assert.deepEqual(paths, ["/user/installations/88/repositories", "/repositories/7/issues"]);
+});

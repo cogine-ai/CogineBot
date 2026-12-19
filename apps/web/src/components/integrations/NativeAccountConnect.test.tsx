@@ -40,6 +40,8 @@ async function render(
   kind: NativeConfigStatus["credentialKind"],
   actor: NativeConfigStatus["actor"],
   options: Partial<ComponentProps<typeof NativeAccountConnect>> & {
+    managedGithubApp?: boolean;
+    secondSource?: boolean;
     pickerAvailable?: boolean;
     usesConfiguredCredential?: boolean;
   } = {},
@@ -60,11 +62,24 @@ async function render(
         revision: 1,
         callbackUri: "https://instance.example.test/callback",
         executionLocation: "instance",
+        managedGithubApp: options.managedGithubApp,
         usesConfiguredCredential: options.usesConfiguredCredential,
         ...(options.pickerAvailable === undefined
           ? {}
           : { driveFilePickerAvailable: options.pickerAvailable }),
       },
+      ...(options.secondSource
+        ? [
+            {
+              id: "alternative",
+              appId,
+              enabled: true,
+              configured: true,
+              credentialKind: "personal_token",
+              label: "Alternative",
+            },
+          ]
+        : []),
     ],
   });
   await act(async () =>
@@ -190,4 +205,31 @@ it("Figma warns about the platform token replacement only for OAuth", async () =
   await act(async () => root.render(null));
   await render("figma", "personal_token", "user");
   expect(container.textContent).not.toContain(message);
+});
+
+it("connects a single managed GitHub App without requesting a source or secret", async () => {
+  const onSubmit = vi.fn().mockResolvedValue(undefined);
+  await render("github", "oauth", "user", { managedGithubApp: true, onSubmit });
+  expect(container.querySelector("select,input")).toBeNull();
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledWith({ configId: "fixture-config" });
+});
+
+it("keeps a choice when GitHub has multiple available methods", async () => {
+  const onSubmit = vi.fn();
+  await render("github", "oauth", "user", { managedGithubApp: true, secondSource: true, onSubmit });
+  expect(container.querySelector("select")).not.toBeNull();
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it("keeps explicit GitHub reauthorization and ordinary OAuth", async () => {
+  const onSubmit = vi.fn();
+  await render("github", "oauth", "user", {
+    managedGithubApp: true,
+    previousConnectionId: "existing",
+    onSubmit,
+  });
+  expect(container.textContent).toContain("Connect GitHub");
+  await render("github", "oauth", "user", { onSubmit });
+  expect(onSubmit).not.toHaveBeenCalled();
 });

@@ -93,11 +93,15 @@ test("integration brands render locally in both themes and in MCP discovery", as
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const githubFilter = theme === "dark" ? "grayscale(1) invert(1)" : "grayscale(1)";
+    const githubFilter = theme === "dark" ? "invert(1)" : "none";
     await expect(github).toHaveCSS("filter", githubFilter);
+    await expect(catalog.getByTestId("connection-tile-gmail").locator("img")).toHaveCSS(
+      "filter",
+      "none",
+    );
     expect(
       await brandedImages.evaluateAll((images) =>
-        images.every((image) => getComputedStyle(image).filter.includes("grayscale(1)")),
+        images.every((image) => !getComputedStyle(image).filter.includes("grayscale")),
       ),
     ).toBe(true);
     for (const section of [0, 1, 2]) {

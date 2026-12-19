@@ -2,12 +2,13 @@ import type {
   CapabilityInstall,
   Connection,
   ConnectionCatalogItem,
+  GithubRepositories,
   NativeAppId,
   NativeBeginInput,
   OpenApiImportConfirmation,
   OpenApiImportPreview,
 } from "@rakazo/contracts";
-import { Id, NativeAppIdSchema } from "@rakazo/contracts";
+import { GithubRepositoriesSchema, Id, NativeAppIdSchema } from "@rakazo/contracts";
 import type { ConnectionApp, OpenApiImportReviewState } from "@rakazo/core";
 import {
   abortableDelay,
@@ -1187,6 +1188,9 @@ export default function Integrations() {
           </Text>
         </View>
         <Text style={styles.secondary}>{sourceLabel(item)}</Text>
+        {row.status === "connected" && row.connectorId === "native" && row.provider === "github" ? (
+          <GithubRepositoryPicker connectionId={row.id} />
+        ) : null}
         <View style={styles.accountActions}>
           {row.status === "pending" ? (
             <NativeActionButton
@@ -1775,4 +1779,124 @@ function createIntegrationsStyles() {
     advancedLabel: { color: native.secondaryLabel, fontSize: 14 },
     advancedBody: { gap: 14 },
   });
+}
+
+function GithubRepositoryPicker({ connectionId }: { connectionId: string }) {
+  const { t } = useI18n();
+  const styles = useThemedStyles(createIntegrationsStyles);
+  const [data, setData] = useState<GithubRepositories | null>();
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [draft, setDraft] = useState("");
+  const generation = useRef(0);
+  const load = useCallback(
+    async (repositoryId?: number | null) => {
+      const scope = captureMobileScope();
+      const attempt = ++generation.current;
+      const current = () => attempt === generation.current && isMobileScopeCurrent(scope);
+      setBusy(true);
+      setFailed(false);
+      try {
+        const requestContext = await captureApiRequestContext(scope.spaceId);
+        if (!current()) return;
+        const result = GithubRepositoriesSchema.nullable().parse(
+          await rpc<GithubRepositories | null>(
+            repositoryId === undefined
+              ? "nativeConnectors/githubRepositories"
+              : "nativeConnectors/selectGithubRepository",
+            repositoryId === undefined ? { connectionId } : { connectionId, repositoryId },
+            { requestContext },
+          ),
+        );
+        if (!current()) return;
+        setData(result);
+        setDraft(String(result?.selectedId ?? ""));
+      } catch {
+        if (current()) setFailed(true);
+      } finally {
+        if (current()) setBusy(false);
+      }
+    },
+    [connectionId],
+  );
+  useEffect(() => {
+    void load();
+    return () => {
+      generation.current++;
+    };
+  }, [load]);
+  if (data === null) return null;
+  const unavailable =
+    data?.selectedId != null && !data.repositories.some((row) => row.id === data.selectedId);
+  return (
+    <View style={styles.card}>
+      {failed ? (
+        <Text style={styles.error}>
+          {t("Could not verify repository access. Refresh to try again.")}
+        </Text>
+      ) : null}
+      {data && !failed ? (
+        <>
+          {unavailable ? (
+            <Text style={styles.error}>
+              {t("The selected repository is no longer accessible.")}
+            </Text>
+          ) : null}
+          {!data.contentsReadable ? (
+            <Text style={styles.secondary}>
+              {t("Ask the GitHub App owner to enable Contents read access.")}
+            </Text>
+          ) : null}
+          {!data.repositories.length ? (
+            <Text style={styles.secondary}>
+              {t("No repositories are available for this account.")}
+            </Text>
+          ) : null}
+          {data.repositories.length || unavailable ? (
+            <MenuPicker
+              label={t("Working repository")}
+              value={draft}
+              displayValue={
+                unavailable && draft === String(data.selectedId) ? t("Unavailable") : undefined
+              }
+              disabled={busy}
+              choices={[
+                { key: "", label: t("All authorized repositories") },
+                ...data.repositories.map((row) => ({ key: String(row.id), label: row.fullName })),
+              ]}
+              onChange={setDraft}
+            />
+          ) : null}
+          {draft !== String(data.selectedId ?? "") ? (
+            <NativeActionButton
+              label={t("Save")}
+              disabled={busy}
+              onPress={() => void load(draft ? Number(draft) : null)}
+            />
+          ) : null}
+        </>
+      ) : null}
+      <View style={styles.accountActions}>
+        {data ? (
+          <NativeActionButton
+            label={t("Manage access on GitHub")}
+            prominence="quiet"
+            fill={false}
+            onPress={() =>
+              void Linking.openURL(data.manageUrl).catch(() =>
+                Alert.alert(t("Could not open the link.")),
+              )
+            }
+          />
+        ) : null}
+        <NativeActionButton
+          label={t("Refresh")}
+          disabled={busy}
+          prominence="secondary"
+          fill={false}
+          onPress={() => void load()}
+        />
+      </View>
+    </View>
+  );
 }

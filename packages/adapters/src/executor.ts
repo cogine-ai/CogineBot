@@ -585,6 +585,8 @@ import {
   searchChartCatalog,
 } from "./plot-tool.js";
 import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
+import type { ProjectGitAuth } from "./project-git.js";
+import { authorizeProjectGit, parseProjectGit } from "./project-git.js";
 import { withoutMisroutedLoginUsername } from "./protected-tool-checkpoint.js";
 import type { RemoteTransportDependencies } from "./remote-mcp.js";
 import { assertSafeRemoteUrl } from "./remote-mcp.js";
@@ -954,6 +956,7 @@ const pendingRunConnection = {
 } as const;
 
 export interface ExecutorDeps {
+  projectGitAuth?: ProjectGitAuth;
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
   /** Routine schedule and model-visible current time. Leases use wall time. */
@@ -3774,7 +3777,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           : baseComputerInstruction;
         const workspaceInstruction =
           computerKind === "docker"
-            ? "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
+            ? (directOwnedChat && deps.projectGitAuth
+                ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
+                : "") +
+              "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
             : computerMode === "team"
               ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
@@ -7731,10 +7737,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
                 throw new Error("Isolated project execution is unavailable on this computer");
               }
+              const gitRequest =
+                projectComputer && directOwnedChat && deps.projectGitAuth
+                  ? parseProjectGit(command, cwd)
+                  : undefined;
+              const git =
+                gitRequest && deps.projectGitAuth
+                  ? await authorizeProjectGit(
+                      gitRequest,
+                      deps.projectGitAuth,
+                      context,
+                      await refreshRunConnectorContext(deps.prisma, context, run.taskId),
+                    )
+                  : undefined;
+              if (git)
+                registerRunSecrets([
+                  git.accessToken,
+                  Buffer.from(`x-access-token:${git.accessToken}`).toString("base64"),
+                ]);
               const events = projectComputer
                 ? deps.sandbox.executeProject!(
                     computer,
-                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs() },
+                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs(), ...(git ? { git } : {}) },
                     context,
                   )
                 : deps.sandbox.execute(

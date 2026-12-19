@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID } from "node:crypto";
 import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
 import type {
   NativeConfigEditable,
@@ -35,7 +35,7 @@ export const CALENDAR_SCOPES = [
   `${CALENDAR_SCOPE_PREFIX}calendar.events.freebusy`,
 ] as const;
 
-export const NativeConfigSettingsSchema = z.object({
+const settingsSchema = z.object({
   endpoint: z.string().optional(),
   clientId: z.string().optional(),
   scopes: z.array(z.string()),
@@ -48,11 +48,28 @@ export const NativeConfigSettingsSchema = z.object({
   targetIds: z.array(z.string()).optional(),
   boundSpaceId: z.string().optional(),
   credentialOwner: z.object({ userId: z.string(), spaceId: z.string() }).optional(),
+  githubAppSlug: NativeConfigInputSchema.shape.githubAppSlug,
   githubAppId: z.string().optional(),
   githubInstallationId: z.string().optional(),
   googleWatch: NativeGoogleWatchConfigSchema.optional(),
 });
-export type NativeConfigSettings = z.infer<typeof NativeConfigSettingsSchema>;
+export type NativeConfigSettings = z.infer<typeof settingsSchema>;
+
+// Older API and worker builds require a top-level OAuth client ID. Keep managed
+// credentials unavailable to those builds before they can load the signing key
+// or execute a grant without enforcing its repository selection.
+function storedSettings(settings: NativeConfigSettings) {
+  if (!settings.githubAppSlug || !settings.clientId) return settings;
+  const { clientId, ...rest } = settings;
+  return { ...rest, githubAppV1: { clientId } };
+}
+export const NativeConfigSettingsSchema = z.preprocess((value) => {
+  if (!value || typeof value !== "object" || !("githubAppV1" in value)) return value;
+  const managed = z
+    .object({ githubAppSlug: z.string(), githubAppV1: z.object({ clientId: z.string().min(1) }) })
+    .safeParse(value);
+  return managed.success ? { ...value, clientId: managed.data.githubAppV1.clientId } : null;
+}, settingsSchema);
 
 export type NativeSystemStep = <T>(reason: string, work: () => Promise<T>) => Promise<T>;
 
@@ -186,6 +203,7 @@ function settingsFor(input: NativeConfigInput): NativeConfigSettings {
     ...(input.region ? { region: input.region } : {}),
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.targetIds?.length ? { targetIds: [...new Set(input.targetIds)].sort() } : {}),
+    ...(input.githubAppSlug ? { githubAppSlug: input.githubAppSlug } : {}),
     ...(input.githubAppId ? { githubAppId: input.githubAppId } : {}),
     ...(input.githubInstallationId ? { githubInstallationId: input.githubInstallationId } : {}),
     ...(input.googleWatch ? { googleWatch: input.googleWatch } : {}),
@@ -218,6 +236,7 @@ export function nativeConfigStatus(row: NativeAppConfig): NativeConfigStatus {
     revision: row.revision,
     callbackUri: row.callbackUri,
     executionLocation: "instance",
+    ...(row.appId === "github" && settings.githubAppSlug ? { managedGithubApp: true } : {}),
     ...(managedCredential || botPlatform
       ? { usesConfiguredCredential: managedCredential || row.ownership === "official" }
       : {}),
@@ -505,6 +524,28 @@ export class NativeConfigStore {
       input.clientSecret || input.verificationToken || input.encryptionKey,
     );
     let secretValue = input.clientSecret;
+    if (
+      previous &&
+      config.githubAppSlug !== NativeConfigSettingsSchema.parse(previous.config).githubAppSlug &&
+      !input.clientSecret
+    )
+      throw new Error("Changing GitHub App requires new credentials");
+    if (input.githubAppSlug && input.githubPrivateKey) {
+      const privateKeyPem = input.githubPrivateKey.replaceAll("\\n", "\n");
+      let valid = false;
+      try {
+        const key = createPrivateKey(privateKeyPem);
+        valid =
+          key.asymmetricKeyType === "rsa" && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048;
+      } catch {
+        /* Never expose key parsing diagnostics. */
+      }
+      if (!valid) throw new Error("Invalid GitHub App RSA signing key");
+      secretValue = JSON.stringify({
+        clientSecret: input.clientSecret,
+        privateKeyPem,
+      });
+    }
     if (enterprise && secretChanged) {
       const old =
         previous?.ciphertext && previous.secretRecordId
@@ -573,7 +614,7 @@ export class NativeConfigStore {
               ownership: input.ownership,
               credentialKind: input.credentialKind,
               enabled: input.enabled,
-              config,
+              config: storedSettings(config),
               callbackUri: this.callbackUri,
               ciphertext: material?.ciphertext ?? previous?.ciphertext ?? null,
               secretRecordId: material?.id ?? previous?.secretRecordId ?? null,

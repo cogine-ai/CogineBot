@@ -4,6 +4,7 @@ x-app-environment: &app-environment
   DATA_DIR: /data
   ENCRYPTION_KEY: topology-only-encryption-key-at-least-32-characters
   SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+  SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
   SANDBOX_SUPERVISOR_TOKEN: topology-only-supervisor-token-at-least-32-characters
   WAKEUP_DRIVER: graphile
   SANDBOX_PROVIDER: docker
@@ -58,6 +59,7 @@ services:
       DATA_DIR: /data
       SUPERVISOR_HOST: "0.0.0.0"
       SUPERVISOR_PORT: "7091"
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       SANDBOX_SUPERVISOR_TOKEN: topology-only-supervisor-token-at-least-32-characters
       DOCKER_SOCKET: /var/run/docker.sock
       RAKAZO_COMPUTER_IMAGE: ${TOPOLOGY_COMPUTER_IMAGE:-rakazo/computer:topology}
@@ -69,6 +71,7 @@ services:
       SANDBOX_COMPUTER_DNS: ${SANDBOX_COMPUTER_DNS:-}
       LOG_LEVEL: info
     volumes:
+      - git-bridge:/run/git-bridge
       - /var/run/docker.sock:/var/run/docker.sock
       - appdata:/data
     depends_on:
@@ -122,6 +125,7 @@ services:
     ports:
       - "127.0.0.1:${TOPOLOGY_API_PORT:-3199}:3100"
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - appdata:/data
     depends_on:
       migrate:
@@ -168,11 +172,13 @@ services:
     command: ["pnpm", "--filter", "@rakazo/worker", "start"]
     environment: *app-environment
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - appdata:/data
     depends_on:
       api:
         condition: service_healthy
 
 volumes:
+  git-bridge:
   pgdata:
   appdata:

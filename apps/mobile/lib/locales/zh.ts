@@ -28,6 +28,14 @@ export const ZH_MESSAGES: Record<string, string> = {
   "They’ll see the shared history and files. Private chats stay private.":
     "他们将看到共享聊天记录和文件。私聊内容仍然保密。",
   "Your private memory": "你的私人记忆",
+  "Working repository": "工作仓库",
+  "All authorized repositories": "全部已授权仓库",
+  "Manage access on GitHub": "在 GitHub 管理仓库权限",
+  "No repositories are available for this account.": "当前账号没有可用仓库。",
+  "The selected repository is no longer accessible.": "已选仓库无法访问，请重新选择。",
+  "Ask the GitHub App owner to enable Contents read access.":
+    "请联系 GitHub App 管理员开启 Contents 读取权限。",
+  "Could not verify repository access. Refresh to try again.": "无法验证仓库权限，请刷新重试。",
   "Archive {name}?": "归档 {name}？",
   "Active runs will stop and routines will be disabled.": "正在运行的任务将停止，例行任务将停用。",
   "Active runs will stop. The Space owner takes over team bots.":

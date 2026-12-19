@@ -238,6 +238,7 @@ services:
       DATA_DIR: /data
       SUPERVISOR_HOST: "0.0.0.0"
       SUPERVISOR_PORT: "7091"
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       DOCKER_SOCKET: /var/run/docker.sock
       RAKAZO_COMPUTER_IMAGE: ${RAKAZO_COMPUTER_IMAGE:-ghcr.io/cogine-ai/coginebot/computer}:${RAKAZO_COMPUTER_IMAGE_TAG:-edge}
       RAKAZO_COMPUTER_MEMORY: ${RAKAZO_COMPUTER_MEMORY:-2g}
@@ -255,6 +256,7 @@ services:
       AXIOM_EDGE: ${AXIOM_EDGE:-}
       AXIOM_EDGE_URL: ${AXIOM_EDGE_URL:-}
     volumes:
+      - git-bridge:/run/git-bridge
       - /var/run/docker.sock:/var/run/docker.sock
       - appdata:/data
     networks:
@@ -359,10 +361,12 @@ services:
       CLOUD_AGENT_SPACE_ID: ${CLOUD_AGENT_SPACE_ID:-}
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       DB_POOL_MAX: ${DB_POOL_MAX:-4}
     ports:
       - "127.0.0.1:${RAKAZO_API_PORT:-3100}:3100"
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - appdata:/data
     networks:
       - app
@@ -412,8 +416,10 @@ services:
       CLOUD_AGENT_SPACE_ID: ${CLOUD_AGENT_SPACE_ID:-}
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       SANDBOX_SUPERVISOR_URL: http://supervisor:7091
+      SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
       DB_POOL_MAX: ${DB_POOL_MAX:-8}
     volumes:
+      - git-bridge:/run/git-bridge:ro
       - appdata:/data
     networks:
       - app
@@ -460,6 +466,7 @@ services:
         condition: service_healthy
 
 volumes:
+  git-bridge:
   pgdata:
   appdata:
 

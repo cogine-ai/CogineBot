@@ -116,7 +116,7 @@ export class CollaborationOAuthAuthorities {
     if (config.appId === "github") {
       actor(config, ["user"]);
       url = new URL("https://github.com/login/oauth/authorize");
-      url.searchParams.set("scope", "offline_access");
+      if (!settings.githubAppSlug) url.searchParams.set("scope", "offline_access");
       url.searchParams.set("code_challenge", challenge);
       url.searchParams.set("code_challenge_method", "S256");
     } else if (config.appId === "linear") {
@@ -270,9 +270,19 @@ export class CollaborationOAuthAuthorities {
           );
         if (!tokens.accessToken.startsWith("ghu_"))
           throw new NativeActionError("incomplete_response", "Expected a GitHub App user token.");
+        const identity = await this.githubUser(tokens.accessToken, "user", signal);
+        if (settings.githubAppSlug) {
+          if (
+            !previous.identity.tenant ||
+            previous.identity.tenant !== previous.identity.context.installationId
+          )
+            return mismatch();
+          identity.tenant = previous.identity.tenant;
+          identity.context = previous.identity.context;
+        }
         return same(previous, {
           tokens,
-          identity: await this.githubUser(tokens.accessToken, "user", signal),
+          identity,
           scopes: granted(body.scope, /[ ,]+/),
           expiresAt: lifetime(body.expires_in),
         });
@@ -453,23 +463,10 @@ export class CollaborationOAuthAuthorities {
     };
   }
 
-  private async installation(
-    config: NativeAppConfig,
-    material: NonNullable<NativeTokenMaterial["githubInstallation"]>,
+  private async githubAppHeaders(
+    material: { appId: string; privateKeyPem: string },
     signal: AbortSignal,
-  ): Promise<NativeAuthorization> {
-    actor(config, ["installation"]);
-    const settings = NativeConfigSettingsSchema.parse(config.config);
-    if (
-      !/^[1-9][0-9]*$/.test(material.appId) ||
-      !/^[1-9][0-9]*$/.test(material.installationId) ||
-      (settings.githubAppId && settings.githubAppId !== material.appId) ||
-      (settings.githubInstallationId && settings.githubInstallationId !== material.installationId)
-    )
-      throw new NativeActionError(
-        "invalid_input",
-        "The signing credentials do not match this configured app and installation.",
-      );
+  ) {
     let jwt: string;
     try {
       const key = createPrivateKey(material.privateKeyPem);
@@ -489,6 +486,190 @@ export class CollaborationOAuthAuthorities {
     const app = (await this.json("https://api.github.com/app", { headers }, signal)).body;
     if (id(app.id) !== material.appId)
       return mismatch("The private key belongs to another GitHub App.");
+    return headers;
+  }
+
+  async bindGithubInstallation(
+    config: NativeAppConfig,
+    auth: NativeAuthorization,
+    target: string,
+    signal: AbortSignal,
+    privateKeyPem?: string,
+  ) {
+    const slug = NativeConfigSettingsSchema.parse(config.config).githubAppSlug;
+    if (
+      !slug ||
+      config.appId !== "github" ||
+      config.credentialKind !== "oauth" ||
+      auth.identity.context.actorType !== "user"
+    )
+      return mismatch();
+    for (let page = 1; page <= 100; page++) {
+      const { body, headers } = await this.json(
+        `https://api.github.com/user/installations?per_page=100&page=${page}`,
+        {
+          headers: {
+            ...GH_HEADERS,
+            Authorization: `Bearer ${auth.tokens.accessToken}`,
+          },
+        },
+        signal,
+      );
+      if (!Array.isArray(body.installations)) return mismatch();
+      for (const item of body.installations) {
+        const row = record(item, "an installation");
+        const account = asRecord(row.account);
+        if (
+          row.app_slug !== slug ||
+          row.suspended_at !== null ||
+          typeof account?.login !== "string"
+        )
+          continue;
+        const installationId = id(row.id),
+          appId = id(row.app_id);
+        if (!/^[1-9]\d*$/.test(installationId) || !/^[1-9]\d*$/.test(appId)) return mismatch();
+        if (
+          target !== `id:${installationId}` &&
+          target !== `account:${account.login.toLowerCase()}`
+        )
+          continue;
+        if (privateKeyPem) await this.githubAppHeaders({ appId, privateKeyPem }, signal);
+        auth.identity.tenant = installationId;
+        auth.identity.context = { actorType: "user", installationId, appId };
+        auth.identity.displayName += ` · ${account.login}`;
+        return { login: account.login, type: account.type, permissions: asRecord(row.permissions) };
+      }
+      if (!/rel="next"/.test(headers.get("link") ?? "")) break;
+    }
+    return mismatch("No matching active GitHub App installation is accessible to this account.");
+  }
+
+  private async verifyGithubInstallation(
+    config: NativeAppConfig,
+    auth: NativeAuthorization,
+    signal: AbortSignal,
+  ) {
+    const { installationId, appId } = auth.identity.context;
+    if (
+      typeof installationId !== "string" ||
+      typeof appId !== "string" ||
+      installationId !== auth.identity.tenant
+    )
+      return mismatch();
+    const copy = { ...auth, identity: { ...auth.identity } };
+    const account = await this.bindGithubInstallation(config, copy, `id:${installationId}`, signal);
+    if (copy.identity.context.appId !== appId) return mismatch();
+    return { installationId, account };
+  }
+
+  private async *githubRepositoryPages(
+    auth: NativeAuthorization,
+    installationId: string,
+    signal: AbortSignal,
+  ) {
+    for (let page = 1; page <= 200; page++) {
+      const { body, headers } = await this.json(
+        `https://api.github.com/user/installations/${installationId}/repositories?per_page=50&page=${page}`,
+        {
+          headers: {
+            ...GH_HEADERS,
+            Authorization: `Bearer ${auth.tokens.accessToken}`,
+          },
+        },
+        signal,
+      );
+      if (!Array.isArray(body.repositories)) return mismatch();
+      yield body.repositories;
+      if (!/rel="next"/.test(headers.get("link") ?? "")) return;
+    }
+    throw new NativeActionError(
+      "incomplete_response",
+      "Too many repositories. Narrow the GitHub installation scope.",
+    );
+  }
+
+  async githubRepositories(
+    config: NativeAppConfig,
+    auth: NativeAuthorization,
+    signal: AbortSignal,
+  ) {
+    const { installationId, account } = await this.verifyGithubInstallation(config, auth, signal);
+    if (
+      !/^[a-z0-9-]+$/i.test(account.login) ||
+      !["Organization", "User"].includes(String(account.type))
+    )
+      return mismatch();
+    const owner = account.type === "Organization" ? `/organizations/${account.login}` : "";
+    const repositories = new Map<number, string>();
+    for await (const page of this.githubRepositoryPages(auth, installationId, signal)) {
+      for (const item of page) {
+        const row = asRecord(item);
+        if (
+          !row ||
+          typeof row.id !== "number" ||
+          !Number.isSafeInteger(row.id) ||
+          row.id < 1 ||
+          typeof row.full_name !== "string" ||
+          row.full_name.length > 256 ||
+          !/^[-a-z0-9]+\/[a-z0-9_.-]+$/i.test(row.full_name)
+        )
+          return mismatch();
+        repositories.set(row.id, row.full_name);
+      }
+    }
+    return {
+      manageUrl: `https://github.com${owner}/settings/installations/${installationId}`,
+      contentsReadable: ["read", "write"].includes(String(account.permissions?.contents)),
+      repositories: Array.from(repositories, ([id, fullName]) => ({ id, fullName })).sort((a, b) =>
+        a.fullName.localeCompare(b.fullName),
+      ),
+    };
+  }
+
+  async githubReadToken(
+    config: NativeAppConfig,
+    auth: NativeAuthorization,
+    privateKeyPem: string,
+    repositoryId: number,
+    signal: AbortSignal,
+  ) {
+    if (!Number.isSafeInteger(repositoryId) || repositoryId < 1) return mismatch();
+    const { installationId } = await this.verifyGithubInstallation(config, auth, signal);
+    const appId = String(auth.identity.context.appId);
+    const issued = await this.installation(
+      config,
+      { appId, installationId, privateKeyPem },
+      signal,
+      repositoryId,
+    );
+    // The project authorization already listed member access. Check again
+    // after minting, since installation tokens outlive member revocation.
+    for await (const page of this.githubRepositoryPages(auth, installationId, signal)) {
+      if (page.some((r) => asRecord(r)?.id === repositoryId))
+        return { accessToken: issued.tokens.accessToken, expiresAt: issued.expiresAt! };
+    }
+    return mismatch();
+  }
+
+  private async installation(
+    config: NativeAppConfig,
+    material: NonNullable<NativeTokenMaterial["githubInstallation"]>,
+    signal: AbortSignal,
+    repositoryId?: number,
+  ): Promise<NativeAuthorization> {
+    actor(config, repositoryId ? ["user"] : ["installation"]);
+    const settings = NativeConfigSettingsSchema.parse(config.config);
+    if (
+      !/^[1-9][0-9]*$/.test(material.appId) ||
+      !/^[1-9][0-9]*$/.test(material.installationId) ||
+      (settings.githubAppId && settings.githubAppId !== material.appId) ||
+      (settings.githubInstallationId && settings.githubInstallationId !== material.installationId)
+    )
+      throw new NativeActionError(
+        "invalid_input",
+        "The signing credentials do not match this configured app and installation.",
+      );
+    const headers = await this.githubAppHeaders(material, signal);
     const install = (
       await this.json(
         `https://api.github.com/app/installations/${material.installationId}`,
@@ -506,11 +687,33 @@ export class CollaborationOAuthAuthorities {
     const body = (
       await this.json(
         `https://api.github.com/app/installations/${material.installationId}/access_tokens`,
-        { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" },
+        {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify(
+            repositoryId
+              ? {
+                  repository_ids: [repositoryId],
+                  permissions: { contents: "read" },
+                }
+              : {},
+          ),
+        },
         signal,
       )
     ).body;
     const permissions = record(body.permissions, "the installation token permissions");
+    if (
+      repositoryId &&
+      (!Array.isArray(body.repositories) ||
+        body.repositories.length !== 1 ||
+        asRecord(body.repositories[0])?.id !== repositoryId ||
+        permissions.contents !== "read" ||
+        Object.entries(permissions).some(
+          ([key, value]) => !["contents", "metadata"].includes(key) || value !== "read",
+        ))
+    )
+      return mismatch("GitHub did not confirm the requested read-only repository grant.");
     const allowed: Data = {};
     for (const [name, value] of Object.entries(permissions))
       if (["read", "write"].includes(String(value))) allowed[name] = value;
@@ -521,6 +724,11 @@ export class CollaborationOAuthAuthorities {
         "GitHub returned an invalid installation token expiry.",
       );
     const accessToken = required(body.token, "an installation access token");
+    if (
+      repositoryId &&
+      (!accessToken.startsWith("ghs_") || expiresAt.getTime() > Date.now() + 65 * 60_000)
+    )
+      return mismatch("Invalid installation token or lifetime.");
     return {
       tokens: { accessToken, refreshToken: null, githubInstallation: { ...material } },
       scopes: [],
