@@ -393,6 +393,10 @@ export class McpSession {
     );
   }
 
+  async ping(signal: AbortSignal) {
+    await withRequestSignal(signal, (active) => this.client.ping({ signal: active }));
+  }
+
   async listTools(options?: { signal?: AbortSignal }): Promise<ListToolsResult> {
     this.assertConnected();
     return options?.signal

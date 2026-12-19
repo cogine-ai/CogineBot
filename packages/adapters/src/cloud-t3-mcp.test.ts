@@ -112,7 +112,10 @@ it("uses the MCP SDK handshake and call over the pinned desktop without a host n
           status: id === undefined ? 202 : 200,
           type: "application/json",
           session: "session",
-          body: id === undefined ? "" : JSON.stringify({ jsonrpc: "2.0", id, result }),
+          body:
+            id === undefined
+              ? ""
+              : JSON.stringify({ jsonrpc: "2.0", id, result: method === "ping" ? {} : result }),
         }),
       };
       yield { type: "exit", code: 0 };
@@ -137,13 +140,14 @@ it("uses the MCP SDK handshake and call over the pinned desktop without a host n
   const client = new McpSession();
   try {
     await client.connectComputer(cloudEndpoint, transport, base.signal);
+    await client.ping(base.signal);
     expect(await client.callTool("t3_thread_read", { threadId: "bound" })).toMatchObject({
       content: [{ text: "done" }],
     });
     active = false;
     await expect(client.callTool("t3_thread_read", {})).rejects.toThrow();
     await expect(transport("https://other.invalid/mcp")).rejects.toThrow();
-    expect(methods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+    expect(methods).toEqual(["initialize", "notifications/initialized", "ping", "tools/call"]);
   } finally {
     await client.close();
   }

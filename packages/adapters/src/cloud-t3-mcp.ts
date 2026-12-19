@@ -183,7 +183,7 @@ export function desktopMcpFetch(
     const body = await request.text();
     const message = JSON.parse(body);
     if (
-      !["initialize", "notifications/initialized", "tools/list", "tools/call"].includes(
+      !["initialize", "notifications/initialized", "ping", "tools/list", "tools/call"].includes(
         message.method,
       )
     )

@@ -831,7 +831,20 @@ export class McpConnector implements ConnectorProvider {
     let response: ConnectorEvent;
     const sessionKey = this.sessionKey(server, context);
     try {
+      const previous = this.sessions.get(sessionKey);
       entry = await this.acquire(server, context, context.signal);
+      if (server.endpoint === cloudEndpoint && entry === previous) {
+        // A resumed desktop may have lost the session. Only retry before dispatch.
+        try {
+          await entry.session.ping(AbortSignal.any([context.signal, AbortSignal.timeout(5000)]));
+        } catch {
+          context.signal.throwIfAborted();
+          this.retire(sessionKey, entry);
+          this.release(entry);
+          entry = undefined;
+          entry = await this.acquire(server, context, context.signal);
+        }
+      }
       const acquired = entry;
       const { session, stdio } = acquired;
       material = entry.material;
