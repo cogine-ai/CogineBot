@@ -89,7 +89,14 @@ const STDIO_IDLE_MS = 15 * 60_000;
 const DISCOVERY_MS = 20_000;
 const DISCOVERY_BACKOFF_MS = 30_000;
 const DISCOVERY_BACKOFF_MAX_MS = 5 * 60_000;
+const CLOUD_DISCOVERY_CACHE_TTL_MS = 60_000;
 const UNAVAILABLE_ROUTE = " connector unavailable ";
+
+function serverAllowedKey(server: Pick<McpServer, "allowAllTools" | "allowedTools">): string {
+  return server.allowAllTools
+    ? "*"
+    : JSON.stringify(Array.isArray(server.allowedTools) ? [...server.allowedTools].sort() : []);
+}
 
 function savedLoopbackAccessToken(material: OAuthMaterial, endpoint: URL): string | undefined {
   const oauth = material.oauth;
@@ -246,6 +253,22 @@ export class McpConnector implements ConnectorProvider {
       }
     >
   >();
+  // Short-TTL cross-run discovery cache for dedicated Cloud T3 containers so hot consecutive runs
+  // reuse the live session's tool catalog (~0ms) instead of repeating `docker exec` discovery
+  // (~260ms) on every turn. Within the 60s window discovery does not re-probe container restarts
+  // or schema drift; actual tool dispatches still ping and transparently reconnect before calling.
+  private readonly cloudDiscoveryCache = new Map<
+    string,
+    {
+      revision: number;
+      allowedKey: string;
+      session: SessionEntry;
+      tools: ConnectorTool[];
+      health: McpHealthUpdate;
+      checkedAt: Date;
+      cachedAtMs: number;
+    }
+  >();
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
   private readonly probes = new Map<string, Promise<McpServerHealth>>();
   private readonly shutdown = new AbortController();
@@ -357,10 +380,16 @@ export class McpConnector implements ConnectorProvider {
         )
         .map(async (server) => {
           try {
-            const refreshDesktop = server.endpoint === cloudEndpoint && !options.useRunCache;
+            const key = this.sessionKey(server, context);
+            const nowMs = performance.now();
+            const allowedKey = serverAllowedKey(server);
+            const hasFreshCloudCache =
+              server.endpoint === cloudEndpoint &&
+              this.freshCloudDiscovery(key, server, allowedKey, nowMs) !== undefined;
+            const refreshDesktop =
+              server.endpoint === cloudEndpoint && !options.useRunCache && !hasFreshCloudCache;
             if (refreshDesktop) {
               // A suspended desktop loses the loopback server and its MCP sessions.
-              const key = this.sessionKey(server, context);
               const entry = this.sessions.get(key);
               if (entry && !entry.active) this.retire(key, entry);
             }
@@ -369,6 +398,7 @@ export class McpConnector implements ConnectorProvider {
               context,
               refreshDesktop,
               options.useRunCache === true,
+              nowMs,
             );
             if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner")
               return tools.filter((tool) => tool.route?.toolName === "t3_thread_read");
@@ -421,6 +451,7 @@ export class McpConnector implements ConnectorProvider {
     context: AdapterContext,
     force = false,
     useRunCache = false,
+    nowMs = performance.now(),
   ) {
     context.signal.throwIfAborted();
     const key = this.sessionKey(server, context);
@@ -483,9 +514,7 @@ export class McpConnector implements ConnectorProvider {
         checkedAt: backoff.checkedAt,
       };
     }
-    const allowedKey = server.allowAllTools
-      ? "*"
-      : JSON.stringify(Array.isArray(server.allowedTools) ? [...server.allowedTools].sort() : []);
+    const allowedKey = serverAllowedKey(server);
     const cachedDiscovery =
       useRunCache && !force ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
     if (
@@ -500,6 +529,23 @@ export class McpConnector implements ConnectorProvider {
         health: cachedDiscovery.health,
         checkedAt: cachedDiscovery.checkedAt,
       };
+    }
+    const cloudCachedDiscovery =
+      server.endpoint === cloudEndpoint && !force
+        ? this.freshCloudDiscovery(key, server, allowedKey, nowMs)
+        : undefined;
+    if (cloudCachedDiscovery) {
+      return {
+        tools: cloudCachedDiscovery.tools,
+        health: cloudCachedDiscovery.health,
+        checkedAt: cloudCachedDiscovery.checkedAt,
+      };
+    }
+    if (server.endpoint === cloudEndpoint && !useRunCache) {
+      // Cache miss (expired, revision/allowlist changed, or forced): retire any idle desktop
+      // session before acquiring so a suspended desktop cannot trigger discovery backoff.
+      const stale = this.sessions.get(key);
+      if (stale && !stale.active) this.retire(key, stale);
     }
     this.startReaper();
 
@@ -657,6 +703,17 @@ export class McpConnector implements ConnectorProvider {
         health,
         checkedAt,
       });
+      if (server.endpoint === cloudEndpoint) {
+        this.cloudDiscoveryCache.set(key, {
+          revision: server.revision,
+          allowedKey,
+          session: entry,
+          tools,
+          health,
+          checkedAt,
+          cachedAtMs: performance.now(),
+        });
+      }
     }
     return { tools, health, checkedAt };
   }
@@ -966,6 +1023,27 @@ export class McpConnector implements ConnectorProvider {
     this.connecting.clear();
     this.retired.clear();
     this.discoveries.clear();
+    this.cloudDiscoveryCache.clear();
+  }
+
+  private freshCloudDiscovery(
+    key: string,
+    server: Pick<McpServer, "revision">,
+    allowedKey: string,
+    nowMs: number,
+  ) {
+    const cached = this.cloudDiscoveryCache.get(key);
+    if (!cached) return undefined;
+    if (
+      nowMs - cached.cachedAtMs >= CLOUD_DISCOVERY_CACHE_TTL_MS ||
+      cached.revision !== server.revision ||
+      cached.allowedKey !== allowedKey ||
+      this.sessions.get(key) !== cached.session ||
+      this.retired.has(cached.session)
+    ) {
+      return undefined;
+    }
+    return cached;
   }
 
   private sessionKey(
@@ -993,6 +1071,16 @@ export class McpConnector implements ConnectorProvider {
     for (const [key, observation] of this.discoveries) {
       if (now - (observation.failure?.until ?? observation.checkedAt.getTime()) >= STDIO_IDLE_MS)
         this.discoveries.delete(key);
+    }
+    const nowMs = performance.now();
+    for (const [key, cached] of this.cloudDiscoveryCache) {
+      if (
+        nowMs - cached.cachedAtMs >= CLOUD_DISCOVERY_CACHE_TTL_MS ||
+        this.sessions.get(key) !== cached.session ||
+        this.retired.has(cached.session)
+      ) {
+        this.cloudDiscoveryCache.delete(key);
+      }
     }
     if (this.stdioReaper) return this.stdioReaper;
     const managed = [...this.sessions].filter(
@@ -1059,6 +1147,9 @@ export class McpConnector implements ConnectorProvider {
 
   private retire(key: string, entry: SessionEntry): void {
     if (this.sessions.get(key) !== entry) return;
+    if (this.cloudDiscoveryCache.get(key)?.session === entry) {
+      this.cloudDiscoveryCache.delete(key);
+    }
     this.sessions.delete(key);
     entry.retired = true;
     this.retired.add(entry);

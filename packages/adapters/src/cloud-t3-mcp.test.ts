@@ -204,6 +204,32 @@ it("binds each Bot and computer separately, never the team or a different owner"
   };
   expect(eligibleCloudComputer(computer, base)).toBe(true);
   expect(eligibleCloudComputer({ ...computer, state: "suspended" }, base)).toBe(true);
+  // A freshly switched dedicated computer starts as a stopped `fake` placeholder before first boot.
+  const freshPlaceholder = { ...computer, kind: "fake", state: "stopped", providerRef: null };
+  expect(eligibleCloudComputer(freshPlaceholder, base)).toBe(false);
+  expect(eligibleCloudComputer(freshPlaceholder, base, { sandboxKind: "fake" })).toBe(false);
+  expect(eligibleCloudComputer(freshPlaceholder, base, { sandboxKind: "docker" })).toBe(true);
+  expect(
+    eligibleCloudComputer({ ...freshPlaceholder, state: "running" }, base, {
+      sandboxKind: "docker",
+    }),
+  ).toBe(false);
+  expect(
+    eligibleCloudComputer({ ...freshPlaceholder, providerRef: "existing" }, base, {
+      sandboxKind: "docker",
+    }),
+  ).toBe(false);
+  // Fail closed when providerRef is omitted (undefined) or empty string.
+  expect(
+    eligibleCloudComputer({ ...freshPlaceholder, providerRef: undefined }, base, {
+      sandboxKind: "docker",
+    }),
+  ).toBe(false);
+  expect(
+    eligibleCloudComputer({ ...freshPlaceholder, providerRef: "" }, base, {
+      sandboxKind: "docker",
+    }),
+  ).toBe(false);
   for (const diff of [
     { scope: "team" },
     { controlHolder: "user" },

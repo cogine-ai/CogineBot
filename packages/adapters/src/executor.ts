@@ -799,7 +799,7 @@ import {
 } from "./ticket-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import { advanceToolCallLoopGuard, loopGuardStopText, toolResultFingerprint } from "./tool-loop.js";
-import { isFailedToolResult } from "./tool-result-error.js";
+import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 import { textContentArg } from "./tool-text.js";
 import {
   botMessageOutcomeFromMidTurn,
@@ -2972,38 +2972,51 @@ export function createRunExecutor(deps: ExecutorDeps) {
         };
         const modeSetting = cloudModeSetting(deps.cloudT3?.mode);
         const desktop = bot.computer;
+        let cachedProvisionKind: string | undefined;
         let dedicatedT3: string | undefined;
         if (
           deps.connector &&
+          deps.sandbox &&
           modeSetting &&
           !heldForTakeover &&
           bot.userId === run.userId &&
           desktop &&
-          eligibleCloudComputer(desktop, context) &&
           (directOwnedChat ||
             (run.trigger === "cloud_agent" &&
               continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
         ) {
           try {
-            const supportsT3 =
-              desktop.state === "running"
-                ? desktop.providerRef &&
-                  (await deps.sandbox.supportsCloudT3?.(context.signal, {
-                    id: desktop.providerRef,
-                    botId: bot.id,
-                    spaceId: run.spaceId,
-                  }))
-                : await deps.sandbox.supportsCloudT3?.(context.signal);
-            if (supportsT3) {
-              const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
-              if (serverId) {
-                if (desktop.state !== "running") {
-                  const computer = await provisionComputer(deps, desktop.id, context, "bot");
-                  screenRelease = { computer, context };
-                  scheduleComputerSleep(deps.jobs, desktop.id);
+            let cloudSandboxKind: string | undefined;
+            if (
+              desktop.kind === "fake" &&
+              desktop.scope === "dedicated" &&
+              desktop.state === "stopped" &&
+              desktop.providerRef === null
+            ) {
+              cachedProvisionKind = await deps.sandbox.provisionKind?.();
+              cloudSandboxKind = cachedProvisionKind ?? deps.sandbox.describe().id;
+            }
+            if (eligibleCloudComputer(desktop, context, { sandboxKind: cloudSandboxKind })) {
+              const supportsT3 =
+                desktop.state === "running"
+                  ? desktop.providerRef &&
+                    (await deps.sandbox.supportsCloudT3?.(context.signal, {
+                      id: desktop.providerRef,
+                      botId: bot.id,
+                      spaceId: run.spaceId,
+                    }))
+                  : await deps.sandbox.supportsCloudT3?.(context.signal);
+              if (supportsT3) {
+                const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
+                if (serverId) {
+                  if (desktop.state !== "running") {
+                    const computer = await provisionComputer(deps, desktop.id, context, "bot");
+                    screenRelease = { computer, context };
+                    scheduleComputerSleep(deps.jobs, desktop.id);
+                  }
+                  dedicatedT3 = serverId;
+                  Object.assign(context, { [cloudComputer]: desktop.id });
                 }
-                dedicatedT3 = serverId;
-                Object.assign(context, { [cloudComputer]: desktop.id });
               }
             }
           } catch {
@@ -3567,6 +3580,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const storedComputer = bot.computer;
         const computerKind =
           retainedComputerKind ??
+          cachedProvisionKind ??
           (await deps.sandbox.provisionKind?.()) ??
           deps.sandbox.describe().id;
         const computerMode = parseComputerMode(storedComputer.scope);
@@ -3758,6 +3772,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Shared external messages can run with the linked user's Bot identity.
         if (messagingChannelRun || thread.externalConversationId)
           disabledBuiltinTools.add("generate_secret");
+        // Dedicated Cloud T3 wakes are strictly read-only on the bound T3 thread (+ optional GitHub
+        // PR delivery). Never expose desktop GUI, browser, file, or shell tools on a Cloud T3 wake
+        // so a failed T3 provider or untrusted T3 output cannot trigger GUI clicking loops, shell
+        // probing, or workspace edits.
+        if (cloudWake) {
+          for (const name of [
+            "computer_act",
+            "computer_observe",
+            "launch_app",
+            "open_path",
+            "shell",
+            "browser_snapshot",
+            "browser_act",
+            "browser_navigate",
+            "save_page",
+            "list_files",
+            "read_file",
+            "write_file",
+            "attach_file",
+            "message_bot",
+          ]) {
+            disabledBuiltinTools.add(name);
+          }
+        }
         const toolResultHistoryEnabled = discovered.some(
           (tool) =>
             tool.route &&
@@ -4058,11 +4096,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           held: heldForTakeover,
         });
         const cloudInstruction = cloudWake
-          ? "The dedicated T3 task has returned. Verify the latest assistant reply with t3_thread_read for the bound thread. Report the exact result. Shell /workspace is a different checkout. Do not use shell, desktop, screenshots or browsers to recheck this result. "
+          ? `The dedicated T3 task has returned. This wake has read-only access to the bound T3 thread (\`t3_thread_read\`) only — you cannot launch, send, or retry T3 tasks in this wake. Verify the latest status and assistant reply with \`t3_thread_read\` for the bound thread once, then immediately report the exact outcome (or exact failure, provider, or credential error) to the user and end your turn.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
           : dedicatedT3 && cloudMode === "inspect"
-            ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. "
+            ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
             : dedicatedT3 && cloudMode
-              ? 'Use the native T3 MCP tools for this computer and call skill_read with exactly {"name":"T3 使用说明"}. Ignore earlier CLI instructions. Shell /workspace is a different checkout. Use MCP project and thread data directly without probing filesystem paths. Only if a cloned project is missing from t3_project_list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD. No automatic sync back. For an explicitly requested coding task use t3_thread_send on the original thread or t3_thread_launch for a new task. After a successful dispatch end your turn immediately. The platform wakes you. Never poll, sleep, use the desktop or start a file server for T3. '
+              ? 'Use the native T3 MCP tools for this computer and call skill_read with exactly {"name":"T3 使用说明"}. Ignore earlier CLI instructions. Shell /workspace is a different checkout. Use MCP project and thread data directly without probing filesystem paths. Only if a cloned project is missing from t3_project_list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD. No automatic sync back. For an explicitly requested coding task use t3_thread_send on the original thread or t3_thread_launch for a new task. After a successful dispatch end your turn immediately. The platform wakes you. Never poll, sleep, use the desktop GUI (`computer_act` / `computer_observe`), or start a file server for T3. '
               : "";
         const workspaceInstruction =
           computerKind === "docker"
@@ -4073,7 +4111,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
                 : "") +
-              "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
+              (cloudWake
+                ? ""
+                : "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work.")
             : computerMode === "team"
               ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
@@ -10800,6 +10840,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return pause.owned && pause.result === true;
         };
 
+        const MAX_CONSECUTIVE_COMPUTER_BUSY_ERRORS = 2;
+        const COMPUTER_BUSY_GUARD_TOOLS = new Set([
+          "computer_act",
+          "computer_observe",
+          "shell",
+          "list_files",
+          "read_file",
+          "write_file",
+          "attach_file",
+          "launch_app",
+          "open_path",
+          "browser_snapshot",
+          "browser_act",
+          "browser_navigate",
+          "save_page",
+        ]);
+        const repeatedBusyErrorResult = () => ({
+          error:
+            computerMode === "dedicated"
+              ? "Your dedicated computer is still busy with another in-flight run of this bot. Stop calling computer tools and do not message other bots; end your turn."
+              : "Computer is still busy. Stop retrying computer tools in this turn.",
+        });
+        let consecutiveComputerBusyErrors = 0;
+        let lastComputerBusyError: ComputerBusyError | undefined;
+
         const applyTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -10815,9 +10880,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             | ((result: { error: string }, outcome: "error") => Promise<unknown>)
             | undefined;
           try {
+            if (
+              consecutiveComputerBusyErrors >= MAX_CONSECUTIVE_COMPUTER_BUSY_ERRORS &&
+              COMPUTER_BUSY_GUARD_TOOLS.has(name)
+            ) {
+              toolStatus = "error";
+              reportedComputerBusy = true;
+              const result = repeatedBusyErrorResult();
+              if (trace.enabled) toolResultChars = JSON.stringify(result).length;
+              return result;
+            }
             const res = await dispatchTool(name, args, executionId, route, observer, (finish) => {
               finishFailure = finish;
             });
+            if (COMPUTER_BUSY_GUARD_TOOLS.has(name) && toolResultError(res) === undefined) {
+              consecutiveComputerBusyErrors = 0;
+              lastComputerBusyError = undefined;
+            }
             if (trace.enabled) {
               try {
                 toolResultChars = JSON.stringify(res)?.length ?? 0;
@@ -10834,9 +10913,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
               error instanceof ComputerBusyError &&
               runComputer.failedWith(error)
             ) {
+              // Always clear the failed start so the run can conclude cleanly if the model obeys
+              // and ends its turn; fast-fail subsequent calls in this turn via the counter above.
               runComputer.retryBusyStart(error);
+              if (error !== lastComputerBusyError) {
+                lastComputerBusyError = error;
+                consecutiveComputerBusyErrors += 1;
+              }
               reportedComputerBusy = true;
-              const result = { error: "Computer is busy. This tool did not run." };
+              const result =
+                consecutiveComputerBusyErrors === 1
+                  ? { error: "Computer is busy. This tool did not run." }
+                  : repeatedBusyErrorResult();
               return finishFailure ? await finishFailure(result, "error") : result;
             }
             if (
