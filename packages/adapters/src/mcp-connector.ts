@@ -357,8 +357,8 @@ export class McpConnector implements ConnectorProvider {
         )
         .map(async (server) => {
           try {
-            const managed = server.endpoint === cloudEndpoint;
-            if (managed) {
+            const refreshDesktop = server.endpoint === cloudEndpoint && !options.useRunCache;
+            if (refreshDesktop) {
               // A suspended desktop loses the loopback server and its MCP sessions.
               const key = this.sessionKey(server, context);
               const entry = this.sessions.get(key);
@@ -367,7 +367,7 @@ export class McpConnector implements ConnectorProvider {
             const { tools } = await this.discoverServer(
               server,
               context,
-              managed,
+              refreshDesktop,
               options.useRunCache === true,
             );
             if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner")
