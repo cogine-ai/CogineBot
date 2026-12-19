@@ -99,7 +99,9 @@ desktop user's local programs.
    The bridge starts the local server and pairs using loopback OAuth PKCE
    on first use or when the grant expires. The mode-specific grant stays
    in the desktop home (0600). Replacing a computer does not migrate its
-   threads. Keep the computer running while an agent task is in progress.
+   threads. Watched tasks keep the desktop awake while preparing or running.
+   An explicit stop can interrupt a task. Read the thread and verify external
+   effects before retrying.
 4. In an owner direct chat, clone the selected repository with project Git.
    For a new checkout, `cloud-t3 prepare REPO` at the project root copies
    committed HEAD to `~/t3-projects/REPO` and removes origin. The copy

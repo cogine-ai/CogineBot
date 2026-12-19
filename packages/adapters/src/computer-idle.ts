@@ -9,6 +9,7 @@ import { computerSleepJob, SandboxRateLimitError } from "@rakazo/adapter-kit";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { expireComputerExecutionLeases } from "@rakazo/db";
+import { cloudIdentity } from "./cloud-t3-mcp.js";
 import {
   ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
   computerActiveDeadline,
@@ -323,13 +324,29 @@ export async function sleepComputerIfIdle(
   const activeStatuses = COMPUTER_ACTIVE_RUN_STATUSES.filter(
     (status) => status !== "waiting_takeover",
   );
-  const runHolds = () =>
-    activeSince
-      ? deps.prisma.run.findFirst({
-          where: { bot: { computerId }, ...executingRun(new Date()) },
-          select: { id: true },
-        })
-      : findActiveRun(deps.prisma, computerId, activeStatuses);
+  // T3 keeps working after the chat run returns. Check again after checkpointing.
+  const desktop = computer;
+  const runHolds = async () => {
+    if (activeSince)
+      return deps.prisma.run.findFirst({
+        where: { bot: { computerId }, ...executingRun(new Date()) },
+        select: { id: true },
+      });
+    const run = await findActiveRun(deps.prisma, computerId, activeStatuses);
+    if (run || desktop.kind !== "docker" || desktop.scope !== "dedicated") return run;
+    return deps.prisma.t3ThreadBinding.findFirst({
+      where: {
+        botId: desktop.homeKey,
+        serverId: cloudIdentity(desktop.homeKey, computerId).id,
+        userId: desktop.userId,
+        spaceId: desktop.spaceId,
+        watching: true,
+        stoppedAt: null,
+        status: { in: ["preparing", "starting", "running", "queued"] },
+      },
+      select: { id: true },
+    });
+  };
   if (await runHolds()) {
     await protectUse();
     return;

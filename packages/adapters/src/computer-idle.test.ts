@@ -35,6 +35,27 @@ describe("sandbox idle", () => {
     vi.unstubAllEnvs();
   });
 
+  it("defers idle suspension while a dedicated T3 task is running", async () => {
+    const h = idleHarness();
+    Object.assign(h.computer, { kind: "docker", scope: "dedicated", homeKey: "bot" });
+    const findFirst = vi.fn().mockResolvedValue({ id: "binding" });
+    Object.assign(h.prisma, { t3ThreadBinding: { findFirst } });
+    await sleepComputerIfIdle(h.deps, h.computer.id);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          botId: "bot",
+          serverId: expect.stringMatching(/^ct3/),
+          watching: true,
+          stoppedAt: null,
+        }),
+      }),
+    );
+    expect(h.sandbox.stop).not.toHaveBeenCalled();
+    expect(h.jobs.enqueue).toHaveBeenCalled();
+    expect(h.computer.state).toBe("running");
+  });
+
   it("defaults to ten minutes when SANDBOX_IDLE_MS is unset", () => {
     expect(computerIdleSleepEnabled()).toBe(true);
     expect(sandboxIdleMs()).toBe(DEFAULT_SANDBOX_IDLE_MS);
