@@ -69,7 +69,7 @@ import { createPluginUninstaller } from "../plugin-uninstall.js";
 import { assertTeachingSendAllowed, createTaughtSkillsService } from "../taught-skills.js";
 import { asTenant } from "../tenant-context.js";
 import type { ThreadTarget } from "../thread-target.js";
-import { resolveChatTarget, sendThreadMessage } from "../thread-target.js";
+import { resolveChatAction, sendThreadMessage } from "../thread-target.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertMcpRemoteEndpoint,
@@ -577,11 +577,11 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
   }
   async function sendComposerMessage(
     actor: Actor,
-    input: Parameters<typeof sendThreadMessage>[3] & { botId?: string; groupId?: string },
+    input: Parameters<typeof sendThreadMessage>[3] & Parameters<typeof resolveChatAction>[2],
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
-    const target = await resolveChatTarget(deps.prisma, actor, input, {
-      openMember: !prepareRoutines && !input.memberGrant,
+    const target = await resolveChatAction(deps.prisma, actor, input, {
+      allowPrivateOpen: !prepareRoutines,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.memberGrant) {

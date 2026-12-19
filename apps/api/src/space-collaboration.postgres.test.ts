@@ -614,6 +614,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await sidebar(owner.spaceId, memberCookie)).toEqual(memberEntry);
     const first = (await open(ownerCookie)).messages[0]!;
     expect(first.teammate).toBeTruthy();
+    const search = () => memberCall("search/query", { q: "orientation starts" });
+    expect(await search()).toMatchObject({
+      hits: expect.arrayContaining([expect.objectContaining({ messageId: first.id })]),
+    });
     expect((await open(memberCookie)).messages[0]?.teammate).toBeUndefined();
     await ownerCall("threads/react", {
       botId,
@@ -657,6 +661,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await request("bots/changeTeamMemory", edit, memberCookie, spaceId)).ok).toBe(false);
     await change({ kind: "audience", audience: "selected" });
     expect(await sidebar(owner.spaceId, memberCookie)).toBeUndefined();
+    expect(await search()).toEqual({ hits: [] });
     expect(
       (await request("artifacts/getById", { artifactId: file.id }, memberCookie, spaceId)).ok,
     ).toBe(false);
@@ -791,6 +796,44 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await open(memberCookie)).threadId).toBe(privateChat.threadId);
     expect(await memberCall("artifacts/list", { botId })).toMatchObject([{ id: personal.id }]);
   }, 30000);
+
+  it("does not open a shared conversation for a send or upload without its reader grant", async () => {
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Drafts",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const { spaceId } = owner;
+    const send = () =>
+      request("threads/send", { botId, text: "Private draft" }, memberCookie, spaceId);
+    const upload = (memberGrant?: string) =>
+      request(
+        "artifacts/create",
+        {
+          botId,
+          memberGrant,
+          name: "draft.txt",
+          mimeType: "text/plain",
+          contentBase64: Buffer.from("Private notes").toString("base64"),
+        },
+        memberCookie,
+        spaceId,
+      );
+    const sent = await send();
+    const uploaded = await upload();
+    expect(await handles.prisma.thread.count({ where: { teamBotId: botId } })).toBe(0);
+    expect([sent.status, uploaded.status]).toEqual([403, 403]);
+
+    const other = await call<ThreadSnapshot>("threads/get", { botId });
+    expect((await upload(other.memberGrant)).status).toBe(403);
+    expect(await handles.prisma.teamReader.count({ where: { threadId: other.threadId } })).toBe(1);
+    // A different tab may have opened shared chat since this draft was composed privately.
+    await call("threads/get", { botId }, memberCookie, spaceId);
+    expect((await send()).status).toBe(403);
+    expect((await upload()).status).toBe(403);
+    expect((await call<ThreadSnapshot>("threads/get", { botId })).messages).toEqual([]);
+    expect(await call("artifacts/list", { botId })).toEqual([]);
+  });
 
   it("requires a history disclosure when the first shared send races an audience change", async () => {
     const { spaceId } = owner;

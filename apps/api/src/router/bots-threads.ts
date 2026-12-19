@@ -116,6 +116,7 @@ import {
 import type { ThreadTarget } from "../thread-target.js";
 import {
   reactToThreadMessage,
+  resolveChatAction,
   resolveChatTarget,
   resolveThreadTarget,
   setThreadUnreadState,
@@ -1563,7 +1564,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       get: authed.threads.get.handler(async ({ context, input }) => {
         try {
           const target = await resolveChatTarget(deps.prisma, context.actor, input, {
-            openMember: true,
+            openMember: "any",
             includeArchived: true,
           });
           return projectThreadPageFallbacks(
@@ -1616,11 +1617,9 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       ),
       subscribe: authed.threads.subscribe.handler(async function* ({ context, input }) {
         try {
-          const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+          const target = await resolveChatAction(deps.prisma, context.actor, input, {
             includeArchived: input.peerReceiptChangesOnly,
           });
-          if (target.kind === "bot" && input.memberGrant !== target.memberGrant)
-            throw new ORPCError("FORBIDDEN");
           yield* followFrames(context, target, [{ target, cursor: input.cursor }], {
             includeRunActivity: input.includeRunActivity,
             receiptChangesOnly: input.peerReceiptChangesOnly,
@@ -1729,14 +1728,14 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       stop: authed.threads.stop.handler(async ({ context, input }) => {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatAction(deps.prisma, context.actor, input);
         // A bot ID alone names a stable conversation only for personal bots.
         if (input.threadId !== undefined && input.threadId !== target.threadId)
           throw new ORPCError("FORBIDDEN");
         if (
           target.kind === "bot" &&
-          (input.memberGrant !== target.memberGrant ||
-            (!input.threadId && (target.bot.teamAccessKey || target.memberGrant)))
+          !input.threadId &&
+          (target.bot.teamAccessKey || target.memberGrant)
         )
           throw new ORPCError("FORBIDDEN");
         await stopThreadRuns(deps, context.actor, target);

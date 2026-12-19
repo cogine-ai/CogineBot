@@ -228,7 +228,12 @@ export async function findLiveMemberChat(prisma: PrismaClient, viewer: Viewer, b
   return null;
 }
 
-export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, botId: string) {
+export async function ensureMemberChat(
+  prisma: PrismaClient,
+  viewer: Viewer,
+  botId: string,
+  options: { allowShared: boolean },
+) {
   return runAsSystem("open the caller's own chat with a published bot", () =>
     prisma.$transaction(async (tx) => {
       // Serialize first opens and renewals with the committed erasure barrier.
@@ -243,6 +248,8 @@ export async function ensureMemberChat(prisma: PrismaClient, viewer: Viewer, bot
       if (!bot.teamAccessKey || !teamPermissions(bot, viewer.userId, owner).allowed)
         throw new IsolationError();
       if (bot.sharedChat) {
+        // Decide under the bot lock, before creating a shared thread or reader.
+        if (!options.allowShared) throw new IsolationError();
         const thread = await tx.thread.upsert({
           where: { teamBotId: botId },
           create: { spaceId: viewer.spaceId, teamBotId: botId, userId: "" },

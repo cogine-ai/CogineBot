@@ -372,7 +372,7 @@ export async function resolveChatTarget(
   prisma: PrismaClient,
   actor: Actor,
   input: { botId?: string; groupId?: string },
-  options: { includeArchived?: boolean; openMember?: boolean } = {},
+  options: { includeArchived?: boolean; openMember?: "private" | "any" } = {},
 ): Promise<ThreadTarget> {
   try {
     const original = await resolveThreadTarget(prisma, actor, input, options);
@@ -387,7 +387,10 @@ export async function resolveChatTarget(
     const live = await findLiveMemberChat(prisma, actor, input.botId);
     if (!live && !options.openMember) throw error;
     const { bot, thread, memberGrant } =
-      live ?? (await ensureMemberChat(prisma, actor, input.botId));
+      live ??
+      (await ensureMemberChat(prisma, actor, input.botId, {
+        allowShared: options.openMember === "any",
+      }));
     return {
       kind: "bot",
       botId: bot.id,
@@ -398,6 +401,30 @@ export async function resolveChatTarget(
       bot: { id: bot.id, name: bot.name, computer: null },
     };
   }
+}
+
+/** A grantless draft may have been composed privately before a switch to shared chat. */
+export async function resolveChatAction(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: { botId?: string; groupId?: string; memberGrant?: string },
+  options: { includeArchived?: boolean; allowPrivateOpen?: boolean } = {},
+) {
+  const implicitPrivate = options.allowPrivateOpen && !input.memberGrant;
+  const target = await resolveChatTarget(prisma, actor, input, {
+    includeArchived: options.includeArchived,
+    openMember: implicitPrivate ? "private" : undefined,
+  }).catch((error) => {
+    if (error instanceof IsolationError) throw new ORPCError("FORBIDDEN");
+    throw error;
+  });
+  if (
+    target.kind === "bot" &&
+    input.memberGrant !== target.memberGrant &&
+    !(implicitPrivate && !target.sharedChat)
+  )
+    throw new ORPCError("FORBIDDEN");
+  return target;
 }
 
 export async function resolveThreadTarget(
@@ -1228,16 +1255,9 @@ export async function sendThreadMessage(
     fromPage?: true;
     pageContext?: PageReplyContext;
     clientNonce?: string;
-    memberGrant?: string;
   },
 ) {
   const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
-  if (
-    target.kind === "bot" &&
-    (target.sharedChat || input.memberGrant) &&
-    input.memberGrant !== target.memberGrant
-  )
-    throw new IsolationError();
   if (target.kind === "bot" && target.sharedChat && input.clientNonce)
     input = {
       ...input,
