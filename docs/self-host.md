@@ -1409,17 +1409,20 @@ The updater sidecar has its own image and tag so an update never recreates the p
 it. Move it deliberately by setting `RAKAZO_UPDATER_IMAGE_TAG` to the full `sha-<commit>` tag, then
 running `docker compose … pull updater && docker compose … up -d --wait --pull never updater`.
 
-Before changing the tag or stopping services, `/rollback` runs a read-only
-`db:row-security verify` with the cached target image and runtime credentials.
-If that image is missing or rejects the active policies, the current deployment
-stays in place.
+Use a sidecar and maintenance image that support the rollback checks together.
+Before changing the tag or stopping services, `/rollback` asks the current maintenance
+image to run `db:row-security verify --plan-rollback`. It pins the cached API and worker
+images by local image ID. Each must verify the database with its own runtime credentials,
+including `--shared-chat-rollback` when required. A missing image or failed preflight
+leaves the current deployment running. After stopping writers, the updater repeats
+the checks in case a bot switched to shared chat during preflight.
 
-Both `/apply` and `/rollback` stop database writers before administrator work.
-Before cached runtime recovery, they verify that the canonical migration has
-terminated and run a read-only database check using the pinned current maintenance
-image. Unverified termination or readiness keeps runtime services stopped and
-requires operator recovery; no old migration command is replayed. Automatic
-recovery also resolves the previous Compose configuration and requires its actual
+If `/apply` or `/rollback` fails during shutdown or later, recovery checks that
+writers have stopped and any migration has terminated. The pinned maintenance image
+checks database readiness and the previous API and worker must pass the same
+compatibility checks before restart. An unsettled computer stop, an unknown plan
+or an incompatible writer requires manual recovery. The updater never replays old
+migrations. It resolves the previous Compose configuration and requires its actual
 API/worker/listener URLs to match the verified runtime credential inventory.
 Administrator credential channels or inline migration commands in the old runtime
 configuration require manual recovery. This deliberately refuses older stacks
