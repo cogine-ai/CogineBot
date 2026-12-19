@@ -159,6 +159,23 @@ describe("row-security maintenance command", () => {
     },
   );
 
+  it.each(["--plan-rollback", "--shared-chat-rollback", "--member-tools-rollback"])(
+    "requires private-tool writers for retained member data without row policies (%s)",
+    async (flag) => {
+      mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies: "unverified" });
+      mocks.queryRaw
+        .mockResolvedValueOnce([{ present: true, teams: true, tools: true }])
+        .mockResolvedValueOnce([{ pending: false }])
+        .mockResolvedValue([{ present: true }]);
+      await run("verify", flag);
+      if (flag === "--plan-rollback")
+        expect(output(stdout)).toBe("rollback-writers=member-tools\n");
+      else if (flag === "--shared-chat-rollback")
+        expect(output(stderr)).toContain("--member-tools-rollback");
+      else expect(output(stdout)).toContain("Runtime database validation");
+    },
+  );
+
   it("requires the cached shared-chat writer's current policies and settled computers", async () => {
     mocks.queryRaw
       .mockResolvedValueOnce([{ present: true, teams: true }])

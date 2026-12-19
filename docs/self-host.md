@@ -254,10 +254,10 @@ activation can be retried. `active` means the new rollback requirement applies.
 Without row policies, sharing is available after migration. An older runtime
 cannot enforce withdrawn access. Once the database contains member chats,
 including retired chats, automatic rollback to an unverified image stops.
-For manual recovery, keep writers stopped and run
-`pnpm db:row-security verify --member-chat-rollback` **with the target release's
-maintenance image**. This also checks computer state. Use matching cached API
-and worker images only if that check passes. Older releases reject the option.
+For manual recovery, keep both writers stopped. Run
+`pnpm db:row-security verify --plan-rollback` with the current release's
+maintenance image. Use the reported writer requirement for both target
+images, even on deployments without row policies.
 
 Before upgrading, check whether bots owned by different people use the same
 Team Computer. Its owner keeps the original computer and files. The upgrade
@@ -293,10 +293,12 @@ with row security. Before automatic rollback, Compose checks for unfinished
 computer stops and determines what the cached writers must support. Shared chat,
 restricted team access or retained member chats without row policies require
 both cached images to pass `pnpm db:row-security verify --shared-chat-rollback`.
-This checks the installed policies even when the candidate could also read an
-older schema. If either writer fails, both stay stopped. For manual recovery
-with shared chat, use this same command on the target release instead of
-`--team-access-rollback`. Older releases reject the shared chat option.
+Private routines, taught skills or member computers take precedence. For
+`rollback-writers=member-tools`, run
+`pnpm db:row-security verify --member-tools-rollback` in **both** the target
+API and worker images. An older scheduler could deliver a private routine to
+the bot's original chat. For `standard`, use plain `pnpm db:row-security verify`.
+Keep both writers stopped if either check fails or the plan is unknown.
 
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
@@ -1415,7 +1417,7 @@ Use a sidecar and maintenance image that support the rollback checks together.
 Before changing the tag or stopping services, `/rollback` asks the current maintenance
 image to run `db:row-security verify --plan-rollback`. It pins the cached API and worker
 images by local image ID. Each must verify the database with its own runtime credentials,
-including `--shared-chat-rollback` when required. A missing image or failed preflight
+including `--shared-chat-rollback` or `--member-tools-rollback` when required. A missing image or failed preflight
 leaves the current deployment running. After stopping writers, the updater repeats
 the checks in case a bot switched to shared chat during preflight.
 

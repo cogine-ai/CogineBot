@@ -855,12 +855,13 @@ export function createUpdaterApp(
       const result = step.output.trimEnd().split("\n").at(-1);
       if (result === "rollback-writers=standard") return "standard" as const;
       if (result === "rollback-writers=shared-chat") return "shared-chat" as const;
+      if (result === "rollback-writers=member-tools") return "member-tools" as const;
       step.ok = false;
       record.error = "Database writer requirements could not be verified.";
     }
     async function verifyWriters(
       tag: string,
-      check: "standard" | "shared-chat",
+      check: NonNullable<Awaited<ReturnType<typeof planRollback>>>,
       pinned?: typeof composeTarget,
     ) {
       const env = { [IMAGE_TAG_ENV]: tag };
@@ -991,7 +992,7 @@ export function createUpdaterApp(
           const primaryError = record.error ?? `${step.label} failed.`;
           // The failed revision may have changed Compose or files it references. The old image
           // must be recreated from the old checkout, using the same configured Compose target.
-          let recoveryCheck: "standard" | "shared-chat" | undefined;
+          let recoveryCheck: Awaited<ReturnType<typeof planRollback>>;
           if (writersMayBeStopped) {
             const writersStopped = await runStep(
               record,

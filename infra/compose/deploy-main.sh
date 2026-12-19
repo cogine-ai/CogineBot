@@ -597,6 +597,7 @@ rollback() {
     case "${readiness##*$'\n'}" in
       rollback-writers=standard) ;;
       rollback-writers=shared-chat) writer_check+=(--shared-chat-rollback) ;;
+      rollback-writers=member-tools) writer_check+=(--member-tools-rollback) ;;
       *) echo "Database writer requirements could not be verified. Writers remain stopped." >&2; exit 1 ;;
     esac
   fi
