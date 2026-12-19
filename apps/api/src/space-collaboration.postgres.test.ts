@@ -24,6 +24,7 @@ import type {
   TeamMemory,
   ThreadSnapshot,
 } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
   createThreadEvents,
   IsolationError,
@@ -1226,8 +1227,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     });
     await expectCompleted([fired.id]);
     expect(await use("skills/list", fresh)).toMatchObject([{ id: teaching.id, status: "saved" }]);
+    for (const memberGrant of [undefined, first.memberGrant]) {
+      const denied = await request(
+        "routines/remove",
+        { routineId: routine.id, memberGrant },
+        memberCookie,
+        spaceId,
+      );
+      expect(denied.ok).toBe(false);
+    }
     expect(await use("routines/list", fresh)).toMatchObject([{ id: routine.id }]);
     await use("routines/remove", { ...fresh, routineId: routine.id });
+    expect(await use("routines/list", fresh)).toEqual([]);
     await use("computer/boot", fresh);
     await use("computer/takeover", fresh);
     const controlled = await machine();
@@ -1276,6 +1287,56 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     };
     return { spaceId, userId, cookie, change, openPrivate };
   }
+
+  it("delivers the accepted files and text when a private reply reaches the attachment limit", async () => {
+    const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    const run = handles.runtime.run.bind(handles.runtime);
+    const runtime = vi
+      .spyOn(handles.runtime, "run")
+      .mockImplementation(async function* (request, context) {
+        if (request.botId !== target.botId) return yield* run(request, context);
+        const path = "draft.md";
+        yield {
+          type: "tool",
+          name: "write_file",
+          args: { path, content: "Draft" },
+          executionId: "write",
+        };
+        for (let i = 0; i <= ATTACHMENT_MAX_COUNT; i++) {
+          const name = `draft-${i}.md`;
+          yield { type: "tool", name: "attach_file", args: { path, name }, executionId: name };
+        }
+        yield { type: "text", text: "Attached." };
+      });
+    try {
+      const { runId } = await call<{ runId: string }>(
+        "threads/send",
+        { ...target, text: "Attach the drafts." },
+        cookie,
+        spaceId,
+      );
+      await handles.awaitIdle!();
+      const chat = await call<ThreadSnapshot>(
+        "threads/get",
+        { botId: target.botId },
+        cookie,
+        spaceId,
+      );
+      const reply = chat.messages.find(
+        (message) => message.runId === runId && message.role === "bot",
+      );
+      expect(reply?.blocks).toMatchObject([
+        ...Array.from({ length: ATTACHMENT_MAX_COUNT }, (_, i) => ({
+          kind: "file",
+          name: `draft-${i}.md`,
+        })),
+        { kind: "text", text: "Attached." },
+      ]);
+    } finally {
+      runtime.mockRestore();
+    }
+  });
 
   it("keeps a retiring member computer in quota until cleanup releases its slot", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();

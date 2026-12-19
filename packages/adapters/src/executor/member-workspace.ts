@@ -144,7 +144,8 @@ export function memberWorkspace(
     const path = normalizeWorkspacePath(String(args.path ?? ""));
     if (name === "list_files") return deps.sandbox.listFiles(await computer(), path, context);
     if (!path) return { error: "Specify a file path." };
-    if (name === "write_file" && typeof args.content === "string") {
+    if (name === "write_file") {
+      if (typeof args.content !== "string") return { error: "File content must be a string." };
       await deps.sandbox.writeFile(
         await computer(),
         { path, content: Buffer.from(args.content) },
@@ -156,8 +157,9 @@ export function memberWorkspace(
       return new TextDecoder("utf-8", { fatal: true }).decode(
         await deps.sandbox.readFile(await computer(), path, context, { maxBytes: 128 * 1024 }),
       );
-    if (name !== "attach_file" || attachments.length + pendingAttachments >= ATTACHMENT_MAX_COUNT)
-      throw new IsolationError();
+    if (name !== "attach_file") throw new IsolationError();
+    if (attachments.length + pendingAttachments >= ATTACHMENT_MAX_COUNT)
+      return { error: `Attach at most ${ATTACHMENT_MAX_COUNT} files per reply.` };
     pendingAttachments++;
     try {
       const read = await readWorkspaceFile(deps, {

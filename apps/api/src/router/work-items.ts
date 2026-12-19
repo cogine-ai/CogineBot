@@ -580,7 +580,7 @@ export function createRoutineRoutes({
       return mapRoutine(row, savedNative);
     }),
     remove: authed.routines.remove.handler(async ({ context, input }) => {
-      const existing = await deps.prisma.routine.findFirst({
+      const removed = await deps.prisma.routine.deleteMany({
         where: {
           id: input.routineId,
           spaceId: context.actor.spaceId,
@@ -588,11 +588,8 @@ export function createRoutineRoutes({
           ...privateToolScope(context.actor, input.memberGrant),
         },
       });
-      if (!existing) throw new IsolationError();
-      await deps.prisma.routine.delete({
-        where: { id: existing.id, ...privateToolScope(context.actor, input.memberGrant) },
-      });
-      await deps.jobs.cancel(routineJobKey(existing.id));
+      if (!removed.count) throw new IsolationError();
+      await deps.jobs.cancel(routineJobKey(input.routineId));
       return { ok: true as const };
     }),
     testRun: newWork.routines.testRun.handler(async ({ context, input }) => {

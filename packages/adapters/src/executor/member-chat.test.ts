@@ -55,6 +55,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
         },
       },
       prisma: {
+        actionApprovalRule: { findMany: async () => [] },
         thread: { findFirst: grant },
         bot: { findFirstOrThrow: async () => bot },
         message: {
@@ -242,6 +243,23 @@ describe("private member execution", () => {
     });
     expect(f.commit).not.toHaveBeenCalled();
   });
+  it("lets a private turn continue after a write with invalid content", async () => {
+    const f = fixture();
+    f.bot.computer = { kind: "fake" };
+    const reply = await f.execute(async (input) => {
+      const result = await input.executeTool!(
+        "write_file",
+        { path: "draft.md", content: 42 },
+        "write",
+      );
+      expect(result).toEqual({ error: "File content must be a string." });
+    });
+    expect(reply).toMatchObject({
+      outcome: "completed",
+      blocks: [{ kind: "text", text: "Reply" }],
+    });
+  });
+
   it("reserves the last attachment slot across parallel reads and releases it on failure", async () => {
     const deps = {
       prisma: { actionApprovalRule: { findMany: async () => [] } },
@@ -262,12 +280,10 @@ describe("private member execution", () => {
       vi.fn(),
     );
     const attach = (id: string) => tool("attach_file", { path: "report.md" }, id);
-    const [first, second] = await Promise.allSettled([attach("first"), attach("second")]);
-    expect(first).toMatchObject({
-      status: "fulfilled",
-      value: { error: "artifact storage unavailable" },
-    });
-    expect(second).toMatchObject({ status: "rejected", reason: expect.any(IsolationError) });
+    expect(await Promise.all([attach("first"), attach("second")])).toEqual([
+      { error: "artifact storage unavailable" },
+      { error: `Attach at most ${ATTACHMENT_MAX_COUNT} files per reply.` },
+    ]);
     await expect(attach("retry")).resolves.toEqual({ error: "artifact storage unavailable" });
   });
 
