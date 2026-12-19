@@ -280,8 +280,10 @@ build available and arrange for team members to update. Deploy the matching web
 bundle at cutover and reload open web and desktop sessions. Stop on a published
 bot now sends the displayed thread ID and, when present, its reader grant.
 Older clients that send only the bot ID get a 403 even in the creator’s original
-private chat. Update the client and reopen the chat to stop any work still
-running. Verify Stop in both private and shared chats after the upgrade.
+private chat. Reactions in shared chats and members’ private chats also return
+403 if the client omits the current reader grant. Update the client and reopen
+the chat to stop any work still running. Verify Stop and reactions in both
+private and shared chats after the upgrade.
 
 Before migrating to shared conversations, stop older API and worker instances.
 The migration updates the active thread and file policies and adds reader and

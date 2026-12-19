@@ -4572,12 +4572,13 @@ export function ShellPage() {
   );
   const reactToMessage = useCallback(
     async (message: ThreadMessage, reaction: MessageReaction) => {
-      const botId = activeBotId.current;
-      const groupId = activeGroupId.current;
+      const botId = activeSnapshot?.botId;
+      const groupId = activeSnapshot?.groupId;
+      const grant = activeSnapshot?.memberGrant;
       if (!botId && !groupId) return;
       try {
         await rpc.threads.react({
-          ...(groupId ? { groupId } : { botId: botId! }),
+          ...(groupId ? { groupId } : { botId: botId!, memberGrant: grant }),
           messageId: message.id,
           reaction,
           clientNonce: newClientNonce(),
@@ -4585,12 +4586,12 @@ export function ShellPage() {
       } catch (error) {
         const stillHere = groupId
           ? activeGroupId.current === groupId
-          : activeBotId.current === botId;
+          : activeBotId.current === botId && snapshotRef.current?.memberGrant === grant;
         if (!stillHere) return;
         setSendError(errorText(error, t`Could not update reaction`));
       }
     },
-    [t],
+    [activeSnapshot?.botId, activeSnapshot?.groupId, activeSnapshot?.memberGrant, t],
   );
   const onAttachmentPick = useCallback(
     async (files: FileList | null) => {

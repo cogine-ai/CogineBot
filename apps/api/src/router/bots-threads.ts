@@ -1718,7 +1718,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         });
       }),
       react: authed.threads.react.handler(async ({ context, input }) => {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input);
+        const target = await resolveChatAction(deps.prisma, context.actor, input);
         const result = await reactToThreadMessage(deps, context.actor, target, input);
         if (result.eventSeq != null) {
           await deps.events.notify(target.threadId, result.eventSeq).catch((error) => {

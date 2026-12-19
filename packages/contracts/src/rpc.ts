@@ -826,6 +826,7 @@ export const appContract = {
     react: oc
       .input(
         threadTarget.safeExtend({
+          memberGrant: Id.optional(),
           messageId: Id,
           reaction: MessageReactionSchema,
           clientNonce: z.string().min(1).max(200),

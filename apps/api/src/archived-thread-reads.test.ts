@@ -110,7 +110,7 @@ describe("archived thread read authorization", () => {
     [
       "threads/react",
       { botId: "bot-1", messageId: "message-1", reaction: "👍", clientNonce: "fixture" },
-      500,
+      403,
     ],
     [
       "threads/answer",

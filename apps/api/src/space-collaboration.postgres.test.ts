@@ -621,6 +621,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await open(memberCookie)).messages[0]?.teammate).toBeUndefined();
     await ownerCall("threads/react", {
       botId,
+      memberGrant: a.memberGrant,
       messageId: first.id,
       reaction: "👍",
       clientNonce: randomUUID(),
@@ -668,7 +669,22 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await change({ kind: "add", userId: member.userId });
     await change({ kind: "role", role: "editor", userId: member.userId });
     const rejoined = await open(memberCookie);
+    expect(rejoined.threadId).toBe(b.threadId);
     expect(rejoined.memberGrant).not.toBe(b.memberGrant);
+    const react = (messageId: string, memberGrant?: string) =>
+      request(
+        "threads/react",
+        { botId, memberGrant, messageId, reaction: "🎉", clientNonce: randomUUID() },
+        memberCookie,
+        spaceId,
+      );
+    expect((await react(first.id, b.memberGrant)).status).toBe(403);
+    expect((await react(first.id)).status).toBe(403);
+    expect((await react(first.id, rejoined.memberGrant)).status).toBe(200);
+    const reactions = (await open(ownerCookie)).messages.filter(
+      (message) => message.replyToMessageId === first.id && message.teammate === first.teammate,
+    );
+    expect(reactions.map((message) => message.blocks)).toEqual([[{ kind: "text", text: "🎉" }]]);
     expect(
       (
         await request(
@@ -778,6 +794,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       memberGrant: privateChat.memberGrant,
     });
     await expectCompleted([runId]);
+    const privateReply = (await open(memberCookie)).messages.at(-1)!;
+    expect((await react(privateReply.id)).status).toBe(403);
+    expect((await react(privateReply.id, privateChat.memberGrant)).status).toBe(200);
     await change({ kind: "mode", sharedChat: true });
     expect((await open(memberCookie)).threadId).toBe(a.threadId);
     // A creator device that still has the personal composer cannot post to the new audience.

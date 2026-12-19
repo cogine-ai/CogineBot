@@ -3227,6 +3227,7 @@ function Thread({
     );
   }
 
+  const reactionGrant = snap?.memberGrant;
   async function reactToMessage(message: MobileMessage, reaction: MessageReaction) {
     if (readOnly) return;
     const targetBotId = botId;
@@ -3234,13 +3235,19 @@ function Thread({
     if (!targetBotId && !targetGroupId) return;
     try {
       await rpc("threads/react", {
-        ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+        ...(targetGroupId
+          ? { groupId: targetGroupId }
+          : { botId: targetBotId!, memberGrant: reactionGrant }),
         messageId: message.id,
         reaction,
         clientNonce: newClientNonce(),
       });
     } catch (err) {
-      if (!isCurrentTarget(targetBotId, targetGroupId)) return;
+      if (
+        !isCurrentTarget(targetBotId, targetGroupId) ||
+        snapRef.current?.memberGrant !== reactionGrant
+      )
+        return;
       Alert.alert(t("Could not update reaction"), errorText(err, t("Try again.")));
     }
   }
@@ -3301,7 +3308,11 @@ function Thread({
       quote: (message) => rowActionsRef.current.quote(message),
       select: (text) => rowActionsRef.current.select(text),
       speak: (message) => rowActionsRef.current.speak(message),
-      react: (message, reaction) => rowActionsRef.current.react(message, reaction),
+      react: (message, reaction) => {
+        // A native reaction menu can outlive the grant under which it opened.
+        if (reactionGrant === snapRef.current?.memberGrant)
+          rowActionsRef.current.react(message, reaction);
+      },
       answer: (message, answer, username, login) =>
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
@@ -3312,7 +3323,7 @@ function Thread({
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
       layout: (id, y, index) => rowActionsRef.current.layout(id, y, index),
     }),
-    [],
+    [reactionGrant],
   );
 
   const renderMessageRow = useCallback(
