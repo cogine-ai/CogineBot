@@ -115,16 +115,14 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   async function expectCompleted(runIds: string[]) {
     await expect
       .poll(
-        async () => {
-          const rows = await handles.prisma.run.findMany({
+        () =>
+          handles.prisma.run.findMany({
             where: { id: { in: runIds } },
             select: { status: true, error: true },
-          });
-          return rows.length === runIds.length && rows.every((run) => run.status === "completed");
-        },
+          }),
         { timeout: 10_000 },
       )
-      .toBe(true);
+      .toEqual(runIds.map(() => ({ status: "completed", error: null })));
   }
   beforeAll(async () => {
     dataDir = await mkdtemp(join(tmpdir(), "space-collaboration-app-"));
