@@ -34,7 +34,10 @@ export const GOOGLE_DEFAULT_SCOPES: Partial<Record<NativeAppId, readonly string[
   "google-slides": ["presentations.readonly"],
   "google-tasks": ["tasks.readonly"],
 };
-export type NativeApplicationDraft = Omit<NativeConfigInput, "knowledgeBaseIds" | "targetIds"> & {
+export type NativeApplicationDraft = Omit<
+  NativeConfigInput,
+  "knowledgeBaseIds" | "targetIds" | "githubPrivateKey"
+> & {
   hasClientSecret: boolean;
   hasVerificationToken?: boolean;
   hasEncryptionKey?: boolean;
@@ -56,11 +59,12 @@ export function freshNativeApplication(appId: NativeAppId): NativeApplicationDra
         ? "mcp_oauth"
         : appId === "knowai"
           ? "machine_key"
-          : appId === "github" || appId === "linear"
+          : appId === "linear"
             ? "personal_token"
             : appId === "slack"
               ? "bot_token"
               : "oauth",
+    ...(appId === "github" ? { githubAppSlug: "", label: "GitHub" } : {}),
     ...(profile ? { actor: profile.actors[0] } : {}),
     ...(appId === "feishu-lark" ? { region: "feishu" as const } : {}),
     ...(google || ["github", "linear", "slack"].includes(appId)
@@ -103,6 +107,7 @@ export function draftNativeApplication(value: NativeConfigEditable): NativeAppli
     region: value.region,
     agentId: value.agentId,
     targetIdsText: (value.targetIds ?? []).join(", "),
+    githubAppSlug: value.githubAppSlug,
     githubAppId: value.githubAppId,
     githubInstallationId: value.githubInstallationId,
     ...(value.googleWatch ? { googleWatch: { ...value.googleWatch } } : {}),
@@ -158,6 +163,11 @@ export function nativeApplicationInput(draft: NativeApplicationDraft): NativeCon
           ],
         }
       : {}),
+    ...(draft.appId === "github" && draft.credentialKind === "oauth" && draft.githubAppSlug?.trim()
+      ? {
+          githubAppSlug: draft.githubAppSlug.trim(),
+        }
+      : {}),
     ...(draft.githubAppId?.trim() ? { githubAppId: draft.githubAppId.trim() } : {}),
     ...(draft.githubInstallationId?.trim()
       ? { githubInstallationId: draft.githubInstallationId.trim() }
@@ -205,6 +215,7 @@ export function changeNativeCredential(
     actor,
     clientId: undefined,
     clientSecret: undefined,
+    githubAppSlug: undefined,
     verificationToken: undefined,
     encryptionKey: undefined,
     ...(kind === "github_app_installation"

@@ -88,6 +88,7 @@ async function render(
   appId: NativeAppId,
   credentialKind: NativeConfigStatus["credentialKind"],
   usesConfiguredCredential = false,
+  managedGithubApp = false,
 ) {
   const submit = vi.fn();
   rpc.mockImplementation(async (path) =>
@@ -109,6 +110,7 @@ async function render(
               callbackUri: "https://instance.example.test/callback",
               executionLocation: "instance",
               usesConfiguredCredential,
+              managedGithubApp,
             },
           ],
         }
@@ -168,4 +170,10 @@ it("mobile Figma explains replacement only when connecting OAuth", async () => {
   await act(async () => root.render(null));
   await render("figma", "personal_token");
   expect(container.textContent).not.toContain(message);
+});
+
+it("starts a single managed GitHub App immediately on mobile", async () => {
+  const submit = await render("github", "oauth", false, true);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledWith({ configId: "fixture-source" });
 });

@@ -93,6 +93,11 @@ export const NativeConfigInputSchema = z
       .array(z.string().regex(/^-?[0-9]{1,32}$/))
       .max(100)
       .optional(),
+    githubAppSlug: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,99}$/)
+      .optional(),
+    githubPrivateKey: z.string().min(1).max(16384).optional(),
     githubAppId: z.string().regex(/^\d+$/).max(32).optional(),
     githubInstallationId: z.string().regex(/^\d+$/).max(32).optional(),
     googleWatch: NativeGoogleWatchConfigSchema.optional(),
@@ -101,6 +106,17 @@ export const NativeConfigInputSchema = z
   .superRefine((value, ctx) => {
     const issue = (path: string, message: string) =>
       ctx.addIssue({ code: "custom", path: [path], message });
+    if (
+      (value.githubAppSlug || value.githubPrivateKey) &&
+      (value.appId !== "github" || value.credentialKind !== "oauth" || !value.githubAppSlug)
+    )
+      issue("githubAppSlug", "Managed GitHub Apps require a slug and user OAuth");
+    if (
+      value.githubAppSlug &&
+      (!value.id || value.githubPrivateKey || value.clientSecret) &&
+      (!value.githubPrivateKey || !value.clientSecret)
+    )
+      issue("githubPrivateKey", "Supply the client secret and signing key together");
     if (value.googleWatch && value.appId !== "gmail")
       issue("googleWatch", "Only Gmail uses this Pub/Sub configuration.");
     if (value.id && !value.expectedRevision)
@@ -257,6 +273,7 @@ export const NativeConfigStatusSchema = z.object({
   callbackUri: z.url(),
   executionLocation: z.literal("instance"),
   actor: z.enum(["user", "app", "bot", "installation"]).optional(),
+  managedGithubApp: z.boolean().optional(),
   usesConfiguredCredential: z.boolean().optional(),
   driveFilePickerAvailable: z.boolean().optional(),
 });
@@ -266,6 +283,7 @@ export type NativeConfigStatus = z.infer<typeof NativeConfigStatusSchema>;
 export const NativeConfigEditableSchema = z
   .object(NativeConfigInputSchema.shape)
   .omit({
+    githubPrivateKey: true,
     clientSecret: true,
     verificationToken: true,
     encryptionKey: true,
@@ -288,6 +306,20 @@ export const NativeSetupStateSchema = z.object({
 });
 export type NativeSetupState = z.infer<typeof NativeSetupStateSchema>;
 export type NativeBeginInput = z.infer<typeof NativeBeginInputSchema>;
+
+/** Only a new managed GitHub connection needs no additional user input. */
+export function initialNativeConnection(
+  ready: NativeConfigStatus[],
+  previousConnectionId?: string,
+) {
+  const source = ready.length === 1 ? ready[0] : undefined;
+  const direct =
+    !previousConnectionId &&
+    source?.appId === "github" &&
+    source.managedGithubApp &&
+    source.credentialKind === "oauth";
+  return { selectedId: source?.id ?? "", begin: direct ? { configId: source.id } : null };
+}
 
 export const NativeBeginInputSchema = z
   .object({
@@ -321,4 +353,19 @@ export const NativeConnectionInfoSchema = z.object({
 });
 
 /** Fixed backend route; it is deliberately separate from product account login. */
+export const GITHUB_APP_SETUP_PATH = "/api/connectors/oauth/github/setup";
 export const NATIVE_OAUTH_CALLBACK_PATH = "/api/connectors/oauth/callback";
+
+export const GithubRepositoriesSchema = z.object({
+  repositories: z
+    .array(z.object({ id: z.number().int().positive(), fullName: z.string().max(256) }))
+    .max(10000),
+  selectedId: z.number().int().positive().nullable(),
+  manageUrl: z
+    .string()
+    .regex(
+      /^https:\/\/github\.com\/(?:organizations\/[a-z0-9-]+\/)?settings\/installations\/[1-9]\d*$/i,
+    ),
+  contentsReadable: z.boolean(),
+});
+export type GithubRepositories = z.infer<typeof GithubRepositoriesSchema>;

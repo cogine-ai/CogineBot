@@ -199,6 +199,7 @@ import {
 import { PluginServerConnectionInputSchema } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import {
+  GithubRepositoriesSchema,
   NativeBeginInputSchema,
   NativeConfigEditableSchema,
   NativeConfigInputSchema,
@@ -1384,6 +1385,12 @@ export const appContract = {
     disableNotionWebhook: oc
       .input(DisableNativeNotionHookInputSchema)
       .output(NativeNotionHookSchema),
+    githubRepositories: oc
+      .input(z.object({ connectionId: Id }))
+      .output(GithubRepositoriesSchema.nullable()),
+    selectGithubRepository: oc
+      .input(z.object({ connectionId: Id, repositoryId: z.number().int().positive().nullable() }))
+      .output(GithubRepositoriesSchema),
     status: oc.output(NativeSetupStateSchema),
     configuration: oc.input(z.object({ id: Id })).output(NativeConfigEditableSchema),
     save: oc.input(NativeConfigInputSchema).output(NativeConfigStatusSchema),

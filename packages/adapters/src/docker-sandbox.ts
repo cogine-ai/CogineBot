@@ -12,6 +12,7 @@ import type {
   PageBrowserResult,
   PortableFile,
   ProcessEvent,
+  ProjectCommandRequest,
   SandboxPowerState,
   SandboxProvider,
   ScreenRequest,
@@ -27,6 +28,7 @@ import {
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
 import { outgoingCorrelationHeaders } from "@rakazo/logging";
+import { Agent, fetch as gitFetch } from "undici";
 import {
   boundedComputerActions,
   clampRounded,
@@ -123,6 +125,21 @@ function sandboxGoneError(computer: ComputerRef): Error {
 
 export class DockerSandboxProvider implements SandboxProvider {
   private readonly supervisorToken: string;
+  private gitAgent?: Agent;
+
+  private gitTransport() {
+    const { protocol, hostname } = new URL(this.supervisorUrl);
+    if (
+      protocol === "https:" ||
+      (protocol === "http:" && ["127.0.0.1", "[::1]"].includes(hostname))
+    )
+      return {};
+    const socketPath = process.env.SANDBOX_GIT_SOCKET;
+    if (protocol !== "http:" || !socketPath?.startsWith("/"))
+      throw new Error("Git requires HTTPS, loopback or a local supervisor socket");
+    this.gitAgent ??= new Agent({ socketPath });
+    return { dispatcher: this.gitAgent };
+  }
 
   constructor(
     private readonly supervisorUrl: string,
@@ -242,19 +259,38 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async *executeProject(
     computer: ComputerRef,
-    request: { command: string; cwd?: string; timeoutMs: number },
+    request: ProjectCommandRequest,
     context: AdapterContext,
   ): AsyncIterable<ProcessEvent> {
     if (computer.kind !== "docker") throw new Error("A Docker project computer is required");
     const timeoutMs = boundedSandboxCommandTimeoutMs(request.timeoutMs);
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs + 15_000)]);
-    const res = await fetch(this.url(`/computers/${computer.id}/project-exec`), {
+    const url = this.url(`/computers/${computer.id}/project-exec`);
+    const options = {
+      ...(request.git ? this.gitTransport() : {}),
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ command: request.command, cwd: request.cwd, timeoutMs }),
-      redirect: "error",
+      body: JSON.stringify(
+        request.git
+          ? { git: request.git, timeoutMs }
+          : { command: request.command, cwd: request.cwd, timeoutMs },
+      ),
+      redirect: "error" as const,
       signal,
-    });
+    };
+    const res = request.git
+      ? await gitFetch(url, options).then(
+          (response) =>
+            new Response(response.body as BodyInit | null, {
+              status: response.status,
+              headers: Object.fromEntries(response.headers),
+            }),
+        )
+      : await fetch(url, options);
+    if (!res.ok && request.git) {
+      cancelResponseBody(res);
+      throw new Error(`Git execution unavailable (${res.status})`);
+    }
     if (!res.ok)
       throw new Error(
         `Isolated project execution unavailable (${res.status}): ${await safeBody(res, signal)}`,

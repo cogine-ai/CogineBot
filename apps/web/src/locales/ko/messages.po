@@ -8282,6 +8282,66 @@ msgstr "시간"
 msgid "Total tokens"
 msgstr "총 토큰"
 
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App slug"
+msgstr "GitHub App 슬러그"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Setup URL"
+msgstr "설정 URL"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App private key (.pem)"
+msgstr "GitHub App 개인 키(.pem)"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Invalid GitHub App private key"
+msgstr "GitHub App 개인 키가 올바르지 않습니다"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect GitHub"
+msgstr "GitHub 연결"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manual installation"
+msgstr "수동 설치"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Switch to GitHub App"
+msgstr "GitHub App으로 전환"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "To rotate credentials, replace both the secret and private key."
+msgstr "인증 정보를 교체하려면 클라이언트 시크릿과 개인 키를 함께 변경하세요."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Working repository"
+msgstr "작업 저장소"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "All authorized repositories"
+msgstr "승인된 모든 저장소"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Manage access on GitHub"
+msgstr "GitHub에서 접근 권한 관리"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "No repositories are available for this account."
+msgstr "이 계정에 사용 가능한 저장소가 없습니다."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "The selected repository is no longer accessible."
+msgstr "선택한 저장소에 더 이상 접근할 수 없습니다."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Ask the GitHub App owner to enable Contents read access."
+msgstr "GitHub App 소유자에게 Contents 읽기 권한을 요청하세요."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Could not verify repository access. Refresh to try again."
+msgstr "권한을 확인할 수 없습니다. 새로 고침 후 다시 시도하세요."
+
 #: src/pages/shell/bot-settings.tsx
 msgid "Who can chat"
 msgstr "채팅할 수 있는 사람"

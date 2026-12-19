@@ -584,3 +584,45 @@ test("Authorization errors remain generic, redirects and partial JSON never acce
     assert.equal(fetch.mock.calls.length, 1);
   }
 });
+
+test("managed GitHub grants refuse unverified installations, suspended installs and overbroad tokens", async () => {
+  const cfg = config("github", "user", "oauth", {
+    githubAppSlug: "fixture-app",
+  });
+  const installation = { ...installBody, app_slug: "fixture-app" };
+  for (const candidate of [
+    { ...installation, id: 11 },
+    { ...installation, app_slug: "different" },
+    { ...installation, suspended_at: "2026-01-01" },
+  ]) {
+    const { authority } = setup([{ installations: [candidate] }]);
+    await assert.rejects(
+      authority.bindGithubInstallation(cfg, previous("github", "user"), "id:88", signal()),
+      failure("authorization_required"),
+    );
+  }
+  for (const response of [
+    { permissions: { contents: "write" }, repositories: [{ id: 7 }] },
+    { permissions: { contents: "read" }, repositories: [{ id: 7 }, { id: 8 }] },
+    { permissions: { contents: "read" } },
+  ]) {
+    const verified = { installations: [installation] };
+    const { authority } = setup([
+      verified,
+      verified,
+      { id: 42 },
+      installBody,
+      {
+        ...response,
+        token: "ghs_fixture",
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+      },
+    ]);
+    const grant = previous("github", "user");
+    await authority.bindGithubInstallation(cfg, grant, "id:88", signal());
+    await assert.rejects(
+      authority.githubReadToken(cfg, grant, privateKeyPem, 7, signal()),
+      failure("authorization_required"),
+    );
+  }
+});

@@ -8282,6 +8282,66 @@ msgstr "Zaman"
 msgid "Total tokens"
 msgstr "Toplam token"
 
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App slug"
+msgstr "GitHub App kısa adı"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Setup URL"
+msgstr "Kurulum URL’si"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App private key (.pem)"
+msgstr "GitHub App özel anahtarı (.pem)"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Invalid GitHub App private key"
+msgstr "Geçersiz GitHub App özel anahtarı"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect GitHub"
+msgstr "GitHub'a bağlan"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manual installation"
+msgstr "Manuel kurulum"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Switch to GitHub App"
+msgstr "GitHub App'e geç"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "To rotate credentials, replace both the secret and private key."
+msgstr "Kimlik bilgilerini yenilerken hem istemci sırrını hem özel anahtarı değiştirin."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Working repository"
+msgstr "Çalışma deposu"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "All authorized repositories"
+msgstr "Tüm yetkili depolar"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Manage access on GitHub"
+msgstr "GitHub erişimini yönet"
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "No repositories are available for this account."
+msgstr "Bu hesap için kullanılabilir depo yok."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "The selected repository is no longer accessible."
+msgstr "Seçilen depoya artık erişilemiyor."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Ask the GitHub App owner to enable Contents read access."
+msgstr "GitHub App sahibinden Contents okuma izni isteyin."
+
+#: src/components/integrations/GithubRepositoryPicker.tsx
+msgid "Could not verify repository access. Refresh to try again."
+msgstr "Depo erişimi doğrulanamadı. Yenileyip tekrar deneyin."
+
 #: src/pages/shell/bot-settings.tsx
 msgid "Who can chat"
 msgstr "Kimler sohbet edebilir"

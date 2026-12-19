@@ -1506,3 +1506,40 @@ it("shows unknown MCP credential status without claiming saved credentials or OA
   expect(container.textContent).not.toContain("No OAuth connection");
   expect(state.rpc.mock.calls.filter((call) => call[0] === "mcp/oauth/begin")).toHaveLength(0);
 });
+
+it("saves a GitHub working repository and warns if access is removed", async () => {
+  const data = {
+    selectedId: null as number | null,
+    manageUrl: "https://github.com/settings/installations/88",
+    contentsReadable: true,
+    repositories: [{ id: 7, fullName: "fixture/example" }],
+  };
+  state.rpc.mockImplementation(async (proc: string, input: { repositoryId?: number }) => {
+    if (proc === "connections/catalog")
+      return [{ ...item, slug: "github", connectorId: "native", name: "GitHub" }];
+    if (proc === "connections/list")
+      return [{ ...account, provider: "github", connectorId: "native" }];
+    if (proc === "nativeConnectors/githubRepositories") return data;
+    if (proc === "nativeConnectors/selectGithubRepository") {
+      data.selectedId = input.repositoryId ?? null;
+      return data;
+    }
+    return [];
+  });
+  await render();
+  await press("Manage");
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Working repository"]',
+  )!;
+  expect(select).toBeTruthy();
+  await act(async () => {
+    select.value = "7";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await press("Save");
+  expect(data.selectedId).toBe(7);
+  expect(container.textContent).toContain("Manage access on GitHub");
+  data.repositories = [];
+  await press("Refresh");
+  expect(container.textContent).toContain("The selected repository is no longer accessible.");
+});

@@ -51,12 +51,7 @@ export function integrationCatalogIconId(
 
 export function IntegrationAppIcon({ appId, name }: { appId: string | null; name: string }) {
   const src = icons[`./brand-icons/${appId}.svg`] ?? icons[`./brand-icons/${appId}.png`];
-  const contrast =
-    appId === "github" || appId === "linear"
-      ? "dark:invert"
-      : appId === "coginex" || appId === "notion"
-        ? ""
-        : "brightness-75 dark:brightness-125";
+  const invertOnDark = appId === "github" || appId === "linear";
 
   return (
     <span
@@ -64,11 +59,17 @@ export function IntegrationAppIcon({ appId, name }: { appId: string | null; name
       className={
         appId === "coginex"
           ? "grid size-9 shrink-0 place-items-center rounded-xl bg-primary dark:bg-primary-foreground"
-          : "grid size-9 shrink-0 place-items-center rounded-xl bg-accent font-semibold"
+          : src
+            ? "grid size-9 shrink-0 place-items-center"
+            : "grid size-9 shrink-0 place-items-center rounded-xl bg-accent font-semibold"
       }
     >
       {src ? (
-        <img src={src} alt="" className={`size-6 object-contain grayscale ${contrast}`} />
+        <img
+          src={src}
+          alt=""
+          className={`size-6 object-contain ${invertOnDark ? "dark:invert" : ""}`}
+        />
       ) : (
         Array.from(name.trim())[0]
       )}

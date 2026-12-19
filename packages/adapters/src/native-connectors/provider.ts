@@ -735,7 +735,13 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
       scopes: live.grant.scopes.filter((scope) => settings.scopes.includes(scope)),
       capabilities: settings.capabilities,
       knowledgeBaseIds: settings.knowledgeBaseIds,
-      context: { ...live.auth.identity.context, configuredScopes: settings.scopes },
+      context: {
+        ...live.auth.identity.context,
+        configuredScopes: settings.scopes,
+        ...(live.config.appId === "github"
+          ? { githubRepositoryId: asRecord(live.connection.metadata)?.githubRepositoryId }
+          : {}),
+      },
     };
   }
   private permitted(

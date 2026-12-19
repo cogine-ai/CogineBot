@@ -4,6 +4,7 @@ import type {
   AppBootstrap,
   Connection,
   ConnectionCatalogItem,
+  GithubRepositories,
   NativeAppId,
   NativeConfigInput,
   NativeConfigStatus,
@@ -114,6 +115,13 @@ test("all nine added apps expose isolated defaults and explicit actors in applic
     ).toHaveText(name);
     await section.getByLabel("Application", { exact: true }).selectOption(appId);
     await section.getByLabel("Connection method name", { exact: true }).fill(`Batch two ${name}`);
+    if (appId === "github") {
+      await expect(section.getByLabel("Authorization", { exact: true })).toHaveValue(
+        "managed_github",
+      );
+      await expect(section.getByLabel("GitHub App private key (.pem)")).toBeVisible();
+      await section.getByLabel("Authorization", { exact: true }).selectOption("personal_token");
+    }
     if (defaultScope[appId]) {
       await section.getByLabel("Client ID", { exact: true }).fill(`e2e-native-${appId}`);
       await section.getByLabel("Client secret", { exact: true }).fill("synthetic-client-secret");
@@ -154,6 +162,15 @@ test("all nine added apps expose isolated defaults and explicit actors in applic
   await expect(section.getByLabel("Acts as", { exact: true })).toHaveValue("installation");
   await expect(section.getByLabel("GitHub App ID", { exact: true })).toBeVisible();
   await expect(section.getByLabel("Installation ID", { exact: true })).toBeVisible();
+  await section.getByLabel("Authorization", { exact: true }).selectOption("oauth");
+  await expect(section.getByLabel("GitHub App slug")).toHaveCount(0);
+  await section.getByLabel("Authorization", { exact: true }).selectOption("managed_github");
+  await section.getByLabel("GitHub App slug").fill("fixture-app");
+  await expect(section.getByLabel("Setup URL", { exact: true })).toHaveValue(
+    "https://app.example.test/api/connectors/oauth/github/setup",
+  );
+  await expect(section.getByLabel("GitHub App private key (.pem)")).toBeVisible();
+  await captureScreenshot(page, testInfo, "github-app-setup");
   await section.getByLabel("Application", { exact: true }).selectOption("linear");
   await section.getByLabel("Authorization", { exact: true }).selectOption("oauth");
   await section.getByLabel("Acts as", { exact: true }).selectOption("app");
@@ -567,3 +584,116 @@ for (const appId of ["gmail", "google-drive", "slack"] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test("GitHub working repository persists and revoked access never falls back silently", async ({
+  page,
+}, testInfo) => {
+  await start(page, "github-picker");
+  const account: Connection = {
+    id: "fixture-github",
+    connectorId: "native",
+    provider: "github",
+    displayName: "Fixture",
+    status: "connected",
+    capabilities: [],
+    createdAt: "2026-01-01",
+  };
+  await page.route("**/rpc/connections/list", (route) =>
+    route.fulfill({ json: { json: [account] } }),
+  );
+  await page.route("**/rpc/connections/catalog", (route) =>
+    route.fulfill({
+      json: {
+        json: addedApps.map(([slug, name]) => ({
+          connectorId: "native",
+          slug,
+          name,
+          logo: null,
+          noAuth: false,
+          connected: slug === "github",
+        })),
+      },
+    }),
+  );
+  await page.route("**/rpc/connections/tools", (route) =>
+    route.fulfill({
+      json: {
+        json: [
+          { name: "native__github__0123456789__github_issues_list", description: "List issues" },
+        ],
+      },
+    }),
+  );
+  const data: GithubRepositories = {
+    selectedId: null,
+    contentsReadable: true,
+    manageUrl: "https://github.com/settings/installations/88",
+    repositories: [
+      { id: 7, fullName: "fixture/alpha" },
+      { id: 8, fullName: "fixture/beta" },
+    ],
+  };
+  await page.route("**/rpc/nativeConnectors/githubRepositories", (route) =>
+    route.fulfill({ json: { json: data } }),
+  );
+  await page.route("**/rpc/nativeConnectors/selectGithubRepository", (route) => {
+    const request = route.request().postDataJSON().json;
+    expect(request.connectionId).toBe(account.id);
+    data.selectedId = request.repositoryId;
+    return route.fulfill({ json: { json: data } });
+  });
+  async function open(checkCatalog = false) {
+    await openIntegrations(page);
+    if (checkCatalog) {
+      const tile = page.getByTestId("connection-tile-github");
+      await expect(tile).toBeVisible();
+      await captureScreenshot(page, testInfo, "integrations-gallery");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await captureScreenshot(page, testInfo, "integrations-gallery-narrow");
+      await page.setViewportSize({ width: 1280, height: 720 });
+      const search = page.getByPlaceholder("Search apps");
+      await search.fill("git");
+      await expect(page.getByTestId("connection-tile-gmail")).toBeHidden();
+      await expect(tile).toBeVisible();
+      await search.clear();
+      await page.getByRole("tab", { name: /^Connected/ }).click();
+      await expect(page.getByTestId("connection-tile-gmail")).toBeHidden();
+      await expect(tile).toBeVisible();
+    }
+    await page
+      .getByTestId("connection-tile-github")
+      .getByRole("button", { name: /GitHub/ })
+      .click();
+  }
+  await open(true);
+  const region = page.getByRole("region", { name: "Working repository" });
+  const picker = region.getByRole("combobox");
+  await expect(region.getByRole("link", { name: "Manage access on GitHub" })).toHaveAttribute(
+    "href",
+    data.manageUrl,
+  );
+  await picker.selectOption("8");
+  await captureScreenshot(page, testInfo, "repository-selected");
+  await region.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(region.getByRole("status")).toHaveText("Saved");
+  await page.getByTestId("connection-tools").getByRole("button").click();
+  await expect(page.getByText("Issues list", { exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "repository-saved");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const detail = page.getByTestId("connection-detail");
+  expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await captureScreenshot(page, testInfo, "github-detail-narrow");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.reload();
+  await open();
+  await expect(picker).toHaveValue("8");
+  data.repositories = [];
+  await region.getByRole("button", { name: "Refresh" }).click();
+  await expect(region.getByRole("alert")).toContainText("no longer accessible");
+  await expect(picker).toHaveValue("8");
+  await captureScreenshot(page, testInfo, "repository-unavailable");
+  await picker.selectOption("");
+  await region.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(picker).toHaveCount(0);
+  expect(data.selectedId).toBeNull();
+});

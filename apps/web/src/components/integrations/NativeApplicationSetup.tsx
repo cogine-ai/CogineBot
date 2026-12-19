@@ -5,7 +5,11 @@ import type {
   NativeConfigStatus,
   NativeSetupState,
 } from "@rakazo/contracts";
-import { NativeConfigInputSchema, remainingNativeProfile } from "@rakazo/contracts";
+import {
+  GITHUB_APP_SETUP_PATH,
+  NativeConfigInputSchema,
+  remainingNativeProfile,
+} from "@rakazo/contracts";
 import {
   Button,
   Field,
@@ -15,9 +19,12 @@ import {
   NativeSelectOption,
   Switch,
 } from "@rakazo/ui-web";
+import { Check, Copy, KeyRound, Plus, Upload } from "lucide-react";
+import type { RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { rpc } from "../../lib/rpc";
 import { errorText } from "../../lib/user-error";
+import { IntegrationAppIcon } from "./IntegrationAppIcon";
 import { NativeNotionWebhookSetup } from "./NativeNotionWebhookSetup";
 import { NativeSlackEventSetup } from "./NativeSlackEventSetup";
 import type { NativeApplicationDraft } from "./native-application-options";
@@ -56,6 +63,8 @@ export function NativeApplicationSetup({
   const [notice, setNotice] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const saving = useRef(false);
+  const managedGithub = draft?.appId === "github" && draft.githubAppSlug !== undefined;
+  const githubKey = useRef<HTMLInputElement>(null);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -155,12 +164,27 @@ export function NativeApplicationSetup({
             },
           }
         : draft;
-    const parsed = NativeConfigInputSchema.safeParse(input(prepared));
-    if (!parsed.success) {
-      setError(t`Complete the required application settings`);
-      return;
-    }
     await run(async () => {
+      const payload = input(prepared);
+      if (managedGithub && !payload.githubAppSlug) {
+        setError(t`Complete the required application settings`);
+        return;
+      }
+      const file = githubKey.current?.files?.[0];
+      if (payload.githubAppSlug && file) {
+        try {
+          if (file.size > 16384) throw new Error("Oversized signing key");
+          payload.githubPrivateKey = await file.text();
+        } catch {
+          setError(t`Invalid GitHub App private key`);
+          return;
+        }
+      }
+      const parsed = NativeConfigInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        setError(t`Complete the required application settings`);
+        return;
+      }
       const saved = await rpc.nativeConnectors.save(parsed.data);
       setDraft(null);
       remember(saved);
@@ -337,12 +361,24 @@ export function NativeApplicationSetup({
     );
   return (
     <section
-      className="space-y-4 border-t border-border pt-6"
+      className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4 sm:p-5"
+      data-app-editor={draft || webhookConfig ? "" : undefined}
       aria-labelledby={`${id}-title`}
       aria-busy={busy || loading}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={`${id}-title`} className="text-base font-medium text-foreground">
+        <h2
+          id={`${id}-title`}
+          className="flex items-center gap-2 text-base font-semibold text-foreground"
+        >
+          {draft ? (
+            <IntegrationAppIcon
+              appId={draft.appId}
+              name={APPS.find((app) => app.id === draft.appId)?.name ?? draft.appId}
+            />
+          ) : (
+            <KeyRound aria-hidden className="size-4" />
+          )}
           <Trans>Application credentials</Trans>
         </h2>
         {!draft ? (
@@ -356,6 +392,7 @@ export function NativeApplicationSetup({
               setNotice(null);
             }}
           >
+            <Plus aria-hidden className="size-4" />
             <Trans>Add application</Trans>
           </Button>
         ) : null}
@@ -370,11 +407,17 @@ export function NativeApplicationSetup({
           <div className="divide-y divide-border">
             {state.configurations.map((entry) => (
               <div key={entry.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                <IntegrationAppIcon appId={entry.appId} name={entry.label} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-foreground">{entry.label}</p>
                   <p className="text-xs text-muted-foreground">
-                    {APPS.find((app) => app.id === entry.appId)?.name} ·{" "}
-                    {kindLabel(entry.credentialKind, entry.appId)} ·{" "}
+                    {!entry.managedGithubApp && (
+                      <>{APPS.find((app) => app.id === entry.appId)?.name} · </>
+                    )}
+                    {entry.managedGithubApp
+                      ? "GitHub App"
+                      : kindLabel(entry.credentialKind, entry.appId)}{" "}
+                    ·{" "}
                     {!entry.enabled
                       ? t`Disabled`
                       : entry.configured
@@ -423,7 +466,7 @@ export function NativeApplicationSetup({
               </div>
             ))}
           </div>
-          {state.configurations.length ? (
+          {state.configurations.some((entry) => !entry.enabled) ? (
             <p className="text-xs text-muted-foreground">
               <Trans>Disabled methods cannot be used. Connected accounts are kept.</Trans>
             </p>
@@ -431,19 +474,18 @@ export function NativeApplicationSetup({
         </>
       ) : (
         <form
-          className="space-y-4"
+          className={managedGithub ? "space-y-3" : "space-y-4"}
           onSubmit={(event) => {
             event.preventDefault();
             void save();
           }}
         >
-          <h3 className="text-sm font-medium">
-            {draft.id ? t`Edit application` : t`Add application`}
-          </h3>
+          <h3 className="sr-only">{draft.id ? t`Edit application` : t`Add application`}</h3>
           {draft.id ? (
             <p className="text-sm text-muted-foreground">
-              {APPS.find((app) => app.id === draft.appId)?.name} · {kindLabel(draft.credentialKind)}{" "}
-              · {draft.ownership === "official" ? t`Official application` : t`Your application`}
+              {APPS.find((app) => app.id === draft.appId)?.name} ·{" "}
+              {managedGithub ? "GitHub App" : kindLabel(draft.credentialKind)} ·{" "}
+              {draft.ownership === "official" ? t`Official application` : t`Your application`}
             </p>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
@@ -508,53 +550,82 @@ export function NativeApplicationSetup({
               </Field>
             </div>
           )}
-          <Field>
-            <FieldLabel htmlFor={`${id}-label`}>
-              <Trans>Connection method name</Trans>
-            </FieldLabel>
-            <Input
-              id={`${id}-label`}
-              value={draft.label}
-              maxLength={80}
-              required
-              disabled={busy}
-              placeholder={t`For example, Company Calendar`}
-              onChange={(event) => update({ label: event.target.value })}
-            />
-          </Field>
-          {!draft.id && credentialOptions.length > 1 ? (
+          <div
+            className={!draft.id && credentialOptions.length > 1 ? "grid gap-4 sm:grid-cols-2" : ""}
+          >
             <Field>
-              <FieldLabel htmlFor={`${id}-kind`}>
-                <Trans>Authorization</Trans>
+              <FieldLabel htmlFor={`${id}-label`}>
+                <Trans>Connection method name</Trans>
               </FieldLabel>
-              <NativeSelect
-                id={`${id}-kind`}
-                className="w-full"
-                value={draft.credentialKind}
+              <Input
+                id={`${id}-label`}
+                value={draft.label}
+                maxLength={80}
+                required
                 disabled={busy}
-                onChange={(event) => {
-                  const kind = event.target.value;
-                  if (credentialOptions.includes(kind as CredentialKind))
-                    update(changeNativeCredential(draft, kind as CredentialKind));
-                }}
-              >
-                {credentialOptions.map((kind) => (
-                  <NativeSelectOption key={kind} value={kind}>
-                    {kind === "personal_token" && draft.appId === "linear"
-                      ? t`Personal API key`
-                      : kind === "personal_token" && draft.appId === "slack"
-                        ? t`User token`
-                        : kind === "personal_token" && draft.appId === "hubspot"
-                          ? t`Private app token`
-                          : enterpriseApp && kind === "machine_key"
-                            ? t`App credentials`
-                            : kindLabel(kind)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                placeholder={t`For example, Company Calendar`}
+                onChange={(event) => update({ label: event.target.value })}
+              />
             </Field>
+            {!draft.id && credentialOptions.length > 1 ? (
+              <Field>
+                <FieldLabel htmlFor={`${id}-kind`}>
+                  <Trans>Authorization</Trans>
+                </FieldLabel>
+                <NativeSelect
+                  id={`${id}-kind`}
+                  className="w-full"
+                  value={managedGithub ? "managed_github" : draft.credentialKind}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const kind = event.target.value;
+                    if (kind === "managed_github") {
+                      update({ ...changeNativeCredential(draft, "oauth"), githubAppSlug: "" });
+                    } else if (credentialOptions.includes(kind as CredentialKind))
+                      update(changeNativeCredential(draft, kind as CredentialKind));
+                  }}
+                >
+                  {draft.appId === "github" ? (
+                    <NativeSelectOption value="managed_github">GitHub App</NativeSelectOption>
+                  ) : null}
+                  {credentialOptions.map((kind) => (
+                    <NativeSelectOption key={kind} value={kind}>
+                      {draft.appId === "github" && kind === "oauth"
+                        ? "OAuth"
+                        : draft.appId === "github" && kind === "github_app_installation"
+                          ? t`Manual installation`
+                          : kind === "personal_token" && draft.appId === "linear"
+                            ? t`Personal API key`
+                            : kind === "personal_token" && draft.appId === "slack"
+                              ? t`User token`
+                              : kind === "personal_token" && draft.appId === "hubspot"
+                                ? t`Private app token`
+                                : enterpriseApp && kind === "machine_key"
+                                  ? t`App credentials`
+                                  : kindLabel(kind)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            ) : null}
+          </div>
+          {draft.id &&
+          draft.appId === "github" &&
+          draft.credentialKind === "oauth" &&
+          !managedGithub ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                update({ githubAppSlug: "", hasClientSecret: false, clientSecret: undefined })
+              }
+            >
+              <Trans>Switch to GitHub App</Trans>
+            </Button>
           ) : null}
-          {actorOptions.length > 1 || ["github", "linear", "slack"].includes(draft.appId) ? (
+          {!managedGithub &&
+          (actorOptions.length > 1 || ["github", "linear", "slack"].includes(draft.appId)) ? (
             <Field>
               <FieldLabel htmlFor={`${id}-actor`}>
                 <Trans>Acts as</Trans>
@@ -594,6 +665,15 @@ export function NativeApplicationSetup({
                 ))}
               </NativeSelect>
             </Field>
+          ) : null}
+          {managedGithub ? (
+            <div className="space-y-1 rounded-xl bg-muted/60 px-3.5 py-2.5">
+              <RedirectField label={t`Callback URL`} value={state.callbackUri} />
+              <RedirectField
+                label={t`Setup URL`}
+                value={new URL(GITHUB_APP_SETUP_PATH, state.callbackUri).toString()}
+              />
+            </div>
           ) : null}
           {draft.credentialKind === "github_app_installation" ? (
             <div className="grid gap-4 sm:grid-cols-2">
@@ -649,58 +729,111 @@ export function NativeApplicationSetup({
           ) : null}
           {draft.credentialKind === "oauth" ? (
             <>
-              <Field>
-                <FieldLabel htmlFor={`${id}-callback`}>
-                  <Trans>Callback URL</Trans>
-                </FieldLabel>
-                <Input
-                  id={`${id}-callback`}
-                  value={state.callbackUri}
-                  readOnly
-                  onFocus={(event) => event.target.select()}
-                />
-                <p className="text-xs text-muted-foreground">
-                  <Trans>Register this exact URL in the application’s OAuth settings.</Trans>
-                </p>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${id}-client`}>
-                  {draft.appId === "wecom"
-                    ? t`Suite ID`
-                    : draft.appId === "feishu-lark"
-                      ? t`App ID`
-                      : t`Client ID`}
-                </FieldLabel>
-                <Input
-                  id={`${id}-client`}
-                  value={draft.clientId ?? ""}
-                  required
-                  autoComplete="off"
-                  disabled={busy}
-                  onChange={(event) => update({ clientId: event.target.value })}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${id}-secret`}>
-                  <Trans>Client secret</Trans>
-                </FieldLabel>
-                <Input
-                  id={`${id}-secret`}
-                  type="password"
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={draft.clientSecret ?? ""}
-                  required={!draft.hasClientSecret}
-                  maxLength={8192}
-                  disabled={busy}
-                  onChange={(event) => update({ clientSecret: event.target.value })}
-                />
-                {draft.hasClientSecret ? (
+              {managedGithub ? (
+                <Field>
+                  <FieldLabel htmlFor={`${id}-github-slug`}>
+                    <Trans>GitHub App slug</Trans>
+                  </FieldLabel>
+                  <div className="flex min-w-0 items-center rounded-lg border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
+                    <span className="shrink-0 text-sm text-muted-foreground">github.com/apps/</span>
+                    <Input
+                      id={`${id}-github-slug`}
+                      required
+                      pattern="[a-z0-9][a-z0-9\-]{0,99}"
+                      maxLength={100}
+                      className="min-w-0 border-none bg-transparent px-0 shadow-none focus-visible:ring-0"
+                      placeholder="my-app"
+                      value={draft.githubAppSlug ?? ""}
+                      disabled={busy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        update({
+                          githubAppSlug: event.target.value
+                            .trim()
+                            .replace(/^https?:\/\/github\.com\/apps\//i, "")
+                            .replace(/\/$/, "")
+                            .toLowerCase(),
+                        })
+                      }
+                    />
+                  </div>
+                </Field>
+              ) : (
+                <Field>
+                  <FieldLabel htmlFor={`${id}-callback`}>
+                    <Trans>Callback URL</Trans>
+                  </FieldLabel>
+                  <Input
+                    id={`${id}-callback`}
+                    value={state.callbackUri}
+                    readOnly
+                    onFocus={(event) => event.target.select()}
+                  />
                   <p className="text-xs text-muted-foreground">
-                    <Trans>Leave blank to keep the saved secret.</Trans>
+                    <Trans>Register this exact URL in the application’s OAuth settings.</Trans>
                   </p>
-                ) : null}
-              </Field>
+                </Field>
+              )}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor={`${id}-client`}>
+                    {draft.appId === "wecom"
+                      ? t`Suite ID`
+                      : draft.appId === "feishu-lark"
+                        ? t`App ID`
+                        : t`Client ID`}
+                  </FieldLabel>
+                  <Input
+                    id={`${id}-client`}
+                    value={draft.clientId ?? ""}
+                    required
+                    autoComplete="off"
+                    disabled={busy}
+                    onChange={(event) => update({ clientId: event.target.value })}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor={`${id}-secret`}>
+                    <Trans>Client secret</Trans>
+                  </FieldLabel>
+                  <Input
+                    id={`${id}-secret`}
+                    type="password"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    value={draft.clientSecret ?? ""}
+                    required={!draft.hasClientSecret}
+                    maxLength={8192}
+                    disabled={busy}
+                    onChange={(event) => update({ clientSecret: event.target.value })}
+                  />
+                  {draft.hasClientSecret && !managedGithub ? (
+                    <p className="text-xs text-muted-foreground">
+                      <Trans>Leave blank to keep the saved secret.</Trans>
+                    </p>
+                  ) : null}
+                </Field>
+              </div>
+              {managedGithub ? (
+                <Field>
+                  <FieldLabel htmlFor={`${id}-github-key`}>
+                    <Trans>GitHub App private key (.pem)</Trans>
+                  </FieldLabel>
+                  <GithubKeyField
+                    inputRef={githubKey}
+                    id={`${id}-github-key`}
+                    disabled={busy}
+                    saved={draft.hasClientSecret}
+                    required={!draft.hasClientSecret || Boolean(draft.clientSecret)}
+                  />
+                  {draft.hasClientSecret ? (
+                    <p className="text-xs text-muted-foreground">
+                      <Trans>To rotate credentials, replace both the secret and private key.</Trans>
+                    </p>
+                  ) : null}
+                </Field>
+              ) : null}
             </>
           ) : null}
           {draft.credentialKind === "oauth" && ["feishu-lark", "wecom"].includes(draft.appId) ? (
@@ -1154,38 +1287,40 @@ export function NativeApplicationSetup({
               </fieldset>
             </details>
           ) : null}
-          <Field orientation="horizontal">
-            <Switch
-              id={`${id}-enabled`}
-              checked={draft.enabled}
-              disabled={busy}
-              onCheckedChange={(enabled) => update({ enabled })}
-            />
-            <FieldLabel htmlFor={`${id}-enabled`}>
-              <Trans>Enabled</Trans>
-            </FieldLabel>
-          </Field>
           {draft.id ? (
             <p className="text-xs text-muted-foreground">
               <Trans>Changing authorization settings requires accounts to authorize again.</Trans>
             </p>
           ) : null}
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setDraft(null);
-                setError(null);
-                onCancel?.();
-              }}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button type="submit" disabled={busy}>
-              {busy ? t`Saving…` : t`Save application`}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+            <Field orientation="horizontal" className="w-auto">
+              <Switch
+                id={`${id}-enabled`}
+                checked={draft.enabled}
+                disabled={busy}
+                onCheckedChange={(enabled) => update({ enabled })}
+              />
+              <FieldLabel htmlFor={`${id}-enabled`}>
+                <Trans>Enabled</Trans>
+              </FieldLabel>
+            </Field>
+            <div className="ml-auto flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setDraft(null);
+                  setError(null);
+                  onCancel?.();
+                }}
+              >
+                <Trans>Cancel</Trans>
+              </Button>
+              <Button type="submit" disabled={busy}>
+                {busy ? t`Saving…` : t`Save application`}
+              </Button>
+            </div>
           </div>
         </form>
       )}
@@ -1200,5 +1335,91 @@ export function NativeApplicationSetup({
         </p>
       ) : null}
     </section>
+  );
+}
+
+function RedirectField({ label, value }: { label: string; value: string }) {
+  const { t } = useLingui();
+  const id = useId();
+  const [copied, setCopied] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="min-w-0">
+      <FieldLabel htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </FieldLabel>
+      <div className="flex min-w-0 items-center gap-1">
+        <textarea
+          rows={2}
+          ref={field}
+          id={id}
+          value={value}
+          className="w-full min-w-0 resize-none break-all bg-transparent font-mono text-xs [field-sizing:content]"
+          readOnly
+          onFocus={(event) => event.target.select()}
+        />
+        <Button
+          size="sm"
+          type="button"
+          variant="ghost"
+          aria-label={`${copied ? t`Copied` : t`Copy`} ${label}`}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(value);
+              setCopied(true);
+            } catch {
+              field.current?.focus();
+              field.current?.select();
+            }
+          }}
+        >
+          {copied ? (
+            <Check className="size-4 text-success" aria-hidden />
+          ) : (
+            <Copy className="size-4" aria-hidden />
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function GithubKeyField({
+  inputRef,
+  id,
+  disabled,
+  required,
+  saved,
+}: {
+  inputRef: RefObject<HTMLInputElement | null>;
+  id: string;
+  disabled: boolean;
+  required: boolean;
+  saved?: boolean;
+}) {
+  const { t } = useLingui();
+  const [filename, setFilename] = useState("");
+  return (
+    <div className="relative flex min-w-0 items-center justify-center gap-2 rounded-lg border border-dashed border-input bg-muted/30 px-3 py-3 text-sm hover:bg-muted focus-within:ring-2 focus-within:ring-ring">
+      <Upload aria-hidden className="size-4 shrink-0" />
+      <span aria-hidden className="truncate">
+        {filename || (saved ? t`Replace` : t`Upload`)}
+      </span>
+      <input
+        ref={inputRef}
+        type="file"
+        id={id}
+        required={required}
+        disabled={disabled}
+        accept=".pem"
+        className="absolute inset-0 size-full cursor-pointer opacity-0"
+        onChange={(event) => setFilename(event.target.files?.[0]?.name ?? "")}
+      />
+    </div>
   );
 }

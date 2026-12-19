@@ -146,6 +146,15 @@ export class NativeOAuthStore {
 
   /** The browser must belong to the same signed-in user before leaving this API. */
   async launch(state: string, actorUserId: string, signal: AbortSignal): Promise<string> {
+    const destination = await this.launchDestination(state, actorUserId, signal);
+    return typeof destination === "string" ? destination : destination.githubInstall;
+  }
+
+  async launchDestination(
+    state: string,
+    actorUserId: string,
+    signal: AbortSignal,
+  ): Promise<string | { githubInstall: string }> {
     if (!actorUserId || !/^[A-Za-z0-9_-]{43}$/.test(state)) throw unavailable();
     const session = await this.prisma.nativeOAuthSession.findFirst({
       where: {
@@ -259,10 +268,80 @@ export class NativeOAuthStore {
           return true;
         }),
       );
-      if (!committed) return this.launch(state, actorUserId, signal);
+      if (!committed) return this.launchDestination(state, actorUserId, signal);
       return pending.authorizationUrl;
     }
+    const slug = NativeConfigSettingsSchema.parse(config.config).githubAppSlug;
+    if (config.appId === "github" && slug) {
+      return { githubInstall: `https://github.com/apps/${slug}/installations/new?state=${state}` };
+    }
     return this.authorities.authorizationUrl(config, state, value.verifier);
+  }
+
+  /** The setup redirect is a hint. Only the subsequent user OAuth grant proves access. */
+  async githubSetup(
+    state: string,
+    actorUserId: string,
+    installationId?: string,
+    account?: string,
+  ): Promise<string> {
+    if (
+      !actorUserId ||
+      !/^[A-Za-z0-9_-]{43}$/.test(state) ||
+      (installationId !== undefined) === (account !== undefined) ||
+      (installationId !== undefined && !/^[1-9]\d{0,19}$/.test(installationId)) ||
+      (account !== undefined && !/^[a-z0-9][a-z0-9-]{0,99}$/i.test(account))
+    )
+      throw unavailable();
+    const where = {
+      stateHash: hash(state),
+      userId: actorUserId,
+      consumedAt: null,
+      cancelledAt: null,
+      expiresAt: { gt: new Date() },
+      connection: { status: "pending" },
+    };
+    const session = await this.prisma.nativeOAuthSession.findFirst({
+      where,
+      include: { secret: true, connection: true },
+    });
+    if (!session?.secret || asRecord(session.connection.metadata)?.githubTarget)
+      throw unavailable();
+    const config = await this.configs.require(session.configId);
+    if (
+      config.revision !== session.configRevision ||
+      config.appId !== "github" ||
+      config.credentialKind !== "oauth" ||
+      !NativeConfigSettingsSchema.parse(config.config).githubAppSlug
+    )
+      throw unavailable();
+    await this.member(this.prisma, session);
+    const pending = asRecord(
+      JSON.parse(
+        await this.secrets.load(session.secret.ciphertext, {
+          recordId: session.secret.id,
+        }),
+      ),
+    );
+    if (typeof pending?.verifier !== "string") throw unavailable();
+    const next = randomBytes(32).toString("base64url");
+    const redirect = this.authorities.authorizationUrl(config, next, pending.verifier);
+    const githubTarget = installationId
+      ? `id:${installationId}`
+      : `account:${account!.toLowerCase()}`;
+    await this.prisma.$transaction(async (tx) => {
+      await this.lockConnections(tx, [session.connectionId], session);
+      const rotated = await tx.nativeOAuthSession.updateMany({
+        where: { ...where, id: session.id, expiresAt: { gt: new Date() } },
+        data: { stateHash: hash(next) },
+      });
+      if (rotated.count !== 1) throw unavailable();
+      await tx.connection.update({
+        where: { id: session.connectionId },
+        data: { metadata: { authRevision: randomUUID(), githubTarget } },
+      });
+    });
+    return redirect;
   }
 
   /** Bind the one-use state to its initiating browser user; never trust a request origin. */
@@ -293,6 +372,7 @@ export class NativeOAuthStore {
     const claimed = await this.prisma.nativeOAuthSession.updateMany({
       where: {
         id: session.id,
+        stateHash: hash(input.state),
         consumedAt: null,
         cancelledAt: null,
         expiresAt: { gt: new Date() },
@@ -363,6 +443,27 @@ export class NativeOAuthStore {
               await store.privateEndpoint(context.userId),
               asRecord(asRecord(pending.enterprise)?.pending),
             );
+        if (
+          config.appId === "github" &&
+          NativeConfigSettingsSchema.parse(config.config).githubAppSlug
+        ) {
+          const pendingConnection = await store.prisma.connection.findFirst({
+            where: {
+              id: session.connectionId,
+              ...scope(context),
+              status: "pending",
+            },
+          });
+          const target = asRecord(pendingConnection?.metadata)?.githubTarget;
+          if (typeof target !== "string") throw unavailable();
+          await store.authorities.collaboration.bindGithubInstallation(
+            config,
+            auth,
+            target,
+            signal,
+            (await store.githubCredentials(config)).privateKeyPem,
+          );
+        }
         await store.adopt(
           config,
           session.connectionId,
@@ -1204,10 +1305,114 @@ export class NativeOAuthStore {
     if (["mcp_oauth", "github_app_installation"].includes(config.credentialKind)) return "";
     if (!config.ciphertext || !config.secretRecordId)
       throw new NativeActionError("not_configured", "This OAuth application has no client secret.");
+    if (config.appId === "github" && NativeConfigSettingsSchema.parse(config.config).githubAppSlug)
+      return (await this.githubCredentials(config)).clientSecret;
     return this.secrets.load(config.ciphertext, {
       recordId: config.secretRecordId,
     });
   }
+  private async githubCredentials(config: NativeAppConfig) {
+    const data = asRecord(JSON.parse(await this.configs.credential(config)));
+    if (typeof data?.privateKeyPem !== "string" || typeof data.clientSecret !== "string")
+      throw unavailable();
+    return {
+      privateKeyPem: data.privateKeyPem,
+      clientSecret: data.clientSecret,
+    };
+  }
+
+  /** Undefined lists access, null explicitly clears the working repository. */
+  async githubRepositories(
+    connectionId: string,
+    context: AdapterContext,
+    repositoryId?: number | null,
+  ) {
+    const initial = await this.bound(connectionId, context);
+    if (
+      initial.config.appId !== "github" ||
+      !NativeConfigSettingsSchema.parse(initial.config.config).githubAppSlug
+    ) {
+      if (repositoryId === undefined) return null;
+      throw unavailable();
+    }
+    const { config, auth, grant, connection } = await this.authorization(connectionId, context);
+    const result = await this.authorities.collaboration.githubRepositories(
+      config,
+      auth,
+      context.signal,
+    );
+    if (repositoryId != null && !result.repositories.some((row) => row.id === repositoryId))
+      throw unavailable();
+    const current = await this.bound(connectionId, context);
+    if (current.grant.id !== grant.id || current.grant.authGeneration !== grant.authGeneration)
+      throw unavailable();
+    const metadata = asRecord(current.connection.metadata);
+    const saved = metadata?.githubRepositoryId;
+    if (saved != null && (typeof saved !== "number" || !Number.isSafeInteger(saved) || saved < 1))
+      throw unavailable();
+    if (metadata?.authRevision !== asRecord(connection.metadata)?.authRevision) throw unavailable();
+    if (repositoryId !== undefined && repositoryId !== (saved ?? null)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.fenceConfig(tx, config);
+        await this.lockConnections(tx, [connectionId], context);
+        const latest = await tx.connection.findFirst({
+          where: {
+            id: connectionId,
+            ...scope(context),
+            status: "connected",
+            oauthGrantId: grant.id,
+            oauthGrant: { revokedAt: null, authGeneration: grant.authGeneration },
+          },
+        });
+        if (!latest || asRecord(latest.metadata)?.authRevision !== metadata?.authRevision)
+          throw unavailable();
+        const updated = {
+          ...(latest.metadata as Prisma.JsonObject),
+          authRevision: randomUUID(),
+          githubRepositoryId: repositoryId,
+        };
+        await tx.connection.update({ where: { id: connectionId }, data: { metadata: updated } });
+      });
+    }
+    return { ...result, selectedId: repositoryId === undefined ? (saved ?? null) : repositoryId };
+  }
+
+  /** Server-only. Never expose an installation token to model tools, RPC or the browser. */
+  async githubReadToken(
+    connectionId: string,
+    repositoryId: number,
+    context: AdapterContext,
+    expectedRevision: string,
+  ) {
+    const { config, grant, auth, connection } = await this.authorization(connectionId, context);
+    const selected = asRecord(connection.metadata)?.githubRepositoryId;
+    if (
+      !expectedRevision ||
+      selected !== repositoryId ||
+      asRecord(connection.metadata)?.authRevision !== expectedRevision
+    )
+      throw unavailable();
+    if (config.appId !== "github" || !NativeConfigSettingsSchema.parse(config.config).githubAppSlug)
+      throw unavailable();
+    const { privateKeyPem } = await this.githubCredentials(config);
+    const token = await this.authorities.collaboration.githubReadToken(
+      config,
+      auth,
+      privateKeyPem,
+      repositoryId,
+      context.signal,
+    );
+    const current = await this.bound(connectionId, context);
+    if (
+      current.grant.id !== grant.id ||
+      current.grant.authGeneration !== grant.authGeneration ||
+      asRecord(connection.metadata)?.authRevision !==
+        asRecord(current.connection.metadata)?.authRevision
+    )
+      throw unavailable();
+    return token;
+  }
+
   private async fenceExternalBinding(
     tx: Prisma.TransactionClient,
     config: NativeAppConfig,

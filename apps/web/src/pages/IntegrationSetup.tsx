@@ -44,8 +44,8 @@ export function IntegrationSetupPage() {
     };
   }, [serverSetup, navigate]);
   return (
-    <div className="min-h-full bg-background px-6 py-12">
-      <div className="mx-auto max-w-[560px]">
+    <div className="min-h-full bg-background px-4 py-6 sm:px-6 sm:py-8">
+      <div className={serverSetup ? "mx-auto max-w-2xl" : "mx-auto max-w-[560px]"}>
         {bots.length > 1 ? (
           <NativeSelect
             aria-label={t`Bot`}
