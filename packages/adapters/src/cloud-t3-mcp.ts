@@ -62,11 +62,18 @@ export function eligibleCloudComputer(
     | "controlHolder"
     | "stopRequestedAt"
     | "state"
-  >,
+  > & { providerRef?: string | null },
   context: AdapterContext,
+  options?: { sandboxKind?: string },
 ) {
+  const supportedKind =
+    computer.kind === "docker" ||
+    (options?.sandboxKind === "docker" &&
+      computer.kind === "fake" &&
+      computer.state === "stopped" &&
+      computer.providerRef === null);
   return (
-    computer.kind === "docker" &&
+    supportedKind &&
     computer.scope === "dedicated" &&
     computer.homeKey === context.botId &&
     computer.userId === context.userId &&
