@@ -1,6 +1,7 @@
 export const RU_MESSAGES: Record<string, string> = {
   "Bot memory": "Память бота",
   "Can edit": "Может редактировать",
+  "Computer limit reached.": "Достигнут лимит компьютеров.",
   Conversation: "Режим чата",
   "Couldn’t update memory.": "Не удалось обновить память.",
   Decline: "Отклонить",
@@ -14,6 +15,11 @@ export const RU_MESSAGES: Record<string, string> = {
   "New members can see bot memory.": "Новым участникам доступна память бота.",
   "No notes yet": "Пока нет заметок",
   "Private chats": "Личные чаты",
+  "Private computer unavailable.": "Личный компьютер недоступен.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "Личных компьютеров к удалению · {count}. Файлы, сохранённые только на них, будут потеряны.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "Личных компьютеров к удалению · {count}. Файлы, сохранённые только на них, будут потеряны. Вложения в чате сохранятся.",
   "Resume the shared chat?": "Продолжить общий чат?",
   "Shared chat": "Общий чат",
   "Shared chat · Everyone can edit": "Общий чат · Все могут редактировать бота",
