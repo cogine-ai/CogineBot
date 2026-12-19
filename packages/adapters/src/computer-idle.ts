@@ -9,6 +9,7 @@ import { computerSleepJob, SandboxRateLimitError } from "@rakazo/adapter-kit";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { expireComputerExecutionLeases } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import {
   ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
   computerActiveDeadline,
@@ -192,14 +193,18 @@ export function computerIdleSleepEnabled(): boolean {
   return process.env.SANDBOX_IDLE_MS?.trim() !== "0";
 }
 
-export function scheduleComputerSleep(
+export async function scheduleComputerSleep(
   jobs: JobPublisher,
   computerId: string,
   retryAfterMs = 0,
-): void {
+): Promise<void> {
   if (!computerId || !computerIdleSleepEnabled()) return;
   const delay = Math.max(sandboxIdleMs(), Math.min(retryAfterMs, 60 * 60_000));
-  void jobs.enqueue(computerSleepJob(computerId, new Date(Date.now() + delay)));
+  try {
+    await jobs.enqueue(computerSleepJob(computerId, new Date(Date.now() + delay)));
+  } catch (error) {
+    getLogger().error("Could not schedule computer sleep", error);
+  }
 }
 
 export async function touchRunningComputer(
@@ -238,19 +243,16 @@ export async function sleepComputerIfIdle(
 ): Promise<void> {
   if (!withdrawn && !activeSince && !computerIdleSleepEnabled()) return;
   let computer = await loadComputer(deps.prisma, computerId);
-  const staleClaim = (row: NonNullable<typeof computer>) =>
+  const canSuspend = (row: NonNullable<typeof computer>) =>
+    row.state === "running" ||
+    (withdrawn && row.state === "error") ||
     Boolean(
-      activeSince &&
+      (withdrawn || activeSince) &&
         row.state === "suspending" &&
         !row.stopRequestedAt &&
         Date.now() - row.updatedAt.getTime() >= ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
     );
-  if (
-    !computer?.providerRef ||
-    (computer.state !== "running" && !staleClaim(computer)) ||
-    computer.kind === "desktop"
-  )
-    return;
+  if (!computer?.providerRef || !canSuspend(computer) || computer.kind === "desktop") return;
 
   const epoch = computerActiveEpoch(computer);
   const deadline = computerActiveDeadline(deps.sandbox, toComputerRef(computer), epoch);
@@ -275,7 +277,7 @@ export async function sleepComputerIfIdle(
   if (computer.controlBotId && computer.controlLeaseId && !hasActiveComputerControl(computer)) {
     await expireComputerControl(deps, computer.id, computer.controlLeaseId);
     computer = await loadComputer(deps.prisma, computerId);
-    if (!computer?.providerRef || (computer.state !== "running" && !staleClaim(computer))) return;
+    if (!computer?.providerRef || !canSuspend(computer)) return;
     if (activeSince && computerActiveEpoch(computer)?.toISOString() !== activeSince) return;
   }
   const ref = toComputerRef(computer);
@@ -376,7 +378,9 @@ export async function sleepComputerIfIdle(
     activeSince
       ? {
           ...epochGuard,
-          bots: { none: { runs: { some: executingRun(now) } } },
+          bots: {
+            none: { runs: { some: { ...executingRun(now), thread: { memberBotId: null } } } },
+          },
           NOT: { memberThread: { runs: { some: executingRun(now) } } },
           OR: [
             { controlHolder: { not: "user" } },
@@ -414,8 +418,8 @@ export async function sleepComputerIfIdle(
     state: "suspending",
     providerRef: computer.providerRef,
     kind: computer.kind,
-    // The database revokes screen capabilities when running becomes suspending.
-    screenGeneration: computer.screenGeneration + (computer.state === "running" ? 1 : 0),
+    // The database revokes screen capabilities on each state change.
+    screenGeneration: computer.screenGeneration + (computer.state === "suspending" ? 0 : 1),
     maintenanceId: null,
     ...(computer.providerAuthority !== undefined
       ? { providerAuthority: computer.providerAuthority }

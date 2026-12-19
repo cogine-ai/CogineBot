@@ -4,6 +4,7 @@ import { SandboxNotFoundError } from "@e2b/desktop";
 import type { AgentHomeStore, JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
 import { SandboxRateLimitError } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   computerActiveDeadline,
@@ -34,6 +35,30 @@ describe("sandbox idle", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
+
+  it("reports a rejected sleep job without rejecting the caller", async () => {
+    const h = idleHarness();
+    const failure = new Error("Job queue unavailable");
+    h.jobs.enqueue.mockRejectedValueOnce(failure);
+    const logged = vi.spyOn(getLogger(), "error").mockImplementation(() => {});
+    await scheduleComputerSleep(h.deps.jobs, h.computer.id);
+    expect(logged).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+
+  it.each(["error", "suspending"])(
+    "stops a withdrawn %s computer without a running epoch",
+    async (state) => {
+      const h = idleHarness();
+      Object.assign(h.computer, {
+        scope: "member",
+        state,
+        updatedAt: new Date(Date.now() - 61 * 60_000),
+      });
+      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, true);
+      expect(h.sandbox.stop).toHaveBeenCalledOnce();
+      expect(h.computer.state).toBe("suspended");
+    },
+  );
 
   it("defaults to ten minutes when SANDBOX_IDLE_MS is unset", () => {
     expect(computerIdleSleepEnabled()).toBe(true);

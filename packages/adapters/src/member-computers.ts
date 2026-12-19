@@ -14,10 +14,12 @@ import { expireComputerControl } from "./computer-control.js";
 import { sleepComputerIfIdle } from "./computer-idle.js";
 import {
   isAbandonedLifecycleClaim,
+  quarantineAbandonedComputerOperation,
   requireComputerRecoveryProvider,
 } from "./computer-lifecycle.js";
 import { powerProvider } from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
+import { reconcileComputerUpdates } from "./computer-update.js";
 import type { LocalAgentHomeStore } from "./home.js";
 
 type Dependencies = { prisma: PrismaClient; sandbox: SandboxProvider };
@@ -70,6 +72,14 @@ export async function computerBot(
 
 type CleanupDeps = Parameters<typeof sleepComputerIfIdle>[0] & { home: LocalAgentHomeStore };
 
+export async function reconcileComputerMaintenance(deps: CleanupDeps) {
+  try {
+    await reconcileComputerUpdates(deps);
+  } finally {
+    await reconcileMemberComputers(deps);
+  }
+}
+
 // The queue lives on the old computer row. A later allocation gets a new id,
 // home and provider reference even if this deletion needs several attempts.
 export async function reconcileMemberComputers(deps: CleanupDeps) {
@@ -85,12 +95,28 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
       try {
         if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
         if (memberCleanup === "stop") {
-          await sleepComputerIfIdle(deps, id, undefined, true);
+          if (machine.stopRequestedAt || machine.state === "restoring") {
+            await quarantineAbandonedComputerOperation(deps.prisma, machine);
+          } else if (machine.state === "error" && !providerRef) {
+            await deps.prisma.computer.updateMany({
+              where: {
+                id,
+                memberCleanup,
+                state: "error",
+                providerRef: null,
+                updatedAt: machine.updatedAt,
+              },
+              data: { state: "stopped" },
+            });
+          } else {
+            await sleepComputerIfIdle(deps, id, undefined, true);
+          }
           await deps.prisma.computer.updateMany({
             where: {
               id,
               memberCleanup,
               state: { in: ["stopped", "suspended", "needs_recovery", "quarantined"] },
+              stopRequestedAt: null,
               controlLeaseId: null,
             },
             data: { memberCleanup: null },

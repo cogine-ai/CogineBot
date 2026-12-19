@@ -8,6 +8,7 @@ import {
 } from "./computer-update.js";
 
 import { createRunSandbox } from "./host-aware-sandbox.js";
+import { reconcileComputerMaintenance } from "./member-computers.js";
 
 vi.mock("./computer-lifecycle.js", async (original) => ({
   ...(await original<typeof ComputerLifecycleModule>()),
@@ -68,6 +69,32 @@ function fixture(status = "queued") {
   return { row, computer, computerUpdate, deps, jobs };
 }
 describe("background computer maintenance", () => {
+  it("settles withdrawn computers even if a queued update cannot be published", async () => {
+    const { deps, computer, jobs } = fixture();
+    Object.assign(computer, {
+      findMany: async () => [
+        {
+          id: "private",
+          homeKey: "member-private",
+          memberCleanup: "stop",
+          state: "error",
+          providerRef: null,
+        },
+      ],
+    });
+    const failure = new Error("queue unavailable");
+    jobs.enqueue.mockRejectedValueOnce(failure);
+    await expect(
+      reconcileComputerMaintenance(deps as Parameters<typeof reconcileComputerMaintenance>[0]),
+    ).rejects.toBe(failure);
+    expect(computer.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { state: "stopped" } }),
+    );
+    expect(computer.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { memberCleanup: null } }),
+    );
+  });
+
   it("persists stages and releases its reservation only after completion; redelivery is harmless", async () => {
     const { row, computer, deps } = fixture();
     replacement.mockImplementationOnce(async (_deps, _id, _mode, _ctx, _holder, progress) => {
