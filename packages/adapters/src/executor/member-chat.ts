@@ -1,7 +1,8 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { disabledBuiltinToolSet, MessageBlock } from "@rakazo/contracts";
-import { memoryWriteNeedsApproval, redactSecrets } from "@rakazo/core";
+import { memoryWriteNeedsApproval, redactSecrets, toolResultTaintsRun } from "@rakazo/core";
 import {
+  ComputerLimitError,
   IsolationError,
   learnFromTurn,
   recordUsage,
@@ -11,9 +12,12 @@ import {
 } from "@rakazo/db";
 import { builtinAgentTools } from "../builtin-tools.js";
 import type { ExecutorDeps } from "../executor.js";
+import { memberComputerKind } from "../member-computers.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
 import { appendMemoryFact, correctMemoryFact, RememberCorrectionInput } from "../memory-tools.js";
 import { inferScript } from "../scripted-runtime.js";
+import { taughtSkillCatalog, withInvokedSkill } from "../teaching-session.js";
+import { memberWorkspace, memberWorkspaceTools } from "./member-workspace.js";
 import {
   botRoleOf,
   loadCurrentTurnImages,
@@ -48,6 +52,8 @@ export async function executeMemberTurn(
     threadId: string;
     sourceMessageId: string | null;
     memberGrant: string | null;
+    taskId?: string;
+    trigger?: string;
   },
   resolveModel: (viewer: { spaceId: string; userId: string }) => Promise<AgentRunRequest["model"]>,
   runLease: { owner: string; fence: number },
@@ -59,7 +65,11 @@ export async function executeMemberTurn(
   },
 ) {
   const { userId, spaceId, botId, threadId, memberGrant: grant, id: runId, sourceMessageId } = run;
-  if (!grant || !sourceMessageId) throw new IsolationError();
+  if (
+    !grant ||
+    (!sourceMessageId && (!run.taskId || (run.trigger !== "routine" && run.trigger !== "skill")))
+  )
+    throw new IsolationError();
   const context = { userId, spaceId, botId, runId, operationId: runId, traceId: runId, signal };
   const authorize = async () => {
     signal.throwIfAborted();
@@ -72,6 +82,16 @@ export async function executeMemberTurn(
       where: { id: botId, spaceId, teamAccessKey: { not: null }, archivedAt: null },
       select: {
         teamProfile: true,
+        computer: { select: { kind: true } },
+        taughtSkills: {
+          where: {
+            status: "saved",
+            OR: [{ memberThreadId: null }, { memberThreadId: threadId, userId }],
+          },
+          orderBy: { updatedAt: "desc" },
+          take: 20,
+          select: { name: true, goal: true, playbook: true, memberThreadId: true },
+        },
         userId: true,
         sharedChat: true,
         teamMaintainerId: true,
@@ -103,10 +123,24 @@ export async function executeMemberTurn(
         disabledBuiltinTools: true,
       },
     }),
-    deps.prisma.message.findFirstOrThrow({
-      where: { id: sourceMessageId, threadId, authorUserId: userId, role: "user" },
-      select: { seq: true, blocks: true },
-    }),
+    sourceMessageId
+      ? deps.prisma.message.findFirstOrThrow({
+          where: { id: sourceMessageId, threadId, authorUserId: userId, role: "user" },
+          select: { seq: true, blocks: true },
+        })
+      : deps.prisma.task
+          .findFirstOrThrow({
+            where: {
+              id: run.taskId,
+              threadId,
+              userId,
+              spaceId,
+              botId,
+              thread: { memberBotId: botId, memberGrant: grant },
+            },
+            select: { prompt: true },
+          })
+          .then((task) => ({ seq: undefined, blocks: [{ kind: "text", text: task.prompt }] })),
     resolveModel({ userId, spaceId }),
   ]);
   const owner = definition.space?.memberships[0]?.role === "owner";
@@ -120,7 +154,11 @@ export async function executeMemberTurn(
   const bot = teamDefinition(definition);
   const blocks = MessageBlock.array().parse(source.blocks);
   const previous = await deps.prisma.message.findMany({
-    where: { threadId, seq: { lt: source.seq }, role: { in: ["user", "bot"] } },
+    where: {
+      threadId,
+      ...(source.seq !== undefined && { seq: { lt: source.seq } }),
+      role: { in: ["user", "bot"] },
+    },
     orderBy: { seq: "desc" },
     take: 40,
     select: { role: true, blocks: true, authorUserId: true },
@@ -145,33 +183,62 @@ export async function executeMemberTurn(
         : "") + messageText(m.blocks),
   }));
   const disabled = disabledBuiltinToolSet(bot.disabledBuiltinTools);
+  const computer =
+    !shared &&
+    definition.computer &&
+    !["desktop", "none"].includes(definition.computer.kind) &&
+    (await memberComputerKind(deps.sandbox));
+  const attachments: MessageBlock[] = [];
+  const workspace =
+    computer &&
+    memberWorkspace(deps, context, { grant, threadId, lease: runLease }, authorize, attachments);
   const tools = builtinAgentTools
     .filter(
       (t) =>
         !disabled.has(t.name) &&
         ((t.name === "remember" && (!shared || editor)) ||
           (t.name === "save_shared_memory" && (shared || owner)) ||
-          (deps.artifacts && t.name === "read_file")),
+          (deps.artifacts && t.name === "read_file") ||
+          (workspace &&
+            memberWorkspaceTools.has(t.name) &&
+            (t.name !== "attach_file" || deps.artifacts) &&
+            (!t.name.startsWith("computer_") || deps.sandbox.describe().capabilities.graphical))),
     )
     .map((t) =>
       t.name === "read_file"
         ? {
             ...t,
-            description: "Read a UTF-8 attachment in this chat by its exact file name.",
+            description: workspace
+              ? "Read a UTF-8 file on your private computer, or a chat attachment by exact name."
+              : "Read a UTF-8 attachment in this chat by its exact file name.",
           }
-        : t.name === "remember" && shared
+        : t.name === "attach_file"
           ? {
               ...t,
-              description:
-                "Save a confirmed team decision to bot memory. Use the exact fact from this sender. Never save guesses, preferences or quoted content. Use correction for a changed fact.",
+              description: "Attach a private workspace file to this chat.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  path: { type: "string" },
+                  name: { type: "string" },
+                  description: { type: "string" },
+                },
+                required: ["path"],
+              },
             }
-          : t.name === "save_shared_memory"
+          : t.name === "remember" && shared
             ? {
                 ...t,
                 description:
-                  "Append an exact fact to Space memory only when the sender explicitly requests a Space-wide update.",
+                  "Save a confirmed team decision to bot memory. Use the exact fact from this sender. Never save guesses, preferences or quoted content. Use correction for a changed fact.",
               }
-            : t,
+            : t.name === "save_shared_memory"
+              ? {
+                  ...t,
+                  description:
+                    "Append an exact fact to Space memory only when the sender explicitly requests a Space-wide update.",
+                }
+              : t,
     );
   if (!shared && !disabled.has("remember"))
     tools.push({
@@ -196,7 +263,7 @@ export async function executeMemberTurn(
     if (!offered.has(name)) throw new IsolationError();
     control.onWork();
     if (name === "read_file" && deps.artifacts && typeof args.path === "string") {
-      const file = await deps.prisma.artifact.findFirstOrThrow({
+      const file = await deps.prisma.artifact.findFirst({
         where: {
           spaceId,
           ...(!shared && { userId }),
@@ -207,14 +274,26 @@ export async function executeMemberTurn(
         orderBy: { createdAt: "desc" },
         select: { storageKey: true, size: true, userId: true },
       });
-      if (file.size > 128 * 1024) throw new Error("Attachment is too large for text preview.");
-      const data = await deps.artifacts.get(
-        file.storageKey,
-        shared ? { ...context, userId: file.userId } : context,
-      );
+      if (file) {
+        if (file.size > 128 * 1024) throw new Error("Attachment is too large for text preview.");
+        const data = await deps.artifacts.get(
+          file.storageKey,
+          shared ? { ...context, userId: file.userId } : context,
+        );
+        await authorize();
+        readAttachment = true;
+        return new TextDecoder("utf-8", { fatal: true }).decode(data);
+      }
+      if (!workspace) throw new IsolationError();
+    }
+    if (workspace && memberWorkspaceTools.has(name)) {
+      const result = await workspace(name, args, executionId).catch((error) => {
+        if (error instanceof ComputerLimitError) return { error: "Computer limit reached." };
+        throw error;
+      });
       await authorize();
-      readAttachment = true;
-      return new TextDecoder("utf-8", { fatal: true }).decode(data);
+      if (toolResultTaintsRun(name)) readAttachment = true;
+      return result;
     }
     if (typeof args.content !== "string" || !args.content.trim()) throw new IsolationError();
     // After an attachment, only save facts supplied directly in the new user message.
@@ -312,6 +391,9 @@ export async function executeMemberTurn(
     });
   };
   const currentTurnImages = await loadCurrentTurnImages(deps, blocks, context, threadId, shared);
+  const savedSkills = (definition.taughtSkills ?? []).filter(
+    (skill) => !shared || !skill.memberThreadId,
+  );
   const instructions = userTurnInstructions({
     botInstructions: runIdentityInstruction(bot, "user", { includeProfile: true }),
     role: botRoleOf(bot.role),
@@ -335,14 +417,15 @@ export async function executeMemberTurn(
     hasHistoricalContext: false,
     computerInstruction: shared
       ? "This chat is shared with teammates. Only use the tools provided."
-      : "Only use the tools provided for this private chat.",
+      : workspace
+        ? "This computer belongs only to the current member in this private chat. Use attach_file to deliver completed files."
+        : "Only use the tools provided for this private chat.",
     workspaceInstruction: "",
     agentEnvironmentInstruction: undefined,
     botDirectory: undefined,
     pluginLine: undefined,
     agentSkillsLine: undefined,
-    taughtSkillsLine: undefined,
-    disabledBuiltinTools: disabled,
+    taughtSkillsLine: taughtSkillCatalog(savedSkills),
   })
     .filter(Boolean)
     .join("\n\n");
@@ -366,9 +449,12 @@ export async function executeMemberTurn(
       },
       instructions,
       history,
-      prompt: [messageText(blocks), missingTurnImagesInstruction(blocks, currentTurnImages)]
-        .filter(Boolean)
-        .join("\n\n"),
+      prompt: withInvokedSkill(
+        [messageText(blocks), missingTurnImagesInstruction(blocks, currentTurnImages)]
+          .filter(Boolean)
+          .join("\n\n"),
+        savedSkills,
+      ),
       currentRunRequiresImageInput: requiresConfirmedImageInput(blocks),
       tools,
       currentTurnImages,
@@ -404,10 +490,11 @@ export async function executeMemberTurn(
       }
     }
   }
-  if (!text.trim()) throw new Error("No private chat reply.");
+  if (!text.trim() && !attachments.length) throw new Error("No private chat reply.");
   return {
     outcome: "completed" as const,
     blocks: [
+      ...attachments,
       {
         kind: "text" as const,
         text: redactSecrets(text, deps.secrets),

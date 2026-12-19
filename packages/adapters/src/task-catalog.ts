@@ -125,6 +125,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
     }),
     deps.prisma.taughtSkill.findMany({
       where: {
+        memberThreadId: null,
         spaceId: input.spaceId,
         botId: input.botId,
         status: "saved",

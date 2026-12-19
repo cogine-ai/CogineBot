@@ -783,6 +783,22 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await captureScreenshot(member, testInfo, "space-member-image-model-settings");
     await member.keyboard.press("Escape");
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
+    const computerButton = member.getByTitle("Agent computer", { exact: true });
+    const status = member.waitForResponse(
+      (response) => response.url().includes("/rpc/computer/status") && response.ok(),
+    );
+    await computerButton.click();
+    await status;
+    await expect(member.getByRole("button", { name: "Create Routine", exact: true })).toBeVisible();
+    await expect(member.getByText("Computer is stopped", { exact: true })).toBeVisible();
+    await captureScreenshot(member, testInfo, "space-member-private-computer");
+    await member.getByTestId("computer-preview-open").click();
+    const chrome = member.getByTestId("computer-chrome");
+    await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
+    await chrome.getByRole("button", { name: "Take control", exact: true }).click();
+    await expect(chrome.getByText("You have control", { exact: true })).toBeVisible();
+    await chrome.getByRole("button", { name: "Close computer", exact: true }).click();
+    await computerButton.click();
     await member.getByTestId("bot-settings-trigger").click();
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
     await expect(member.getByLabel("Who can use")).toHaveCount(0);

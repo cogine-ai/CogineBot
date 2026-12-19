@@ -234,8 +234,9 @@ export async function sleepComputerIfIdle(
   },
   computerId: string,
   activeSince?: string,
+  withdrawn = false,
 ): Promise<void> {
-  if (!activeSince && !computerIdleSleepEnabled()) return;
+  if (!withdrawn && !activeSince && !computerIdleSleepEnabled()) return;
   let computer = await loadComputer(deps.prisma, computerId);
   const staleClaim = (row: NonNullable<typeof computer>) =>
     Boolean(
@@ -269,7 +270,7 @@ export async function sleepComputerIfIdle(
     return;
   }
   // A distinct key keeps the maximum runtime from moving when viewers reschedule idle sleep.
-  if (!activeSince && deadline && deadline.getTime() <= Date.now()) return;
+  if (!withdrawn && !activeSince && deadline && deadline.getTime() <= Date.now()) return;
 
   if (computer.controlBotId && computer.controlLeaseId && !hasActiveComputerControl(computer)) {
     await expireComputerControl(deps, computer.id, computer.controlLeaseId);
@@ -326,7 +327,13 @@ export async function sleepComputerIfIdle(
   const runHolds = () =>
     activeSince
       ? deps.prisma.run.findFirst({
-          where: { bot: { computerId }, ...executingRun(new Date()) },
+          where: {
+            OR: [
+              { bot: { computerId }, thread: { memberBotId: null } },
+              { thread: { memberComputer: { id: computerId } } },
+            ],
+            ...executingRun(new Date()),
+          },
           select: { id: true },
         })
       : findActiveRun(deps.prisma, computerId, activeStatuses);
@@ -345,6 +352,7 @@ export async function sleepComputerIfIdle(
   };
   let stopped = await savedComputerPowerState(deps, computer, ref, ctx);
   if (
+    !withdrawn &&
     !activeSince &&
     !stopped &&
     !computer.restorePending &&
@@ -369,6 +377,7 @@ export async function sleepComputerIfIdle(
       ? {
           ...epochGuard,
           bots: { none: { runs: { some: executingRun(now) } } },
+          NOT: { memberThread: { runs: { some: executingRun(now) } } },
           OR: [
             { controlHolder: { not: "user" } },
             { controlLeaseId: null },
@@ -449,7 +458,7 @@ export async function sleepComputerIfIdle(
         select: { state: true, providerRef: true, updatedAt: true },
       }),
       runHolds(),
-      activeSince || stopped || damaged || computer.restorePending
+      withdrawn || activeSince || stopped || damaged || computer.restorePending
         ? false
         : hasActiveBackgroundWork(deps.sandbox, ref, ctx, computerId),
     ]);
@@ -598,7 +607,10 @@ async function parkedTakeoverLeases(
 function findActiveRun(prisma: PrismaClient, computerId: string, statuses: readonly string[]) {
   return prisma.run.findFirst({
     where: {
-      bot: { computerId },
+      OR: [
+        { bot: { computerId }, thread: { memberBotId: null } },
+        { thread: { memberComputer: { id: computerId } } },
+      ],
       status: { in: statuses as (typeof COMPUTER_ACTIVE_RUN_STATUSES)[number][] },
     },
     select: { id: true },

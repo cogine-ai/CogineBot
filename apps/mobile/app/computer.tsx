@@ -67,14 +67,18 @@ export default function Computer() {
   const { t } = useI18n();
   const tokens = useMobileTokens();
   const navigation = useNavigation();
-  const { botId, name: nameParam } = useLocalSearchParams<{ botId?: string; name?: string }>();
+  const {
+    botId,
+    memberGrant,
+    name: nameParam,
+  } = useLocalSearchParams<{ memberGrant?: string; botId?: string; name?: string }>();
   const appActive = useAppActive();
   const focused = useIsFocused();
   const visible = appActive && focused;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  const targetKey = `${botId ?? ""}:${scopeKey}`;
+  const targetKey = `${botId ?? ""}:${memberGrant ?? ""}:${scopeKey}`;
   const viewEpoch = useMemo(() => ({ visible, targetKey }), [visible, targetKey]);
   const viewEpochRef = useRef(viewEpoch);
   viewEpochRef.current = viewEpoch;
@@ -82,7 +86,8 @@ export default function Computer() {
   const viewVisible = visible && verifiedView === viewEpoch;
   const name = nameParam || t("Bot");
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
-  const computersDisabled = computer?.providerDisabled === true;
+  const computersDisabled =
+    computer?.providerDisabled === true || Boolean(computer?.privateUnavailable);
   const [screenUrl, setScreenUrl] = useState<string | null>(null);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -166,13 +171,21 @@ export default function Computer() {
     const controller = createComputerRefresh({
       readStatus: (signal) => {
         if (!current()) throw new Error("Computer target changed");
-        return rpc<ComputerStatus>("computer/status", { botId }, { signal });
+        return rpc<ComputerStatus>(
+          "computer/status",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { signal },
+        );
       },
       readScreen: (attempts, signal) =>
         readScreenUrl(
           () =>
             current()
-              ? rpc<{ url: string | null }>("computer/screenUrl", { botId }, { signal })
+              ? rpc<{ url: string | null }>(
+                  "computer/screenUrl",
+                  { botId, ...(memberGrant && { memberGrant }) },
+                  { signal },
+                )
               : Promise.resolve({ url: null }),
           { attempts, signal },
         ),
@@ -186,10 +199,16 @@ export default function Computer() {
         if (current()) setScreenUrl(url);
       },
       onReady: () => {
-        if (current()) setReadyTarget(`${botId ?? ""}:${scopeKey}`);
+        if (current()) setReadyTarget(`${botId ?? ""}:${memberGrant ?? ""}:${scopeKey}`);
       },
       onInitialError: (err) => {
-        if (current()) setError(errorText(err));
+        if (current()) {
+          if (memberGrant) {
+            setComputer(null);
+            setScreenUrl(null);
+          }
+          setError(errorText(err));
+        }
       },
     });
     return {
@@ -200,7 +219,11 @@ export default function Computer() {
           intervalMs: COMPUTER_HEARTBEAT_MS,
           ping: (signal) =>
             current()
-              ? rpc("computer/heartbeat", { botId }, { signal })
+              ? rpc(
+                  "computer/heartbeat",
+                  { botId, ...(memberGrant && { memberGrant }) },
+                  { signal },
+                )
               : Promise.resolve(undefined),
         });
         controller.start(input);
@@ -215,7 +238,7 @@ export default function Computer() {
         controller.dispose();
       },
     };
-  }, [botId, scopeKey]);
+  }, [botId, memberGrant, scopeKey]);
   const refresh = refreshController.refresh;
   function resetScreen() {
     const next = { generation: screenRecoveryRef.current.generation + 1, watchOnly: true };
@@ -308,14 +331,18 @@ export default function Computer() {
         autoBooted.current = botId;
         await rpc(
           "computer/boot",
-          { botId, ...(onlyIfRunning ? { onlyIfRunning } : {}) },
+          {
+            botId,
+            ...(memberGrant && { memberGrant }),
+            ...(onlyIfRunning ? { onlyIfRunning } : {}),
+          },
           { timeoutMs: COMPUTER_LIFECYCLE_TIMEOUT_MS },
         );
       }
       if (!action.isActive()) return false;
       if (takeControl) {
         if (!currentInteraction()) return false;
-        await rpc("computer/takeover", { botId });
+        await rpc("computer/takeover", { botId, ...(memberGrant && { memberGrant }) });
       }
       if (!action.isActive()) return false;
       await action.refresh({ screenAttempts: SCREEN_URL_OPEN_ATTEMPTS });
@@ -410,7 +437,7 @@ export default function Computer() {
     if (!botId || !refreshController.isActive()) return;
     const action = refreshController.beginAction();
     try {
-      await rpc("computer/release", { botId, reason });
+      await rpc("computer/release", { botId, ...(memberGrant && { memberGrant }), reason });
       if (!action.isActive()) return;
       setComputerOpen(false);
       await action.refresh().catch(() => undefined);
@@ -487,7 +514,11 @@ export default function Computer() {
     return (
       <View style={{ flex: 1, backgroundColor: tokens.background, padding: 24 }}>
         <Text style={{ color: tokens.mutedForeground }}>
-          {t("Computers are disabled on this server.")}
+          {computer?.privateUnavailable === "limit"
+            ? t("Computer limit reached.")
+            : computer?.privateUnavailable
+              ? t("Private computer unavailable.")
+              : t("Computers are disabled on this server.")}
         </Text>
       </View>
     );
@@ -590,7 +621,7 @@ export default function Computer() {
           />
         ) : null}
       </View>
-      {computer ? (
+      {computer && !memberGrant ? (
         <ComputerMaintenanceActions
           botId={botId ?? ""}
           computer={computer}
@@ -626,15 +657,18 @@ export default function Computer() {
         <ComputerSavedFiles
           key={`${targetKey}:${saveFailure ? "live" : "saved"}`}
           botId={botId}
+          memberGrant={memberGrant}
           live={Boolean(saveFailure)}
         />
       ) : null}
-      <ComputerModePicker
-        value={computer?.mode}
-        disabled={!viewVisible || switching || powerUnavailable}
-        onChange={(mode) => void setComputerMode(mode)}
-      />
-      {botId && viewVisible ? <ComputerStorageRow botId={botId} /> : null}
+      {!memberGrant && (
+        <ComputerModePicker
+          value={computer?.mode}
+          disabled={!viewVisible || switching || powerUnavailable}
+          onChange={(mode) => void setComputerMode(mode)}
+        />
+      )}
+      {botId && !memberGrant && viewVisible ? <ComputerStorageRow botId={botId} /> : null}
 
       <Modal
         visible={visible && !powerUnavailable && (booting || computerOpen)}

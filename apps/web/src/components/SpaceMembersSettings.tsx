@@ -222,9 +222,16 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
                 const self = p.userId === userId;
                 if (
                   !window.confirm(
-                    self
-                      ? t`Leave ${name}? Your runs will stop and the Space owner will take over your team bots.`
-                      : t`Remove ${p.name} from ${name}? Their runs will stop and you’ll take over their team bots.`,
+                    [
+                      self
+                        ? t`Leave ${name}? Your runs will stop and the Space owner will take over your team bots.`
+                        : t`Remove ${p.name} from ${name}? Their runs will stop and you’ll take over their team bots.`,
+                      p.privateComputers
+                        ? t`Private computers to delete · ${p.privateComputers}. Files stored only there will be lost.`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join("\n"),
                   )
                 )
                   return;

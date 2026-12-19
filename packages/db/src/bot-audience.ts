@@ -97,8 +97,15 @@ export async function botAudience(
           select: { id: true, role: true },
           orderBy: { id: "asc" },
         });
+        const computers = await tx.computer.findMany({
+          where: { memberThread: { memberBotId: botId } },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
         const revision = createHash("sha256")
-          .update(JSON.stringify([chatRevision(teamDefinition(bot)), people, restriction]))
+          .update(
+            JSON.stringify([chatRevision(teamDefinition(bot)), people, restriction, computers]),
+          )
           .digest("hex");
         return {
           spaceId,
@@ -111,6 +118,7 @@ export async function botAudience(
           selected: bot.teamMemberIds,
           editors: bot.teamEditorIds,
           sharedChat: bot.sharedChat,
+          privateComputers: computers.length,
           canManage: rights.manager,
           hasHistory: Boolean(history),
           hasMemory: Boolean(memory?.content),
@@ -152,6 +160,8 @@ export async function botAudience(
         case "mode": {
           if (current.paused) throw new IsolationError();
           if (change.sharedChat === current.sharedChat) return current;
+          if (change.sharedChat && (change.deleteComputers ?? 0) !== current.privateComputers)
+            throw new ChatRevisionConflict("Access changed. Review it again.");
           // Serialize with sends in either mode. A private question cannot block the team.
           await tx.$queryRaw`SELECT id FROM threads WHERE "botId"=${botId} OR "memberBotId"=${botId} OR "teamBotId"=${botId} ORDER BY id FOR UPDATE`;
           if (

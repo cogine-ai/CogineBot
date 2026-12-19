@@ -4,6 +4,7 @@ import { Button, Input } from "@rakazo/ui-web";
 import { CornerDownLeft } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 import { enqueueTeachComputerInput } from "./teach-computer-input-chain";
 
@@ -94,6 +95,7 @@ export function TeachRecordingChrome({
 }
 
 function ProtectedTeachInput({ botId, skillId }: { botId: string; skillId: string }) {
+  const memberGrant = useMemberToolGrant();
   const { t } = useLingui();
   const protectedInputRef = useRef<HTMLInputElement>(null);
   const activeSkillIdRef = useRef<string | null>(skillId);
@@ -119,6 +121,7 @@ function ProtectedTeachInput({ botId, skillId }: { botId: string; skillId: strin
       try {
         if (activeSkillIdRef.current !== queuedSkillId) return;
         await rpc.computer.input({
+          ...(memberGrant && { memberGrant }),
           botId,
           kind: "clipboard",
           payload: { text, sensitive: true, skillId: queuedSkillId },

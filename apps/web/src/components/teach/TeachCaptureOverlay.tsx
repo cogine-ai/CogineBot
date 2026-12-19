@@ -1,6 +1,7 @@
 import type { TaughtSkill } from "@rakazo/contracts";
 import { DEFAULT_COMPUTER_SCREEN, mapTeachPointer, teachCaptureKey } from "@rakazo/core";
 import { useEffect, useRef } from "react";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 import { enqueueTeachComputerInput } from "./teach-computer-input-chain";
 
@@ -17,6 +18,7 @@ export function TeachCaptureOverlay({
   screenWidth?: number;
   screenHeight?: number;
 }) {
+  const memberGrant = useMemberToolGrant();
   const rootRef = useRef<HTMLDivElement>(null);
   const width = screenWidth ?? DEFAULT_COMPUTER_SCREEN.width;
   const height = screenHeight ?? DEFAULT_COMPUTER_SCREEN.height;
@@ -45,6 +47,7 @@ export function TeachCaptureOverlay({
       button: "left" | "right" = "left",
     ) {
       await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
         botId,
         kind: "pointer",
         payload: { x, y, button, type },
@@ -52,11 +55,17 @@ export function TeachCaptureOverlay({
     }
 
     async function sendKey(key: string) {
-      await rpc.computer.input({ botId, kind: "key", payload: { key } });
+      await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
+        botId,
+        kind: "key",
+        payload: { key },
+      });
     }
 
     async function sendScroll(direction: "up" | "down", amount: number) {
       await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
         botId,
         kind: "scroll",
         payload: { direction, amount },

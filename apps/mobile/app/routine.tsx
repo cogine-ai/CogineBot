@@ -44,9 +44,11 @@ export default function RoutineDetail() {
     botName,
     routineId,
     origin,
+    memberGrant,
     readOnly: readOnlyParam,
   } = useLocalSearchParams<{
     botId?: string;
+    memberGrant?: string;
     botName?: string;
     routineId?: string;
     origin?: string;
@@ -54,7 +56,7 @@ export default function RoutineDetail() {
   }>();
   const readOnly = readOnlyParam === "1";
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  const routeKey = JSON.stringify([botId, routineId, readOnly, scopeKey]);
+  const routeKey = JSON.stringify([botId, routineId, readOnly, scopeKey, memberGrant]);
   const routeOwner = useRef({ key: routeKey });
   if (routeOwner.current.key !== routeKey) routeOwner.current = { key: routeKey };
   const router = useRouter();
@@ -152,8 +154,12 @@ export default function RoutineDetail() {
       void (async () => {
         const requestContext = await spaceRequestContext(scope, () => current(scope));
         if (!current(scope)) return;
-        if (!readOnly) void loadModels(scope, requestContext);
-        const routines = await rpc<Routine[]>("routines/list", { botId }, { requestContext });
+        if (!readOnly && !memberGrant) void loadModels(scope, requestContext);
+        const routines = await rpc<Routine[]>(
+          "routines/list",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { requestContext },
+        );
         if (!current(scope)) return;
         const match = routines.find((item) => item.id === routineId && item.botId === botId);
         if (match) {
@@ -177,7 +183,7 @@ export default function RoutineDetail() {
     return () => {
       if (scopeRef.current === scope) scopeRef.current = null;
     };
-  }, [botId, routineId, readOnly, scopeKey]);
+  }, [botId, routineId, readOnly, scopeKey, memberGrant]);
 
   const shownScope = scopeRef.current;
   async function saveRoutine(
@@ -205,6 +211,7 @@ export default function RoutineDetail() {
         "routines/update",
         {
           routineId: routine.id,
+          ...(memberGrant && { memberGrant }),
           ...patch,
         },
         { requestContext },
@@ -270,8 +277,10 @@ export default function RoutineDetail() {
               {routine.prompt}
             </Text>
           </View>
-          {!readOnly && modelsLoading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}
-          {!readOnly && modelsError ? (
+          {!readOnly && !memberGrant && modelsLoading ? (
+            <ActivityIndicator color={tokens.mutedForeground} />
+          ) : null}
+          {!readOnly && !memberGrant && modelsError ? (
             <View style={{ gap: 8 }}>
               <Text style={{ color: tokens.destructive, fontSize: 15 }}>{modelsError}</Text>
               <NativeActionButton
@@ -283,7 +292,7 @@ export default function RoutineDetail() {
               />
             </View>
           ) : null}
-          {!readOnly && modelsReady && !modelsLoading && !modelsError ? (
+          {!readOnly && !memberGrant && modelsReady && !modelsLoading && !modelsError ? (
             <>
               <View style={{ backgroundColor: native.fill, borderRadius: 16 }}>
                 <MenuPicker
@@ -350,6 +359,7 @@ export default function RoutineDetail() {
           ) : null}
           {!readOnly && shownScope?.verifiedSpaceId && routineId ? (
             <RoutineRunHistory
+              memberGrant={memberGrant}
               key={routeKey}
               routineId={routineId}
               owner={shownScope}

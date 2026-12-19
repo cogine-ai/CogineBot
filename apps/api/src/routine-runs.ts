@@ -2,17 +2,19 @@ import { ORPCError } from "@orpc/server";
 import type { Actor, RoutineHistory, RoutineRun, RoutineRunCursor } from "@rakazo/contracts";
 import { runFailureError, sanitizeRunErrorDetails } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { Prisma } from "@rakazo/db";
+import { Prisma, privateToolScope } from "@rakazo/db";
 
 export async function listRoutineRuns(
   prisma: PrismaClient,
   actor: Actor,
   routineId: string,
   before?: RoutineRunCursor,
+  memberGrant?: string,
 ): Promise<RoutineHistory> {
   const routine = await prisma.routine.findFirst({
     where: {
       id: routineId,
+      ...privateToolScope(actor, memberGrant),
       spaceId: actor.spaceId,
       userId: actor.userId,
       bot: { archivedAt: null },

@@ -1,13 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ComputerMode } from "@rakazo/contracts";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
+import { lockMemberGrant } from "./member-chats.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
+import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 export type { ComputerMode } from "@rakazo/contracts";
 
 export function parseComputerMode(scope: string): ComputerMode {
+  if (scope === "member") return "dedicated";
   if (scope === "team" || scope === "dedicated") return scope;
   throw new Error(`Unknown computer scope: ${scope}`);
 }
@@ -93,11 +96,16 @@ async function countInUseComputersForUser(
     prisma.computer.count({
       where: {
         userId,
-        bots: {
-          some: excludeBotId
-            ? { archivedAt: null, id: { not: excludeBotId } }
-            : { archivedAt: null },
-        },
+        OR: [
+          {
+            bots: {
+              some: excludeBotId
+                ? { archivedAt: null, id: { not: excludeBotId } }
+                : { archivedAt: null },
+            },
+          },
+          { scope: "member", memberThreadId: { not: null } },
+        ],
       },
     });
   const reason = "computer quota across the user's Spaces";
@@ -319,4 +327,66 @@ async function ensureScopedComputer(
     );
   }
   throw new Error("Computer quota enforcement requires a Prisma transaction");
+}
+
+// A private computer is referenced only by its member thread. A retired home
+// must never be reconstructed from a bot id, even on immediate re-enrollment.
+export async function ensureMemberComputer(
+  prisma: PrismaClient,
+  viewer: { spaceId: string; userId: string },
+  botId: string,
+  grant: string,
+  kind: string,
+) {
+  if (kind === "desktop" || kind === "none") return null;
+  const { spaceId, userId } = viewer;
+  return withTransactionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<unknown[]>`
+      SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId}
+      AND "teamAccessKey" IS NOT NULL AND NOT "sharedChat" AND "archivedAt" IS NULL
+      AND NOT "computerSwitching" FOR SHARE`;
+      if (!rows.length) throw new IsolationError();
+      const thread = await tx.thread.findFirst({
+        where: { spaceId, userId, memberBotId: botId, memberGrant: grant },
+        select: { id: true, memberBot: { select: { computer: { select: { kind: true } } } } },
+      });
+      if (!thread) throw new IsolationError();
+      if (
+        !thread.memberBot?.computer ||
+        ["desktop", "none"].includes(thread.memberBot.computer.kind)
+      )
+        return null;
+      await lockMemberGrant(tx, viewer, thread.id, grant);
+      const memberThreadId = thread.id;
+      const existing = await tx.computer.findUnique({ where: { memberThreadId } });
+      if (existing) {
+        if (
+          existing.userId !== userId ||
+          existing.spaceId !== spaceId ||
+          existing.scope !== "member" ||
+          existing.kind === "desktop"
+        )
+          throw new IsolationError();
+        return existing.memberCleanup ? null : existing;
+      }
+      const limit = resolveMaxComputersPerUser();
+      if (limit > 0) {
+        await lockUserForComputerQuota(tx, userId);
+        if ((await countInUseComputersForUser(tx, userId)) >= limit)
+          throw new ComputerLimitError(limit);
+      }
+      return tx.computer.create({
+        data: {
+          spaceId,
+          userId,
+          scope: "member",
+          memberThreadId,
+          scopeKey: `member:${memberThreadId}`,
+          homeKey: `member-${randomUUID()}`,
+          kind,
+        },
+      });
+    }),
+  );
 }

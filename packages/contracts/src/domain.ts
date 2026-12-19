@@ -607,6 +607,7 @@ export type Routine = z.infer<typeof RoutineSchema>;
 
 export const CreateRoutineInput = z
   .object({
+    memberGrant: Id.optional(),
     botId: Id,
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),
@@ -1176,6 +1177,7 @@ export const ComputerStatusSchema = z.object({
   mode: ComputerModeSchema,
   kind: SandboxKind.or(z.literal("none")),
   providerDisabled: z.literal(true).optional(),
+  privateUnavailable: z.enum(["limit", "unavailable"]).optional(),
   state: z.enum([
     "stopped",
     "booting",

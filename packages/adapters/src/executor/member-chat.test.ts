@@ -44,6 +44,11 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
   ) => {
     const deps = {
       secrets: [],
+      sandbox: {
+        provisionKind: async () => {
+          throw new Error("Provider unavailable");
+        },
+      },
       prisma: {
         thread: { findFirst: grant },
         bot: { findFirstOrThrow: async () => bot },
@@ -54,7 +59,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
           }),
           findMany: history,
         },
-        artifact: { findFirstOrThrow: file, findMany: async () => [] },
+        artifact: { findFirst: file, findMany: async () => [] },
       },
       artifacts: { get: async () => Buffer.from("Text") },
       memory: { read, commit },
@@ -112,6 +117,17 @@ describe("private member execution", () => {
     f.bot.instructions = "Use detailed answers.";
     await f.execute(async (input) => {
       expect(input.instructions).toContain("Use detailed answers.");
+    });
+  });
+  it("still answers without computer tools if provisioning is unavailable", async () => {
+    const f = fixture();
+    Object.assign(f.bot, { computer: { kind: "docker" } });
+    await f.execute(async ({ tools }) => {
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        "read_file",
+        "remember",
+        "suggest_team_learning",
+      ]);
     });
   });
   it.each(["例", "&", "<&>"])(
@@ -189,6 +205,28 @@ describe("private member execution", () => {
     );
     expect(f.file).toHaveBeenCalledTimes(1);
   });
+  it("includes the catalog but only expands a requested private playbook", async () => {
+    const f = fixture();
+    Object.assign(f.bot, {
+      taughtSkills: [
+        {
+          name: "Review guide",
+          goal: "Review",
+          memberThreadId: run.threadId,
+          playbook: { whenToUse: "For guides", steps: ["Read the private outline."] },
+        },
+      ],
+    });
+    await f.execute(async (input) => {
+      expect(input.instructions).toContain("Review guide");
+      expect(input.prompt).not.toContain("Read the private outline.");
+    });
+    f.blocks[0] = { kind: "text", text: "Run Review guide" };
+    await f.execute(async (input) => {
+      expect(input.prompt).toContain("Read the private outline.");
+    });
+  });
+
   it("honors disabled tools even when a runtime invokes one directly", async () => {
     const f = fixture(["remember"]);
     await f.execute(async (input) => {

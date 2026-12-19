@@ -110,7 +110,6 @@ import {
   endsSentence,
   escapeApprovalBidi,
   expandSkillReferencesInPrompt,
-  formatSkillRunPrompt,
   formatSkillsCatalogInstruction,
   humanizeToolName,
   isBackgroundRunTrigger,
@@ -134,7 +133,6 @@ import {
   PlatformModelForbiddenError,
   pageReplyTaskPrompt,
   planActionGate,
-  promptInvokesSkill,
   readBotSecretHttpEffect,
   redactSecrets,
   renderBotDirectory,
@@ -169,6 +167,7 @@ import {
   createSpaceForMember,
   currentInheritedApprovalConnection,
   effectiveMemoryScope,
+  ensureMemberChat,
   failScriptedRunPreservingSteering,
   findAuthorizedSpaceModelCredential,
   findEffectiveApprovalModels,
@@ -186,6 +185,7 @@ import {
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
   lockInheritedApprovalConnection,
+  lockMemberGrant,
   lockMemoryWritePolicyRows,
   lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
@@ -761,7 +761,11 @@ import {
   runHasTaskContext,
   taskOwnerMessageContext,
 } from "./task-context.js";
-import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
+import {
+  getActiveTeachingSession,
+  taughtSkillCatalog,
+  withInvokedSkill,
+} from "./teaching-session.js";
 import {
   applyThinkingDefault,
   runtimeThinkingLevels,
@@ -1421,7 +1425,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return;
       }
-      const thread = targetThread ?? bot.thread;
       // A schedule with no valid parseable cron among its crons (e.g. a
       // legacy row accepted before cron validation was added) fires the
       // already-due run once, then nextRunAt stays null and the routine
@@ -1437,11 +1440,37 @@ export function createRunExecutor(deps: ExecutorDeps) {
             routine.intervalBased,
           );
       const activeAfterClaim = oneShot || nextRunAt !== null;
+      const member =
+        routine.memberThreadId && !bot.sharedChat && bot.teamAccessKey
+          ? await ensureMemberChat(deps.prisma, routine, bot.id, { allowShared: false }).catch(
+              (error) => {
+                if (error instanceof IsolationError) return null;
+                throw error;
+              },
+            )
+          : null;
+      if (routine.memberThreadId && member?.thread.id !== routine.memberThreadId) {
+        // Advance a dormant personal timer without sending it to the team or replaying it later.
+        const skipped = await deps.prisma.routine.updateMany({
+          where: {
+            id: routine.id,
+            memberThreadId: routine.memberThreadId,
+            active: true,
+            nextRunAt: scheduledAt,
+          },
+          data: { nextRunAt, active: nextRunAt !== null },
+        });
+        if (skipped.count && nextRunAt)
+          await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
+        return;
+      }
+      const thread = member?.thread ?? targetThread ?? bot.thread;
       const skillRecords = await listAgentSkillRecords(deps.prisma, {
         spaceId: routine.spaceId,
         userId: routine.userId,
       });
       const claimed = await deps.prisma.$transaction(async (tx) => {
+        if (member) await lockMemberGrant(tx, routine, thread.id, member.memberGrant);
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
         const updated = await tx.routine.updateMany({
           where: {
@@ -1519,6 +1548,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             userId: routine.userId,
             status: "queued",
             trigger: "routine",
+            ...(member && { memberGrant: member.memberGrant }),
             routineId: routine.id,
             clientNonce: timerNonce,
             ...routineRunModelPin(current),
@@ -1533,7 +1563,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (!claimed) return;
       if (claimed === "fired") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
+        await publishRoutineTiming(
+          deps.events,
+          routine,
+          member?.thread ?? bot.thread,
+          activeAfterClaim,
+        );
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -1573,8 +1608,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
       } catch {
         // Best effort: the run is already queued.
       }
-      if (thread.id !== bot.thread.id || claimed.coalesced) {
-        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
+      if ((!member && thread.id !== bot.thread.id) || claimed.coalesced) {
+        await publishRoutineTiming(
+          deps.events,
+          routine,
+          member?.thread ?? bot.thread,
+          activeAfterClaim,
+        );
       }
       if (oneShot) {
         try {
@@ -2586,7 +2626,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ),
           deps.memoryProviders.resolve(run.spaceId),
           deps.prisma.taughtSkill.findMany({
-            where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
+            where: {
+              botId: run.botId,
+              spaceId: run.spaceId,
+              status: "saved",
+              memberThreadId: null,
+            },
           }),
           listAgentSkillRecords(deps.prisma, {
             spaceId: run.spaceId,
@@ -10747,19 +10792,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           connectedPlugins.length > 0
             ? `Connected plugins: ${connectedPlugins.map((row) => `${row.displayName} (${row.connectorId}:${row.provider})`).join(", ")}. Prefer those plugin tools over the computer browser or web search when reading app data (repos, releases, mail, calendar, and similar).`
             : "No plugins are connected yet.";
-        const taughtSkillIndex = savedSkills.slice(0, 20);
-        const taughtSkillsLine =
-          taughtSkillIndex.length > 0
-            ? `Saved taught skills:\n${taughtSkillIndex
-                .map((skill) => {
-                  const playbook = parsePlaybook(skill.playbook);
-                  const name = skill.name || skill.goal.slice(0, 80);
-                  return `- ${name}: ${playbook.whenToUse || skill.goal}`;
-                })
-                .join(
-                  "\n",
-                )}\nWhen the user asks to run a taught skill by name, follow that skill's playbook exactly. The full playbook is included in the user task when they invoke it.`
-            : undefined;
+        const taughtSkillsLine = taughtSkillCatalog(savedSkills);
         const agentSkillsLine = formatSkillsCatalogInstruction(agentSkills, {
           catalogAvailable: tools.some((tool) => tool.name === "task_catalog"),
         });
@@ -10777,15 +10810,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           [ownerTaskPrompt, ...attachmentContext].filter(Boolean).join("\n\n"),
           agentSkills,
         );
-        const invokedSkill = savedSkills.find((skill) =>
-          promptInvokesSkill(taskPrompt, skill.name || skill.goal),
-        );
-        const initialPrompt = invokedSkill
-          ? `${formatSkillRunPrompt(
-              invokedSkill.name || invokedSkill.goal.slice(0, 80),
-              parsePlaybook(invokedSkill.playbook),
-            )}\n\n${taskPrompt}`
-          : taskPrompt;
+        const initialPrompt = withInvokedSkill(taskPrompt, savedSkills);
         const basePrompt =
           hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
             ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`

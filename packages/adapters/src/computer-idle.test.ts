@@ -750,7 +750,10 @@ describe("computer active time limit", () => {
     expect(h.prisma.run.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          bot: { computerId: h.computer.id },
+          OR: [
+            { bot: { computerId: h.computer.id }, thread: { memberBotId: null } },
+            { thread: { memberComputer: { id: h.computer.id } } },
+          ],
           status: { in: ["leased", "running"] },
           leaseExpiresAt: { gt: new Date() },
         },

@@ -3310,15 +3310,39 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           storageKey: id("private-blob"),
         },
       });
+      await owner.prisma.computer.create({
+        data: {
+          ...viewer,
+          scope: "member",
+          memberThreadId: threadId,
+          scopeKey: id("member-key"),
+          homeKey: id("member-home"),
+          kind: "fake",
+        },
+      });
+      await owner.prisma.routine.create({
+        data: {
+          ...target,
+          name: "Personal reminder",
+          prompt: "Read my notes.",
+          crons: ["0 8 * * *"],
+        },
+      });
+      await owner.prisma.taughtSkill.create({
+        data: { ...target, goal: "Review", status: "saved" },
+      });
       const read = async () =>
         Promise.all([
           db.thread.count({ where: { id: threadId } }),
           db.message.count({ where: { threadId } }),
           db.memoryDocument.count({ where: { memberThreadId: threadId } }),
           db.artifact.count({ where: { memberThreadId: threadId } }),
+          db.routine.count({ where: { memberThreadId: threadId } }),
+          db.taughtSkill.count({ where: { memberThreadId: threadId } }),
+          db.computer.count({ where: { memberThreadId: threadId } }),
         ]);
-      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1, 1]);
-      expect(await inA(read)).toEqual([0, 0, 0, 0]);
+      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+      expect(await inA(read)).toEqual([0, 0, 0, 0, 0, 0, 0]);
       expect(await inA(() => db.message.deleteMany({ where: { threadId } }))).toEqual({ count: 0 });
       expect(
         await runAsTenant(viewer, () => db.message.count({ where: { id: id("message-a") } })),
@@ -3349,7 +3373,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
       await expect(download()).rejects.toBeInstanceOf(IsolationError);
       expect(get).toHaveBeenCalledTimes(2);
-      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0]);
+      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0, 0, 0, 0]);
       expect(
         await runAsTenant(viewer, () =>
           db.memoryDocument.updateMany({
@@ -3360,6 +3384,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       ).toEqual({ count: 0 });
     } finally {
       await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await owner.prisma.computer.deleteMany({ where: { memberThreadId: threadId } });
       await owner.prisma.thread.deleteMany({ where: { id: threadId } });
     }
   });

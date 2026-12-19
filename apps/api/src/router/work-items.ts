@@ -31,7 +31,10 @@ import {
   listBoards,
   listTicketComments,
   lockActiveRoutineGroup,
+  lockMemberGrant,
   Prisma,
+  privateToolScope,
+  privateToolThread,
   toBoardDto,
   toTicketCommentDto,
   toTicketDto,
@@ -119,6 +122,31 @@ async function prepareNativeRoutineInputs(
     .catch(rethrowNativeRoutineError);
 }
 
+function checkPrivateSchedule(input: {
+  memberGrant?: string;
+  nativeTriggers?: unknown[];
+  webhookEnabled?: boolean;
+  githubEnabled?: boolean;
+  messageProvider?: string | null;
+  modelProvider?: string | null;
+  modelId?: string | null;
+  modelCredentialId?: string | null;
+  thinkingLevel?: string | null;
+}) {
+  if (
+    input.memberGrant &&
+    (input.nativeTriggers?.length ||
+      input.webhookEnabled ||
+      input.githubEnabled ||
+      input.messageProvider ||
+      input.modelProvider ||
+      input.modelCredentialId ||
+      input.modelId ||
+      input.thinkingLevel)
+  )
+    throw new IsolationError();
+}
+
 export function createRoutineRoutes({
   agentSkills,
   codexCatalog,
@@ -131,9 +159,21 @@ export function createRoutineRoutes({
 }: RouterBindings) {
   return {
     history: authed.routines.history.handler(async ({ context, input }) =>
-      listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before),
+      listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before, input.memberGrant),
     ),
     list: authed.routines.list.handler(async ({ context, input }) => {
+      if (input.memberGrant) {
+        const thread = await privateToolThread(
+          deps.prisma,
+          context.actor,
+          input.botId,
+          input.memberGrant,
+        );
+        return listRoutinesDto(deps, context.actor, input.botId, {
+          memberThreadId: thread.id,
+          memberGrant: input.memberGrant,
+        });
+      }
       await repos.getBot(context.actor, input.botId, { includeArchived: true });
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });
     }),
@@ -149,7 +189,18 @@ export function createRoutineRoutes({
           message: "One-shot schedules must be created from chat.",
         });
       }
-      const bot = await repos.getBot(context.actor, input.botId);
+      checkPrivateSchedule(input);
+      const bot = input.memberGrant
+        ? {
+            id: input.botId,
+            thread: await privateToolThread(
+              deps.prisma,
+              context.actor,
+              input.botId,
+              input.memberGrant,
+            ),
+          }
+        : await repos.getBot(context.actor, input.botId);
       const now = deps.routineClock?.() ?? new Date();
       const repeating = input.crons.length > 0 && !isOneShotRoutineCrons(input.crons);
       if (input.startAt && !repeating) {
@@ -186,6 +237,8 @@ export function createRoutineRoutes({
       const { row, nativeTriggers } = await withSerializableRetry(() =>
         deps.prisma.$transaction(
           async (tx) => {
+            if (input.memberGrant && bot.thread)
+              await lockMemberGrant(tx, context.actor, bot.thread.id, input.memberGrant);
             const checked = await validateModelBinding(
               tx,
               deps.secrets,
@@ -209,6 +262,7 @@ export function createRoutineRoutes({
               data: {
                 spaceId: context.actor.spaceId,
                 botId: input.botId,
+                memberThreadId: input.memberGrant ? bot.thread?.id : null,
                 userId: context.actor.userId,
                 name: input.name,
                 prompt: input.prompt,
@@ -230,12 +284,14 @@ export function createRoutineRoutes({
                 intervalAnchorAt,
               },
             });
-            const nativeTriggers = await replaceNativeRoutineTriggersTx(
-              tx,
-              context.actor,
-              row.id,
-              preparedNative ?? [],
-            );
+            const nativeTriggers = input.memberGrant
+              ? []
+              : await replaceNativeRoutineTriggersTx(
+                  tx,
+                  context.actor,
+                  row.id,
+                  preparedNative ?? [],
+                );
             return { row, nativeTriggers };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -265,6 +321,7 @@ export function createRoutineRoutes({
       const existing = await deps.prisma.routine.findFirst({
         where: {
           id: input.routineId,
+          ...privateToolScope(context.actor, input.memberGrant),
           spaceId: context.actor.spaceId,
           userId: context.actor.userId,
           bot: { archivedAt: null },
@@ -273,7 +330,18 @@ export function createRoutineRoutes({
       if (!existing) throw new ORPCError("NOT_FOUND");
       const needsBillingAdmission = input.active ?? existing.active;
       if (needsBillingAdmission) await deps.billing?.assertAccess(context.actor);
-      const bot = await repos.getBot(context.actor, existing.botId);
+      checkPrivateSchedule(input);
+      const bot = input.memberGrant
+        ? {
+            id: existing.botId,
+            thread: await privateToolThread(
+              deps.prisma,
+              context.actor,
+              existing.botId,
+              input.memberGrant,
+            ),
+          }
+        : await repos.getBot(context.actor, existing.botId);
       const crons = input.crons ?? existing.crons;
       const webhookEnabled = input.webhookEnabled ?? existing.webhookEnabled;
       const githubEnabled = input.githubEnabled ?? existing.githubEnabled;
@@ -285,11 +353,11 @@ export function createRoutineRoutes({
         input.nativeTriggers,
         context.signal ?? new AbortController().signal,
       );
-      const existingNative = await listNativeRoutineTriggers(
-        deps.prisma,
-        context.actor,
-        existing.id,
-      ).catch(rethrowNativeRoutineError);
+      const existingNative = input.memberGrant
+        ? []
+        : await listNativeRoutineTriggers(deps.prisma, context.actor, existing.id).catch(
+            rethrowNativeRoutineError,
+          );
       const hasNative =
         preparedNative === undefined ? existingNative.length > 0 : preparedNative.length > 0;
       if (
@@ -327,6 +395,8 @@ export function createRoutineRoutes({
       const { row, previous, scheduleChanged } = await withSerializableRetry(() =>
         deps.prisma.$transaction(
           async (tx) => {
+            if (input.memberGrant && bot.thread)
+              await lockMemberGrant(tx, context.actor, bot.thread.id, input.memberGrant);
             const checkModel = settingModel || Boolean(input.thinkingLevel);
             const current = await tx.routine.findFirst({
               where: {
@@ -477,7 +547,7 @@ export function createRoutineRoutes({
                 if (isRecordNotFound(error)) throw new ORPCError("NOT_FOUND");
                 throw error;
               });
-            if (preparedNative !== undefined)
+            if (preparedNative !== undefined && !input.memberGrant)
               await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative);
             else await requireRoutineTrigger(tx, context.actor, row.id);
             return { row, previous: current, scheduleChanged: timing.changed };
@@ -485,9 +555,11 @@ export function createRoutineRoutes({
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         ),
       ).catch(rethrowNativeRoutineError);
-      const savedNative = await listNativeRoutineTriggers(deps.prisma, context.actor, row.id).catch(
-        rethrowNativeRoutineError,
-      );
+      const savedNative = input.memberGrant
+        ? []
+        : await listNativeRoutineTriggers(deps.prisma, context.actor, row.id).catch(
+            rethrowNativeRoutineError,
+          );
       if (bot.thread) {
         await deps.events
           .append({
@@ -509,16 +581,23 @@ export function createRoutineRoutes({
     }),
     remove: authed.routines.remove.handler(async ({ context, input }) => {
       const existing = await deps.prisma.routine.findFirst({
-        where: { id: input.routineId, spaceId: context.actor.spaceId },
+        where: {
+          id: input.routineId,
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          ...privateToolScope(context.actor, input.memberGrant),
+        },
       });
       if (!existing) throw new IsolationError();
-      await deps.prisma.routine.delete({ where: { id: existing.id } });
+      await deps.prisma.routine.delete({
+        where: { id: existing.id, ...privateToolScope(context.actor, input.memberGrant) },
+      });
       await deps.jobs.cancel(routineJobKey(existing.id));
       return { ok: true as const };
     }),
     testRun: newWork.routines.testRun.handler(async ({ context, input }) => {
       const { actor } = context;
-      const target = await routineTestTarget(actor, input.routineId);
+      const target = await routineTestTarget(actor, input.routineId, input.memberGrant);
       const { threadId } = target;
       const nonce = input.clientNonce ? `routine-test:${input.clientNonce}` : undefined;
       if (nonce) {

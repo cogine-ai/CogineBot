@@ -96,6 +96,20 @@ export async function spaceMembers(
           orderBy: { createdAt: "asc" },
         }),
       ]);
+      const machines = new Map(
+        (
+          await tx.computer.groupBy({
+            by: ["userId"],
+            where: {
+              spaceId,
+              scope: "member",
+              memberThreadId: { not: null },
+              ...(!owner && { userId }),
+            },
+            _count: true,
+          })
+        ).map((row) => [row.userId, row._count]),
+      );
       return {
         spaceId,
         userId,
@@ -105,6 +119,7 @@ export async function spaceMembers(
         canShare: !pending,
         openInvites,
         people: people.map((p) => ({
+          privateComputers: machines.get(p.userId),
           userId: p.userId,
           name: p.member.user.name,
           owner: p.role === "owner",

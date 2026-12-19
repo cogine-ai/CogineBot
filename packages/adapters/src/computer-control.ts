@@ -63,7 +63,14 @@ export async function touchInteractiveComputer(
       controlBotId: botId,
       controlLeaseId: computer.controlLeaseId,
       controlLeaseExpiresAt: { gt: now },
-      bots: { some: { id: botId, archivedAt: null, computerSwitching: false } },
+      OR: [
+        { bots: { some: { id: botId, archivedAt: null, computerSwitching: false } } },
+        {
+          scope: "member",
+          memberCleanup: null,
+          memberThread: { memberBotId: botId, memberGrant: { not: null } },
+        },
+      ],
     },
     data: { updatedAt: now },
   });
@@ -339,6 +346,7 @@ export async function expireComputerControl(
   const released = await deps.events.finalizeComputerControlRelease({
     spaceId: computer.spaceId,
     computerId: computer.id,
+    memberThreadId: computer.memberThreadId,
     botId,
     runId: computer.controlRunId,
     leaseId,

@@ -88,6 +88,7 @@ import {
   RunStarter,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcileMemberComputers,
   removePiUserSessions,
   ScriptedAgentRuntime,
   SlackInstallProvider,
@@ -737,7 +738,10 @@ async function buildApp(
         events,
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
-        reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+        reconcileComputerUpdates: async () => {
+          await reconcileComputerUpdates({ prisma, jobs });
+          await reconcileMemberComputers({ prisma, sandbox, home, jobs, events });
+        },
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,
         reconcileNativeEvents: () => nativeEvents.reconcile(),

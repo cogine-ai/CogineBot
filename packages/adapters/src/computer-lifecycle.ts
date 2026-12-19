@@ -69,7 +69,10 @@ const BOOT_CLAIM_STALE_MS = EXECUTION_LEASE_MS;
  * Older ones are abandoned: the worker died mid-transition, and Reset or a later
  * provision may reclaim them. Missing stamps fail closed (treated as live).
  */
-function isAbandonedLifecycleClaim(updatedAt: Date | null | undefined, now = Date.now()): boolean {
+export function isAbandonedLifecycleClaim(
+  updatedAt: Date | null | undefined,
+  now = Date.now(),
+): boolean {
   return updatedAt instanceof Date && now - updatedAt.getTime() >= BOOT_CLAIM_STALE_MS;
 }
 
@@ -266,11 +269,38 @@ export async function provisionComputer(
     dataDir?: string;
   },
   computerId: string,
-  context: AdapterContext,
+  context: AdapterContext & { memberGrant?: string },
   controlHolder: "bot" | "none" = "none",
   onProgress?: ComputerUpdateProgress,
 ): Promise<ComputerRef> {
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
+  const linked =
+    existing.scope === "member"
+      ? {
+          memberCleanup: null,
+          userId: context.userId,
+          spaceId: context.spaceId,
+          memberThread: {
+            userId: context.userId,
+            memberBotId: context.botId,
+            memberGrant: context.memberGrant,
+          },
+        }
+      : context.botId
+        ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
+        : {};
+  if (
+    existing.scope === "member" &&
+    (!context.botId ||
+      !context.memberGrant ||
+      !existing.memberThreadId ||
+      existing.memberCleanup ||
+      existing.userId !== context.userId ||
+      existing.spaceId !== context.spaceId ||
+      existing.kind === "desktop" ||
+      ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id) === "desktop")
+  )
+    throw new ComputerBusyError();
   await guardComputerBoot(deps.prisma, existing, context);
   if (existing.controlLeaseId && !hasActiveComputerControl(existing)) {
     await expireComputerControl(deps, existing.id, existing.controlLeaseId);
@@ -316,7 +346,10 @@ export async function provisionComputer(
   let retainedDamage: { ref: ComputerRef; error: unknown } | undefined;
   const homePath = resolveAgentHomePath(deps.home, existing.homeKey, deps.dataDir ?? "./data");
   if (deps.home instanceof LocalAgentHomeStore) {
-    await deps.home.ensureHomeDirectory(existing.homeKey, context.botId ?? existing.homeKey);
+    await deps.home.ensureHomeDirectory(
+      existing.homeKey,
+      existing.scope === "member" ? existing.homeKey : (context.botId ?? existing.homeKey),
+    );
   } else {
     await mkdir(homePath, { recursive: true });
   }
@@ -342,9 +375,7 @@ export async function provisionComputer(
           restorePending: false,
           stopRequestedAt: null,
           maintenanceId: existing.maintenanceId ?? null,
-          ...(context.botId
-            ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
-            : {}),
+          ...linked,
         },
         data: {
           updatedAt: new Date(),
@@ -481,9 +512,7 @@ export async function provisionComputer(
       stopRequestedAt: null,
       screenGeneration: existing.screenGeneration,
       maintenanceId: existing.maintenanceId ?? null,
-      ...(context.botId
-        ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
-        : {}),
+      ...linked,
     },
     data: {
       state: "booting",
@@ -537,6 +566,7 @@ export async function provisionComputer(
     const ref = await deps.sandbox.provision(
       {
         botId: existing.homeKey,
+        ...(existing.scope === "member" && { isolatedOnly: true }),
         homePath,
         providerRef,
         providerKind: existing.kind as ComputerRef["kind"],
@@ -710,9 +740,7 @@ export async function provisionComputer(
       where: {
         ...bootClaim(),
         stopRequestedAt: null,
-        ...(context.botId
-          ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
-          : {}),
+        ...linked,
       },
       data: {
         state: "running",

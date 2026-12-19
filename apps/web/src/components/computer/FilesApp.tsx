@@ -21,6 +21,7 @@ import {
   sortEntries,
   subscribeComputerCommands,
 } from "../../lib/computer-workspace";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { isFileDrag, readFileAsBase64 } from "../../lib/pending-attachments";
 import {
   captureRpcRecoveryScope,
@@ -61,6 +62,7 @@ export function FilesApp({
   /** Refresh only while the window is on screen. */
   visible: boolean;
 }) {
+  const memberGrant = useMemberToolGrant();
   const source = savedOnly ? ("saved" as const) : undefined;
   const { t } = useLingui();
   const [path, setPath] = useState("");
@@ -96,7 +98,12 @@ export function FilesApp({
       const generation = ++loadGeneration.current;
       setError(null);
       try {
-        const listed = await rpc.computer.files({ botId, path: target, source });
+        const listed = await rpc.computer.files({
+          ...(memberGrant && { memberGrant }),
+          botId,
+          path: target,
+          source,
+        });
         if (generation !== loadGeneration.current) return;
         setEntries(sortEntries(listed));
         setPath(target);
@@ -123,7 +130,9 @@ export function FilesApp({
     const refresh = async () => {
       if (document.visibilityState !== "visible") return;
       const generation = loadGeneration.current;
-      const listed = await rpc.computer.files({ botId, path, source }).catch(() => null);
+      const listed = await rpc.computer
+        .files({ ...(memberGrant && { memberGrant }), botId, path, source })
+        .catch(() => null);
       if (cancelled || !listed || generation !== loadGeneration.current) return;
       const next = sortEntries(listed);
       setEntries((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
@@ -145,7 +154,12 @@ export function FilesApp({
     try {
       const mimeType = IMAGE_TYPES[extension(entry.path)];
       if (mimeType) {
-        const file = await rpc.computer.downloadFile({ botId, path: entry.path, source });
+        const file = await rpc.computer.downloadFile({
+          ...(memberGrant && { memberGrant }),
+          botId,
+          path: entry.path,
+          source,
+        });
         setPreview({
           path: entry.path,
           kind: "image",
@@ -153,7 +167,12 @@ export function FilesApp({
           mimeType,
         });
       } else {
-        const file = await rpc.computer.readFile({ botId, path: entry.path, source });
+        const file = await rpc.computer.readFile({
+          ...(memberGrant && { memberGrant }),
+          botId,
+          path: entry.path,
+          source,
+        });
         setPreview({ path: entry.path, kind: "text", content: file.content });
       }
     } catch (cause) {
@@ -164,7 +183,12 @@ export function FilesApp({
   async function download(target: string) {
     setError(null);
     try {
-      const file = await rpc.computer.downloadFile({ botId, path: target, source });
+      const file = await rpc.computer.downloadFile({
+        ...(memberGrant && { memberGrant }),
+        botId,
+        path: target,
+        source,
+      });
       downloadArtifactBytes(
         basename(target),
         IMAGE_TYPES[extension(target)] ?? "application/octet-stream",
@@ -193,6 +217,7 @@ export function FilesApp({
         const contentBase64 = await readFileAsBase64(file);
         if (!sameScope()) return;
         await rpc.computer.uploadFile({
+          ...(memberGrant && { memberGrant }),
           botId,
           path: path ? `${path}/${file.name}` : file.name,
           contentBase64,

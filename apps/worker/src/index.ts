@@ -66,6 +66,7 @@ import {
   reconcileCloudAgents,
   reconcileComputerUpdates,
   reconcileHoldings,
+  reconcileMemberComputers,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
@@ -404,7 +405,10 @@ async function main() {
         beforeTimerWake: holdingBeforeTimerWake,
       });
     },
-    reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileComputerUpdates: async () => {
+      await reconcileComputerUpdates({ prisma, jobs });
+      await reconcileMemberComputers({ prisma, sandbox, home, jobs, events });
+    },
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),
