@@ -287,7 +287,10 @@ export class DockerSandboxProvider implements SandboxProvider {
             }),
         )
       : await fetch(url, options);
-    if (!res.ok && request.git) throw new Error(`Git execution unavailable (${res.status})`);
+    if (!res.ok && request.git) {
+      cancelResponseBody(res);
+      throw new Error(`Git execution unavailable (${res.status})`);
+    }
     if (!res.ok)
       throw new Error(
         `Isolated project execution unavailable (${res.status}): ${await safeBody(res, signal)}`,

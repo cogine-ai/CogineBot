@@ -410,6 +410,31 @@ describe("identity trust through auth endpoints", () => {
     expect(bootstrapUserSpace).not.toHaveBeenCalled();
   });
 
+  it("keeps only the Space invitation fragment through verification and resends", async () => {
+    const f = fixture({ allowlist: "@example.test" });
+    const hash = `#/join/${"a".repeat(43)}`;
+    const credentials = {
+      email: "invited@example.test",
+      password: "offline-password12",
+      callbackURL: `/${hash}`,
+    };
+    expect((await f.request("/sign-up/email", { ...credentials, name: "Invited" })).status).toBe(
+      200,
+    );
+    expect((await f.request("/sign-in/email", credentials)).status).toBe(403);
+    expect(f.messages).toHaveLength(2);
+    for (const message of f.messages) {
+      const link = new URL(message.text.match(/http:\/\/\S+/)![0]);
+      expect(link.hash).toBe(hash);
+      expect(link.searchParams.get("callbackURL")).toBe("http://web.example.test/sign-in");
+      expect(link.search).not.toContain("a".repeat(43));
+    }
+    const verified = await f.verify();
+    expect(verified.headers.get("location")).toBe("http://web.example.test/sign-in");
+    expect(verified.headers.get("set-cookie")).toBeNull();
+    expect((await f.request("/sign-in/email", credentials)).status).toBe(200);
+  });
+
   it("requires mailbox proof before creating a session, space or first-owner claim", async () => {
     const f = fixture({ allowlist: "approved@example.test" });
     expect((await f.signup("outsider@example.test")).status).toBe(400);

@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { finished } from "node:stream/promises";
 import type Docker from "dockerode";
 import { z } from "zod";
 
@@ -69,6 +70,7 @@ if [ "$2" = clone ]; then
   mv -nT "$stage/checkout" "$repo"
   test ! -d "$stage/checkout"
 else
+  test ! -L "$repo" && test -d "$repo/.git" || exit 1
   cd "$repo"
   test "$(git remote get-url origin)" = "$url" || exit 1
   git fetch --quiet /tmp/source.git '+refs/heads/*:refs/remotes/origin/*'
@@ -127,7 +129,7 @@ export async function transferBare(
       }
     }
     if (pending.length) throw new Error("Git archive incomplete");
-    const done = once(input, "end", { signal });
+    const done = finished(input, { writable: false, cleanup: true, signal });
     input.end();
     await done;
     for (const exec of [pack, unpack]) {

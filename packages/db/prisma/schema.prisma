@@ -367,6 +367,7 @@ model AuditEvent {
 }
 
 model Invitation {
+  spaceId        String?
   id             String       @id
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -380,6 +381,7 @@ model Invitation {
 
   @@index([organizationId])
   @@index([email])
+  @@index([spaceId, status])
   @@map("invitation")
   @@schema("public")
 }
@@ -539,6 +541,12 @@ model Bot {
   teamAccessVersion Int @default(0)
   deletionPending Boolean @default(false)
   teamAccessKey     String?
+  /// The original user continues to own their private session and resources after handover.
+  teamMaintainerId  String?
+  teamRestricted    Boolean           @default(false)
+  teamMemberIds     String[]          @default([])
+  teamSpaceRole     String            @default("user")
+  teamProfile       Json?
   memberThreads     Thread[] @relation("MemberChat")
   settingsRevision  Int               @default(0)
   settingsHistory   Json              @default("[]")

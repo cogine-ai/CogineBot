@@ -66,7 +66,7 @@ describe("account preferences", () => {
           avatarStyle,
         }),
       },
-      spaceMember: { findUnique: vi.fn(async () => null) },
+      spaceMember: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
       spaceModelPreference: { findFirst: vi.fn().mockResolvedValue(null) },
       deploymentSettings: { findUnique: vi.fn().mockResolvedValue(null) },
     } as unknown as PrismaClient;
@@ -330,7 +330,7 @@ describe("billing", () => {
           avatarStyle: "robot",
         }),
       },
-      spaceMember: { findUnique: vi.fn(async () => null) },
+      spaceMember: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
       spaceModelPreference: { findFirst: vi.fn().mockResolvedValue(null) },
       deploymentSettings: { findUnique: vi.fn().mockResolvedValue(null) },
     } as unknown as PrismaClient;
@@ -388,7 +388,7 @@ describe("model setup gate", () => {
           avatarStyle: "robot",
         }),
       },
-      spaceMember: { findUnique: vi.fn(async () => null) },
+      spaceMember: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
       spaceModelPreference: { findFirst: vi.fn().mockResolvedValue(null) },
       deploymentSettings: {
         findUnique: vi
@@ -6281,9 +6281,12 @@ describe("bot model auth on save", () => {
       event: { create: vi.fn(async () => ({ seq: 1 })) },
     };
     const prisma = {
+      $queryRaw: tx.$queryRaw,
       bot: {
         findFirst: vi.fn(async () => bot),
-        findMany: vi.fn(async () => [{ ...bot, name: "Ada renamed" }]),
+        findMany: vi.fn(async ({ where }) =>
+          where.userId === actor.userId ? [{ ...bot, name: "Ada renamed" }] : [],
+        ),
         update: botUpdate,
       },
       spaceMember: {
@@ -6426,15 +6429,26 @@ describe("bot restore computer quota", () => {
     };
     const $queryRaw = vi.fn(async () => [{ lock: "1" }]);
     const prisma = {
+      $extends() {
+        return this;
+      },
       bot: botApi,
       computer,
       $queryRaw,
       $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-        callback({ $queryRaw, computer, bot: botApi }),
+        callback({
+          [Symbol.for("prisma.client.transaction.scope_context")]: { txId: "restore" },
+          $queryRaw,
+          computer,
+          bot: botApi,
+        }),
       ),
     };
     const handler = new RPCHandler(
-      createRouter({ prisma, env: { sandboxProvider: "fake" } } as unknown as RouterDeps),
+      createRouter({
+        prisma: withTransactionContext(prisma as unknown as PrismaClient),
+        env: { sandboxProvider: "fake" },
+      } as unknown as RouterDeps),
     );
     const call = async () =>
       handler.handle(

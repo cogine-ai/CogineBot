@@ -208,7 +208,12 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
       };
     });
     await expect(otherActorStorage()).rejects.toBeDefined();
+    await expect(storage()).rejects.toBeDefined();
     expect(getDiskUsage).not.toHaveBeenCalled();
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: { userId: actor.userId },
+    });
     const reply = await storage();
     expect(reply).toMatchObject({ botId, outcome: { status: "changed" } });
     expect(getDiskUsage).toHaveBeenCalledOnce();

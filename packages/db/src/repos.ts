@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Actor,
   Bot,
@@ -18,7 +19,7 @@ import {
 import type { Prisma, PrismaClient } from "./client.js";
 import type { ComputerMode } from "./computers.js";
 import { ComputerLimitError, ensureComputerRecord, parseComputerMode } from "./computers.js";
-import { chatAudience, chatRevision } from "./member-chats.js";
+import { chatAudience, chatRevision, sharingPending } from "./member-chats.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
 import { BotSectionNameConflictError, IsolationError } from "./scope.js";
@@ -33,6 +34,7 @@ import {
 import { withTransactionRetry } from "./transaction-retry.js";
 
 export type CreateBotRecordsInput = {
+  audience?: "personal" | "everyone" | "selected";
   name: string;
   title: string;
   description: string;
@@ -105,6 +107,8 @@ export async function createBotRecordsInTransaction(
     where: { spaceId: actor.spaceId, userId: actor.userId },
     _max: { position: true },
   });
+  const publishing = input.audience === "everyone" || input.audience === "selected";
+  if (publishing && (await sharingPending(tx))) throw new IsolationError();
   const teamComputer = await ensureComputerRecord(tx, {
     mode: "team",
     spaceId: actor.spaceId,
@@ -115,6 +119,19 @@ export async function createBotRecordsInTransaction(
     data: {
       spaceId: actor.spaceId,
       userId: actor.userId,
+      ...(publishing && {
+        teamAccessKey: randomUUID(),
+        teamMaintainerId: actor.userId,
+        teamProfile: {
+          name: input.name,
+          title: input.title,
+          description: input.description,
+          instructions: input.instructions,
+          role: input.role ?? "general",
+          color,
+        },
+        teamSpaceRole: input.audience === "everyone" ? "editor" : "user",
+      }),
       name: input.name,
       title: input.title,
       description: input.description,
@@ -162,7 +179,7 @@ export async function createBotRecordsInTransaction(
       ...input.initialMessage,
     });
   }
-  if (input.computerMode === "dedicated") {
+  if (input.computerMode === "dedicated" || input.audience === "selected") {
     const dedicated = await ensureComputerRecord(tx, {
       mode: "dedicated",
       spaceId: actor.spaceId,
@@ -172,7 +189,10 @@ export async function createBotRecordsInTransaction(
     });
     await tx.bot.update({
       where: { id: created.id },
-      data: { computerId: dedicated.id },
+      data: {
+        computerId: dedicated.id,
+        ...(input.audience === "selected" && { teamRestricted: true }),
+      },
     });
   }
   await tx.browserProfile.create({
@@ -739,9 +759,12 @@ export function createRepos(prisma: PrismaClient) {
             attention.get(bot.thread?.id ?? "")?.attentionMessageId ?? null,
             rosterRunErrorId(bot.thread?.runs[0], bot.runs[0]),
           ),
-          ...((audience?.canShare || bot.teamAccessKey) && {
+          ...((bot.teamMaintainerId
+            ? bot.teamMaintainerId === actor.userId
+            : audience?.canShare || bot.teamAccessKey) && {
             chatAccess: {
               kind: "creator",
+              managed: Boolean(bot.teamMaintainerId),
               shared: Boolean(bot.teamAccessKey),
               revision: chatRevision(bot),
             },
@@ -788,7 +811,10 @@ export function createRepos(prisma: PrismaClient) {
           chatAccess: {
             kind: "member",
             grant: thread?.memberGrant ?? null,
-            canWithdraw: audience?.owner ?? false,
+            canWithdraw: !bot.teamMaintainerId && Boolean(audience?.owner),
+            ...(bot.teamMaintainerId && {
+              canManage: bot.teamMaintainerId === actor.userId || Boolean(audience?.owner),
+            }),
             revision: chatRevision(bot),
           },
         });
@@ -815,6 +841,7 @@ export function createRepos(prisma: PrismaClient) {
     async createBot(
       actor: Actor,
       input: {
+        audience?: CreateBotRecordsInput["audience"];
         name: string;
         title: string;
         description: string;

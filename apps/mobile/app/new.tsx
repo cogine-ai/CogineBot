@@ -13,6 +13,7 @@ import { Stack, useRouter } from "expo-router";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, ScrollView, Text, TextInput } from "react-native";
 import { ComputerModePicker } from "../components/computer-mode-picker";
+import { MenuPicker } from "../components/menu-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import { cancelHeaderOptions } from "../components/sheet-header";
 import type { MobileBotCreation } from "../lib/bot-template-creation";
@@ -127,7 +128,7 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
     setError(null);
     try {
       const next = await client.creator.submit({
-        draft: live.current.draft,
+        draft: client.team ? { audience: "everyone", ...live.current.draft } : live.current.draft,
         draftVersion: live.current.version,
         template: live.current.template,
       });
@@ -256,9 +257,34 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
           multiline
           style={{ ...fieldStyle, minHeight: 120, textAlignVertical: "top" }}
         />
+        {client?.team ? (
+          <MenuPicker
+            label={t("Who can use")}
+            value={draft.audience ?? "everyone"}
+            choices={[
+              { key: "personal", label: t("Only me") },
+              { key: "everyone", label: t("Everyone in Space") },
+              ...(draft.computerMode === "dedicated"
+                ? [{ key: "selected", label: t("Selected people") }]
+                : []),
+            ]}
+            onChange={(value) => update({ audience: value as BotCreationDraft["audience"] })}
+          />
+        ) : null}
+        {client?.team && draft.audience !== "personal" ? (
+          <Text style={{ color: tokens.mutedForeground }}>
+            {t("Private chats · Only you and the Space owner can edit")}
+          </Text>
+        ) : null}
         <ComputerModePicker
           value={draft.computerMode}
-          onChange={(computerMode) => update({ computerMode })}
+          onChange={(computerMode) =>
+            update({
+              computerMode,
+              ...(computerMode === "team" &&
+                draft.audience === "selected" && { audience: "personal" }),
+            })
+          }
         />
         {selection === "email-draft-v1" ? (
           <>

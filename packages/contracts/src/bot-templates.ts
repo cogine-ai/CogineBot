@@ -11,6 +11,7 @@ export type BotTemplateId =
   | "testing-v1";
 export type BotTemplateSelection = Readonly<{ templateId: BotTemplateId; version: 1 }>;
 export type BotCreationDraft = {
+  audience?: "personal" | "everyone" | "selected";
   name: string;
   color?: string;
   title: string;

@@ -1,9 +1,13 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { credentialIssue, signupRequiresEmailVerification } from "@rakazo/core";
+import {
+  credentialIssue,
+  signupRequiresEmailVerification,
+  spaceInvitationToken,
+} from "@rakazo/core";
 import { Button, Input, Label } from "@rakazo/ui-web";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { authClient } from "../lib/auth";
 import type { AuthCapabilities } from "../lib/auth-capabilities";
 import { fetchAuthCapabilities } from "../lib/auth-capabilities";
@@ -33,7 +37,9 @@ export function AuthPage({
 }) {
   const { t } = useLingui();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
+  const { hash } = useLocation();
+  const invitation = spaceInvitationToken(hash) ? hash : "";
   const [localEmail, setLocalEmail] = useState("");
   const { email, setEmail } = emailDraft ?? { email: localEmail, setEmail: setLocalEmail };
   const [password, setPassword] = useState("");
@@ -110,30 +116,36 @@ export function AuthPage({
         return;
       }
       const trimmedEmail = email.trim();
+      const credentials = {
+        email: trimmedEmail,
+        password,
+        ...(invitation ? { callbackURL: `/${invitation}` } : {}),
+      };
       const result =
         mode === "up"
           ? await authClient.signUp.email({
-              email: trimmedEmail,
-              password,
+              ...credentials,
               name: name || trimmedEmail.split("@")[0] || "User",
             })
-          : await authClient.signIn.email({ email: trimmedEmail, password });
+          : await authClient.signIn.email(credentials);
       if (result.error) {
         setError(authErrorText(result.error, t`Could not continue`));
         return;
       }
       if (mode === "up" && signupRequiresEmailVerification(result.data)) {
-        setSearchParams({ verify: "email" });
+        navigate(`/sign-up?verify=email${invitation}`);
         return;
       }
       const destination = mode === "up" ? "/onboarding" : authDestination(searchParams.get("next"));
       // Native kickoff checks the initiating user and keeps its original Space.
       // Clearing shared selection here would cancel that attempt in its opening tab.
       if (!isNativeAuthDestination(destination)) clearSpaceSelection();
+      // Better Auth follows the invitation callback itself on successful password sign-in.
+      if (mode === "in" && invitation) return;
       // The authenticated route performs the one full-page kickoff after session routing catches up.
       if (isNativeAuthDestination(destination))
         navigate(`/sign-in?next=${encodeURIComponent(destination)}`, { replace: true });
-      else navigate(destination);
+      else navigate(invitation ? `/${invitation}` : destination);
     } catch {
       setError(t`Could not reach the server`);
     } finally {
@@ -144,23 +156,24 @@ export function AuthPage({
   async function signInWithSso() {
     setError(null);
     try {
-      const destination = authDestination(searchParams.get("next"));
+      const destination = invitation ? `/${invitation}` : authDestination(searchParams.get("next"));
+      const newUserDestination = invitation ? destination : "/onboarding";
       const errorDestination =
         isNativeAuthDestination(destination) ||
         isSlackAuthDestination(destination) ||
         isTransferAuthDestination(destination)
           ? `/sign-in?next=${encodeURIComponent(destination)}`
-          : "/sign-in";
+          : `/sign-in${invitation}`;
       const result = await runSsoFlow(
         (disableRedirect, callbackURL) =>
           authClient.signIn.social({
             disableRedirect,
             provider: "oidc",
-            newUserCallbackURL: callbackURL("/onboarding"),
+            newUserCallbackURL: callbackURL(newUserDestination),
             callbackURL: callbackURL(destination),
             errorCallbackURL: callbackURL(errorDestination),
           }),
-        ["/app", "/onboarding", "/integrations/setup", "/sign-in", destination],
+        [destination, newUserDestination, errorDestination],
       );
       if (result.error) setError(authErrorText(result.error, t`Could not continue`));
     } catch {
@@ -171,7 +184,7 @@ export function AuthPage({
   return (
     <AuthFrame onSubmit={submit} title={title} embedded={embedded} confirmation={sent}>
       {sent ? (
-        <Link to="/sign-in" className="first-run-primary first-run-download w-full">
+        <Link to={`/sign-in${invitation}`} className="first-run-primary first-run-download w-full">
           <Trans>Back to sign in</Trans>
         </Link>
       ) : (
@@ -322,14 +335,14 @@ export function AuthPage({
                 {mode === "in" ? (
                   <>
                     <Trans>Don’t have an account?</Trans>{" "}
-                    <Link to="/sign-up">
+                    <Link to={`/sign-up${invitation}`}>
                       <Trans>Sign up</Trans>
                     </Link>
                   </>
                 ) : mode === "up" ? (
                   <>
                     <Trans>Already have an account?</Trans>{" "}
-                    <Link to="/sign-in">
+                    <Link to={`/sign-in${invitation}`}>
                       <Trans>Sign in</Trans>
                     </Link>
                   </>

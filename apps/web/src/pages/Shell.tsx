@@ -8070,6 +8070,7 @@ export function ShellPage() {
             {panel === "create" && botCreationEditor ? (
               <CreateBotForm
                 key={creationScope.scopeKey}
+                team={bootstrapMe?.canCreateTeamBots}
                 creation={botCreationEditor.creation}
                 onCreated={publishCreatedBot}
                 onOpen={openCreatedBot}

@@ -20,7 +20,7 @@ export function parseProjectGit(command: string, cwd?: string) {
   const update =
     /^git(?: -C ([a-zA-Z0-9_][a-zA-Z0-9_.-]*))? (fetch(?: origin)?|pull --ff-only)$/.exec(line);
   if (!update) return;
-  const directory = update[1] ?? cwd?.replace(/^\/workspace\//, "");
+  const directory = update[1] ?? cwd?.replace(/^\/workspace\//, "").replace(/\/+$/, "");
   if (!directory || (update[1] && cwd && cwd !== "." && cwd !== "/workspace")) return;
   return {
     operation: update[2]!.startsWith("fetch") ? ("fetch" as const) : ("pull" as const),

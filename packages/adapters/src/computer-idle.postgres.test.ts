@@ -705,7 +705,10 @@ describePostgres("safe workspace publication", () => {
         for (const filePath of [...deletedPaths, ...survivorPaths]) {
           yield { path: filePath, content: Buffer.from("new content") };
         }
-        await prisma.botDeletion.create({ data: tombstone(deletedId) });
+        // A teammate can delete a bot moved off this computer by the ownership migration.
+        await prisma.botDeletion.create({
+          data: { ...tombstone(deletedId), deletedByUserId: "teammate" },
+        });
       },
     } as unknown as SandboxProvider;
     const discard = vi.spyOn(home, "discardStagedDirectory");

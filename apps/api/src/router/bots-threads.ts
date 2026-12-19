@@ -50,6 +50,7 @@ import type { BotSettingsRow } from "@rakazo/db";
 import {
   appendEventInTransaction,
   BotSectionNameConflictError,
+  botAudience,
   botSettingsVersions,
   ChatRevisionConflict,
   ComputerLimitError,
@@ -65,9 +66,11 @@ import {
   listHistorySources,
   loadDelegatedApprovals,
   lockBotCreationIntro,
+  lockDedicatedComputer,
   lockDefaultVoiceCredential,
   lockOwnedGroup,
   lockSpaceModelSelection,
+  lockTeamBotManager,
   Prisma,
   RetainedChatError,
   readAloudForBot,
@@ -75,8 +78,10 @@ import {
   recordCredentialAudit,
   requireMemberGrant,
   restoreBotUnderComputerQuota,
+  runAsSystem,
   setTeamAccess,
   touchGroupUpdatedAt,
+  withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -121,6 +126,7 @@ import {
 } from "../thread-target.js";
 import { loadDefaultVoiceCredential, voiceContext } from "../voice.js";
 import type { RouterBindings, RouterRequestContext } from "./context.js";
+import { membershipAction } from "./members.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertPreparedModelAuth,
@@ -404,6 +410,37 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     procedures: { authed, newWork },
   } = bindings;
 
+  // A manager can stop a team bot without loading the creator's thread, settings or computer.
+  async function lifecycleBot(context: { actor: Actor; sessionId?: string | null }, botId: string) {
+    const { spaceId, userId } = context.actor;
+    const bot = await deps.prisma.bot.findFirst({
+      where: {
+        id: botId,
+        spaceId,
+        deletionPending: false,
+        OR: [
+          { userId, teamMaintainerId: null },
+          { teamMaintainerId: userId },
+          {
+            teamMaintainerId: { not: null },
+            space: { memberships: { some: { userId, role: "owner" } } },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        spaceId: true,
+        userId: true,
+        teamMaintainerId: true,
+        archivedAt: true,
+        computerId: true,
+        name: true,
+      },
+    });
+    if (!bot || (bot.userId !== userId && !context.sessionId)) throw new ORPCError("FORBIDDEN");
+    return bot;
+  }
+
   async function* followFrames(
     context: Pick<
       RouterRequestContext,
@@ -523,6 +560,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     bots: {
       list: authed.bots.list.handler(async ({ context }) =>
         repos.listBots(context.actor, { includeMembers: true }),
+      ),
+      audience: authed.bots.audience.handler(({ context, input }) =>
+        membershipAction(context, (actor) => botAudience(deps.prisma, actor, input)),
+      ),
+      changeAudience: authed.bots.changeAudience.handler(({ context, input }) =>
+        membershipAction(context, (actor) => botAudience(deps.prisma, actor, input)),
       ),
       setTeamAccess: authed.bots.setTeamAccess.handler(async ({ context, input }) => {
         try {
@@ -1035,6 +1078,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       setComputer: authed.bots.setComputer.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.computer) throw new IsolationError();
+        if (bot.teamRestricted && input.mode === "team")
+          throw new ORPCError("CONFLICT", {
+            message: "Selected people requires a private computer.",
+          });
         const currentMode = bot.computer.scope === "dedicated" ? "dedicated" : "team";
         if (currentMode === input.mode) {
           try {
@@ -1160,34 +1207,48 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         }
       }),
       archive: authed.bots.archive.handler(async ({ context, input }) => {
-        const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
-        await archiveBot(
-          {
-            prisma: deps.prisma,
-            sandbox: deps.sandbox,
-            home: deps.home,
-            jobs: deps.jobs,
-            artifacts: deps.artifacts,
-            dataDir: deps.dataDir,
-          },
-          bot,
-          computerContext(context.actor, bot.id, "archive"),
-        );
+        const bot = await lifecycleBot(context, input.botId);
+        const archive = () =>
+          archiveBot(
+            {
+              prisma: deps.prisma,
+              sandbox: deps.sandbox,
+              home: deps.home,
+              jobs: deps.jobs,
+              artifacts: deps.artifacts,
+              dataDir: deps.dataDir,
+            },
+            bot,
+            computerContext(context.actor, bot.id, "archive"),
+          );
+        if (bot.teamMaintainerId)
+          await runAsSystem("stop all work for a team bot after verifying its manager", archive);
+        else await archive();
         return { ok: true as const };
       }),
       restore: authed.bots.restore.handler(async ({ context, input }) => {
-        const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
+        const bot = await lifecycleBot(context, input.botId);
         if (!bot.archivedAt) return { ok: true as const };
         try {
-          if (bot.computer) {
-            await restoreBotUnderComputerQuota(deps.prisma, {
-              userId: context.actor.userId,
-              botId: bot.id,
-              computerId: bot.computer.id,
-            });
-          } else {
-            await deps.prisma.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
-          }
+          await withTransactionRetry(() =>
+            deps.prisma.$transaction(async (tx) => {
+              if (bot.teamMaintainerId) await lockTeamBotManager(tx, context.actor, bot.id);
+              if (bot.computerId) {
+                const dedicated = await lockDedicatedComputer(tx, bot.computerId);
+                if (dedicated?.state === "suspending" || dedicated?.stopRequestedAt)
+                  throw new ORPCError("CONFLICT", {
+                    message: "The computer is stopping. Try again shortly.",
+                  });
+                await restoreBotUnderComputerQuota(tx, {
+                  userId: bot.userId,
+                  botId: bot.id,
+                  computerId: bot.computerId,
+                });
+              } else {
+                await tx.bot.update({ where: { id: bot.id }, data: { archivedAt: null } });
+              }
+            }),
+          );
         } catch (error) {
           throw mapSpaceLifecycleError(error);
         }

@@ -7,6 +7,7 @@ import {
   isMessagingEmail,
   parseAllowlist,
   signupPolicyFromEnv,
+  spaceInvitationToken,
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { bootstrapUserSpace } from "@rakazo/db";
@@ -279,6 +280,11 @@ export function createAuth(prisma: PrismaClient, env: AuthEnv) {
       sendVerificationEmail: env.email
         ? async ({ user, url }) => {
             const verificationUrl = new URL(url);
+            // The browser carries a fragment through the fixed sign-in redirect. Keep the
+            // single-use invite out of the verification request and its query string.
+            const callback = verificationUrl.searchParams.get("callbackURL");
+            if (callback?.startsWith("/") && spaceInvitationToken(callback.slice(1)))
+              verificationUrl.hash = callback.slice(1);
             verificationUrl.searchParams.set(
               "callbackURL",
               new URL("/sign-in", env.webOrigin).href,

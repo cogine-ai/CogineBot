@@ -8,6 +8,7 @@ const sections = [
   "voice",
   "confirmations",
   "credentials",
+  "members",
   "collaboration",
   "usage",
   "computer",

@@ -19,6 +19,7 @@ const context = {
 const clone = parseProjectGit("git clone https://github.com/example/demo.git")!;
 
 it("limits network access to exact Git read operations", () => {
+  expect(parseProjectGit("git fetch", "/workspace/demo/")?.directory).toBe("demo");
   expect(clone).toEqual({ operation: "clone", fullName: "example/demo", directory: "demo" });
   expect(parseProjectGit("git -C demo fetch origin")?.operation).toBe("fetch");
   expect(parseProjectGit("git pull --ff-only", "/workspace/demo")?.operation).toBe("pull");

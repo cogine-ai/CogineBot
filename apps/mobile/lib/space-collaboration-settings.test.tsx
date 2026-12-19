@@ -10,6 +10,7 @@ import { resetI18nForTests } from "./i18n";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  alert: vi.fn(),
   params: { spaceId: "space-b", name: "Research" },
   selectedSpace: "space-a",
   sessionGeneration: 0,
@@ -42,9 +43,12 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
   useRouter: () => ({ push: vi.fn() }),
 }));
+vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("../components/menu-picker", () => ({ MenuPicker: () => null }));
 vi.mock("react-native", () => {
   const view = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   return {
+    Alert: { alert: state.alert },
     View: view,
     ScrollView: view,
     Text: view,
@@ -125,6 +129,19 @@ beforeEach(() => {
   state.rpc.mockReset().mockImplementation(async (name: string) => {
     if (name === "me") return { userId: "user-1", spaceId: state.params.spaceId };
     if (name === "spaces/list") return { spaces: [{ ...ownerPolicy }] };
+    if (name === "spaces/members")
+      return {
+        spaceId: state.params.spaceId,
+        name: "Research",
+        owner: true,
+        userId: "user-1",
+        people: [{ userId: "user-1", name: "Owner", owner: true }],
+        colleagues: [],
+        managedBots: [],
+        openInvites: 0,
+        canEmail: false,
+        canShare: true,
+      };
     throw new Error(`Unexpected procedure: ${name}`);
   });
   container = document.createElement("div");
@@ -155,6 +172,61 @@ function button(label: string) {
   expect(control, `${label} action`).toBeDefined();
   return control!;
 }
+
+it("loads people and invitation actions for the Space opened in native settings", async () => {
+  await render();
+  const request = state.rpc.mock.calls.find(([name]) => name === "spaces/members");
+  expect(request?.[1]).toEqual({ spaceId: "space-b" });
+  expect(request?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");
+  expect(container.textContent).toContain("Space owner");
+  await act(async () => button("Invite").click());
+  expect(container.textContent).toContain("Copy invite link");
+  expect(container.textContent).not.toContain("Invite by email");
+});
+
+it("archives and restores a managed bot in the selected settings Space", async () => {
+  const initial = state.rpc.getMockImplementation()!;
+  const botId = "team-bot";
+  let archived = false;
+  state.rpc.mockImplementation(async (name: string) => {
+    if (name === "spaces/members")
+      return {
+        ...(await initial(name)),
+        managedBots: [{ botId, name: "Support", archived, paused: archived }],
+      };
+    if (name === "bots/audience")
+      return {
+        botId,
+        maintainerId: "user-1",
+        audience: "everyone",
+        selected: [],
+        profile: { name: "Support" },
+      };
+    if (name === "bots/archive" || name === "bots/restore") {
+      archived = name === "bots/archive";
+      return { ok: true };
+    }
+    return initial(name);
+  });
+  await render();
+  await act(async () => button("Support").click());
+  await act(async () => button("Archive").click());
+  expect(archived).toBe(false);
+  await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+  await act(async () => button("SupportRestore").click());
+  expect(archived).toBe(false);
+  for (const action of ["bots/archive", "bots/restore"]) {
+    expect(state.rpc).toHaveBeenCalledWith(
+      action,
+      { botId },
+      expect.objectContaining({
+        requestContext: expect.objectContaining({
+          headers: expect.objectContaining({ "x-rakazo-space-id": "space-b" }),
+        }),
+      }),
+    );
+  }
+});
 
 it("updates website access in the Space opened in native settings", async () => {
   state.rpc.mockImplementation(async (name: string) => {
