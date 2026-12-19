@@ -116,6 +116,7 @@ export * from "./mcp-oauth.js";
 export * from "./mcp-server-health.js";
 export * from "./mcp-server-tool.js";
 export * from "./mcp-transport.js";
+export * from "./member-computers.js";
 export * from "./memory-provider-factory.js";
 export * from "./messaging-context.js";
 export * from "./messaging-delivery.js";

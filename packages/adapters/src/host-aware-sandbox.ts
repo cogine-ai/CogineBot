@@ -133,6 +133,8 @@ export class HostAwareSandbox implements SandboxProvider {
 
   async provision(request: Parameters<SandboxProvider["provision"]>[0], context: AdapterContext) {
     const provider = (await this.hostEnabled()) ? this.host : this.isolated;
+    if (request.isolatedOnly && provider === this.host)
+      throw new Error("An isolated computer is required.");
     const providerKind = provider.describe().id;
     if (
       request.isolateWorkspaceGeneration &&

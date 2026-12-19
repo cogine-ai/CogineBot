@@ -62,6 +62,7 @@ import {
 } from "./stream.js";
 
 export interface FinalizeComputerControlReleaseInput {
+  memberThreadId?: string | null;
   spaceId: string;
   computerId: string;
   botId: string;
@@ -1285,7 +1286,7 @@ export async function finalizeComputerControlRelease(
         where: { id: input.botId, spaceId: input.spaceId },
         select: { thread: { select: { id: true } } },
       });
-      const threadId = controlledRun?.threadId ?? bot?.thread?.id;
+      const threadId = input.memberThreadId ?? controlledRun?.threadId ?? bot?.thread?.id;
       if (threadId) {
         // Match pause, clear and Stop: Thread, then Run, then Computer.
         await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
@@ -1306,6 +1307,7 @@ export async function finalizeComputerControlRelease(
           spaceId: input.spaceId,
           controlBotId: input.botId,
           controlLeaseId: input.leaseId,
+          ...(input.memberThreadId && { memberThreadId: input.memberThreadId }),
           controlRunId: input.runId,
           state: { notIn: ["suspending", "restoring", "quarantined", "needs_recovery"] },
           stopRequestedAt: null,

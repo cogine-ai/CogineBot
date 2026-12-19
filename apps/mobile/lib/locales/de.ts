@@ -1,6 +1,7 @@
 export const DE_MESSAGES: Record<string, string> = {
   "Bot memory": "Bot-Gedächtnis",
   "Can edit": "Kann bearbeiten",
+  "Computer limit reached.": "Die maximale Anzahl an Computern ist erreicht.",
   Conversation: "Unterhaltung",
   "Couldn’t update memory.": "Das Gedächtnis konnte nicht aktualisiert werden.",
   Decline: "Ablehnen",
@@ -14,6 +15,11 @@ export const DE_MESSAGES: Record<string, string> = {
   "New members can see bot memory.": "Neue Mitglieder sehen das Bot-Gedächtnis.",
   "No notes yet": "Noch keine Notizen",
   "Private chats": "Private Chats",
+  "Private computer unavailable.": "Der private Computer ist nicht verfügbar.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "Zu löschende private Computer · {count}. Dateien, die nur dort gespeichert sind, gehen verloren.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "Zu löschende private Computer · {count}. Dateien, die nur dort gespeichert sind, gehen verloren. Chat-Anhänge bleiben erhalten.",
   "Resume the shared chat?": "Gemeinsamen Chat fortsetzen?",
   "Shared chat": "Gemeinsamer Chat",
   "Shared chat · Everyone can edit": "Gemeinsamer Chat · Alle können den Bot bearbeiten",

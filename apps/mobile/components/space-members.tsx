@@ -151,9 +151,23 @@ export function SpaceMembersSection({ spaceId }: { spaceId: string }) {
                   self
                     ? t("Leave {space}?", { space: name })
                     : t("Remove {name}?", { name: p.name }),
-                  t("Active runs will stop. The Space owner takes over team bots."),
+                  [
+                    t("Active runs will stop. The Space owner takes over team bots."),
+                    p.privateComputers
+                      ? t(
+                          "Private computers to delete · {count}. Files stored only there will be lost.",
+                          { count: p.privateComputers },
+                        )
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
                   async () => {
-                    await rpc("spaces/removeMember", { spaceId, userId: p.userId });
+                    await rpc("spaces/removeMember", {
+                      spaceId,
+                      userId: p.userId,
+                      computerRevision: p.computerRevision,
+                    });
                     if (self && isCurrent()) {
                       if (selectedSpaceId() === spaceId) await clearSpace();
                       home();
@@ -433,11 +447,24 @@ export function TeamAccessSection({
                               "They’ll see the shared history and files. Private chats stay private.",
                             )
                           : t("The shared chat starts empty. Private chats stay private."),
+                        bot.privateComputers
+                          ? t(
+                              "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.",
+                              { count: bot.privateComputers },
+                            )
+                          : null,
                       ]
                         .filter(Boolean)
                         .join("\n")
                     : t("Each person returns to their own chat. Shared history stays separate."),
-                  save({ kind: "mode", sharedChat }),
+                  save({
+                    kind: "mode",
+                    sharedChat,
+                    ...(sharedChat && bot.privateComputers
+                      ? { deleteComputers: bot.privateComputers }
+                      : {}),
+                  }),
+                  Boolean(sharedChat && bot.privateComputers),
                 );
               }}
             />

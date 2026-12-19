@@ -75,6 +75,14 @@ const optional = (field: string, predicate: string) => either(`(${field} IS NULL
 
 const threadContent = (table: string) =>
   all(local(), belongs("threads", "t", `${table}."threadId"`));
+const memberTool = (table: string) =>
+  all(
+    local(),
+    either(
+      table === "computers" ? "(scope <> 'member'::text)" : '("memberThreadId" IS NULL)',
+      all(own(), belongs("threads", "t", `${table}."memberThreadId"`)),
+    ),
+  );
 const privateContent = (table: string) =>
   all(
     local(),
@@ -308,14 +316,24 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         scope: "tenant",
         tenantPredicate: all(local(), belongs("runs", "r", 'external_effects."runId"')),
       },
-      { model: "Routine", table: "routines", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "Routine",
+        table: "routines",
+        scope: "tenant",
+        tenantPredicate: memberTool("routines"),
+      },
       {
         model: "ScratchpadItem",
         table: "scratchpad_items",
         scope: "tenant",
         tenantPredicate: local(),
       },
-      { model: "TaughtSkill", table: "taught_skills", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "TaughtSkill",
+        table: "taught_skills",
+        scope: "tenant",
+        tenantPredicate: memberTool("taught_skills"),
+      },
       { model: "AgentSkill", table: "agent_skills", scope: "tenant", tenantPredicate: local() },
       { model: "Connection", table: "connections", scope: "tenant", tenantPredicate: local() },
       {
@@ -355,7 +373,12 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         scope: "tenant",
         tenantPredicate: belongs("computers", "c", 'computer_updates."computerId"'),
       },
-      { model: "Computer", table: "computers", scope: "tenant", tenantPredicate: local() },
+      {
+        model: "Computer",
+        table: "computers",
+        scope: "tenant",
+        tenantPredicate: memberTool("computers"),
+      },
       {
         model: "ComputerCleanupPlan",
         schema: "cogine_storage",
@@ -635,6 +658,7 @@ interface Catalog {
   auditSchemaPresent: boolean;
   storageSchemaPresent: boolean;
   memberColumnsAbsent: boolean;
+  memberToolsAbsent: boolean;
   teamColumnsAbsent: boolean;
   memberChatsPending: boolean;
 }
@@ -706,6 +730,7 @@ async function readCatalog(query: Query): Promise<Catalog> {
     auditSchemaPresent: boolean;
     storageSchemaPresent: boolean;
     memberColumnsAbsent: boolean;
+    memberToolsAbsent: boolean;
     teamColumnsAbsent: boolean;
     memberChatsPending: boolean;
   }>(
@@ -718,6 +743,9 @@ async function readCatalog(query: Query): Promise<Catalog> {
       NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
         WHERE attrelid = pg_catalog.to_regclass('public.threads') AND attname = 'memberBotId'
           AND NOT attisdropped) AS "memberColumnsAbsent",
+      NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid IN (pg_catalog.to_regclass('public.routines'), pg_catalog.to_regclass('public.computers'), pg_catalog.to_regclass('public.taught_skills'))
+          AND attname='memberThreadId' AND NOT attisdropped) AS "memberToolsAbsent",
       (NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
         WHERE (attrelid = pg_catalog.to_regclass('public.threads') AND attname='teamBotId'
           OR attrelid = pg_catalog.to_regclass('public.bots') AND attname IN ('sharedChat','teamEditorIds'))
@@ -743,6 +771,7 @@ async function readCatalog(query: Query): Promise<Catalog> {
     auditSchemaPresent: metadata?.auditSchemaPresent !== false,
     storageSchemaPresent: metadata?.storageSchemaPresent !== false,
     memberColumnsAbsent: metadata?.memberColumnsAbsent === true,
+    memberToolsAbsent: metadata?.memberToolsAbsent === true,
     teamColumnsAbsent: metadata?.teamColumnsAbsent === true,
     memberChatsPending: metadata?.memberChatsPending === true,
   };
@@ -815,7 +844,13 @@ function report(
     const relation = relations.get(key);
     const policies = catalog.policies.filter((policy) => tableKey(policy) === key);
     let tenantPredicate = definition.tenantPredicate;
-    if (predecessor && !definition.schema && memberPolicyTables.has(definition.table))
+    if (
+      allowPreTeamConversations &&
+      catalog.memberToolsAbsent &&
+      ["computers", "taught_skills", "routines"].includes(definition.table)
+    )
+      tenantPredicate = local();
+    else if (predecessor && !definition.schema && memberPolicyTables.has(definition.table))
       tenantPredicate = local();
     else if (beforeTeamChats && definition.table === "threads")
       tenantPredicate = all(

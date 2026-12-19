@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { routineRetryJob } from "@rakazo/adapter-kit";
 import {
   expireComputerControl,
+  LocalAgentHomeStore,
   localArtifactPath,
   piSessionsRoot,
   piSessionUserRoot,
+  reconcileMemberComputers,
 } from "@rakazo/adapters";
 import type {
   Actor,
@@ -21,13 +24,17 @@ import type {
   TeamMemory,
   ThreadSnapshot,
 } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
   createThreadEvents,
   IsolationError,
   lockMemberGrant,
+  prepareMemberChatsForBotDeletion,
+  RetainedChatError,
   requiresTeamAccess,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { TransientModelError } from "../../../packages/adapters/src/model-output-recovery.js";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -108,16 +115,14 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   async function expectCompleted(runIds: string[]) {
     await expect
       .poll(
-        async () => {
-          const rows = await handles.prisma.run.findMany({
+        () =>
+          handles.prisma.run.findMany({
             where: { id: { in: runIds } },
             select: { status: true, error: true },
-          });
-          return rows.length === runIds.length && rows.every((run) => run.status === "completed");
-        },
+          }),
         { timeout: 10_000 },
       )
-      .toBe(true);
+      .toEqual(runIds.map(() => ({ status: "completed", error: null })));
   }
   beforeAll(async () => {
     dataDir = await mkdtemp(join(tmpdir(), "space-collaboration-app-"));
@@ -917,6 +922,631 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       ),
     ).rejects.toBeInstanceOf(IsolationError);
     expect(await privateHistory()).toEqual(before);
+  });
+
+  it.each(["retry", "reopened", "partial", "tool"] as const)(
+    "handles a transient failure on a member one-shot timer (%s)",
+    async (scenario) => {
+      const { spaceId } = owner;
+      const { id: botId } = await call<Bot>("bots/create", {
+        name: "Reminder",
+        audience: "everyone",
+      });
+      const change = async (sharedChat: boolean) => {
+        const { revision } = await call<BotAudience>("bots/audience", { spaceId, botId });
+        await call("bots/changeAudience", {
+          spaceId,
+          botId,
+          revision,
+          change: { kind: "mode", sharedChat, deleteComputers: 0 },
+        });
+      };
+      await change(false);
+      const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
+      const { threadId, memberGrant } = await open();
+      const { id: routineId } = await call<{ id: string }>(
+        "routines/create",
+        {
+          botId,
+          memberGrant,
+          name: "Check",
+          prompt: "Check the schedule",
+          crons: ["@once"],
+          active: false,
+        },
+        memberCookie,
+        spaceId,
+      );
+      const due = new Date(Date.now() - 1000);
+      await handles.prisma.routine.update({
+        where: { id: routineId },
+        data: { active: true, nextRunAt: due },
+      });
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          if (request.threadId !== threadId) return yield* run(request, context);
+          if (scenario === "partial") yield { type: "text" as const, text: "Started." };
+          if (scenario === "tool")
+            yield {
+              type: "tool" as const,
+              name: "remember",
+              args: { content: "Check the schedule" },
+              executionId: "remember-schedule",
+            };
+          throw new TransientModelError("Temporary provider outage");
+        });
+      try {
+        await handles.executor.wakeRoutine(routineId, due.toISOString());
+        await handles.awaitIdle!();
+      } finally {
+        runtime.mockRestore();
+      }
+      const source = await handles.prisma.run.findFirstOrThrow({ where: { routineId } });
+      expect(source).toMatchObject({ status: "failed", threadId, memberGrant });
+      if (scenario === "partial" || scenario === "tool") {
+        if (scenario === "tool")
+          expect(
+            await handles.prisma.memoryDocument.count({ where: { memberThreadId: threadId } }),
+          ).toBe(1);
+        expect(source.routineRetryAt).toBeNull();
+        return;
+      }
+      expect(source.routineRetryAt).toBeInstanceOf(Date);
+      if (scenario === "reopened") {
+        await change(true);
+        await change(false);
+        expect((await open()).memberGrant).not.toBe(memberGrant);
+      }
+      await handles.prisma.run.update({
+        where: { id: source.id },
+        data: { routineRetryAt: due },
+      });
+      await handles.jobs.enqueue({ ...routineRetryJob(source.id, due), replaceKey: undefined });
+      await handles.awaitIdle!();
+      const retries = await handles.prisma.run.findMany({ where: { retryOfRunId: source.id } });
+      if (scenario === "reopened") {
+        expect(await handles.prisma.run.findUnique({ where: { id: source.id } })).toMatchObject({
+          routineRetryAt: null,
+        });
+        expect(retries).toEqual([]);
+        return;
+      }
+      expect(retries).toMatchObject([
+        { status: "completed", threadId, memberGrant, userId: member.userId },
+      ]);
+      expect(await handles.prisma.routine.findUnique({ where: { id: routineId } })).toMatchObject({
+        active: false,
+        latestRunId: retries[0]!.id,
+      });
+    },
+  );
+
+  function reconcilePrivateComputers() {
+    return reconcileMemberComputers({
+      ...handles,
+      home: new LocalAgentHomeStore(dataDir, handles.prisma),
+      events: createThreadEvents(handles.prisma),
+    });
+  }
+
+  it("keeps member computers, recordings and timers off the original and shared threads", async () => {
+    const { spaceId } = owner;
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Research",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const audience = () => call<BotAudience>("bots/audience", { spaceId, botId });
+    const change = async (sharedChat: boolean, deleteComputers?: number) =>
+      call("bots/changeAudience", {
+        spaceId,
+        botId,
+        revision: (await audience()).revision,
+        change: { kind: "mode", sharedChat, deleteComputers },
+      });
+    await change(false);
+    const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
+    const first = await open();
+    const input = { botId, memberGrant: first.memberGrant };
+    const use = <T>(path: string, extra: object = {}) =>
+      call<T>(path, { ...input, ...extra }, memberCookie, spaceId);
+    const [left, right] = await Promise.all([use("computer/status"), use("computer/status")]);
+    expect(left).toEqual(right);
+    const machine = () =>
+      handles.prisma.computer.findUniqueOrThrow({ where: { memberThreadId: first.threadId } });
+    const before = await machine();
+    expect(before).toMatchObject({
+      scope: "member",
+      state: "stopped",
+      providerRef: null,
+      userId: member.userId,
+    });
+    const personal = await handles.prisma.bot.findUniqueOrThrow({
+      where: { id: botId },
+      include: { computer: true },
+    });
+    expect(before.id).not.toBe(personal.computerId);
+    expect(before.homeKey).not.toBe(personal.computer?.homeKey);
+    // A workspace can contain unexported files before the member sends a message.
+    await expect(prepareMemberChatsForBotDeletion(handles.prisma, owner, botId)).rejects.toThrow(
+      RetainedChatError,
+    );
+    expect((await request("computer/status", input, ownerCookie, spaceId)).ok).toBe(false);
+    await use("computer/boot");
+    await use("computer/takeover");
+    await use("computer/uploadFile", {
+      path: "guide.md",
+      contentBase64: Buffer.from("Private").toString("base64"),
+    });
+    expect(await use("computer/readFile", { path: "guide.md" })).toMatchObject({
+      content: "Private",
+    });
+    await use("computer/release");
+    const observe = vi.spyOn(handles.sandbox, "observe");
+    const act = vi.spyOn(handles.sandbox, "act");
+    const run = handles.runtime.run.bind(handles.runtime);
+    const scripted = vi.spyOn(handles.runtime, "run").mockImplementation((request, context) =>
+      run(
+        request.botId === botId
+          ? {
+              ...request,
+              script: [
+                {
+                  toolCalls: [
+                    { name: "computer_observe", args: {} },
+                    { name: "computer_act", args: { actions: [{ kind: "move", x: 10, y: 10 }] } },
+                    { name: "write_file", args: { path: "draft.md", content: "Working copy" } },
+                    { name: "attach_file", args: { path: "draft.md" } },
+                  ],
+                  assistant: "Attached.",
+                  complete: true,
+                },
+              ],
+            }
+          : request,
+        context,
+      ),
+    );
+    try {
+      const sent = await use<{ runId: string }>("threads/send", {
+        text: "Create and attach draft.md.",
+      });
+      await expectCompleted([sent.runId]);
+      await handles.awaitIdle!();
+      const lease = await handles.prisma.computerExecutionLease.findUniqueOrThrow({
+        where: { computerId_botId: { computerId: before.id, botId } },
+      });
+      expect(lease.runId).toBe(sent.runId);
+      expect(lease.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+      const screenLeaseId = `${sent.runId}:${lease.fence}`;
+      expect(observe.mock.calls.at(-1)?.[1].screenLeaseId).toBe(screenLeaseId);
+      expect(act.mock.calls.at(-1)?.[2].screenLeaseId).toBe(screenLeaseId);
+    } finally {
+      observe.mockRestore();
+      act.mockRestore();
+      scripted.mockRestore();
+    }
+    const attached = await handles.prisma.artifact.findFirstOrThrow({
+      where: { memberThreadId: first.threadId, name: "draft.md" },
+    });
+    expect(attached.userId).toBe(member.userId);
+    const teaching = await use<{ id: string }>("skills/start", {
+      goal: "Review the welcome guide",
+    });
+    expect(await call("skills/list", { botId })).toEqual([]);
+    await use("skills/stop", { skillId: teaching.id });
+    await use("skills/save", { skillId: teaching.id, name: "Review guide" });
+    const routine = await use<{ id: string }>("routines/create", {
+      name: "My reminder",
+      prompt: "Read the guide",
+      crons: ["0 8 * * *"],
+      active: true,
+    });
+    expect(await call("routines/list", { botId })).toEqual([]);
+    expect(await handles.prisma.routine.findUnique({ where: { id: routine.id } })).toMatchObject({
+      memberThreadId: first.threadId,
+    });
+    const { runId } = await use<{ runId: string }>("routines/testRun", { routineId: routine.id });
+    await expectCompleted([runId]);
+    expect(await handles.prisma.run.findUnique({ where: { id: runId } })).toMatchObject({
+      threadId: first.threadId,
+      memberGrant: first.memberGrant,
+      userId: member.userId,
+    });
+    expect((await audience()).privateComputers).toBe(1);
+    expect(
+      (
+        await request("bots/changeAudience", {
+          spaceId,
+          botId,
+          revision: (await audience()).revision,
+          change: { kind: "mode", sharedChat: true },
+        })
+      ).status,
+    ).toBe(409);
+    const fire = async () => {
+      const due = new Date(Date.now() - 2000);
+      await handles.prisma.routine.update({ where: { id: routine.id }, data: { nextRunAt: due } });
+      await handles.executor.wakeRoutine(routine.id, due.toISOString());
+    };
+    await change(true, 1);
+    await fire();
+    expect(
+      await handles.prisma.run.count({
+        where: { routineId: routine.id, trigger: "routine", id: { not: runId } },
+      }),
+    ).toBe(0);
+    expect((await request("computer/status", input, memberCookie, spaceId)).ok).toBe(false);
+    expect((await request("skills/list", input, memberCookie, spaceId)).ok).toBe(false);
+    expect((await request("routines/list", input, memberCookie, spaceId)).ok).toBe(false);
+    expect(
+      await handles.prisma.computer.count({
+        where: { id: before.id, memberThreadId: { not: null } },
+      }),
+    ).toBe(0);
+    await change(false);
+    const next = await open();
+    expect(next.threadId).toBe(first.threadId);
+    expect((await request("computer/boot", input, memberCookie, spaceId)).ok).toBe(false);
+    const fresh = { memberGrant: next.memberGrant };
+    await use("computer/status", fresh);
+    expect((await machine()).homeKey).not.toBe(before.homeKey);
+    const failOnce = vi
+      .spyOn(handles.sandbox, "destroy")
+      .mockRejectedValueOnce(new Error("offline"));
+    try {
+      await reconcilePrivateComputers();
+      expect(await handles.prisma.computer.findUnique({ where: { id: before.id } })).toMatchObject({
+        memberCleanup: "retire",
+      });
+      await reconcilePrivateComputers();
+      expect(failOnce.mock.calls.map(([ref]) => ref.botId)).toEqual([
+        before.homeKey,
+        before.homeKey,
+      ]);
+    } finally {
+      failOnce.mockRestore();
+    }
+    expect(await handles.prisma.computer.findUnique({ where: { id: before.id } })).toBeNull();
+    expect((await machine()).id).not.toBe(before.id);
+    expect(
+      await call("artifacts/get", { botId, artifactId: attached.id }, memberCookie, spaceId),
+    ).toMatchObject({ contentBase64: Buffer.from("Working copy").toString("base64") });
+    await fire();
+    const fired = await handles.prisma.run.findFirstOrThrow({
+      where: { routineId: routine.id, id: { not: runId } },
+    });
+    expect(fired).toMatchObject({
+      threadId: first.threadId,
+      userId: member.userId,
+      memberGrant: next.memberGrant,
+    });
+    await expectCompleted([fired.id]);
+    expect(await use("skills/list", fresh)).toMatchObject([{ id: teaching.id, status: "saved" }]);
+    for (const memberGrant of [undefined, first.memberGrant]) {
+      const denied = await request(
+        "routines/remove",
+        { routineId: routine.id, memberGrant },
+        memberCookie,
+        spaceId,
+      );
+      expect(denied.ok).toBe(false);
+    }
+    expect(await use("routines/list", fresh)).toMatchObject([{ id: routine.id }]);
+    await use("routines/remove", { ...fresh, routineId: routine.id });
+    expect(await use("routines/list", fresh)).toEqual([]);
+    await use("computer/boot", fresh);
+    await use("computer/takeover", fresh);
+    const controlled = await machine();
+    const access = async (kind: "pause" | "resume") =>
+      call("bots/changeAudience", {
+        botId,
+        spaceId,
+        revision: (await audience()).revision,
+        change: { kind },
+      });
+    await access("pause");
+    expect(await machine()).toMatchObject({ memberCleanup: "stop", controlHolder: "none" });
+    await reconcilePrivateComputers();
+    expect(await machine()).toMatchObject({
+      memberCleanup: null,
+      controlLeaseId: null,
+      homeKey: controlled.homeKey,
+    });
+    await access("resume");
+    const resumed = await open();
+    await use("computer/status", { memberGrant: resumed.memberGrant });
+    expect((await machine()).id).toBe(controlled.id);
+  });
+
+  async function memberComputerFixture() {
+    const { spaceId } = owner;
+    const cookie = await signup();
+    const { userId } = await call<Actor>("me", {}, cookie);
+    await addMember(userId, "member");
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Notes",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const change = async (change: ChangeAudience["change"]) =>
+      call("bots/changeAudience", {
+        botId,
+        spaceId,
+        revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
+        change,
+      });
+    const openPrivate = async () => {
+      await change({ kind: "mode", sharedChat: false });
+      const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+      return { botId, memberGrant };
+    };
+    const machine = () =>
+      handles.prisma.computer.findFirstOrThrow({
+        where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
+      });
+    return { spaceId, userId, cookie, change, openPrivate, machine };
+  }
+
+  it("protects a slow member boot and releases the screen after a cold start", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/status", target, cookie, spaceId);
+    const { id: computerId } = await machine();
+    const release = vi.spyOn(handles.sandbox, "releaseScreen");
+    const run = handles.runtime.run.bind(handles.runtime);
+    let otherBoot: number | undefined;
+    const runtime = vi
+      .spyOn(handles.runtime, "run")
+      .mockImplementation(async function* (input, context) {
+        if (input.botId !== target.botId) return yield* run(input, context);
+        const where = { id: computerId };
+        await handles.prisma.computer.update({
+          where,
+          data: { state: "booting", updatedAt: new Date(0) },
+        });
+        otherBoot = (await request("computer/boot", target, cookie, spaceId)).status;
+        await handles.prisma.computer.update({ where, data: { state: "stopped" } });
+        yield { type: "tool", name: "computer_observe", args: {}, executionId: "observe" };
+        yield { type: "text", text: "Ready." };
+      });
+    try {
+      const { runId } = await call<{ runId: string }>(
+        "threads/send",
+        { ...target, text: "Check the screen." },
+        cookie,
+        spaceId,
+      );
+      await handles.awaitIdle!();
+      expect(otherBoot).toBe(409);
+      await expectCompleted([runId]);
+      expect(release).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId }), {
+        onlyIfRunning: true,
+      });
+    } finally {
+      runtime.mockRestore();
+      release.mockRestore();
+    }
+  });
+
+  it("rolls back a fresh private computer when access ends during provider startup", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    let candidate: string | null = null;
+    const prepare = vi.spyOn(handles.sandbox, "prepare").mockImplementationOnce(async () => {
+      candidate = (await machine()).providerRef;
+      await change({ kind: "pause" });
+    });
+    const destroy = vi.spyOn(handles.sandbox, "destroy");
+    try {
+      expect((await request("computer/boot", target, cookie, spaceId)).ok).toBe(false);
+      expect(candidate).toBeTruthy();
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(destroy.mock.calls[0]?.[0].providerRef).toBe(candidate);
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({
+        state: "stopped",
+        memberCleanup: null,
+        providerRef: null,
+      });
+    } finally {
+      prepare.mockRestore();
+      destroy.mockRestore();
+    }
+  });
+
+  it("keeps an abandoned private restore queued until the provider confirms shutdown", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    await call("computer/boot", await openPrivate(), cookie, spaceId);
+    const { id, providerRef, homeKey } = await machine();
+    await handles.prisma.computer.update({
+      where: { id },
+      data: { state: "restoring", updatedAt: new Date(0) },
+    });
+    await change({ kind: "pause" });
+    const stop = vi
+      .spyOn(handles.sandbox, "stop")
+      .mockRejectedValueOnce(new Error("unconfirmed stop"));
+    try {
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      await reconcilePrivateComputers();
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providerRef }),
+        expect.anything(),
+      );
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      await reconcilePrivateComputers();
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(await machine()).toMatchObject({
+        state: "quarantined",
+        memberCleanup: null,
+        homeKey,
+        providerRef,
+      });
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it("delivers the accepted files and text when a private reply reaches the attachment limit", async () => {
+    const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    const run = handles.runtime.run.bind(handles.runtime);
+    const runtime = vi
+      .spyOn(handles.runtime, "run")
+      .mockImplementation(async function* (request, context) {
+        if (request.botId !== target.botId) return yield* run(request, context);
+        const path = "draft.md";
+        yield {
+          type: "tool",
+          name: "write_file",
+          args: { path, content: "Draft" },
+          executionId: "write",
+        };
+        for (let i = 0; i <= ATTACHMENT_MAX_COUNT; i++) {
+          const name = `draft-${i}.md`;
+          yield { type: "tool", name: "attach_file", args: { path, name }, executionId: name };
+        }
+        yield { type: "text", text: "Attached." };
+      });
+    try {
+      const { runId } = await call<{ runId: string }>(
+        "threads/send",
+        { ...target, text: "Attach the drafts." },
+        cookie,
+        spaceId,
+      );
+      await handles.awaitIdle!();
+      const chat = await call<ThreadSnapshot>(
+        "threads/get",
+        { botId: target.botId },
+        cookie,
+        spaceId,
+      );
+      const reply = chat.messages.find(
+        (message) => message.runId === runId && message.role === "bot",
+      );
+      expect(reply?.blocks).toMatchObject([
+        ...Array.from({ length: ATTACHMENT_MAX_COUNT }, (_, i) => ({
+          kind: "file",
+          name: `draft-${i}.md`,
+        })),
+        { kind: "text", text: "Attached." },
+      ]);
+    } finally {
+      runtime.mockRestore();
+    }
+  });
+
+  it("keeps a retiring member computer in quota until cleanup releases its slot", async () => {
+    const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+    await call("computer/boot", await openPrivate(), cookie, spaceId);
+    await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+    const input = await openPrivate();
+    const status = () => call("computer/status", input, cookie, spaceId);
+    vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_USER", "1");
+    try {
+      expect(await status()).toMatchObject({ privateUnavailable: "limit" });
+      await reconcilePrivateComputers();
+      expect(await status()).toMatchObject({ kind: "fake", mode: "dedicated" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("removes only the private computers reviewed before a Space departure", async () => {
+    const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
+    const allocate = async () => call("computer/status", await openPrivate(), cookie, spaceId);
+    const preview = async () =>
+      (await call<SpaceMembers>("spaces/members", { spaceId })).people.find(
+        (p) => p.userId === userId,
+      )!;
+    const remove = (computerRevision?: string) =>
+      request("spaces/removeMember", { spaceId, userId, computerRevision });
+    const empty = await preview();
+    await allocate();
+    expect((await remove(empty.computerRevision)).status).toBe(409);
+    const first = await preview();
+    expect(first.privateComputers).toBe(1);
+    await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+    await allocate();
+    expect((await remove(first.computerRevision)).status).toBe(409);
+    const current = await preview();
+    expect(current.privateComputers).toBe(1);
+    expect((await remove(current.computerRevision)).ok).toBe(true);
+    expect(
+      await handles.prisma.computer.count({
+        where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
+      }),
+    ).toBe(0);
+  });
+
+  it("resets only a failed member computer under the current private grant", async () => {
+    const { spaceId } = owner;
+    const { id: botId } = await call<Bot>("bots/create", {
+      name: "Recovery",
+      audience: "everyone",
+      computerMode: "dedicated",
+    });
+    const change = async (change: ChangeAudience["change"]) =>
+      call("bots/changeAudience", {
+        botId,
+        spaceId,
+        revision: (await call<BotAudience>("bots/audience", { botId, spaceId })).revision,
+        change,
+      });
+    await change({ kind: "mode", sharedChat: false });
+    const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
+    const { memberGrant, threadId } = await open();
+    const input = { botId, memberGrant };
+    const reset = (grant = memberGrant, cookie = memberCookie) =>
+      request("computer/reset", { botId, memberGrant: grant }, cookie, spaceId);
+    const machine = () =>
+      handles.prisma.computer.findUniqueOrThrow({ where: { memberThreadId: threadId } });
+    const personal = () =>
+      handles.prisma.computer.findFirstOrThrow({ where: { bots: { some: { id: botId } } } });
+    const original = await personal();
+    expect((await reset()).ok).toBe(false);
+    expect(await handles.prisma.computer.count({ where: { memberThreadId: threadId } })).toBe(0);
+    await call("computer/boot", input, memberCookie, spaceId);
+    const { id, homeKey } = await machine();
+    const fail = (state: string) =>
+      handles.prisma.computer.update({
+        where: { id },
+        data: { state, restorePending: true },
+      });
+    await fail("needs_recovery");
+    expect((await reset(memberGrant, ownerCookie)).ok).toBe(false);
+    expect((await request("computer/boot", input, memberCookie, spaceId)).status).toBe(409);
+    expect(await call("computer/reset", input, memberCookie, spaceId)).toMatchObject({
+      botId,
+      state: "running",
+    });
+    expect((await reset()).status).toBe(409);
+    await fail("error");
+    await handles.prisma.computer.update({ where: { id }, data: { stopRequestedAt: new Date() } });
+    expect((await reset()).status).toBe(409);
+    await handles.prisma.computer.update({ where: { id }, data: { stopRequestedAt: null } });
+    expect((await reset()).status).toBe(200);
+    expect(await machine()).toMatchObject({ id, homeKey, state: "running" });
+    await fail("quarantined");
+    await change({ kind: "pause" });
+    await reconcileMemberComputers({
+      ...handles,
+      home: new LocalAgentHomeStore(dataDir, handles.prisma),
+      events: createThreadEvents(handles.prisma),
+    });
+    await change({ kind: "resume" });
+    const next = await open();
+    expect(next.memberGrant).not.toBe(memberGrant);
+    expect((await reset()).ok).toBe(false);
+    expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: null });
+    expect((await reset(next.memberGrant)).status).toBe(200);
+    expect(await machine()).toMatchObject({ id, homeKey, state: "running", userId: member.userId });
+    expect(await personal()).toEqual(original);
   });
 
   it("binds Stop to the displayed thread and grant across mode switches", async () => {

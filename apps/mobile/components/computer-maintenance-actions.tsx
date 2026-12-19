@@ -16,10 +16,12 @@ type Action = "recover" | "reset" | "update";
 
 export function ComputerMaintenanceActions({
   botId,
+  memberGrant,
   computer,
   onChanged,
 }: {
   botId: string;
+  memberGrant?: string;
   computer: ComputerStatus | null;
   onChanged: () => Promise<void>;
 }) {
@@ -37,12 +39,13 @@ export function ComputerMaintenanceActions({
     pending !== null;
 
   async function run(action: Action) {
-    if (blocked || busy) return;
+    if (blocked || busy || (memberGrant && action !== "reset")) return;
     setPending(action);
     setError(null);
     try {
       if (action === "recover") await computerUpdates.start(botId, "recover");
-      else if (action === "reset") await rpc("computer/reset", { botId });
+      else if (action === "reset")
+        await rpc("computer/reset", { botId, ...(memberGrant && { memberGrant }) });
       else await computerUpdates.start(botId);
       await onChanged();
     } catch (err) {
@@ -96,7 +99,7 @@ export function ComputerMaintenanceActions({
           },
         ]
       : []),
-  ];
+  ].filter((action) => !memberGrant || action.id === "reset");
 
   const hasComputer = computer !== null;
   const canUpdate = Boolean(computer?.canUpdate);
@@ -128,7 +131,7 @@ export function ComputerMaintenanceActions({
     return () => {
       navigation.setOptions({ unstable_headerRightItems: () => [] });
     };
-  }, [navigation, hasComputer, canUpdate, blocked, busy, t, botId, onChanged]);
+  }, [navigation, hasComputer, canUpdate, blocked, busy, t, botId, memberGrant, onChanged]);
 
   if (!computer) return null;
   return (

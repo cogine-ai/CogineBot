@@ -4,6 +4,7 @@ import { SandboxNotFoundError } from "@e2b/desktop";
 import type { AgentHomeStore, JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
 import { SandboxRateLimitError } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   computerActiveDeadline,
@@ -34,6 +35,47 @@ describe("sandbox idle", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
+
+  it("reports a rejected sleep job without rejecting the caller", async () => {
+    const h = idleHarness();
+    const failure = new Error("Job queue unavailable");
+    h.jobs.enqueue.mockRejectedValueOnce(failure);
+    const logged = vi.spyOn(getLogger(), "error").mockImplementation(() => {});
+    await scheduleComputerSleep(h.deps.jobs, h.computer.id);
+    expect(logged).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+
+  it.each(["error", "suspending"])(
+    "stops a withdrawn %s computer without a running epoch",
+    async (state) => {
+      const h = idleHarness();
+      Object.assign(h.computer, {
+        scope: "member",
+        memberCleanup: "stop",
+        state,
+        updatedAt: new Date(Date.now() - 61 * 60_000),
+      });
+      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, h.computer.screenGeneration);
+      expect(h.sandbox.stop).toHaveBeenCalledOnce();
+      expect(h.computer).toMatchObject({ state: "suspended", memberCleanup: null });
+    },
+  );
+
+  it.each([null, "stop"])(
+    "ignores a previous withdrawal after reauthorization (cleanup=%s)",
+    async (memberCleanup) => {
+      const h = idleHarness();
+      const generation = h.computer.screenGeneration;
+      Object.assign(h.computer, {
+        scope: "member",
+        memberCleanup,
+        screenGeneration: memberCleanup ? generation + 1 : generation,
+      });
+      await sleepComputerIfIdle(h.deps, h.computer.id, undefined, generation);
+      expect(h.sandbox.stop).not.toHaveBeenCalled();
+      expect(h.computer).toMatchObject({ state: "running", memberCleanup });
+    },
+  );
 
   it("defaults to ten minutes when SANDBOX_IDLE_MS is unset", () => {
     expect(computerIdleSleepEnabled()).toBe(true);
@@ -750,7 +792,10 @@ describe("computer active time limit", () => {
     expect(h.prisma.run.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          bot: { computerId: h.computer.id },
+          OR: [
+            { bot: { computerId: h.computer.id }, thread: { memberBotId: null } },
+            { thread: { memberComputer: { id: h.computer.id } } },
+          ],
           status: { in: ["leased", "running"] },
           leaseExpiresAt: { gt: new Date() },
         },

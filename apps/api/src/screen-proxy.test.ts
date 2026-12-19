@@ -43,7 +43,11 @@ function fixture(
       : null,
   );
   const app = new Hono();
-  mountScreenTarget(app, { bot: { findFirst } } as unknown as PrismaClient, secret);
+  mountScreenTarget(
+    app,
+    { bot: { findFirst }, computer: { findFirst: async () => null } } as unknown as PrismaClient,
+    secret,
+  );
   const url = addScreenProxyCapability(upstream, secret, "https://app.example", scope);
   const path = new URL(url).pathname;
   const request = (value = path, credential = secret) =>

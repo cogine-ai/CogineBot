@@ -1,6 +1,7 @@
 export const ZH_MESSAGES: Record<string, string> = {
   "Bot memory": "Bot 记忆",
   "Can edit": "可编辑",
+  "Computer limit reached.": "电脑数量已达上限。",
   Conversation: "聊天模式",
   "Couldn’t update memory.": "无法更新记忆。",
   Decline: "拒绝",
@@ -14,6 +15,11 @@ export const ZH_MESSAGES: Record<string, string> = {
   "New members can see bot memory.": "新成员可以查看 Bot 记忆。",
   "No notes yet": "暂无笔记",
   "Private chats": "每人私聊",
+  "Private computer unavailable.": "私人电脑不可用。",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "将删除 {count} 台私人电脑。仅保存在这些电脑上的文件将丢失。",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "将删除 {count} 台私人电脑。仅保存在这些电脑上的文件将丢失。聊天附件会保留。",
   "Resume the shared chat?": "继续之前的共享聊天？",
   "Shared chat": "共享聊天",
   "Shared chat · Everyone can edit": "共享聊天 · 所有人均可编辑",

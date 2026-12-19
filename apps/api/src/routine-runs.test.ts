@@ -59,6 +59,7 @@ describe("routine history", () => {
     expect(routine).toHaveBeenCalledWith({
       where: {
         id: "routine-1",
+        memberThreadId: null,
         spaceId: actor.spaceId,
         userId: actor.userId,
         bot: { archivedAt: null },

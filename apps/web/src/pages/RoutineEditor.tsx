@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
+import { useMemberToolGrant } from "../lib/member-tools";
 import { rpc } from "../lib/rpc";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
 import { RoutineRunHistory } from "./RoutineRunHistory";
@@ -301,11 +302,13 @@ export function RoutineEditor({
   onDelete: () => void;
   onEnsureWebhook: () => Promise<void>;
 }) {
+  const memberGrant = useMemberToolGrant();
   const { t, i18n } = useLingui();
   const fieldId = useId();
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   useEffect(() => {
+    if (memberGrant) return;
     let current = true;
     void Promise.all([rpc.models.credentials(), rpc.models.list()])
       .then(([nextCredentials, nextCatalog]) => {
@@ -317,7 +320,7 @@ export function RoutineEditor({
     return () => {
       current = false;
     };
-  }, [scopeKey]);
+  }, [scopeKey, memberGrant]);
   const modelOptions = connectedModelChoices(credentials, catalog);
   const selectedModel = draft.modelKey ? parseModelOptionKey(draft.modelKey) : null;
   const selectedCredential = credentialForModel(
@@ -611,19 +614,21 @@ export function RoutineEditor({
             <Trans>Add trigger</Trans>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top">
-            <DropdownMenuItem
-              disabled={draft.nativeTriggers.length >= 20}
-              onClick={() =>
-                onChange({
-                  ...draft,
-                  nativeTriggers: [...draft.nativeTriggers, emptyNativeRoutineTriggerDraft()],
-                  nativeTriggersDirty: true,
-                })
-              }
-            >
-              <Puzzle />
-              <Trans>Application event</Trans>
-            </DropdownMenuItem>
+            {!memberGrant && (
+              <DropdownMenuItem
+                disabled={draft.nativeTriggers.length >= 20}
+                onClick={() =>
+                  onChange({
+                    ...draft,
+                    nativeTriggers: [...draft.nativeTriggers, emptyNativeRoutineTriggerDraft()],
+                    nativeTriggersDirty: true,
+                  })
+                }
+              >
+                <Puzzle />
+                <Trans>Application event</Trans>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 <Clock />
@@ -638,7 +643,7 @@ export function RoutineEditor({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
 
-            {editing?.groupScoped ? null : (
+            {memberGrant || editing?.groupScoped ? null : (
               <>
                 <span className="block" title={slackAvailable ? undefined : slackUnavailableReason}>
                   <DropdownMenuItem
@@ -690,7 +695,7 @@ export function RoutineEditor({
           {slackAvailable ? t`Slack message trigger is available.` : slackUnavailableReason}
         </span>
 
-        {!hasTriggers ? (
+        {!memberGrant && !hasTriggers ? (
           <p className="mt-2 text-xs text-muted-foreground/70">
             <Trans>
               Add a schedule, application event, webhook, GitHub, or message trigger to run this
@@ -700,66 +705,68 @@ export function RoutineEditor({
         ) : null}
       </fieldset>
 
-      <details className="mt-5 text-sm text-muted-foreground">
-        <summary className="w-fit cursor-pointer">
-          <Trans>Model</Trans>
-        </summary>
-        <NativeSelect
-          className="mt-2 w-full"
-          aria-label={t`Routine model`}
-          value={draft.modelKey}
-          disabled={saving || running}
-          onChange={(event) => {
-            const option = modelOptions.find((entry) => entry.key === event.target.value);
-            onChange({
-              ...draft,
-              modelKey: event.target.value,
-              modelRevision: option?.connectionRevision,
-              thinkingLevel: "",
-              modelDirty: true,
-            });
-          }}
-        >
-          <NativeSelectOption value="">
-            <Trans>Bot model</Trans>
-          </NativeSelectOption>
-          {draft.modelKey && !modelOptions.some((entry) => entry.key === draft.modelKey) ? (
-            <NativeSelectOption value={draft.modelKey}>
-              {selectedModel?.modelId ?? draft.modelKey}
-            </NativeSelectOption>
-          ) : null}
-          {modelOptions.map((entry) => (
-            <NativeSelectOption key={entry.key} value={entry.key}>
-              {entry.label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-        {thinkingOptions.length ? (
+      {!memberGrant && (
+        <details className="mt-5 text-sm text-muted-foreground">
+          <summary className="w-fit cursor-pointer">
+            <Trans>Model</Trans>
+          </summary>
           <NativeSelect
             className="mt-2 w-full"
-            aria-label={t`Thinking`}
-            value={draft.thinkingLevel}
+            aria-label={t`Routine model`}
+            value={draft.modelKey}
             disabled={saving || running}
-            onChange={(event) =>
+            onChange={(event) => {
+              const option = modelOptions.find((entry) => entry.key === event.target.value);
               onChange({
                 ...draft,
-                thinkingLevel: event.target.value,
-                modelRevision: draft.modelRevision ?? selectedCredential?.connectionRevision,
+                modelKey: event.target.value,
+                modelRevision: option?.connectionRevision,
+                thinkingLevel: "",
                 modelDirty: true,
-              })
-            }
+              });
+            }}
           >
             <NativeSelectOption value="">
-              <Trans>Default</Trans>
+              <Trans>Bot model</Trans>
             </NativeSelectOption>
-            {thinkingOptions.map((level) => (
-              <NativeSelectOption key={level} value={level}>
-                {level}
+            {draft.modelKey && !modelOptions.some((entry) => entry.key === draft.modelKey) ? (
+              <NativeSelectOption value={draft.modelKey}>
+                {selectedModel?.modelId ?? draft.modelKey}
+              </NativeSelectOption>
+            ) : null}
+            {modelOptions.map((entry) => (
+              <NativeSelectOption key={entry.key} value={entry.key}>
+                {entry.label}
               </NativeSelectOption>
             ))}
           </NativeSelect>
-        ) : null}
-      </details>
+          {thinkingOptions.length ? (
+            <NativeSelect
+              className="mt-2 w-full"
+              aria-label={t`Thinking`}
+              value={draft.thinkingLevel}
+              disabled={saving || running}
+              onChange={(event) =>
+                onChange({
+                  ...draft,
+                  thinkingLevel: event.target.value,
+                  modelRevision: draft.modelRevision ?? selectedCredential?.connectionRevision,
+                  modelDirty: true,
+                })
+              }
+            >
+              <NativeSelectOption value="">
+                <Trans>Default</Trans>
+              </NativeSelectOption>
+              {thinkingOptions.map((level) => (
+                <NativeSelectOption key={level} value={level}>
+                  {level}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          ) : null}
+        </details>
+      )}
 
       <div className="mt-5">
         <Button disabled={saving || running || !hasTriggers} onClick={onSave}>

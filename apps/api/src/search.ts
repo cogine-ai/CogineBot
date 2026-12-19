@@ -224,6 +224,14 @@ export async function querySpaceSearch(
 
   const routines = await prisma.routine.findMany({
     where: {
+      AND: [
+        {
+          OR: [
+            { memberThreadId: null },
+            { memberThread: { memberGrant: { not: null }, userId: actor.userId } },
+          ],
+        },
+      ],
       spaceId: actor.spaceId,
       userId: actor.userId,
       OR: [

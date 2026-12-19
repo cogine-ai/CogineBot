@@ -342,7 +342,7 @@ if (args[0] === 'compose') {
  }
  if (op==='run') {
   const verification=tail.slice(tail.indexOf('db:row-security')).join(' ');
-  if (!['db:row-security verify','db:row-security verify --plan-rollback','db:row-security verify --shared-chat-rollback'].includes(verification)) fail('unexpected maintenance command');
+  if (!['db:row-security verify','db:row-security verify --plan-rollback','db:row-security verify --shared-chat-rollback','db:row-security verify --member-tools-rollback'].includes(verification)) fail('unexpected maintenance command');
   if (files.at(-1)?.endsWith('/rollback.json') && tail.includes(process.env.FAIL_PREVIOUS_WRITER)) fail('incompatible row policies');
   if (process.env.FAIL_DATABASE_VERIFY) fail('database verification failed');
   if (tail.at(-1)==='--plan-rollback') {
@@ -2484,19 +2484,22 @@ describe("production deploy reserved image references and verified rollback", ()
 });
 
 describe("production deploy previous credential configuration", () => {
-  it("restores a shared chat only after both cached writers verify support", () => {
-    const deploy = fixture();
-    prime(deploy);
-    deploy.next();
-    const result = deploy.run({ FAIL_UP: "1", ROLLBACK_WRITERS: "shared-chat" });
-    expect(result.stderr).toContain(
-      "previous deployment images passed health and readiness checks",
-    );
-    const checks = deploy
-      .composeArguments("run")
-      .filter((args) => args.at(-1) === "--shared-chat-rollback");
-    expect(checks.map((args) => args[args.indexOf("pnpm") - 1])).toEqual(["api", "worker"]);
-  });
+  it.each(["shared-chat", "member-tools"])(
+    "restores %s only after both cached writers verify support",
+    (writers) => {
+      const deploy = fixture();
+      prime(deploy);
+      deploy.next();
+      const result = deploy.run({ FAIL_UP: "1", ROLLBACK_WRITERS: writers });
+      expect(result.stderr).toContain(
+        "previous deployment images passed health and readiness checks",
+      );
+      const checks = deploy
+        .composeArguments("run")
+        .filter((args) => args.at(-1) === `--${writers}-rollback`);
+      expect(checks.map((args) => args[args.indexOf("pnpm") - 1])).toEqual(["api", "worker"]);
+    },
+  );
 
   it("keeps writers stopped if the rollback requirements are unknown", () => {
     const deploy = fixture();

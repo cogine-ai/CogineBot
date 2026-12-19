@@ -1018,11 +1018,18 @@ export async function listRoutinesDto(
   deps: RouterDeps,
   actor: Actor,
   botId: string,
-  options: { includeArchived?: boolean } = {},
+  options: { includeArchived?: boolean; memberThreadId?: string; memberGrant?: string } = {},
 ) {
   const rows = await deps.prisma.routine.findMany({
-    where: { botId, spaceId: actor.spaceId },
+    where: {
+      botId,
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      memberThreadId: options.memberThreadId ?? null,
+      ...(options.memberGrant && { memberThread: { memberGrant: options.memberGrant } }),
+    },
   });
+  if (options.memberThreadId) return rows.map((row) => mapRoutine(row, []));
   const nativeByRoutine = await listNativeRoutineTriggersBatch(
     deps.prisma,
     actor,

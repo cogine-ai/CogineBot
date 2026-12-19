@@ -64,7 +64,7 @@ import {
   RunStarter,
   RunWorkerHost,
   reconcileCloudAgents,
-  reconcileComputerUpdates,
+  reconcileComputerMaintenance,
   reconcileHoldings,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
@@ -404,7 +404,8 @@ async function main() {
         beforeTimerWake: holdingBeforeTimerWake,
       });
     },
-    reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileComputerUpdates: () =>
+      reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),

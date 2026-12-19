@@ -379,6 +379,9 @@ export async function prepareMemberChatsForBotDeletion(
             { messages: { some: {} } },
             { memberArtifacts: { some: {} } },
             { memberMemories: { some: {} } },
+            { privateRoutines: { some: {} } },
+            { privateSkills: { some: {} } },
+            { memberComputer: { isNot: null } },
           ],
         },
         select: { id: true },
@@ -412,4 +415,31 @@ export async function retireMemberChatsForAccountDeletion(
     where: { spaceId, memberBotId: botId },
     data: { memberBotId: null, retiredMemberBotId: botId },
   });
+}
+
+// Carry the displayed grant on tool operations. A delayed retry must not
+// become an implicit first open after an audience or conversation change.
+export async function privateToolThread(
+  prisma: PrismaClient,
+  viewer: Viewer,
+  botId: string,
+  grant: string,
+) {
+  const chat = await findLiveMemberChat(prisma, viewer, botId);
+  if (!chat || chat.memberGrant !== grant || chat.thread.memberBotId !== botId)
+    throw new IsolationError();
+  return chat.thread;
+}
+
+export function privateToolScope(viewer: Viewer, grant?: string) {
+  return grant
+    ? {
+        memberThread: {
+          spaceId: viewer.spaceId,
+          userId: viewer.userId,
+          memberGrant: grant,
+          memberBotId: { not: null },
+        },
+      }
+    : { memberThreadId: null };
 }

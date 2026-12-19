@@ -376,6 +376,45 @@ async function openPanelAndStartComputer() {
   expect(bootCalls).toEqual(["chief"]);
 }
 
+it("opens a private member computer directly from its transcript card", async () => {
+  const memberGrant = "private-grant";
+  const initial = bootstrap();
+  initial.bots[0] = {
+    ...chief,
+    chatAccess: { kind: "member", grant: memberGrant, revision: "1", canWithdraw: false },
+  };
+  const thread: ThreadSnapshot = {
+    ...snapshot(currentComputer),
+    memberGrant,
+    cursor: 1,
+    messages: [
+      {
+        id: "card",
+        threadId: chief.threadId!,
+        seq: 1,
+        runId: "run-1",
+        botId: chief.id,
+        role: "bot",
+        blocks: [{ kind: "computer", text: "Check the preview", state: "Done" }],
+        createdAt: chief.createdAt,
+      },
+    ],
+  };
+  boundary.bootstrap.mockResolvedValue({ ...initial, thread });
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation((path, ...args) =>
+    path === "threads.get" ? Promise.resolve(thread) : fallback(path, ...args),
+  );
+  await render();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-card-open"]')!);
+  expect(callsTo("computer.boot")[0]?.[1]).toMatchObject({ botId: chief.id, memberGrant });
+  currentComputer = status(chief.id, "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  expect(document.querySelector('[data-testid="computer-chrome"]')?.textContent).toContain(
+    "Watching",
+  );
+});
+
 it("restores a tool already running when switching to another Bot's chat", async () => {
   const worker = snapshot(status("worker"));
   const run: NonNullable<ThreadSnapshot["run"]> = {
@@ -1117,6 +1156,7 @@ it.each(["stopping", "needs_recovery", "quarantined"] as const)(
       computerBotIdRef: { current: "chief" },
       invalidateComputerBoot: vi.fn(),
       setComputerBotId: vi.fn(),
+      privateGrant: undefined,
       computerCacheRef: { current: new Map([["worker", { computer: target, screenUrl: null }]]) },
       computer: status("chief", "running"),
       screenUrl: "http://localhost/screen",
@@ -1606,6 +1646,7 @@ it("keeps the successful Chief Open boot when the full computer opens again befo
   expect(boundary.call.mock.calls.filter(([path]) => path === "computer.takeover")).toHaveLength(0);
   await click(button("Take control", chrome));
   expect(chrome.textContent).toContain("You have control");
+  expect(chrome.querySelectorAll('[data-testid="teach-start-button"]')).toHaveLength(1);
 });
 
 it("abandons a former bot's boot without letting its finally clear the new bot's attempt", async () => {
@@ -3081,6 +3122,7 @@ it.each(["stale-retry", "late-failure", "late-success"] as const)(
     const values = {
       useCallback: (fn: unknown) => fn,
       computerControlEpoch: { current: 0 },
+      privateGrant: undefined,
       computerBotIdRef: { current: scenario === "stale-retry" ? "worker" : "chief" },
       activeBotId: { current: "chief" },
       setComputerError: vi.fn(),
@@ -3125,6 +3167,7 @@ it("stops a release's status and screen refresh when computer selection changes 
   const values = {
     useCallback: (fn: unknown) => fn,
     computerControlEpoch: { current: 0 },
+    privateGrant: "private-grant",
     computerBotIdRef: selected,
     activeBotId: { current: "chief" },
     setComputerError: vi.fn(),
@@ -3146,6 +3189,11 @@ it("stops a release's status and screen refresh when computer selection changes 
     `${stripTypeScriptTypes(shellSource.slice(start, end))}\nreturn releaseComputer;`,
   )(...Object.values(values));
   const work = release("done", "chief");
+  expect(values.rpc.computer.release).toHaveBeenCalledExactlyOnceWith({
+    botId: "chief",
+    memberGrant: "private-grant",
+    reason: "done",
+  });
   await entered.promise;
   selected.current = "worker";
   expect(stillCurrent()).toBe(false);

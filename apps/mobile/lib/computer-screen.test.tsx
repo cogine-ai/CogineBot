@@ -10,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Computer from "../app/computer";
 
 const rpc = vi.hoisted(() => vi.fn());
+const alert = vi.hoisted(() => vi.fn());
+const route = vi.hoisted(() => ({
+  botId: "bot-1",
+  name: "Basil",
+  memberGrant: undefined as string | undefined,
+}));
 
 const nativeFiles = vi.hoisted(() => ({
   createDirectory: vi.fn(),
@@ -65,6 +71,7 @@ vi.mock("react-native", () => {
   }
 
   return {
+    Alert: { alert },
     AppState: {
       currentState: "active",
       addEventListener: () => ({ remove: () => undefined }),
@@ -111,7 +118,7 @@ vi.mock("react-native-safe-area-context", () => {
 
 vi.mock("expo-router", () => ({
   useIsFocused: () => true,
-  useLocalSearchParams: () => ({ botId: "bot-1", name: "Basil" }),
+  useLocalSearchParams: () => route,
   useNavigation: () => ({ setOptions: () => undefined }),
 }));
 
@@ -142,8 +149,24 @@ vi.mock("../components/glass-icon-button", () => {
   };
 });
 
-vi.mock("../components/computer-maintenance-actions", () => ({
-  ComputerMaintenanceActions: () => null,
+vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
+vi.mock("@expo/ui/community/menu", () => ({
+  MenuView: ({
+    actions,
+    onPressAction,
+  }: {
+    actions: { subactions: { id: string; title: string }[] }[];
+    onPressAction: (input: { nativeEvent: { event: string } }) => void;
+  }) =>
+    actions.flatMap((group) =>
+      group.subactions.map(({ id, title }) =>
+        createElement(
+          "button",
+          { type: "button", key: id, onClick: () => onPressAction({ nativeEvent: { event: id } }) },
+          title,
+        ),
+      ),
+    ),
 }));
 
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
@@ -168,6 +191,7 @@ vi.mock("./i18n", () => {
 });
 
 vi.mock("./native", () => ({
+  useResolvedAppearance: () => "light",
   useMobileTokens: () => ({
     background: "background",
     border: "border",
@@ -218,6 +242,7 @@ describe("computer screen", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rpc.mockReset();
+    route.memberGrant = undefined;
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   });
 
@@ -259,6 +284,36 @@ describe("computer screen", () => {
       (button) => button.textContent === "Take control",
     );
   }
+
+  it.each(["needs_recovery", undefined] as const)(
+    "confirms a failed member reset and refreshes private status (powerState=%s)",
+    async (powerState) => {
+      route.memberGrant = "current-grant";
+      respond({
+        ...botWorking,
+        busyBotName: null,
+        state: "error",
+        powerState,
+        screenAvailable: false,
+      });
+      const view = await render();
+      const reset = Array.from(view.querySelectorAll("button")).find(
+        (button) => button.textContent === "Reset computer",
+      );
+      expect(view.textContent).not.toContain("Recover computer");
+      expect(view.textContent).not.toContain("Update computer");
+      await act(async () => reset!.click());
+      expect(calls("computer/reset")).toHaveLength(0);
+      expect(alert.mock.calls[0]?.[0]).toBe("Reset computer?");
+      respond(botWorking);
+      await act(async () => alert.mock.calls[0]![2][1].onPress());
+      await settle();
+      const target = { botId: "bot-1", memberGrant: "current-grant" };
+      expect(calls("computer/reset")).toEqual([["computer/reset", target]]);
+      expect(calls("computer/status").at(-1)?.[1]).toEqual(target);
+      expect(view.textContent).not.toContain("Reset computer");
+    },
+  );
 
   it("opens the full window from the preview without taking control from the bot", async () => {
     respond(botWorking);

@@ -783,6 +783,9 @@ model Thread {
   teamBotId                   String? @unique
   teamBot                     Bot? @relation("TeamChat", fields: [teamBotId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
   teamReaders                 TeamReader[]
+  memberComputer Computer?
+  privateRoutines Routine[] @relation("PrivateRoutines")
+  privateSkills TaughtSkill[]
   memberBotId                 String?
   memberBot                   Bot? @relation("MemberChat", fields: [memberBotId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction)
   memberGrant                 String?
@@ -1320,6 +1323,9 @@ model WorkPoolCommentWrite {
 }
 
 model Routine {
+  memberThreadId String?
+  memberThread Thread? @relation("PrivateRoutines", fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
   spaceId        String
@@ -1422,6 +1428,9 @@ model ScratchpadItem {
 }
 
 model TaughtSkill {
+  memberThreadId String?
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   id        String    @id @default(cuid())
   spaceId   String
   space     Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -1442,7 +1451,7 @@ model TaughtSkill {
   @@index([spaceId, botId])
   @@index([spaceId, botId, status])
   // Partial unique index taught_skills_botId_recording_key is created in SQL:
-  // one recording session per bot.
+  // one recording session per bot or private thread.
   @@map("taught_skills")
   @@schema("public")
 }
@@ -1647,6 +1656,9 @@ model ComputerUpdate {
 }
 
 model Computer {
+  memberThreadId String? @unique
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: SetNull)
+  memberCleanup String?
   cleanupPlans ComputerCleanupPlan[]
   screenGeneration Int @default(0)
   id                      String                   @id @default(cuid())

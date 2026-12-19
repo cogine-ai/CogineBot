@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Actor, SpaceMembers } from "@rakazo/contracts";
 import { TeamProfileSchema } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
-import { sharingPending } from "./member-chats.js";
+import { ChatRevisionConflict, sharingPending } from "./member-chats.js";
 import { runAsSystem } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { MAX_SPACES_PER_MEMBER, SpaceLimitError } from "./spaces.js";
@@ -46,6 +46,25 @@ async function lockSpace(tx: Tx, spaceId: string) {
 export async function lockSpaceMember(tx: Tx, viewer: Viewer) {
   await lockSpace(tx, viewer.spaceId);
   return membership(tx, viewer);
+}
+
+async function memberComputerIds(tx: Tx, spaceId: string, userId?: string) {
+  const rows = await tx.computer.findMany({
+    where: { spaceId, scope: "member", memberThreadId: { not: null }, ...(userId && { userId }) },
+    select: { id: true, userId: true },
+    orderBy: { id: "asc" },
+  });
+  const ids = new Map<string, string[]>();
+  for (const row of rows) {
+    const group = ids.get(row.userId);
+    if (group) group.push(row.id);
+    else ids.set(row.userId, [row.id]);
+  }
+  return ids;
+}
+
+function computerRevision(ids: string[] | undefined) {
+  return ids && createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
 
 export async function spaceMembers(
@@ -96,6 +115,7 @@ export async function spaceMembers(
           orderBy: { createdAt: "asc" },
         }),
       ]);
+      const machines = await memberComputerIds(tx, spaceId, owner ? undefined : userId);
       return {
         spaceId,
         userId,
@@ -105,6 +125,8 @@ export async function spaceMembers(
         canShare: !pending,
         openInvites,
         people: people.map((p) => ({
+          privateComputers: machines.get(p.userId)?.length,
+          computerRevision: computerRevision(machines.get(p.userId)),
           userId: p.userId,
           name: p.member.user.name,
           owner: p.role === "owner",
@@ -276,6 +298,7 @@ export async function changeSpaceMember(
   viewer: Viewer,
   userId: string,
   action: "add" | "remove",
+  expectedComputerRevision?: string,
 ) {
   return runAsSystem("authorize membership changes and withdraw access on departure", () =>
     spaceMembershipTransaction(prisma, action === "add", async (tx) => {
@@ -283,6 +306,9 @@ export async function changeSpaceMember(
       if (action === "add") await addColleague(tx, me, userId);
       else {
         if (!me.owner && userId !== viewer.userId) throw new IsolationError();
+        const machines = await memberComputerIds(tx, viewer.spaceId, userId);
+        if (computerRevision(machines.get(userId)) !== expectedComputerRevision)
+          throw new ChatRevisionConflict("Private computers changed. Review the removal again.");
         const { count } = await tx.spaceMember.deleteMany({
           where: { spaceId: viewer.spaceId, userId, role: { not: "owner" } },
         });
