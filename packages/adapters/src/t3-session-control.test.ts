@@ -2,7 +2,8 @@ import type { ConnectorCall, ConnectorEvent, JobPublisher } from "@rakazo/adapte
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { cloudEndpoint, cloudIdentity } from "./cloud-t3-mcp.js";
-import { createT3SessionController, type T3ControlBinding } from "./t3-session-control.js";
+import type { T3ControlBinding } from "./t3-session-control.js";
+import { createT3SessionController } from "./t3-session-control.js";
 import { adaptiveCloudT3PollMs, isCloudT3ServerId } from "./t3-thread-wake.js";
 
 function makeBinding(overrides: Partial<T3ControlBinding> = {}): T3ControlBinding {

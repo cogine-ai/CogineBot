@@ -3,7 +3,7 @@ import { ORPCError } from "@orpc/client";
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
 import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { t3SessionLink } from "@rakazo/contracts";
-import { Button, cn } from "@rakazo/ui-web";
+import { Button, cn, Input } from "@rakazo/ui-web";
 import { ExternalLink, Send, Square, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../lib/rpc";
@@ -44,7 +44,9 @@ export function T3SessionPanel({
 
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let rerunRequested = false;
     let afterPosition = -1;
     let finalSweep = false;
     const entries = new Map<number, T3SessionEntry>();
@@ -54,7 +56,28 @@ export function T3SessionPanel({
     setControlError(null);
     followOutput.current = true;
 
+    function scheduleRead(delayMs: number) {
+      if (controller.signal.aborted) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void read();
+      }, delayMs);
+    }
+
     async function read() {
+      if (controller.signal.aborted) return;
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      inFlight = true;
+      rerunRequested = false;
+      let nextDelayMs: number | undefined;
       try {
         const next = await rpc.mcp.t3Session(
           { environmentId, threadId, afterPosition },
@@ -80,14 +103,14 @@ export function T3SessionPanel({
           // Re-read once before showing the terminal state, even if T3 still marks an item active.
           finalSweep = true;
           afterPosition = rewind.position - 1;
-          timer = setTimeout(read, 0);
+          nextDelayMs = 0;
         } else if (next.nextPosition !== null) {
           afterPosition = next.nextPosition;
-          timer = setTimeout(read, 0);
+          nextDelayMs = 0;
         } else if (live) {
           // An earlier command can finish after we have paged past it.
           if (skippedActive) afterPosition = skippedActive.position - 1;
-          timer = setTimeout(read, 2_500);
+          nextDelayMs = 2_500;
         }
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -103,19 +126,32 @@ export function T3SessionPanel({
         }
         setError("connection");
       } finally {
-        if (!controller.signal.aborted) setRetrying(false);
+        inFlight = false;
+        if (!controller.signal.aborted) {
+          setRetrying(false);
+          if (rerunRequested) {
+            rerunRequested = false;
+            scheduleRead(0);
+          } else if (nextDelayMs !== undefined) {
+            scheduleRead(nextDelayMs);
+          }
+        }
       }
     }
 
     retry.current = () => {
       setRetrying(true);
-      void read();
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      scheduleRead(0);
     };
     void read();
     return () => {
       retry.current = null;
       controller.abort();
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, [environmentId, threadId, spaceId]);
 
@@ -309,13 +345,13 @@ export function T3SessionPanel({
             </p>
           ) : null}
           <div className="flex items-center gap-2">
-            <input
+            <Input
               type="text"
               value={steerInput}
               onChange={(event) => setSteerInput(event.target.value)}
               placeholder={t`Steer or follow up directly in T3…`}
               disabled={steering}
-              className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              className="h-8 min-w-0 flex-1"
             />
             {page.status === "running" || page.status === "blocked" ? (
               <Button

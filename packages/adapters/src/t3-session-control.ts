@@ -6,7 +6,8 @@ import type {
   ConnectorRoute,
   JobPublisher,
 } from "@rakazo/adapter-kit";
-import { type ActionApprovalRule, resolveActionApprovalDetail } from "@rakazo/core";
+import type { ActionApprovalRule } from "@rakazo/core";
+import { resolveActionApprovalDetail } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   cloudAccess,
