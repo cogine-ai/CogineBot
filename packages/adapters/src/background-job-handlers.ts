@@ -17,6 +17,7 @@ import { claimRoutineRetry, runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { pollCloudAgent } from "./cloud-agent-poll.js";
+import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { expireComputerControl } from "./computer-control.js";
 import { scheduleComputerSleep, sleepComputerIfIdle } from "./computer-idle.js";
 import { performComputerUpdate } from "./computer-update.js";
@@ -70,7 +71,11 @@ export function createBackgroundJobHandlers(deps: {
   artifacts?: Pick<ArtifactStore, "get">;
   cloudAgent?: CloudAgentConnection | null;
   /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
-  t3Watch?: { readThread: T3ThreadReader; pushHealthy?: () => boolean };
+  t3Watch?: {
+    readThread: T3ThreadReader;
+    pushHealthy?: () => boolean;
+    verifyCompletedCloudT3?: CloudT3Verifier;
+  };
   notifications?: Pick<NotificationProvider, "send">;
   holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
