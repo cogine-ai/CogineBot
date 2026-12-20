@@ -52,19 +52,87 @@ export function isSafeMemoryTestCommand(cmd: string): boolean {
   return SAFE_TEST_COMMAND_RE.test(trimmed);
 }
 
+type ParsedTestCommand = {
+  runner: string;
+  targets: string[];
+  normalized: string;
+};
+
+const VALUE_FLAGS = new Set(["-s", "-p", "-k", "-m", "--filter", "--test-name-pattern", "-t"]);
+
 /**
- * Normalize a command title into a coarse family key so a later passing rerun of the
- * same test suite clears an earlier failed attempt (normal TDD red -> green flow).
+ * Parse a command into its test runner + normalized suite/target arguments so a passing run
+ * of an unrelated test file (e.g. `pytest tests/test_health.py`) never clears a failure in
+ * another suite (`pytest tests/test_auth.py`).
  */
-function commandFamilyKey(title: string): string {
-  const trimmed = title.trim().toLowerCase();
-  if (trimmed.includes("unittest")) return "unittest";
-  if (trimmed.includes("pytest")) return "pytest";
-  if (trimmed.includes("vitest")) return "vitest";
-  if (trimmed.includes("cargo test")) return "cargo-test";
-  if (trimmed.includes("go test")) return "go-test";
-  if (trimmed.includes("npm test") || trimmed.includes("pnpm test")) return "js-test";
-  return trimmed.slice(0, 48);
+function parseTestCommand(title: string): ParsedTestCommand {
+  const firstLine = (title.split("\n")[0] ?? "").replace(/\s+2>&1$/, "").trim();
+  const normalized = firstLine.replace(/\s+/g, " ").toLowerCase();
+  const tokens = normalized.split(" ").filter(Boolean);
+
+  let runner = "other";
+  let restStart = tokens.length;
+
+  if (tokens[0]?.startsWith("python") && tokens[1] === "-m" && tokens[2] === "unittest") {
+    runner = "unittest";
+    restStart = tokens[3] === "discover" ? 4 : 3;
+  } else if (
+    tokens[0] === "pytest" ||
+    (tokens[0]?.startsWith("python") && tokens[1] === "-m" && tokens[2] === "pytest")
+  ) {
+    runner = "pytest";
+    restStart = tokens[0] === "pytest" ? 1 : 3;
+  } else if (tokens[0] === "cargo" && tokens[1] === "test") {
+    runner = "cargo-test";
+    restStart = 2;
+  } else if (tokens[0] === "go" && tokens[1] === "test") {
+    runner = "go-test";
+    restStart = 2;
+  } else if (tokens.includes("vitest")) {
+    runner = "vitest";
+    const vitestIdx = tokens.indexOf("vitest");
+    restStart = tokens[vitestIdx + 1] === "run" ? vitestIdx + 2 : vitestIdx + 1;
+  } else if ((tokens[0] === "npm" || tokens[0] === "pnpm") && tokens.includes("test")) {
+    runner = "js-test";
+    restStart = tokens.indexOf("test") + 1;
+  }
+
+  const targets: string[] = [];
+  if (runner !== "other") {
+    // Capture `--filter <pkg>` before `vitest` / `test` too so package-scoped runs stay distinct.
+    for (let i = 0; i < restStart; i++) {
+      if (tokens[i] === "--filter" && tokens[i + 1]) {
+        targets.push(`--filter:${tokens[i + 1]!}`);
+      }
+    }
+    for (let i = restStart; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok === "--") continue;
+      if (VALUE_FLAGS.has(tok) && tokens[i + 1]) {
+        targets.push(`${tok}:${tokens[i + 1]!}`);
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("-")) continue;
+      // Treat `./...` as a full-module wildcard for `go test`.
+      if (runner === "go-test" && tok === "./...") continue;
+      targets.push(tok);
+    }
+  }
+  return { runner, targets: [...new Set(targets)].sort(), normalized };
+}
+
+function commandRecoversFailure(failedTitle: string, passedTitle: string): boolean {
+  const failed = parseTestCommand(failedTitle);
+  const passed = parseTestCommand(passedTitle);
+  if (failed.normalized === passed.normalized) return true;
+  if (failed.runner === "other" || failed.runner !== passed.runner) return false;
+  // A full-suite run (no narrowing file/package targets) recovers an earlier narrowed failure
+  // for the same runner; otherwise every failed target must be covered by the passing run.
+  if (passed.targets.length === 0) return true;
+  if (failed.targets.length === 0) return false;
+  const passedSet = new Set(passed.targets);
+  return failed.targets.every((target) => passedSet.has(target));
 }
 
 /**
@@ -129,15 +197,14 @@ export function extractT3ActivityEvidence(
     }
   }
 
-  // Track the latest status of each command family so a failing test followed by a passing rerun
-  // is recognized as recovered, whereas a failing command with no later pass stays flagged.
-  const latestPassPositionByFamily = new Map<string, number>();
+  // Track passing commands so a later passing rerun of the same suite (or full suite of the
+  // same runner) clears an earlier failed attempt, whereas passing an unrelated suite does not.
+  const passedCommands: T3CommandEvidence[] = [];
   const passedSafeTestCommands: string[] = [];
   const seenSafe = new Set<string>();
   for (const cmd of commands) {
     if (!cmd.failed && cmd.status === "completed") {
-      const family = commandFamilyKey(cmd.title);
-      latestPassPositionByFamily.set(family, cmd.position);
+      passedCommands.push(cmd);
       const firstLine = cmd.title.split("\n")[0]?.trim() ?? "";
       // Strip simple redirection suffix like `2>&1` when checking allowlist.
       const baseCmd = firstLine.replace(/\s+2>&1$/, "").trim();
@@ -150,8 +217,9 @@ export function extractT3ActivityEvidence(
 
   const unrecoveredFailedCommands = commands.filter((cmd) => {
     if (!cmd.failed) return false;
-    const latestPass = latestPassPositionByFamily.get(commandFamilyKey(cmd.title));
-    return latestPass === undefined || latestPass < cmd.position;
+    return !passedCommands.some(
+      (pass) => pass.position > cmd.position && commandRecoversFailure(cmd.title, pass.title),
+    );
   });
 
   return {
@@ -206,7 +274,7 @@ except OSError:
     sys.exit(0)
 
 UNSAFE_GIT_CONFIG_RE = re.compile(
-    r"(?im)^\s*(?:\[(?:filter|diff|include|includeif|alias|credential|protocol)\b|(?:clean|smudge|process|textconv|command|external|fsmonitor|worktree|hookspath|sshcommand|pager|attributesfile|editor|askpass|commondir)\s*=)"
+    r"(?im)^\s*(?:\[(?:filter|diff|include|includeif|alias|credential|protocol|extensions)\b|(?:clean|smudge|process|textconv|command|external|fsmonitor|worktree|worktreeconfig|hookspath|sshcommand|pager|attributesfile|editor|askpass|commondir)\s*=)"
 )
 
 def is_safe_git_config_file(dir_fd, filename, required=True):
@@ -238,7 +306,10 @@ try:
         if stat.S_ISDIR(git_st.st_mode):
             gd_fd = os.open(".git", os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=root_fd)
             try:
-                is_safe_git = is_safe_git_config_file(gd_fd, "config", required=True)
+                is_safe_git = (
+                    is_safe_git_config_file(gd_fd, "config", required=True)
+                    and is_safe_git_config_file(gd_fd, "config.worktree", required=False)
+                )
                 if is_safe_git:
                     resolved_git_dir = os.path.join(root, ".git")
             finally:

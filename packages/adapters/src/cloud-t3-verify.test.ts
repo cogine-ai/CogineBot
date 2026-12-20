@@ -130,7 +130,12 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
   it("catches a lying executor, triggers bounded retry with recordOwnerSteering=false, and stops at maxAutoRetries", async () => {
     const serverId = cloudIdentity("bot-1", "comp-1").id;
     const updatedAt = new Date("2026-12-20T15:00:00Z");
-    let retryEventsCount = 0;
+    let reservedCount = 0;
+    let releasedCount = 0;
+    const countEvents = vi.fn(async (args?: { where?: { payload?: { path?: string[] } } }) => {
+      const key = args?.where?.payload?.path?.[0];
+      return key === "t3AutoRetryReleasedBindingId" ? releasedCount : reservedCount;
+    });
 
     const prisma = {
       bot: { findFirst: vi.fn().mockResolvedValue(null) },
@@ -148,7 +153,7 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       event: {
         findMany: vi.fn().mockResolvedValue([]),
         findFirst: vi.fn().mockResolvedValue(null),
-        count: vi.fn(async () => retryEventsCount),
+        count: countEvents,
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
@@ -166,16 +171,20 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
           },
           event: {
             findFirst: vi.fn().mockResolvedValue(null),
-            count: vi.fn(async () => retryEventsCount),
+            count: countEvents,
           },
         }),
       ),
     } as unknown as PrismaClient;
 
     const events = {
-      append: vi.fn(async () => {
-        retryEventsCount += 1;
-        return { id: `ev-${retryEventsCount}` };
+      append: vi.fn(async (input: { payload?: Record<string, unknown> }) => {
+        if (input.payload && "t3AutoRetryReleasedBindingId" in input.payload) {
+          releasedCount += 1;
+        } else {
+          reservedCount += 1;
+        }
+        return { id: `ev-${reservedCount + releasedCount}` };
       }),
     } as unknown as Pick<ThreadEvents, "append">;
 
@@ -350,7 +359,7 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       ),
     } as unknown as PrismaClient;
 
-    const appendSpy = vi.fn();
+    const appendSpy = vi.fn().mockResolvedValue({ id: "ev-1" });
     const sendSpy = vi.fn().mockResolvedValue({ ok: false, code: "UNAVAILABLE", message: "503" });
     const failingPayload = {
       thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-1" },
@@ -407,9 +416,15 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(res?.retried).toBe(false);
     expect(res?.updatedBindingAt).toBeInstanceOf(Date);
     expect(res?.evidenceSummary).toContain("1 unrecovered failure(s)");
-    expect(appendSpy).not.toHaveBeenCalled();
+    // Durable reservation is appended BEFORE send, and a matching release event is appended on definite rejection.
+    expect(appendSpy).toHaveBeenCalledTimes(2);
+    expect(appendSpy.mock.calls[0]?.[0]?.payload).toMatchObject({ t3AutoRetryBindingId: "bind-2" });
+    expect(appendSpy.mock.calls[1]?.[0]?.payload).toMatchObject({
+      t3AutoRetryReleasedBindingId: "bind-2",
+    });
 
-    // Also verify unexpected throw in controller.send preserves updatedBindingAt and never burns budget.
+    // On an ambiguous throw from controller.send, keep reservation consumed (fail-closed) and preserve updatedBindingAt.
+    appendSpy.mockClear();
     const throwingVerifier = createCloudT3Verifier({
       prisma,
       sandbox: {} as SandboxProvider,
@@ -449,6 +464,106 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     );
     expect(thrownRes?.retried).toBe(false);
     expect(thrownRes?.updatedBindingAt).toBeInstanceOf(Date);
-    expect(appendSpy).not.toHaveBeenCalled();
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    expect(appendSpy.mock.calls[0]?.[0]?.payload).toMatchObject({ t3AutoRetryBindingId: "bind-2" });
+
+    // If reservation append fails BEFORE dispatch, controller.send is NEVER called.
+    const neverCalledSend = vi.fn();
+    const failedAppendVerifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: failingPayload }),
+      controller: { send: neverCalledSend, interrupt: vi.fn() },
+      events: { append: vi.fn().mockRejectedValue(new Error("db write failed")) },
+      maxAutoRetries: 2,
+    });
+    const failedAppendRes = await failedAppendVerifier(
+      {
+        id: "bind-2",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m1"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done" },
+      },
+      failingPayload,
+    );
+    expect(failedAppendRes?.retried).toBe(false);
+    expect(failedAppendRes?.updatedBindingAt).toBeInstanceOf(Date);
+    expect(neverCalledSend).not.toHaveBeenCalled();
+  });
+
+  it("does not clear a failed test suite when a different suite under the same runner passes", () => {
+    const unrelatedPass = extractT3ActivityEvidence(
+      [
+        {
+          thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-1" },
+          items: [
+            {
+              position: 1,
+              runId: "run-1",
+              type: "command_execution",
+              status: "failed",
+              title: "pytest tests/test_auth.py",
+              text: "1 failed",
+            },
+            {
+              position: 2,
+              runId: "run-1",
+              type: "command_execution",
+              status: "completed",
+              title: "pytest tests/test_health.py",
+              text: "2 passed",
+            },
+          ],
+        },
+      ],
+      "run-1",
+    );
+    expect(unrelatedPass.unrecoveredFailedCommands).toHaveLength(1);
+    expect(unrelatedPass.unrecoveredFailedCommands[0]?.title).toBe("pytest tests/test_auth.py");
+
+    const fullSuitePass = extractT3ActivityEvidence(
+      [
+        {
+          thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-1" },
+          items: [
+            {
+              position: 1,
+              runId: "run-1",
+              type: "command_execution",
+              status: "failed",
+              title: "pytest tests/test_auth.py",
+              text: "1 failed",
+            },
+            {
+              position: 2,
+              runId: "run-1",
+              type: "command_execution",
+              status: "completed",
+              title: "pytest -v",
+              text: "10 passed",
+            },
+          ],
+        },
+      ],
+      "run-1",
+    );
+    expect(fullSuitePass.unrecoveredFailedCommands).toEqual([]);
   });
 });

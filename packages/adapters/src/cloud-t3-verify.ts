@@ -20,7 +20,8 @@ import {
 import { appendMemoryFact } from "./memory-tools.js";
 import type { T3ControlBinding, T3SessionController } from "./t3-session-control.js";
 import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
-import { type T3Observation, T3ThreadReadResult } from "./t3-thread-wake.js";
+import type { T3Observation } from "./t3-thread-wake.js";
+import { T3ThreadReadResult } from "./t3-thread-wake.js";
 import { loadTaskOwnerMessages } from "./task-context.js";
 
 export const MAX_CLOUD_T3_AUTO_RETRIES = 2;
@@ -390,41 +391,75 @@ export function createCloudT3Verifier(deps: {
           workPoolRunId: binding.workPoolRunId,
           holdingId: binding.holdingId,
         };
-        const fixPrompt = buildStructuredRetryPrompt(verdict, claimed.attempt, maxRetries);
-        let sent: { ok: boolean } = { ok: false };
+        // Persist durable retry reservation BEFORE dispatching so a crash or post-send append
+        // failure can never allow retries to exceed maxRetries.
+        const reservationId = randomUUID();
+        let reserved = false;
         try {
-          sent = await deps.controller.send(controlBinding, fixPrompt, signal, {
-            recordOwnerSteering: false,
+          await deps.events.append({
+            spaceId: binding.spaceId,
+            threadId: binding.threadId,
+            botId: binding.botId,
+            type: T3_AUTO_RETRY_EVENT_TYPE,
+            payload: {
+              t3AutoRetryBindingId: binding.id,
+              t3AutoRetryReservationId: reservationId,
+              attempt: claimed.attempt,
+              summary: verdict.summary,
+            },
           });
+          reserved = true;
         } catch (error) {
-          getLogger().warn("Cloud T3 auto-retry send threw; falling back to user wake", {
-            bindingId: binding.id,
-            attempt: claimed.attempt,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          getLogger().warn(
+            "Cloud T3 auto-retry reservation append failed; skipping retry and waking user",
+            {
+              bindingId: binding.id,
+              attempt: claimed.attempt,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
         }
-        if (sent.ok) {
-          // Record durable retry event only once dispatch succeeded (never burn budget on 503).
-          await deps.events
-            .append({
-              spaceId: binding.spaceId,
-              threadId: binding.threadId,
-              botId: binding.botId,
-              type: T3_AUTO_RETRY_EVENT_TYPE,
-              payload: {
-                t3AutoRetryBindingId: binding.id,
-                attempt: claimed.attempt,
-                summary: verdict.summary,
-              },
-            })
-            .catch(() => undefined);
-          getLogger().info("Cloud T3 cold verification triggered bounded auto-retry", {
-            bindingId: binding.id,
-            attempt: claimed.attempt,
-            maxRetries,
-            summary: verdict.summary,
-          });
-          return { retried: true, updatedBindingAt };
+        if (reserved) {
+          const fixPrompt = buildStructuredRetryPrompt(verdict, claimed.attempt, maxRetries);
+          let sent: { ok: boolean } | undefined;
+          try {
+            sent = await deps.controller.send(controlBinding, fixPrompt, signal, {
+              recordOwnerSteering: false,
+            });
+          } catch (error) {
+            getLogger().warn("Cloud T3 auto-retry send threw; falling back to user wake", {
+              bindingId: binding.id,
+              attempt: claimed.attempt,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          if (sent?.ok) {
+            getLogger().info("Cloud T3 cold verification triggered bounded auto-retry", {
+              bindingId: binding.id,
+              attempt: claimed.attempt,
+              maxRetries,
+              summary: verdict.summary,
+            });
+            return { retried: true, updatedBindingAt };
+          }
+          // Release the reserved slot ONLY on a definite dispatch rejection (`sent.ok === false`).
+          // Keep it consumed on an ambiguous throw where T3 may already have accepted the turn.
+          if (sent && !sent.ok) {
+            try {
+              await deps.events.append({
+                spaceId: binding.spaceId,
+                threadId: binding.threadId,
+                botId: binding.botId,
+                type: T3_AUTO_RETRY_EVENT_TYPE,
+                payload: {
+                  t3AutoRetryReleasedBindingId: binding.id,
+                  t3AutoRetryReservationId: reservationId,
+                },
+              });
+            } catch {
+              // Best-effort release; fail-closed against exceeding retry budget if DB write fails.
+            }
+          }
         }
       }
     }
@@ -558,14 +593,25 @@ async function countRetriesSinceLastHumanTurn(
   binding: { id: string; threadId: string; userId: string },
 ): Promise<number> {
   const since = await latestHumanBoundaryAt(prisma, binding);
-  return prisma.event.count({
-    where: {
-      threadId: binding.threadId,
-      type: T3_AUTO_RETRY_EVENT_TYPE,
-      createdAt: { gt: since },
-      payload: { path: ["t3AutoRetryBindingId"], equals: binding.id },
-    },
-  });
+  const [reserved, released] = await Promise.all([
+    prisma.event.count({
+      where: {
+        threadId: binding.threadId,
+        type: T3_AUTO_RETRY_EVENT_TYPE,
+        createdAt: { gt: since },
+        payload: { path: ["t3AutoRetryBindingId"], equals: binding.id },
+      },
+    }),
+    prisma.event.count({
+      where: {
+        threadId: binding.threadId,
+        type: T3_AUTO_RETRY_EVENT_TYPE,
+        createdAt: { gt: since },
+        payload: { path: ["t3AutoRetryReleasedBindingId"], equals: binding.id },
+      },
+    }),
+  ]);
+  return Math.max(0, reserved - released);
 }
 
 async function claimAutoRetrySlot(
@@ -594,14 +640,25 @@ async function claimAutoRetrySlot(
       return { allowed: false, attempt: 0 };
     }
     const since = await latestHumanBoundaryAt(tx as unknown as PrismaClient, binding);
-    const used = await tx.event.count({
-      where: {
-        threadId: binding.threadId,
-        type: T3_AUTO_RETRY_EVENT_TYPE,
-        createdAt: { gt: since },
-        payload: { path: ["t3AutoRetryBindingId"], equals: binding.id },
-      },
-    });
+    const [reserved, released] = await Promise.all([
+      tx.event.count({
+        where: {
+          threadId: binding.threadId,
+          type: T3_AUTO_RETRY_EVENT_TYPE,
+          createdAt: { gt: since },
+          payload: { path: ["t3AutoRetryBindingId"], equals: binding.id },
+        },
+      }),
+      tx.event.count({
+        where: {
+          threadId: binding.threadId,
+          type: T3_AUTO_RETRY_EVENT_TYPE,
+          createdAt: { gt: since },
+          payload: { path: ["t3AutoRetryReleasedBindingId"], equals: binding.id },
+        },
+      }),
+    ]);
+    const used = Math.max(0, reserved - released);
     if (used >= maxRetries) return { allowed: false, attempt: used };
     const bumped = new Date(Math.max(Date.now(), binding.updatedAt.getTime() + 1));
     await tx.t3ThreadBinding.update({
