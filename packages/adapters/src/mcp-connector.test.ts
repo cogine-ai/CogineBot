@@ -2713,6 +2713,129 @@ describe("plugin MCP dispatch settlement", () => {
   });
 });
 
+describe("cloud T3 discovery cache", () => {
+  it("reuses live cloud discovery within TTL, invalidates on allowlist/revision change, and clears on close", async () => {
+    const { cloudAccess, cloudComputer, cloudEndpoint, cloudIdentity } = await import(
+      "./cloud-t3-mcp.js"
+    );
+    const botId = "bot-cloud";
+    const computerId = "comp-cloud";
+    const identity = cloudIdentity(botId, computerId);
+    const server = {
+      ...SHARED_SERVER,
+      id: identity.id,
+      slug: identity.slug,
+      endpoint: cloudEndpoint,
+      revision: 1,
+      allowAllTools: false,
+      allowedTools: ["t3_project_list", "t3_thread_read"],
+    };
+    let listCalls = 0;
+    const sandbox = {
+      supportsCloudT3: vi.fn(async () => true),
+      async *execute(_computer: unknown, { argv }: { argv: string[] }) {
+        const packet = JSON.parse(Buffer.from(argv[1]!, "base64").toString());
+        const { method, id } = JSON.parse(packet.body);
+        if (method === "tools/list") listCalls += 1;
+        const result =
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "cloud-t3", version: "1" },
+              }
+            : method === "tools/list"
+              ? {
+                  tools: [
+                    {
+                      name: "t3_project_list",
+                      description: "list",
+                      inputSchema: { type: "object" },
+                    },
+                    {
+                      name: "t3_thread_read",
+                      description: "read",
+                      inputSchema: { type: "object" },
+                    },
+                  ],
+                }
+              : {};
+        yield {
+          type: "stdout" as const,
+          data: JSON.stringify({
+            status: id === undefined ? 202 : 200,
+            type: "application/json",
+            session: `sess-${listCalls}`,
+            body: id === undefined ? "" : JSON.stringify({ jsonrpc: "2.0", id, result }),
+          }),
+        };
+        yield { type: "exit" as const, code: 0 };
+      },
+    };
+    const prisma = {
+      mcpServer: {
+        findMany: vi.fn(async () => [{ ...server }]),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      bot: {
+        findFirst: vi.fn(async () => ({
+          computer: { providerRef: "container-1", homeKey: botId },
+        })),
+      },
+    };
+    const connector = new McpConnector(prisma as never, {} as never, {
+      cloud: { sandbox: sandbox as never, mode: "full-access" },
+    });
+    const makeContext = (access: "owner" | { threadId: string }) => ({
+      operationId: `op-${Math.random()}`,
+      traceId: "trace",
+      botId,
+      spaceId: "w1",
+      userId: "u1",
+      signal: new AbortController().signal,
+      [cloudComputer]: computerId,
+      [cloudAccess]: access,
+    });
+    try {
+      // First run discovers over container exec.
+      const first = await connector.discoverTools(makeContext("owner") as never);
+      expect(first.map((t) => t.route?.toolName)).toEqual(["t3_project_list", "t3_thread_read"]);
+      expect(listCalls).toBe(1);
+
+      // Second hot run reuses cached discovery without another tools/list exec.
+      const second = await connector.discoverTools(makeContext("owner") as never);
+      expect(second.map((t) => t.route?.toolName)).toEqual(["t3_project_list", "t3_thread_read"]);
+      expect(listCalls).toBe(1);
+
+      // Background wake filters cached tools down to read-only t3_thread_read without re-discovering.
+      const wake = await connector.discoverTools(makeContext({ threadId: "t1" }) as never);
+      expect(wake.map((t) => t.route?.toolName)).toEqual(["t3_thread_read"]);
+      expect(listCalls).toBe(1);
+
+      // Changing allowedTools (even without revision bump) invalidates cache and refreshes.
+      server.allowedTools = ["t3_thread_read"];
+      const updated = await connector.discoverTools(makeContext("owner") as never);
+      expect(updated.map((t) => t.route?.toolName)).toEqual(["t3_thread_read"]);
+      expect(listCalls).toBe(2);
+
+      // Bumping revision also invalidates cache and refreshes.
+      server.revision = 2;
+      const revised = await connector.discoverTools(makeContext("owner") as never);
+      expect(revised.map((t) => t.route?.toolName)).toEqual(["t3_thread_read"]);
+      expect(listCalls).toBe(3);
+
+      // Closing clears the discovery cache without leaving dangling entries.
+      await connector.close();
+      expect(
+        (connector as unknown as { cloudDiscoveryCache: Map<string, unknown> }).cloudDiscoveryCache
+          .size,
+      ).toBe(0);
+    } finally {
+      await connector.close();
+    }
+  });
+});
+
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
