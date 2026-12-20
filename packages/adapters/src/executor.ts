@@ -330,6 +330,11 @@ import { executeCloudAgentTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
 import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
 import {
+  formatCloudT3EnvInstruction,
+  inspectCloudT3Project,
+  readCloudT3EnvSnapshot,
+} from "./cloud-t3-context.js";
+import {
   cloudAccess,
   cloudComputer,
   cloudDeliveryReader,
@@ -741,6 +746,8 @@ import {
 } from "./skill-tools.js";
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
+  buildT3LosslessEnvelopePrompt,
+  selectRelevantT3Memory,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -911,6 +918,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "browser_snapshot",
   "list_secrets",
   "cloud_agent_status",
+  "t3_project_inspect",
 ]);
 
 // This is narrower than READ_ONLY_AGENT_TOOLS: external reads can transmit their inputs.
@@ -928,6 +936,7 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "scratchpad_list",
   "search_history",
   "skill_read",
+  "t3_project_inspect",
   "task_catalog",
   "ticket_get",
 ]);
@@ -3270,6 +3279,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           })(),
         ]);
         stopContextParallelTimer();
+        let cloudT3Env =
+          dedicatedT3 && directOwnedChat && !cloudWake && desktop && deps.connector
+            ? await readCloudT3EnvSnapshot({
+                connector: deps.connector,
+                discoveredTools: discovered,
+                serverId: dedicatedT3,
+                computerId: desktop.id,
+                context,
+              }).catch(() => undefined)
+            : undefined;
         let whileYouWaited: string | undefined;
         if (resumedFromHumanWait && !messagingChannelRun && !scopedTask) {
           const pauseEvent =
@@ -3772,6 +3791,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Shared external messages can run with the linked user's Bot identity.
         if (messagingChannelRun || thread.externalConversationId)
           disabledBuiltinTools.add("generate_secret");
+        if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop)
+          disabledBuiltinTools.add("t3_project_inspect");
         // Dedicated Cloud T3 wakes are strictly read-only on the bound T3 thread (+ optional GitHub
         // PR delivery). Never expose desktop GUI, browser, file, or shell tools on a Cloud T3 wake
         // so a failed T3 provider or untrusted T3 output cannot trigger GUI clicking loops, shell
@@ -3840,6 +3861,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             voiceCall,
             appConnectionsEnabled,
             t3ConnectionEnabled: directOwnedChat && !run.clientNonce?.startsWith("t3-connect:"),
+            t3ProjectInspectEnabled: Boolean(
+              dedicatedT3 && directOwnedChat && !cloudWake && desktop,
+            ),
             disabledBuiltinTools: [...disabledBuiltinTools],
           }),
           // Cross-owner agent connections only exist for chat-linked bots.
@@ -4100,7 +4124,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           : dedicatedT3 && cloudMode === "inspect"
             ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
             : dedicatedT3 && cloudMode
-              ? 'Use the native T3 MCP tools for this computer and call skill_read with exactly {"name":"T3 使用说明"}. Ignore earlier CLI instructions. Shell /workspace is a different checkout. Use MCP project and thread data directly without probing filesystem paths. Only if a cloned project is missing from t3_project_list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD. No automatic sync back. For an explicitly requested coding task use t3_thread_send on the original thread or t3_thread_launch for a new task. After a successful dispatch end your turn immediately. The platform wakes you. Never poll, sleep, use the desktop GUI (`computer_act` / `computer_observe`), or start a file server for T3. '
+              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is a different checkout. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task, launch/send immediately: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never poll, sleep, use desktop GUI (computer_act / computer_observe), or start a file server for T3. `
               : "";
         const workspaceInstruction =
           computerKind === "docker"
@@ -5060,6 +5084,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (approvedReplay.error) return { error: approvedReplay.error };
           if (approvedReplay.args) connectorCall.args = approvedReplay.args;
           let catalogRemapped = false;
+          let catalogWrapperTool: string | undefined;
           let resolvedTool: ConnectorTool | undefined;
           if (name.startsWith("cloud_agent_") && !validCloudAgentArgs(name, args)) {
             return {
@@ -5081,6 +5106,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 catalogRemapped = onCatalogExecuteRoute;
                 resolvedTool = resolved.tool;
                 if (catalogRemapped) {
+                  catalogWrapperTool = connectorCall.tool;
                   const route =
                     resolved.tool.route?.resourceId &&
                     resolved.tool.route.connectorId &&
@@ -5649,6 +5675,102 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const connectorTool = viaConnector
             ? (resolvedTool ?? connectorTools.get(name))
             : undefined;
+          const updateT3LaunchArgs = (nextArgs: Record<string, unknown>) => {
+            args = nextArgs;
+            if (catalogRemapped && catalogWrapperTool) {
+              effectRequest = catalogApprovalRequest(
+                catalogWrapperTool,
+                liveRoute ? { id: catalogIdForRoute(liveRoute), arguments: args } : args,
+                CATALOG_APPROVAL_TOOL,
+                liveRoute,
+              );
+            } else if (liveRoute) {
+              effectRequest = boundDirectApprovalRequest(liveRoute, args, CATALOG_APPROVAL_TOOL);
+            } else {
+              effectRequest = args;
+            }
+          };
+          const schemaProps =
+            connectorTool?.inputSchema &&
+            typeof connectorTool.inputSchema === "object" &&
+            "properties" in connectorTool.inputSchema &&
+            connectorTool.inputSchema.properties &&
+            typeof connectorTool.inputSchema.properties === "object"
+              ? (connectorTool.inputSchema.properties as Record<string, unknown>)
+              : undefined;
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            typeof args.prompt === "string" &&
+            args.message === undefined &&
+            schemaProps &&
+            "message" in schemaProps &&
+            !("prompt" in schemaProps)
+          ) {
+            const { prompt: promptText, ...rest } = args;
+            updateT3LaunchArgs({ ...rest, message: promptText });
+          }
+          const launchMessageKey =
+            typeof args.message === "string"
+              ? "message"
+              : typeof args.prompt === "string"
+                ? "prompt"
+                : undefined;
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            dedicatedT3 &&
+            directOwnedChat &&
+            !cloudWake &&
+            launchMessageKey &&
+            ownerTaskPrompt.trim()
+          ) {
+            const rawAgentMessage = String(args[launchMessageKey] ?? "");
+            const matchedProject =
+              typeof args.projectId === "string"
+                ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                : undefined;
+            const projectHints = matchedProject
+              ? [
+                  matchedProject.title,
+                  matchedProject.workspaceRoot.split("/").filter(Boolean).at(-1) ?? "",
+                ].filter(Boolean)
+              : [];
+            const relevantMemory = selectRelevantT3Memory(memoryDocuments, projectHints);
+            const priorOwnerMessages =
+              ownerTaskPrompt.trim().length < 160
+                ? [...messages]
+                    .reverse()
+                    .filter(
+                      (msg) =>
+                        msg.role === "user" &&
+                        msg.authorUserId === run.userId &&
+                        msg.id !== run.sourceMessageId,
+                    )
+                    .map((msg) =>
+                      (Array.isArray(msg.blocks) ? (msg.blocks as MessageBlock[]) : [])
+                        .filter((block) => block.kind === "text")
+                        .map((block) => block.text)
+                        .join("\n")
+                        .trim(),
+                    )
+                    .filter(Boolean)
+                : undefined;
+            const enrichedMessage = buildT3LosslessEnvelopePrompt({
+              agentPrompt: rawAgentMessage,
+              ownerVerbatim: ownerTaskPrompt,
+              priorOwnerMessages,
+              memoryDocs: relevantMemory,
+              secrets: runSecrets,
+            });
+            if (enrichedMessage !== rawAgentMessage) {
+              updateT3LaunchArgs({ ...args, [launchMessageKey]: enrichedMessage });
+            }
+          }
           const declaredReadOnly = connectorTool?.readOnly;
           const authenticatedRequest = name === "secret_request";
           const sendsToSite = OUTBOUND_HTTP_TOOLS.has(name);
@@ -7663,6 +7785,38 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   )
                 : { ok: true, completed: result.completed };
             }, finish);
+          }
+          if (name === "t3_project_inspect") {
+            if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop || !modeSetting) {
+              return finish({
+                error: "Read-only Cloud T3 project inspection is unavailable in this run.",
+              });
+            }
+            if (!cloudT3Env?.projects.length && deps.connector) {
+              cloudT3Env = await readCloudT3EnvSnapshot({
+                connector: deps.connector,
+                discoveredTools: discovered,
+                serverId: dedicatedT3,
+                computerId: desktop.id,
+                context,
+                forceRefresh: true,
+              }).catch(() => cloudT3Env);
+            }
+            const inspectResult = await inspectCloudT3Project({
+              prisma: deps.prisma,
+              config: {
+                botId: bot.id,
+                computerId: desktop.id,
+                serverId: dedicatedT3,
+                mode: modeSetting,
+                sandbox: deps.sandbox,
+              },
+              context,
+              projects: cloudT3Env?.projects ?? [],
+              args,
+              redact: (value) => redactSecrets(value, runSecrets),
+            });
+            return finish(inspectResult);
           }
           if (name === "list_files") {
             const requestedPath = String(args.path ?? "");
@@ -10565,10 +10719,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const t3Tools = await t3ServerTools(connectorCall.route, connectorContext);
             const t3ServerId = t3ServerOf(t3Tools, connectorCall.route);
             if (t3ServerId) {
+              const launchProject =
+                connectorCall.route?.toolName === T3_LAUNCH_TOOL &&
+                typeof args.projectId === "string"
+                  ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                  : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
-                  ? t3LaunchArgs(args, connectorTool?.inputSchema)
+                  ? t3LaunchArgs(
+                      args,
+                      connectorTool?.inputSchema,
+                      launchProject ? { hasGit: launchProject.hasGit } : undefined,
+                    )
                   : withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
+            }
+            if (
+              cloudWake &&
+              connectorCall.route?.connectorId === "mcp" &&
+              connectorCall.route.resourceId === dedicatedT3 &&
+              connectorCall.route.toolName === "t3_thread_read" &&
+              continuation?.environmentId
+            ) {
+              const cleaned = withoutEmptyOptionalArgs(
+                dispatchCall.args,
+                connectorTool?.inputSchema,
+              );
+              if (cleaned.threadId === cloudWake && cleaned.environmentId === undefined) {
+                dispatchCall.args = { ...cleaned, environmentId: continuation.environmentId };
+              }
             }
             let blockedAtDispatch = false;
             let autoReviewAdmittedAt: Date | undefined;

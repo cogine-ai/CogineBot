@@ -4,7 +4,7 @@ import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
 import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { t3SessionLink } from "@rakazo/contracts";
 import { Button, cn } from "@rakazo/ui-web";
-import { ExternalLink, TriangleAlert, X } from "lucide-react";
+import { ExternalLink, Send, Square, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../lib/rpc";
 import { transcriptIsNearEnd } from "../lib/transcript-scroll";
@@ -33,6 +33,10 @@ export function T3SessionPanel({
   const [page, setPage] = useState<T3SessionPage>();
   const [error, setError] = useState<"denied" | "connection">();
   const [retrying, setRetrying] = useState(false);
+  const [steerInput, setSteerInput] = useState("");
+  const [steering, setSteering] = useState(false);
+  const [interrupting, setInterrupting] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
   const retry = useRef<() => void>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
@@ -47,6 +51,7 @@ export function T3SessionPanel({
     setError(undefined);
     setPage(undefined);
     setRetrying(false);
+    setControlError(null);
     followOutput.current = true;
 
     async function read() {
@@ -124,6 +129,45 @@ export function T3SessionPanel({
     blocked: t`Blocked`,
     completed: t`Completed`,
     failed: t`Failed`,
+  };
+
+  const handleSteerSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const message = steerInput.trim();
+    if (!message || steering) return;
+    setSteering(true);
+    setControlError(null);
+    try {
+      await rpc.mcp.t3SessionSend({ environmentId, threadId, message }, { context: { spaceId } });
+      setSteerInput("");
+      retry.current?.();
+    } catch (cause) {
+      setControlError(
+        cause instanceof ORPCError && cause.message
+          ? cause.message
+          : t`Could not send steering message to T3.`,
+      );
+    } finally {
+      setSteering(false);
+    }
+  };
+
+  const handleInterrupt = async () => {
+    if (interrupting) return;
+    setInterrupting(true);
+    setControlError(null);
+    try {
+      await rpc.mcp.t3SessionInterrupt({ environmentId, threadId }, { context: { spaceId } });
+      retry.current?.();
+    } catch (cause) {
+      setControlError(
+        cause instanceof ORPCError && cause.message
+          ? cause.message
+          : t`Could not stop the T3 session.`,
+      );
+    } finally {
+      setInterrupting(false);
+    }
   };
 
   return (
@@ -254,6 +298,45 @@ export function T3SessionPanel({
             : null}
         </ol>
       </div>
+      {page ? (
+        <form
+          onSubmit={(event) => void handleSteerSubmit(event)}
+          className="shrink-0 border-t border-border px-4 py-3"
+        >
+          {controlError ? (
+            <p role="alert" className="mb-2 text-xs text-destructive">
+              {controlError}
+            </p>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={steerInput}
+              onChange={(event) => setSteerInput(event.target.value)}
+              placeholder={t`Steer or follow up directly in T3…`}
+              disabled={steering}
+              className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            {page.status === "running" || page.status === "blocked" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={interrupting}
+                onClick={() => void handleInterrupt()}
+                title={t`Stop T3 session`}
+              >
+                <Square size={12} aria-hidden="true" className="mr-1" />
+                {interrupting ? t`Stopping…` : t`Stop`}
+              </Button>
+            ) : null}
+            <Button type="submit" size="sm" disabled={steering || !steerInput.trim()}>
+              <Send size={13} aria-hidden="true" className="mr-1" />
+              {steering ? t`Sending…` : t`Send`}
+            </Button>
+          </div>
+        </form>
+      ) : null}
       {dialog}
     </section>
   );
