@@ -121,6 +121,9 @@ beforeEach(() => {
     if (url.endsWith("/im/v1/messages")) {
       return { code: 0, data: { message_id: "om-reply" } };
     }
+    if (url.endsWith("/im/v1/chats/oc-group")) {
+      return { code: 0, data: { name: "Product Group" } };
+    }
     if (url.endsWith("/im/v1/chats")) {
       return { code: 0, data: { chat_id: "oc-test" } };
     }
@@ -234,14 +237,126 @@ describe("Lark messaging conformance", () => {
   });
 
   it.each([
-    ["group", "ou-test"],
-    ["p2p", "ou-bot"],
-  ])("ignores %s messages from %s", async (chatType, sender) => {
+    ["group without bot mention", message("group", "ou-test")],
+    [
+      "group mentioning someone else",
+      (() => {
+        const payload = message("group", "ou-test");
+        payload.event.message.content = JSON.stringify({ text: "@_user_1 hello" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_user_1", name: "Colleague", id: { open_id: "ou-other" } }],
+        });
+        return payload;
+      })(),
+    ],
+    [
+      "group @all announcement",
+      (() => {
+        const payload = message("group", "ou-test");
+        payload.event.message.content = JSON.stringify({ text: "@_all release notes" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_all", name: "all" }],
+        });
+        return payload;
+      })(),
+    ],
+    ["p2p from self", message("p2p", "ou-bot")],
+    [
+      "group from another bot app",
+      (() => {
+        const payload = message("group", "ou-other-bot");
+        payload.event.sender.sender_type = "app";
+        payload.event.message.content = JSON.stringify({ text: "@_user_1 ping" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+        });
+        return payload;
+      })(),
+    ],
+  ])("ignores %s", async (_label, payload) => {
     const { surface, events } = createSurface();
-    expect((await surface.handleWebhook("lark", webhook(message(chatType, sender))))?.status).toBe(
-      200,
-    );
+    expect((await surface.handleWebhook("lark", webhook(payload)))?.status).toBe(200);
     expect(events).toEqual([]);
+  });
+
+  it("rejects webhooks whose header app_id does not match the configured app", async () => {
+    const { surface, events } = createSurface();
+    const payload = message("p2p", "ou-test");
+    Object.assign(payload.header, { app_id: "cli-other-app" });
+    expect((await surface.handleWebhook("lark", webhook(payload)))?.status).toBe(403);
+    expect(events).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "delivers @-mentioned group messages with group name and posts replies to the group (encrypted: %s)",
+    async (encrypted) => {
+      const { surface, events } = createSurface(encrypted);
+      const payload = message("group", "ou-test");
+      payload.event.message.chat_id = "oc-group";
+      payload.event.message.content = JSON.stringify({ text: "@_user_1 check build status" });
+      Object.assign(payload.event.message, {
+        mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+      });
+      const response = await surface.handleWebhook(
+        "lark",
+        encrypted ? encryptedWebhook(payload) : webhook(payload),
+      );
+      expect(response?.status).toBe(200);
+      const expectedThreadId = encodeThreadId({ chatId: "oc-group" });
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "message",
+          provider: "lark",
+          isDirect: false,
+          threadId: expectedThreadId,
+          channelName: "Product Group",
+          from: "ou-test",
+          fromLabel: "Test user",
+          handle: "om-test",
+          content: "@Test bot check build status",
+        }),
+      ]);
+      expect(
+        await surface.sendToThread(
+          { threadId: expectedThreadId, body: "Build is green." },
+          context,
+        ),
+      ).toEqual({ handle: "om-reply" });
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "POST",
+          params: { receive_id_type: "chat_id" },
+          data: {
+            receive_id: "oc-group",
+            msg_type: "post",
+            content: JSON.stringify({
+              zh_cn: { content: [[{ tag: "md", text: "Build is green." }]] },
+            }),
+          },
+        }),
+      );
+    },
+  );
+
+  it("normalizes group topic replies to the stable group channel threadId and tolerates missing chat-read permission", async () => {
+    const { surface, events } = createSurface();
+    const payload = message("group", "ou-test");
+    payload.event.message.chat_id = "oc-no-perm";
+    payload.event.message.content = JSON.stringify({ text: "@_user_1 topic follow-up" });
+    Object.assign(payload.event.message, {
+      thread_id: "omt-topic-1",
+      mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+    });
+    const response = await surface.handleWebhook("lark", webhook(payload));
+    expect(response?.status).toBe(200);
+    expect(events).toEqual([
+      expect.objectContaining({
+        isDirect: false,
+        threadId: encodeThreadId({ chatId: "oc-no-perm" }),
+        channelName: null,
+        content: "@Test bot topic follow-up",
+      }),
+    ]);
   });
 
   it("returns a retryable failure when inbound persistence fails", async () => {

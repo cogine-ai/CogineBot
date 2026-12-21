@@ -42,6 +42,9 @@ export class LarkAdapterBase {
   async removeReaction(): Promise<never> {
     throw new NotImplementedError("Lark reactions are not supported");
   }
+  groupName(_chatId: string): string | null {
+    return null;
+  }
 }
 
 /** Keeps both the implementation and official SDK out of unconfigured processes. */
@@ -84,6 +87,9 @@ export class LazyLarkAdapter extends LarkAdapterBase implements Adapter {
   }
   async openDM(userId: string) {
     return (await this.load()).openDM(userId);
+  }
+  override groupName(chatId: string): string | null {
+    return this.implementation?.groupName(chatId) ?? null;
   }
   async disconnect() {
     await this.implementation?.disconnect();

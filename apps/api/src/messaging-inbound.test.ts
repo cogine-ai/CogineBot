@@ -2049,4 +2049,94 @@ describe("teamChatSenderCanWakeMessageRoutines", () => {
       }),
     ).resolves.toBe(false);
   });
+
+  it("invites a linked Lark owner on first group @mention, then wakes their bot after YES approval", async () => {
+    const larkIdentity = {
+      id: "mi-lark-1",
+      provider: "lark",
+      address: "ou-owner",
+      dmThreadId: "lark:b2MtZG0",
+      userId: "user-1",
+      spaceId: "ws-1",
+      botId: "bot-1",
+      verifiedAt: new Date(),
+      lastInboundAt: null,
+      outboundSinceInbound: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const deps = createDeps({ identity: larkIdentity });
+    const larkChannel = {
+      id: "ch-lark-1",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXA",
+      name: "研发群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    // 1. First @mention in the Feishu group sends a DM invite and does not run the bot yet.
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-1",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner",
+      fromLabel: "Zen",
+      channelName: "研发群",
+      participants: [],
+      content: "@Chief 查下生产状态",
+      mediaUrl: null,
+    });
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.outboundRows.some((row) => row.kind === "intro")).toBe(false);
+    expect(
+      deps.outboundRows.some(
+        (row) => row.kind === "dm" && String(row.body).includes('"研发群" was linked'),
+      ),
+    ).toBe(true);
+
+    // 2. Owner approves in Feishu DM (mark the member approved as applyOwnerCommand does).
+    const membership = deps.prisma.messagingChannelMember.findUnique;
+    const memberRow = await membership({
+      where: { channelId_address: { address: "ou-owner" } },
+    });
+    expect(memberRow).toMatchObject({ address: "ou-owner", status: "invited" });
+    (memberRow as Record<string, unknown>).id = "cm-lark-1";
+    (memberRow as Record<string, unknown>).status = "approved";
+
+    // 3. Subsequent @mention in the Feishu group delivers channel_message and enqueues a run.
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-2",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner",
+      fromLabel: "Zen",
+      channelName: "研发群",
+      participants: [],
+      content: "@Chief 查下生产状态",
+      mediaUrl: null,
+    });
+    expect(deps.sendUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: "bot-1",
+        trigger: "messaging",
+        blocks: [
+          expect.objectContaining({
+            kind: "channel_message",
+            provider: "lark",
+            channelId: "ch-lark-1",
+            fromAddress: "ou-owner",
+            text: "@Chief 查下生产状态",
+          }),
+        ],
+      }),
+    );
+    expect(deps.enqueue).toHaveBeenCalled();
+  });
 });

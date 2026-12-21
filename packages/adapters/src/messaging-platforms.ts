@@ -296,20 +296,23 @@ export function messagingPlatformsFromEnv(
   // token the adapter accepts unsigned webhook posts. Encrypt key and
   // domain are optional (event encryption / open.feishu.cn vs open.larksuite.com).
   if (env.larkAppId && env.larkAppSecret && env.larkVerificationToken) {
+    const adapter = new LazyLarkAdapter({
+      ...(options.larkTransport ? { httpInstance: options.larkTransport } : {}),
+      appId: env.larkAppId,
+      appSecret: env.larkAppSecret,
+      verificationToken: env.larkVerificationToken,
+      // Explicit defaults prevent the adapter from rereading untrimmed process.env values.
+      encryptKey: env.larkEncryptKey ?? "",
+      domain: env.larkDomain?.toLowerCase() === "lark" ? Domain.Lark : Domain.Feishu,
+    });
     platforms.push({
       provider: "lark",
-      capabilities: { direct: true, groups: false, typing: false },
+      capabilities: { direct: true, groups: true, typing: false },
       // Webhook-only: ws/long-connection incoming would consume events so
       // the HTTP webhook at /api/v1/messaging/webhook/lark never sees them.
-      adapter: new LazyLarkAdapter({
-        ...(options.larkTransport ? { httpInstance: options.larkTransport } : {}),
-        appId: env.larkAppId,
-        appSecret: env.larkAppSecret,
-        verificationToken: env.larkVerificationToken,
-        // Explicit defaults prevent the adapter from rereading untrimmed process.env values.
-        encryptKey: env.larkEncryptKey ?? "",
-        domain: env.larkDomain?.toLowerCase() === "lark" ? Domain.Lark : Domain.Feishu,
-      }),
+      adapter,
+      channelName: (raw) => larkGroupName(raw, adapter),
+      redeliveryKeys: larkRedeliveryKeys,
       classifyRejection: (error) => {
         const code = asRecord(error)?.providerCode;
         if (typeof code === "number" && [230001, 230002, 230013, 99991403, 99992355].includes(code))
@@ -594,6 +597,19 @@ export function parseWhatsAppStatuses(
 function slackRedeliveryKeys(payload: unknown): string[] {
   const eventId = stringField(asRecord(payload) ?? {}, "event_id");
   return eventId ? [`slack:event-delivered:${eventId}`] : [];
+}
+
+/** Feishu/Lark v2 event_id marker so failed inbound deliveries clear dedupe on retry. */
+function larkRedeliveryKeys(payload: unknown): string[] {
+  const header = asRecord(asRecord(payload)?.header);
+  const eventId = header ? stringField(header, "event_id") : undefined;
+  return eventId ? [`lark:event-delivered:${eventId}`] : [];
+}
+
+function larkGroupName(raw: unknown, adapter: Pick<LazyLarkAdapter, "groupName">): string | null {
+  const msg = asRecord(asRecord(raw)?.message);
+  const chatId = msg ? stringField(msg, "chat_id") : undefined;
+  return chatId ? adapter.groupName(chatId) : null;
 }
 
 export function enrichSlackTeamRoom(

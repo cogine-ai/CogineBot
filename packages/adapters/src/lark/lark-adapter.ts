@@ -12,7 +12,13 @@ interface WebhookPayload {
   type?: string;
   token?: string;
   challenge?: string;
-  header?: { token?: string; event_type?: string };
+  header?: {
+    token?: string;
+    event_type?: string;
+    event_id?: string;
+    app_id?: string;
+    tenant_key?: string;
+  };
   event?: LarkMessageEvent;
 }
 
@@ -23,11 +29,13 @@ interface LarkMessageEvent {
     chat_id: string;
     chat_type: string;
     thread_id?: string;
+    root_id?: string;
+    parent_id?: string;
     create_time: string;
     update_time?: string;
     message_type: string;
     content: string;
-    mentions?: { key: string; name: string; id: { open_id?: string } }[];
+    mentions?: { key: string; name: string; id?: { open_id?: string } }[];
   };
 }
 
@@ -62,7 +70,7 @@ function boundedHttp(http: Pick<LarkSdk.HttpInstance, "request">): LarkSdk.HttpI
   };
 }
 
-/** Webhook-only direct messaging; the SDK owns HTTP, domains and tenant tokens. */
+/** Webhook-only direct and @-mentioned group messaging; the SDK owns HTTP, domains and tenant tokens. */
 export class LarkAdapter extends LarkAdapterBase implements Adapter {
   readonly name = "lark";
   private readonly client: LarkSdk.Client;
@@ -70,6 +78,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
   private botId = "";
   private botName = "lark";
   private readonly directChats = new Set<string>();
+  private readonly chatNames = new Map<string, string>();
   private readonly users = new Map<string, string>();
 
   constructor(
@@ -97,6 +106,9 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
   }
   async initialize(chat: ChatInstance) {
     this.chat = chat;
+    await this.loadBotInfo();
+  }
+  private async loadBotInfo() {
     const info = checked(
       await this.client.request<{
         code?: number;
@@ -109,7 +121,18 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
   }
   async disconnect() {
     this.directChats.clear();
+    this.chatNames.clear();
     this.users.clear();
+  }
+  override groupName(chatId: string): string | null {
+    return this.chatNames.get(chatId) ?? null;
+  }
+  private rememberChatName(chatId: string, name: string) {
+    if (this.chatNames.size >= 500 && !this.chatNames.has(chatId)) {
+      const oldest = this.chatNames.keys().next().value;
+      if (oldest !== undefined) this.chatNames.delete(oldest);
+    }
+    this.chatNames.set(chatId, name);
   }
 
   async handleWebhook(request: Request, options?: WebhookOptions): Promise<Response> {
@@ -142,6 +165,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
       }
     }
     if (!payload || typeof payload !== "object") return forbidden();
+    if (payload.header?.app_id && payload.header.app_id !== this.config.appId) return forbidden();
     const token = payload.header?.token ?? payload.token;
     if (typeof token !== "string" || !equal(token, this.config.verificationToken))
       return forbidden();
@@ -149,17 +173,37 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
     if (payload.header?.event_type !== "im.message.receive_v1") return Response.json({});
     const raw = payload.event as LarkMessageEvent;
     if (!raw?.message || !raw.sender) return Response.json({});
-    if (raw.message.chat_type !== "p2p" || raw.sender.sender_id?.open_id === this.botId)
+    const isDirect = raw.message.chat_type === "p2p";
+    const isGroup = raw.message.chat_type === "group";
+    if (!isDirect && !isGroup) return Response.json({});
+    if (raw.sender.sender_type === "bot" || raw.sender.sender_type === "app")
       return Response.json({});
-    this.directChats.add(raw.message.chat_id);
+    if (!this.botId) await this.loadBotInfo();
+    if (raw.sender.sender_id?.open_id === this.botId) return Response.json({});
+    if (isGroup && !mentionsBot(raw.message.mentions, this.botId)) return Response.json({});
+    if (isDirect) this.directChats.add(raw.message.chat_id);
+    else this.directChats.delete(raw.message.chat_id);
     if (!this.chat) throw new Error("Lark adapter is not initialized");
+    const encodedThreadId = this.encodeThreadId({
+      chatId: raw.message.chat_id,
+      ...(!isGroup && raw.message.thread_id ? { threadId: raw.message.thread_id } : {}),
+    });
     this.chat.processMessage(
       this,
-      this.encodeThreadId({
-        chatId: raw.message.chat_id,
-        ...(raw.message.thread_id ? { threadId: raw.message.thread_id } : {}),
-      }),
+      encodedThreadId,
       async () => {
+        if (isGroup && !this.chatNames.has(raw.message.chat_id)) {
+          try {
+            const chatName = checked(
+              await this.client.im.chat.get({ path: { chat_id: raw.message.chat_id } }),
+            ).data?.name;
+            if (typeof chatName === "string" && chatName.trim()) {
+              this.rememberChatName(raw.message.chat_id, chatName.trim());
+            }
+          } catch {
+            /* Missing chat-read permissions must not block inbound group delivery. */
+          }
+        }
         const message = this.parseMessage(raw);
         const id = message.author.userId;
         let name = this.users.get(id);
@@ -199,7 +243,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
       id: msg.message_id,
       threadId: this.encodeThreadId({
         chatId: msg.chat_id,
-        ...(msg.thread_id ? { threadId: msg.thread_id } : {}),
+        ...(msg.chat_type !== "group" && msg.thread_id ? { threadId: msg.thread_id } : {}),
       }),
       text,
       formatted,
@@ -208,13 +252,11 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
         userId: id || "unknown",
         userName: name,
         fullName: name,
-        isBot: event.sender.sender_type === "bot",
-        isMe: id === this.botId,
+        isBot: event.sender.sender_type === "bot" || event.sender.sender_type === "app",
+        isMe: Boolean(this.botId) && id === this.botId,
       },
       attachments: [],
-      isMention:
-        msg.chat_type === "p2p" ||
-        (msg.mentions?.some((mention) => mention.id.open_id === this.botId) ?? false),
+      isMention: msg.chat_type === "p2p" || mentionsBot(msg.mentions, this.botId),
       metadata: {
         dateSent: new Date(Number(msg.create_time)),
         edited: msg.update_time != null && msg.update_time !== msg.create_time,
@@ -300,6 +342,10 @@ function equal(a: string, b: string) {
 }
 function forbidden() {
   return new Response("Forbidden", { status: 403 });
+}
+function mentionsBot(mentions: LarkMessageEvent["message"]["mentions"], botId: string): boolean {
+  if (!botId || !Array.isArray(mentions)) return false;
+  return mentions.some((mention) => mention.id?.open_id === botId);
 }
 
 function inboundText(
