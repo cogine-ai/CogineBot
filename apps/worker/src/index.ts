@@ -21,6 +21,7 @@ import {
   CodexCatalogCache,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
+  createCloudT3Verifier,
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
@@ -32,7 +33,9 @@ import {
   createRunExecutor,
   createRunSandbox,
   createRunSecretWriter,
+  createRuntimeColdReviewJudge,
   createT3AttachmentSource,
+  createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -87,6 +90,7 @@ import {
   isTooManyDatabaseConnections,
   parsePositiveInteger,
   pushSessionExpiresAt,
+  recordUsage,
   runAsSystem,
   verifyRealtimeDatabase,
   verifyRuntimeDatabase,
@@ -277,7 +281,15 @@ async function main() {
     connector: mcp,
     allowPrivateEndpoint,
   });
+  const memoryStore = new MarkdownMemoryStore(prisma);
   const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
+  const t3SessionController = createT3SessionController({
+    prisma,
+    jobs,
+    events,
+    connector: mcp,
+    cloudMode: cloudT3.mode,
+  });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -287,7 +299,7 @@ async function main() {
       logger.warn(`${message}. Live model discovery is disabled.`),
     ),
     sandbox,
-    memory: new MarkdownMemoryStore(prisma),
+    memory: memoryStore,
     memoryProviders,
     home,
     artifacts,
@@ -388,6 +400,21 @@ async function main() {
     t3Watch: {
       readThread: readT3Thread,
       pushHealthy: () => t3Push.healthy(),
+      verifyCompletedCloudT3: createCloudT3Verifier({
+        prisma,
+        sandbox,
+        readThread: readT3Thread,
+        controller: t3SessionController,
+        events,
+        memory: memoryStore,
+        coldReviewJudge: createRuntimeColdReviewJudge({
+          runtime,
+          resolveModel: (scope) => executor.resolveModel(scope).catch(() => undefined),
+          onUsage: async (event, scope) => {
+            await recordUsage(prisma, event, { ...scope, operationKind: "setup" });
+          },
+        }),
+      }),
     },
   });
   const reconciler = createJobReconciler({

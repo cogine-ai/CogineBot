@@ -160,6 +160,8 @@ export type T3Observation = {
   messagesIncomplete?: boolean;
   /** When the currently followed run started/was requested (used for adaptive Cloud T3 polling). */
   runStartedAt?: Date | null;
+  /** Deterministic evidence + independent cold verification summary (anti-hallucination check). */
+  verificationSummary?: string;
 };
 
 export type T3BindingState = {
@@ -498,6 +500,7 @@ export function buildT3WakePrompt(
           observation.pending ? pendingText(observation.pending) : ""
         }`.trim(),
     ...messageLines(messages, observation.messagesIncomplete),
+    ...(observation.verificationSummary ? ["", observation.verificationSummary] : []),
   ];
   return lines.join("\n");
 }

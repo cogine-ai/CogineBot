@@ -18,6 +18,7 @@ import {
   cloudIdentity,
   cloudModeSetting,
 } from "./cloud-t3-mcp.js";
+import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import {
   applyT3Observation,
@@ -26,6 +27,7 @@ import {
 } from "./t3-thread-binding.js";
 import {
   decideT3Wake,
+  isCloudT3ServerId,
   isT3TerminalStatus,
   readT3ThreadObservation,
   T3_MAX_READ_ERRORS,
@@ -204,6 +206,8 @@ export type T3PollDeps = {
   readThread: T3ThreadReader;
   /** True while the push stream is delivering changes, so reads only reconcile. */
   pushHealthy?: () => boolean;
+  /** Optional post-completion deterministic verification & bounded auto-retry hook for Cloud T3. */
+  verifyCompletedCloudT3?: CloudT3Verifier;
 };
 
 /**
@@ -233,7 +237,9 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         })
       : undefined;
     if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
-      if (decideT3Wake(binding, observation).wake) {
+      const plannedWake = decideT3Wake(binding, observation).wake;
+      let observedBindingAt = binding.updatedAt;
+      if (plannedWake) {
         const complete = await readWakeMessages(
           deps.readThread,
           binding,
@@ -241,10 +247,27 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         );
         if (complete) observation.messages = complete;
         else observation.messagesIncomplete = true;
+
+        if (
+          deps.verifyCompletedCloudT3 &&
+          plannedWake.reason === "terminal" &&
+          observation.status === "completed" &&
+          isCloudT3ServerId(binding.serverId) &&
+          !binding.workPoolRunId
+        ) {
+          const verified = await deps
+            .verifyCompletedCloudT3(binding, observation, read.ok ? read.data : undefined)
+            .catch(() => undefined);
+          if (verified?.updatedBindingAt) observedBindingAt = verified.updatedBindingAt;
+          if (verified?.retried) return;
+          if (verified?.evidenceSummary) {
+            observation.verificationSummary = verified.evidenceSummary;
+          }
+        }
       }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
-        observedBindingAt: binding.updatedAt,
+        observedBindingAt,
       });
     } else if (!read.ok && read.paused) {
       // An operator pause is not a failed read. Retain the watch and its idle hold.
