@@ -2728,15 +2728,17 @@ describe("cloud T3 discovery cache", () => {
       endpoint: cloudEndpoint,
       revision: 1,
       allowAllTools: false,
-      allowedTools: ["t3_project_list", "t3_thread_read"],
+      allowedTools: ["t3_project_list", "t3_thread_read", "t3_thread_send"],
     };
     let listCalls = 0;
+    let sendCalls = 0;
     const sandbox = {
       supportsCloudT3: vi.fn(async () => true),
       async *execute(_computer: unknown, { argv }: { argv: string[] }) {
         const packet = JSON.parse(Buffer.from(argv[1]!, "base64").toString());
-        const { method, id } = JSON.parse(packet.body);
+        const { method, id, params } = JSON.parse(packet.body);
         if (method === "tools/list") listCalls += 1;
+        if (method === "tools/call" && params?.name === "t3_thread_send") sendCalls += 1;
         const result =
           method === "initialize"
             ? {
@@ -2757,9 +2759,20 @@ describe("cloud T3 discovery cache", () => {
                       description: "read",
                       inputSchema: { type: "object" },
                     },
+                    {
+                      name: "t3_thread_send",
+                      description: "send",
+                      inputSchema: { type: "object" },
+                    },
                   ],
                 }
-              : {};
+              : method === "tools/call"
+                ? {
+                    content: [
+                      { type: "text", text: JSON.stringify({ threadId: "t1", status: "running" }) },
+                    ],
+                  }
+                : {};
         yield {
           type: "stdout" as const,
           data: JSON.stringify({
@@ -2775,6 +2788,7 @@ describe("cloud T3 discovery cache", () => {
     const prisma = {
       mcpServer: {
         findMany: vi.fn(async () => [{ ...server }]),
+        findFirst: vi.fn(async () => ({ ...server })),
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
       bot: {
@@ -2786,7 +2800,11 @@ describe("cloud T3 discovery cache", () => {
     const connector = new McpConnector(prisma as never, {} as never, {
       cloud: { sandbox: sandbox as never, mode: "full-access" },
     });
-    const makeContext = (access: "owner" | { threadId: string }) => ({
+    const makeContext = (
+      access:
+        | "owner"
+        | { threadId: string; allowSend?: boolean; sendsUsed?: number; maxSendsInRun?: number },
+    ) => ({
       operationId: `op-${Math.random()}`,
       traceId: "trace",
       botId,
@@ -2799,18 +2817,72 @@ describe("cloud T3 discovery cache", () => {
     try {
       // First run discovers over container exec.
       const first = await connector.discoverTools(makeContext("owner") as never);
-      expect(first.map((t) => t.route?.toolName)).toEqual(["t3_project_list", "t3_thread_read"]);
+      expect(first.map((t) => t.route?.toolName)).toEqual([
+        "t3_project_list",
+        "t3_thread_read",
+        "t3_thread_send",
+      ]);
       expect(listCalls).toBe(1);
 
       // Second hot run reuses cached discovery without another tools/list exec.
       const second = await connector.discoverTools(makeContext("owner") as never);
-      expect(second.map((t) => t.route?.toolName)).toEqual(["t3_project_list", "t3_thread_read"]);
+      expect(second.map((t) => t.route?.toolName)).toEqual([
+        "t3_project_list",
+        "t3_thread_read",
+        "t3_thread_send",
+      ]);
       expect(listCalls).toBe(1);
 
-      // Background wake filters cached tools down to read-only t3_thread_read without re-discovering.
+      // Read-only background wake filters cached tools down to t3_thread_read without re-discovering.
       const wake = await connector.discoverTools(makeContext({ threadId: "t1" }) as never);
       expect(wake.map((t) => t.route?.toolName)).toEqual(["t3_thread_read"]);
       expect(listCalls).toBe(1);
+
+      // Holding-backed auto-continue wake exposes t3_thread_read + t3_thread_send and enforces max 1 send.
+      const wakeSendAccess = { threadId: "t1", allowSend: true, sendsUsed: 0, maxSendsInRun: 1 };
+      const wakeSendCtx = makeContext(wakeSendAccess);
+      const wakeWithSend = await connector.discoverTools(wakeSendCtx as never);
+      expect(wakeWithSend.map((t) => t.route?.toolName)).toEqual([
+        "t3_thread_read",
+        "t3_thread_send",
+      ]);
+      expect(listCalls).toBe(1);
+
+      const sendTool = wakeWithSend.find((t) => t.route?.toolName === "t3_thread_send")!;
+      const firstSendEvents: unknown[] = [];
+      for await (const ev of connector.execute(
+        {
+          executionId: "exec-wake-send-1",
+          tool: sendTool.name,
+          route: sendTool.route,
+          args: { threadId: "t1", message: "Start M3" },
+        },
+        wakeSendCtx as never,
+      )) {
+        firstSendEvents.push(ev);
+      }
+      expect(firstSendEvents[0]).toMatchObject({ type: "result" });
+      expect(sendCalls).toBe(1);
+      expect(wakeSendAccess.sendsUsed).toBe(1);
+
+      // A second t3_thread_send in the same wake run is rejected immediately.
+      const secondSendEvents: unknown[] = [];
+      for await (const ev of connector.execute(
+        {
+          executionId: "exec-wake-send-2",
+          tool: sendTool.name,
+          route: sendTool.route,
+          args: { threadId: "t1", message: "Loop attempt" },
+        },
+        wakeSendCtx as never,
+      )) {
+        secondSendEvents.push(ev);
+      }
+      expect(secondSendEvents[0]).toMatchObject({
+        type: "error",
+        message: "MCP tool is not enabled for this space",
+      });
+      expect(sendCalls).toBe(1);
 
       // Changing allowedTools (even without revision bump) invalidates cache and refreshes.
       server.allowedTools = ["t3_thread_read"];

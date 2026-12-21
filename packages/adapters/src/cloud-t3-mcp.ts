@@ -10,6 +10,20 @@ export const cloudEndpoint = "https://cloud-t3.invalid/mcp";
 export const cloudComputer = Symbol("cloud computer ID");
 export const cloudAccess = Symbol("dedicated T3 access");
 export const cloudProjectFile = Symbol("dedicated T3 project file");
+/** Maximum consecutive unattended `t3_thread_send` continuations on a holding-backed Cloud T3 wake without an owner message. */
+export const CLOUD_WAKE_MAX_AUTO_SENDS = 10;
+
+export type CloudWakeAccess = {
+  threadId: string;
+  environmentId?: string;
+  /** Permits scoped auto-continuation via `t3_thread_send` to this exact bound thread. */
+  allowSend?: boolean;
+  /** Number of `t3_thread_send` calls already reserved/used in this wake run. */
+  sendsUsed?: number;
+  /** Hard per-wake cap on `t3_thread_send` calls (defaults to 1 when `allowSend` is true). */
+  maxSendsInRun?: number;
+};
+
 export type CloudContext = AdapterContext & {
   [cloudProjectFile]?: (
     path: string,
@@ -17,8 +31,125 @@ export type CloudContext = AdapterContext & {
     repository?: string,
   ) => Promise<Uint8Array>;
   [cloudComputer]?: string;
-  [cloudAccess]?: "owner" | { threadId: string; environmentId?: string };
+  [cloudAccess]?: "owner" | CloudWakeAccess;
 };
+
+export type CloudWakeAutoSendBudget = {
+  allowSend: boolean;
+  budgetExhausted: boolean;
+  usedInChain: number;
+  usedInRun: number;
+  remaining: number;
+  limit: number;
+};
+
+export function cloudWakeAllowedTools(
+  access: CloudContext[typeof cloudAccess],
+  mode?: string,
+): ReadonlySet<string> {
+  if (
+    access &&
+    access !== "owner" &&
+    access.allowSend === true &&
+    cloudModeSetting(mode) === "full-access"
+  ) {
+    return new Set(["t3_thread_read", "t3_thread_send"]);
+  }
+  return new Set(["t3_thread_read"]);
+}
+
+const NO_WAKE_AUTO_SEND: CloudWakeAutoSendBudget = {
+  allowSend: false,
+  budgetExhausted: false,
+  usedInChain: 0,
+  usedInRun: 0,
+  remaining: 0,
+  limit: CLOUD_WAKE_MAX_AUTO_SENDS,
+};
+
+/**
+ * Determine whether a holding-backed Cloud T3 terminal wake may issue one scoped
+ * `t3_thread_send` to continue the next milestone, enforcing an open non-standing holding
+ * and a hard consecutive unattended send cap since the latest owner message.
+ * Fails closed on any lookup error.
+ */
+export async function resolveCloudWakeAutoSendBudget(
+  prisma: Pick<PrismaClient, "scratchpadItem" | "message" | "externalEffect">,
+  input: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    threadId: string;
+    runId: string;
+    holdingId?: string;
+    limit?: number;
+  },
+): Promise<CloudWakeAutoSendBudget> {
+  const limit = Math.max(0, Math.floor(input.limit ?? CLOUD_WAKE_MAX_AUTO_SENDS));
+  if (!input.holdingId || limit === 0) {
+    return { ...NO_WAKE_AUTO_SEND, limit };
+  }
+  try {
+    const holding = await prisma.scratchpadItem.findFirst({
+      where: {
+        id: input.holdingId,
+        spaceId: input.spaceId,
+        botId: input.botId,
+        status: "open",
+        kind: "held",
+      },
+      select: { id: true, createdAt: true },
+    });
+    if (!holding) return { ...NO_WAKE_AUTO_SEND, limit };
+
+    const latestOwnerMessage = await prisma.message.findFirst({
+      where: {
+        threadId: input.threadId,
+        role: "user",
+        authorUserId: input.userId,
+      },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    const since =
+      latestOwnerMessage && latestOwnerMessage.createdAt > holding.createdAt
+        ? latestOwnerMessage.createdAt
+        : holding.createdAt;
+
+    const [usedInChain, usedInRun] = await Promise.all([
+      prisma.externalEffect.count({
+        where: {
+          spaceId: input.spaceId,
+          status: { in: ["executing", "completed", "uncertain"] },
+          createdAt: { gt: since },
+          kind: { endsWith: "__t3_thread_send" },
+          run: {
+            id: { not: input.runId },
+            botId: input.botId,
+            threadId: input.threadId,
+            trigger: "cloud_agent",
+            holdingId: input.holdingId,
+          },
+        },
+      }),
+      prisma.externalEffect.count({
+        where: {
+          spaceId: input.spaceId,
+          runId: input.runId,
+          status: { in: ["executing", "completed", "uncertain"] },
+          kind: { endsWith: "__t3_thread_send" },
+        },
+      }),
+    ]);
+
+    const remaining = Math.max(0, limit - usedInChain);
+    const budgetExhausted = remaining === 0;
+    const allowSend = remaining > 0 && usedInRun < 1;
+    return { allowSend, budgetExhausted, usedInChain, usedInRun, remaining, limit };
+  } catch {
+    return { ...NO_WAKE_AUTO_SEND, limit };
+  }
+}
 export type CloudRegistration = {
   serverId?: string;
   botId?: string;
@@ -171,13 +302,18 @@ export function permitsCloud(
       (managedTools.includes(call.name) &&
         (config.mode === "full-access" || inspectTools.has(call.name)))
     );
-  return Boolean(
-    access &&
-      (!call ||
-        (call.name === "t3_thread_read" &&
-          call.args.threadId === access.threadId &&
-          call.args.environmentId === access.environmentId)),
-  );
+  if (!access) return false;
+  if (!call) return true;
+  const targetMatches =
+    call.args.threadId === access.threadId && call.args.environmentId === access.environmentId;
+  if (!targetMatches) return false;
+  if (call.name === "t3_thread_read") return true;
+  if (call.name === "t3_thread_send") {
+    const maxSends = access.maxSendsInRun ?? 1;
+    const sendsUsed = access.sendsUsed ?? 0;
+    return config.mode === "full-access" && access.allowSend === true && sendsUsed < maxSends;
+  }
+  return false;
 }
 
 export function desktopMcpFetch(
