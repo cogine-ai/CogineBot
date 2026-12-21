@@ -27,6 +27,7 @@ import type {
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
   createThreadEvents,
+  hasUnconfirmedComputerStops,
   IsolationError,
   lockMemberGrant,
   prepareMemberChatsForBotDeletion,
@@ -1491,10 +1492,13 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         expect.anything(),
       );
       expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
       await reconcilePrivateComputers();
       expect(stop).toHaveBeenCalledTimes(2);
+      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
       expect(await machine()).toMatchObject({
-        state: "quarantined",
+        state: "needs_recovery",
+        restorePending: true,
         memberCleanup: null,
         homeKey,
         providerRef,
@@ -1632,6 +1636,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         data: { state, restorePending: true },
       });
     await fail("needs_recovery");
+    expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
     expect((await reset(memberGrant, ownerCookie)).ok).toBe(false);
     expect((await request("computer/boot", input, memberCookie, spaceId)).status).toBe(409);
     expect(await call("computer/reset", input, memberCookie, spaceId)).toMatchObject({
@@ -1656,9 +1661,17 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const next = await open();
     expect(next.memberGrant).not.toBe(memberGrant);
     expect((await reset()).ok).toBe(false);
-    expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: null });
+    expect(await machine()).toMatchObject({ state: "needs_recovery", memberCleanup: null });
+    const renewed = { botId, memberGrant: next.memberGrant };
+    expect((await request("computer/boot", renewed, memberCookie, spaceId)).status).toBe(409);
     expect((await reset(next.memberGrant)).status).toBe(200);
-    expect(await machine()).toMatchObject({ id, homeKey, state: "running", userId: member.userId });
+    expect(await machine()).toMatchObject({
+      id,
+      homeKey,
+      state: "running",
+      userId: member.userId,
+      suspensionReason: null,
+    });
     expect(await personal()).toEqual(original);
   });
 

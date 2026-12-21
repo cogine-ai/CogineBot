@@ -7,6 +7,7 @@ import {
   SandboxNotFoundError,
   TimeoutError,
 } from "@e2b/desktop";
+import type { ComputerRef } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
 import { cancelComputerRunWorkArgv } from "./computer-idle.js";
 import { shouldSkipPortableWorkspaceFile } from "./computer-workspace.js";
@@ -23,6 +24,36 @@ const context = {
 };
 
 describe("E2B computer backend", () => {
+  it("can clean up a private allocation after losing the create receipt", async () => {
+    const record = vi.fn<(_ref?: ComputerRef) => Promise<void>>().mockResolvedValue(undefined);
+    const create = vi.fn<E2BSandboxSdk["create"]>().mockRejectedValue(new Error("lost receipt"));
+    const sdk = { create, pause: vi.fn(), connect: vi.fn() };
+    const request = {
+      botId: "member-home",
+      homePath: "/unused",
+      isolatedOnly: true,
+      beforeWorkspaceReplacement: record,
+    };
+    await expect(new E2BSandboxProvider("test", sdk).provision(request, context)).rejects.toThrow(
+      "lost receipt",
+    );
+    expect(record).toHaveBeenCalledBefore(create);
+    const pending = record.mock.calls[0]![0]!;
+    const { metadata } = create.mock.calls[0]![0];
+    expect(metadata.allocation).toBeTruthy();
+    await withRetainedE2BServer({ allocation: metadata }, async (requests, restarted) => {
+      await expect(restarted.stop(pending, context)).resolves.toBe("gone");
+      const filter = requests[0]!.path.split("?")[1];
+      const tags = new URLSearchParams(filter).get("metadata")!;
+      expect(Object.fromEntries(new URLSearchParams(tags))).toEqual(metadata);
+      expect(requests.map(({ method, path }) => [method, path.split("?")[0]])).toEqual([
+        ["GET", "/v2/sandboxes"],
+        ["GET", "/v2/sandboxes"],
+        ["DELETE", "/sandboxes/lost"],
+      ]);
+    });
+  });
+
   it("creates a new computer with the deployment template and existing lifecycle options", async () => {
     const create = vi.spyOn(Sandbox, "create").mockResolvedValue({
       sandboxId: "new-computer",
@@ -1673,6 +1704,7 @@ interface RetainedE2BRequest {
 
 async function withRetainedE2BServer(
   options: {
+    allocation?: Record<string, string>;
     state?: string;
     autoResume?: boolean;
     execFails?: boolean;
@@ -1699,6 +1731,32 @@ async function withRetainedE2BServer(
             ? request.headers["x-access-token"]
             : undefined,
       });
+      if (
+        options.allocation &&
+        request.method === "GET" &&
+        request.url?.startsWith("/v2/sandboxes?")
+      ) {
+        const last = request.url.includes("nextToken=second");
+        const metadata = options.allocation;
+        if (!last) response.setHeader("x-next-token", "second");
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify(
+            last
+              ? [{ sandboxID: "lost", metadata }]
+              : [
+                  { sandboxID: "other", metadata: { ...metadata, botId: "other-home" } },
+                  { sandboxID: "later", metadata: { ...metadata, allocation: "later" } },
+                ],
+          ),
+        );
+        return;
+      }
+      if (options.allocation && request.method === "DELETE" && request.url === "/sandboxes/lost") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
       if (request.method === "GET" && request.url === "/sandboxes/existing") {
         if (options.holdLookup) {
           options.holdLookup(new Promise((resolve) => response.once("close", resolve)));

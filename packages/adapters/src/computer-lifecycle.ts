@@ -16,7 +16,7 @@ import type { ComputerUpdate } from "@rakazo/contracts";
 import { canResetMemberComputer } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, parseScreenLeaseId, screenLeaseId } from "@rakazo/core";
 import type { Computer, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { expireComputerExecutionLeases, Prisma, parseComputerMode } from "@rakazo/db";
+import { expireComputerExecutionLeases, Prisma, parseComputerMode, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { computerActiveDeadline, scheduleComputerActiveLimit } from "./computer-active-limit.js";
 import {
@@ -553,6 +553,12 @@ export async function provisionComputer(
   let finishRestoreRenewal: (() => Promise<void>) | undefined;
   const bootClaim = () => ({
     id: computerId,
+    ...(existing.scope === "member" && {
+      scope: "member",
+      userId: existing.userId,
+      spaceId: existing.spaceId,
+      homeKey: existing.homeKey,
+    }),
     state: claimState,
     updatedAt: claimStamp,
     ...claimRef,
@@ -810,6 +816,11 @@ export async function provisionComputer(
     return ref;
   } catch (error) {
     await finishRestoreRenewal?.();
+    // Withdrawal hides the row from the caller but preserves this boot's claim for cleanup.
+    const recordFailure = <T>(write: () => PromiseLike<T>) =>
+      existing.scope === "member"
+        ? runAsSystem("settle the claimed private computer boot after access changes", write)
+        : write();
     // A failed reconnect never owns an existing workspace, even if setup failed.
     const unsafe = isSandboxUnsafeStop(error);
     const damaged = isSandboxDamaged(error);
@@ -821,12 +832,15 @@ export async function provisionComputer(
         ? { ...context, signal: AbortSignal.timeout(120_000) }
         : context;
       try {
-        await markClaimedComputerStop(deps.prisma, bootClaim(), cleanup, {
+        const candidate = {
           ...target,
           ...(provisioned.providerAuthority
             ? { providerAuthority: provisioned.providerAuthority }
             : {}),
-        });
+        };
+        await recordFailure(() =>
+          markClaimedComputerStop(deps.prisma, bootClaim(), cleanup, candidate),
+        );
         claimRef = target;
         await deps.sandbox
           .releaseScreen?.(provisioned, cleanup, { onlyIfRunning: true })
@@ -858,7 +872,7 @@ export async function provisionComputer(
       provisioned.providerRef === previousRef.providerRef &&
       provisioned.kind === previousRef.kind;
     try {
-      const recorded = await deps.prisma.computer.updateMany({
+      const failure: Prisma.ComputerUpdateManyArgs = {
         where: bootClaim(),
         data: {
           state,
@@ -902,7 +916,8 @@ export async function provisionComputer(
                 }
               : {}),
         },
-      });
+      };
+      const recorded = await recordFailure(() => deps.prisma.computer.updateMany(failure));
       if (
         recorded.count === 1 &&
         state === "running" &&

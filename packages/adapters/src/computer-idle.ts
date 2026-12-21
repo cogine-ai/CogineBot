@@ -588,6 +588,7 @@ export async function sleepComputerIfIdle(
         ...(computer.runningSince ? { runningSince: null } : {}),
         ...(computer.runningObservedAt ? { runningObservedAt: null } : {}),
         ...(pauseReason ? { suspensionReason: pauseReason } : {}),
+        ...(withdrawn && state === "needs_recovery" && { suspensionReason: "withdrawn" }),
         ...(damaged || stopped === "gone" ? { restorePending: true } : {}),
         ...(stopped === "gone" ? { providerRef: null } : {}),
         ...(withdrawn && { memberCleanup: null }),

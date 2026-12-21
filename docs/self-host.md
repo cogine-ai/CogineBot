@@ -300,6 +300,10 @@ API and worker images. An older scheduler could deliver a private routine to
 the bot's original chat. For `standard`, use plain `pnpm db:row-security verify`.
 Keep both writers stopped if either check fails or the plan is unknown.
 
+A withdrawn member's computer can still require a reset after the provider
+confirms shutdown. Once cleanup records that confirmation, compatible API and
+worker images can restart without restoring the member's access.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and

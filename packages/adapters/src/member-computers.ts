@@ -126,6 +126,7 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
   // Never export a partially restored workspace over the last good save.
   const claim = { ...guard, updatedAt: machine.updatedAt };
   let requested = false;
+  let gone = false;
   if (providerRef) {
     const ref = toComputerRef(machine);
     const context = {
@@ -136,11 +137,13 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
       signal: new AbortController().signal,
     };
     const power = await inspectComputerPower(deps.sandbox, ref, context);
-    if (power !== "stopped" && power !== "gone") {
+    if (power === "gone") {
+      gone = true;
+    } else if (power !== "stopped") {
       await markClaimedComputerStop(deps.prisma, claim, context);
       requested = true;
       try {
-        await confirmComputerStop(deps.sandbox, ref, context);
+        gone = (await confirmComputerStop(deps.sandbox, ref, context)) === "gone";
       } catch (error) {
         await deps.prisma.computer.updateMany({
           where: { ...claim, stopRequestedAt: { not: null } },
@@ -154,6 +157,9 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
     where: { ...claim, stopRequestedAt: requested ? { not: null } : null },
     data: {
       memberCleanup: null,
+      // Confirmed shutdown permits writer recovery. The workspace still needs an explicit reset.
+      ...(providerRef && { state: "needs_recovery", suspensionReason: "withdrawn" }),
+      ...(gone && { providerRef: null, providerAuthority: null, restorePending: true }),
       stopRequestedAt: null,
       runningSince: null,
       runningObservedAt: null,

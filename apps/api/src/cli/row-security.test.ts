@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   disconnect: vi.fn(),
   end: vi.fn(),
   queryRaw: vi.fn(),
+  pendingStops: vi.fn(),
   requiresTeamAccess: vi.fn(),
   verify: vi.fn(),
 }));
@@ -19,6 +20,7 @@ vi.mock("@rakazo/db", () => ({
   createDb: mocks.create,
   describeRowSecurityPolicies: mocks.describe,
   applyRowSecurityPolicies: mocks.apply,
+  hasUnconfirmedComputerStops: mocks.pendingStops,
   verifyRuntimeDatabase: mocks.verify,
   requiresTeamAccess: mocks.requiresTeamAccess,
   runAsSystem: (_reason: string, work: () => unknown) => work(),
@@ -54,6 +56,7 @@ describe("row-security maintenance command", () => {
     process.argv = ["node", "row-security"];
     process.exitCode = undefined;
     mocks.urls.mockReturnValue({ migrationUrl: ownerUrl, url: runtimeUrl, separate: true });
+    mocks.pendingStops.mockResolvedValue(false);
     mocks.create.mockReturnValue({ prisma, pool });
     mocks.describe.mockResolvedValue(state());
     mocks.verify.mockResolvedValue(state(true));
@@ -115,10 +118,10 @@ describe("row-security maintenance command", () => {
   );
 
   it("blocks an older runtime while the database contains unconfirmed computer stops", async () => {
-    mocks.queryRaw
-      .mockResolvedValueOnce([{ present: true }])
-      .mockResolvedValueOnce([{ pending: true }]);
+    mocks.queryRaw.mockResolvedValueOnce([{ present: true, tools: false }]);
+    mocks.pendingStops.mockResolvedValue(true);
     await run("verify", "--computer-rollback");
+    expect(mocks.pendingStops).toHaveBeenCalledWith(prisma, false);
     expect(process.exitCode).toBe(1);
     expect(output(stderr)).toContain("Resolve unconfirmed computer stops");
     expect(mocks.disconnect).toHaveBeenCalledOnce();
@@ -131,9 +134,7 @@ describe("row-security maintenance command", () => {
   ] as const)(
     "protects restricted bots even with row policies during %s",
     async (flag, blocked) => {
-      mocks.queryRaw
-        .mockResolvedValueOnce([{ present: true, teams: true }])
-        .mockResolvedValueOnce([{ pending: false }]);
+      mocks.queryRaw.mockResolvedValueOnce([{ present: true, teams: true }]);
       mocks.requiresTeamAccess.mockResolvedValue(true);
       await run("verify", flag);
       expect(process.exitCode).toBe(blocked ? 1 : undefined);
@@ -152,7 +153,6 @@ describe("row-security maintenance command", () => {
       mocks.requiresTeamAccess.mockResolvedValue(team);
       mocks.queryRaw
         .mockResolvedValueOnce([{ present: true, teams: true }])
-        .mockResolvedValueOnce([{ pending: false }])
         .mockResolvedValueOnce([{ present: chats }]);
       await run("verify", "--plan-rollback");
       expect(output(stdout)).toBe(`rollback-writers=${writers}\n`);
@@ -165,9 +165,9 @@ describe("row-security maintenance command", () => {
       mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies: "unverified" });
       mocks.queryRaw
         .mockResolvedValueOnce([{ present: true, teams: true, tools: true }])
-        .mockResolvedValueOnce([{ pending: false }])
         .mockResolvedValue([{ present: true }]);
       await run("verify", flag);
+      expect(mocks.pendingStops).toHaveBeenCalledWith(prisma, true);
       if (flag === "--plan-rollback")
         expect(output(stdout)).toBe("rollback-writers=member-tools\n");
       else if (flag === "--shared-chat-rollback")
@@ -177,9 +177,8 @@ describe("row-security maintenance command", () => {
   );
 
   it("requires the cached shared-chat writer's current policies and settled computers", async () => {
-    mocks.queryRaw
-      .mockResolvedValueOnce([{ present: true, teams: true }])
-      .mockResolvedValueOnce([{ pending: true }]);
+    mocks.queryRaw.mockResolvedValueOnce([{ present: true, teams: true }]);
+    mocks.pendingStops.mockResolvedValue(true);
     await run("verify", "--shared-chat-rollback");
     expect(mocks.verify).toHaveBeenCalledWith(
       prisma,
@@ -197,6 +196,7 @@ describe("row-security maintenance command", () => {
     await run("verify", "--computer-rollback");
     expect(process.exitCode).toBeUndefined();
     expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    expect(mocks.pendingStops).not.toHaveBeenCalled();
     expect(mocks.verify).toHaveBeenCalledWith(prisma, {
       allowPrePages: true,
       allowPreModelAuth: true,
@@ -218,12 +218,11 @@ describe("row-security maintenance command", () => {
       mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies });
       mocks.queryRaw
         .mockResolvedValueOnce([{ present: true }])
-        .mockResolvedValueOnce([{ pending: false }])
         .mockResolvedValueOnce([{ present }]);
       await run("verify", flag);
       expect(process.exitCode).toBe(blocked ? 1 : undefined);
       if (blocked) expect(output(stderr)).toContain("compatible rollback target");
-      if (memberChatPolicies === "not installed") expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+      if (memberChatPolicies === "not installed") expect(mocks.queryRaw).toHaveBeenCalledOnce();
     },
   );
 

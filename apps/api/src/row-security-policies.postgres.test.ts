@@ -1,16 +1,25 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ArtifactStore, ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import {
+  ComputerBusyError,
+  FakeSandboxProvider,
+  LocalAgentHomeStore,
+  provisionComputer,
+} from "@rakazo/adapters";
 import type { Actor, ApprovalModelDefaults } from "@rakazo/contracts";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
   applyRowSecurityPolicies,
   createDb,
+  createThreadEvents,
   currentDbContext,
   describeRowSecurity,
   describeRowSecurityPolicies,
@@ -3281,6 +3290,70 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         where: { id: botId },
         data: { sharedChat: false, teamAccessKey: null },
       });
+    }
+  });
+
+  it("discards a fresh sandbox even when withdrawal hides the boot from the member", async () => {
+    const botId = id("bot-a");
+    const threadId = id("boot-thread");
+    const memberGrant = id("boot-grant");
+    const viewer = { spaceId: spaceA, userId: userB };
+    const prisma = runtime!.prisma;
+    const sandbox = new FakeSandboxProvider();
+    const root = await mkdtemp(join(tmpdir(), "member-boot-"));
+    try {
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...viewer, memberBotId: botId, memberGrant },
+      });
+      const { id: computerId } = await owner.prisma.computer.create({
+        data: {
+          ...viewer,
+          scope: "member",
+          memberThreadId: threadId,
+          scopeKey: id("boot-key"),
+          homeKey: `member-${threadId}`,
+          kind: "fake",
+        },
+      });
+      const allocate = sandbox.provision.bind(sandbox);
+      vi.spyOn(sandbox, "provision").mockImplementationOnce(async (...args) => {
+        const ref = await allocate(...args);
+        await owner.prisma.thread.update({ where: { id: threadId }, data: { memberGrant: null } });
+        return ref;
+      });
+      const deps = {
+        prisma,
+        sandbox,
+        home: new LocalAgentHomeStore(root),
+        jobs: { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() },
+        events: createThreadEvents(prisma),
+      };
+      const context = {
+        ...viewer,
+        botId,
+        memberGrant,
+        operationId: id("boot"),
+        traceId: id("trace"),
+        signal: new AbortController().signal,
+      };
+      await expect(
+        runAsTenant(viewer, () => provisionComputer(deps, computerId, context)),
+      ).rejects.toBeInstanceOf(ComputerBusyError);
+      const where = { id: computerId };
+      expect(await runAsTenant(viewer, () => prisma.computer.count({ where }))).toBe(0);
+      expect(sandbox.boxes.size).toBe(0);
+      expect(await owner.prisma.computer.findUniqueOrThrow({ where })).toMatchObject({
+        state: "error",
+        memberCleanup: "stop",
+        providerRef: null,
+        stopRequestedAt: null,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await owner.prisma.computer.deleteMany({ where: { memberThreadId: threadId } });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
     }
   });
 

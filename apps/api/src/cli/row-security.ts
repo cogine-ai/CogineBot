@@ -5,6 +5,7 @@ import {
   createDb,
   databaseUrls,
   describeRowSecurityPolicies,
+  hasUnconfirmedComputerStops,
   requiresTeamAccess,
   runAsSystem,
   verifyRealtimeDatabase,
@@ -89,19 +90,8 @@ async function main(): Promise<void> {
           if (!plan) throw new Error("Team access requires a compatible rollback target");
           writers = "shared-chat";
         }
-        if (schema?.present) {
-          const [computer] = await runAsSystem(
-            "verify rollback-safe computer state",
-            () =>
-              prisma.$queryRaw<Array<{ pending: boolean }>>`
-              SELECT EXISTS (
-                SELECT FROM public.computers
-                WHERE state IN ('quarantined', 'needs_recovery', 'restoring') OR "stopRequestedAt" IS NOT NULL
-              ) AS pending`,
-          );
-          if (computer?.pending) {
-            throw new Error("Resolve unconfirmed computer stops before starting an older runtime");
-          }
+        if (schema?.present && (await hasUnconfirmedComputerStops(prisma, schema.tools))) {
+          throw new Error("Resolve unconfirmed computer stops before starting an older runtime");
         }
         // With no tenant policies, an old release can pass startup verification
         // while ignoring withdrawn member grants. The cached target is unknown.

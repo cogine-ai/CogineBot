@@ -9,6 +9,27 @@ import { withTransactionRetry } from "./transaction-retry.js";
 
 export type { ComputerMode } from "@rakazo/contracts";
 
+export async function hasUnconfirmedComputerStops(
+  prisma: PrismaClient,
+  memberToolsSchema: boolean,
+) {
+  // The rollback planner also runs against databases from before member cleanup existed.
+  const unconfirmed = memberToolsSchema
+    ? Prisma.sql`AND NOT (scope = 'member' AND "memberCleanup" IS NULL
+        AND "suspensionReason" IS NOT DISTINCT FROM 'withdrawn')`
+    : Prisma.empty;
+  const [computer] = await runAsSystem(
+    "verify rollback-safe computer state",
+    () => prisma.$queryRaw<Array<{ pending: boolean }>>`
+      SELECT EXISTS (
+        SELECT FROM public.computers
+        WHERE "stopRequestedAt" IS NOT NULL OR state IN ('quarantined', 'restoring')
+          OR (state = 'needs_recovery' ${unconfirmed})
+      ) AS pending`,
+  );
+  return computer?.pending !== false;
+}
+
 export function parseComputerMode(scope: string): ComputerMode {
   if (scope === "member") return "dedicated";
   if (scope === "team" || scope === "dedicated") return scope;
