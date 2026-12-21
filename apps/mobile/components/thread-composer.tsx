@@ -69,6 +69,7 @@ type ThreadComposerProps = {
   startVoiceCall?: () => Promise<void>;
   onSlashAction: (action: SlashActionId) => void;
   onEmptied?: () => void;
+  onDraftChange?: (text: string) => void;
 };
 
 export function ThreadComposer({
@@ -93,6 +94,7 @@ export function ThreadComposer({
   startVoiceCall,
   onSlashAction,
   onEmptied,
+  onDraftChange,
 }: ThreadComposerProps) {
   const tokens = useMobileTokens();
   const colorScheme = useResolvedAppearance();
@@ -102,6 +104,7 @@ export function ThreadComposer({
   function setDraft(next: SetStateAction<string>) {
     const previous = draftValue.current;
     updateDraftValue(next);
+    onDraftChange?.(draftValue.current);
     if (previous && !draftValue.current) onEmptied?.();
   }
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -160,7 +163,8 @@ export function ThreadComposer({
       state.replyQuote !== null
     )
       return false;
-    setDraft(text);
+    // A one-time restoration isn't a new edit.
+    updateDraftValue(text);
     setMentionQuery(null);
     setSlashQuery(null);
     return true;

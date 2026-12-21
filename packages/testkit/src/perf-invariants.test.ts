@@ -568,7 +568,7 @@ describe("M1–M6 Architectural Invariant Suite (Offline)", () => {
   // M6c: #505 Member Private Chat Cache Stability & Isolation
   // -------------------------------------------------------------------------
   describe("M6c: #505 Member Private Chat cache stability & tool isolation", () => {
-    it("M6c.1: enforces strict 2-tool boundary, revokes on grant drop, and keeps systemPrompt byte-identical Turn 1 -> Turn 2", async () => {
+    it("M6c.1: limits tools to private chat actions, revokes on grant drop, and keeps the system prompt stable across turns", async () => {
       const emulator = await startModelEmulator({
         steps: [
           { expect: () => {}, response: { type: "text", text: "你好，我是共享助手机器人。" } },
@@ -665,8 +665,8 @@ describe("M1–M6 Architectural Invariant Suite (Offline)", () => {
         `[M6c.1] Member chat: tools=${JSON.stringify(toolNames)} (${wireBytes}B), sys1Chars=${sys1.length}, sys2Chars=${sys2.length}, diffAt=${diffAt}`,
       );
 
-      // Isolation check: strictly read_file + remember
-      expect(toolNames).toEqual(["read_file", "remember"]);
+      expect(toolNames).toEqual(["read_file", "remember", "suggest_team_learning"]);
+      expect(req2?.tools).toEqual(req1?.tools);
 
       // Revoked grant must immediately throw IsolationError
       grantActive = false;

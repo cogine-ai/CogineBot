@@ -1,5 +1,5 @@
 import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
-import { canReactToThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import { isPeerReceiptBlocks } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { useFocusEffect } from "expo-router";
@@ -341,6 +341,7 @@ export const MessageRow = memo(function MessageRow({
       },
     };
   }, [message, actions, readOnly, onCall, canSpeak, colorScheme, t, locale, menuVersion]);
+  const ownMessage = isOwnThreadMessage(message);
   const delivery = message.messagingDelivery;
   const deliveryLabel =
     delivery &&
@@ -377,7 +378,7 @@ export const MessageRow = memo(function MessageRow({
           flexDirection: "row",
           alignItems: "flex-start",
           gap: 8,
-          justifyContent: message.role === "user" ? "flex-end" : "flex-start",
+          justifyContent: ownMessage ? "flex-end" : "flex-start",
         }}
       >
         {activityBotId ? (
@@ -402,6 +403,18 @@ export const MessageRow = memo(function MessageRow({
             flexShrink: 1,
           }}
         >
+          {message.teammate ? (
+            <Text
+              style={{
+                fontSize: 12.5,
+                color: tokens.mutedForeground,
+                fontWeight: "600",
+                marginBottom: 4,
+              }}
+            >
+              {message.teammate}
+            </Text>
+          ) : null}
           {activityBotId && botName ? (
             <Text
               style={{
@@ -530,7 +543,7 @@ export const MessageRow = memo(function MessageRow({
                 flexWrap: "wrap",
                 gap: 4,
                 marginTop: 4,
-                justifyContent: message.role === "user" ? "flex-end" : "flex-start",
+                justifyContent: ownMessage ? "flex-end" : "flex-start",
               }}
             >
               {[...messageReactions].map(([emoji, count]) => (

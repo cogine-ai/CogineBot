@@ -729,6 +729,9 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await expect(member.getByText(/Bot creator invited you/)).toBeVisible();
     await captureScreenshot(member, testInfo, "space-members-join");
     await member.getByRole("button", { name: "Join", exact: true }).click();
+    await member.waitForURL(
+      (url) => url.pathname.startsWith("/app") && !url.hash.startsWith("#/join/"),
+    );
     await waitForSpace(member, owner.spaceId);
     await inSpace(page, owner.spaceId, "bots/update", {
       botId,
@@ -894,9 +897,107 @@ test("email verification in another tab returns an invitee to the Space join pro
     await expect(verified.getByRole("heading", { name: "Join Studio?" })).toBeVisible();
     await captureScreenshot(verified, testInfo, "space-invite-after-verification");
     await verified.getByRole("button", { name: "Join", exact: true }).click();
+    await verified.waitForURL(
+      (url) => url.pathname.startsWith("/app") && !url.hash.startsWith("#/join/"),
+    );
     await waitForSpace(verified, spaceId);
   } finally {
     await guest.close();
+  }
+});
+
+test("a team switches conversations without sharing a private draft or transcript", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const stamp = randomUUID();
+  await signup(page, `owner-${stamp}@example.test`, "password12", "Alex");
+  await completeOnboarding(page);
+  const { spaceId } = await rpc<Me>(page, "me", {});
+  const botId = activeBotId(page);
+  const { link } = await rpc<{ link: string }>(page, "spaces/invite", { spaceId });
+  const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const member = await other.newPage();
+    await signup(member, `member-${stamp}@example.test`, "password12", "Blair");
+    await completeOnboarding(member);
+    await member.goto(new URL(link).pathname + new URL(link).hash);
+    await member.getByRole("button", { name: "Join", exact: true }).click();
+    await member.waitForURL(
+      (url) => url.pathname.startsWith("/app") && !url.hash.startsWith("#/join/"),
+    );
+    await expect
+      .poll(() => member.evaluate(() => localStorage.getItem("rakazo:space-id")))
+      .toBe(spaceId);
+    await page.reload();
+    const settings = page.getByTestId("bot-settings-trigger");
+    await settings.click();
+    const access = page.getByTestId("bot-access");
+    await access.getByLabel("Who can use").selectOption("everyone");
+    await access.getByRole("button", { name: "Share bot", exact: true }).click();
+    const mode = access.getByLabel("Conversation", { exact: true });
+    await expect(mode).toHaveValue("private");
+    const composer = page.getByTestId("composer-bar").getByRole("combobox");
+    await composer.fill("My private draft");
+    await mode.selectOption("shared");
+    await expect(access.getByText("Start a shared chat?")).toBeVisible();
+    await captureScreenshot(page, testInfo, "space-shared-chat-confirm");
+    await access.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(mode).toHaveValue("shared");
+    await expect(composer).toHaveValue("");
+    const memory = page.getByRole("region", { name: "Bot memory", exact: true });
+    await expect(memory).toBeVisible();
+    await memory.getByRole("button", { name: "Edit Bot memory" }).click();
+    await memory.getByRole("textbox").fill("Orientation is on Monday.");
+    await memory.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(memory.getByText("Orientation is on Monday.")).toBeVisible();
+    await member.goto(new URL(page.url()).pathname);
+    const shared = member.getByTestId("composer-bar").getByRole("combobox");
+    await expect(shared).toBeVisible();
+    await shared.fill("Please prepare a welcome guide.");
+    await member
+      .getByTestId("composer-bar")
+      .locator('input[type="file"]')
+      .setInputFiles({
+        name: "outline.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("First day checklist"),
+      });
+    await shared.press("Enter");
+    await expect(
+      page.getByText("Please prepare a welcome guide.", { exact: true }).first(),
+    ).toBeVisible();
+    const messages = page.getByRole("region", { name: "Messages" });
+    const row = messages
+      .locator("[data-message-id]")
+      .filter({ hasText: "outline.txt" })
+      .filter({ has: page.getByTestId("message-file-card") });
+    const sender = row.getByText("Blair", { exact: true });
+    const file = row.getByTestId("message-file-card");
+    await expect(sender).toBeVisible();
+    await expect(file).toBeVisible();
+    const left = (await row.boundingBox())!.x;
+    expect((await sender.boundingBox())!.x).toBeCloseTo(left, 0);
+    expect((await file.boundingBox())!.x).toBeCloseTo(left, 0);
+    expect((await row.getByTestId("message-user-bubble").boundingBox())!.x).toBeCloseTo(left, 0);
+    await captureScreenshot(page, testInfo, "space-shared-chat-memory");
+    await row.hover();
+    await row.getByRole("button", { name: "React", exact: true }).click();
+    await page.getByRole("button", { name: "🎉", exact: true }).click();
+    await expect(member.getByTestId("message-reactions")).toHaveText("🎉");
+    await row.hover();
+    await row.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(page.getByTestId("reply-chip")).toContainText("Blair");
+    if (!(await mode.isVisible())) await settings.click();
+    await mode.selectOption("private");
+    await access.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(composer).toHaveValue("My private draft");
+    await expect(page.getByText("Please prepare a welcome guide.", { exact: true })).toHaveCount(0);
+    expect((await rpc<BotAudience>(page, "bots/audience", { spaceId, botId })).sharedChat).toBe(
+      false,
+    );
+  } finally {
+    await other.close();
   }
 });
 
@@ -1571,7 +1672,8 @@ test("applies personal read-aloud settings only to new replies and respects a Sp
   }
 
   await checkPendingDecision("say hello again", async () => {
-    const manualReply = page.getByRole("button", { name: "Speak this reply", exact: true }).first();
+    // The first reply can still flip between Play and Stop as its automatic playback ends.
+    const manualReply = page.getByRole("button", { name: "Speak this reply", exact: true }).last();
     let resumePrepare!: () => void;
     const heldPrepare = new Promise<void>((resolve) => {
       resumePrepare = resolve;

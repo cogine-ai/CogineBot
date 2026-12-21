@@ -826,6 +826,7 @@ export function ShellPage() {
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
+  const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
   // A creator panel can outlive its route until effects run. Never mount it for a member.
   const panel =
     isMemberChat &&
@@ -1159,6 +1160,7 @@ export function ShellPage() {
           spaceId: bootstrapMe.spaceId,
           targetKind: inNewChat ? "new-chat" : inGroup ? "group" : "bot",
           targetId: inNewChat ? pendingChat.id : inGroup ? groupId! : active!.id,
+          sharedChat,
         })
       : null;
   const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
@@ -2659,7 +2661,14 @@ export function ShellPage() {
       resume: reader.resume,
       onCursor: reader.onCursor,
       onStatus: (status, error) => {
-        if (status === "recovering" && isMemberChat && reader.ownsReader()) {
+        if (
+          status === "recovering" &&
+          reader.ownsReader() &&
+          (isMemberChat ||
+            (active.chatAccess?.kind === "creator" &&
+              error !== undefined &&
+              !isRecoverableReadError(error)))
+        ) {
           commitSnapshot(null);
           setPanel(null);
           void refreshBots().catch(() => undefined);
@@ -2680,6 +2689,12 @@ export function ShellPage() {
                 )
               : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
         );
+        // A mode change between the roster and the first read must also switch the draft.
+        if (reader.ownsReader() && Boolean(initial.sharedChat) !== sharedChat) {
+          commitSnapshot(null);
+          await refreshBots();
+          return initial;
+        }
         // A first open supplies the grant. Hand this snapshot to the reader bound
         // to it, without another GET or a subscription with a missing grant.
         if (memberGrant === null && initial.memberGrant && reader.ownsReader()) {
@@ -2820,6 +2835,7 @@ export function ShellPage() {
     active?.id,
     memberGrant,
     isMemberChat,
+    sharedChat,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
@@ -3702,6 +3718,7 @@ export function ShellPage() {
       selectionGeneration,
       targetKind: groupId ? ("group" as const) : ("bot" as const),
       targetId,
+      sharedChat,
       threadId: activeSnapshot.threadId,
     };
     const isCurrent = () =>
@@ -3722,6 +3739,7 @@ export function ShellPage() {
     session.data?.session.id,
     userId,
     draftScopeKey,
+    sharedChat,
     botId,
     groupId,
     inNewChat,
@@ -4297,7 +4315,7 @@ export function ShellPage() {
   );
   const replyTargetName = activeReplyTarget
     ? activeReplyTarget.role === "user"
-      ? t`You`
+      ? (activeReplyTarget.teammate ?? t`You`)
       : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
     : undefined;
   const composerMentionTargets = useMemo(
@@ -4554,12 +4572,13 @@ export function ShellPage() {
   );
   const reactToMessage = useCallback(
     async (message: ThreadMessage, reaction: MessageReaction) => {
-      const botId = activeBotId.current;
-      const groupId = activeGroupId.current;
+      const botId = activeSnapshot?.botId;
+      const groupId = activeSnapshot?.groupId;
+      const grant = activeSnapshot?.memberGrant;
       if (!botId && !groupId) return;
       try {
         await rpc.threads.react({
-          ...(groupId ? { groupId } : { botId: botId! }),
+          ...(groupId ? { groupId } : { botId: botId!, memberGrant: grant }),
           messageId: message.id,
           reaction,
           clientNonce: newClientNonce(),
@@ -4567,12 +4586,12 @@ export function ShellPage() {
       } catch (error) {
         const stillHere = groupId
           ? activeGroupId.current === groupId
-          : activeBotId.current === botId;
+          : activeBotId.current === botId && snapshotRef.current?.memberGrant === grant;
         if (!stillHere) return;
         setSendError(errorText(error, t`Could not update reaction`));
       }
     },
-    [t],
+    [activeSnapshot?.botId, activeSnapshot?.groupId, activeSnapshot?.memberGrant, t],
   );
   const onAttachmentPick = useCallback(
     async (files: FileList | null) => {
@@ -4677,8 +4696,8 @@ export function ShellPage() {
         : newChat?.botIds.length === 1
           ? newChat.botIds[0]
           : initialBotTarget;
-      let target = groupTarget ? { groupId: groupTarget } : { botId: botTarget };
       const current = snapshotRef.current;
+      let destination = groupTarget ? { groupId: groupTarget } : { botId: botTarget };
       const targetMessages =
         !newChat &&
         current &&
@@ -4698,7 +4717,7 @@ export function ShellPage() {
           target:
             newChat && newChat.botIds.length > 1 && !reroutedToGroup
               ? { groupId: `new-chat:${newChat.id}:${newChat.botIds.join(",")}` }
-              : target,
+              : destination,
           mentions: plan.mentionPayload,
           routineIds: plan.routineIds,
           attachments,
@@ -4734,6 +4753,17 @@ export function ShellPage() {
       setSendError(null);
       let succeeded = false;
       try {
+        // The server scopes a send nonce to its reader grant. Keep both across a lost response.
+        if (!newChat && !groupTarget && memberGrant) attempt.memberGrant ??= memberGrant;
+        if (sharedChat && !attempt.memberGrant && !groupTarget && botTarget) {
+          // The first send can beat the initial GET. Never submit a shared draft without a reader.
+          const opened = await rpc.threads.get({ botId: botTarget }, context);
+          if (!opened.sharedChat || !opened.memberGrant) {
+            await refreshBots();
+            return false;
+          }
+          attempt.memberGrant = opened.memberGrant;
+        }
         if (newChat && plan.shouldSend && !reroutedToGroup && newChat.botIds.length > 1) {
           const creation = groupCreationIntent(newChat, botsRef.current);
           setPendingChat((current) => (current.id === newChat.id ? { ...newChat } : current));
@@ -4746,9 +4776,12 @@ export function ShellPage() {
             );
           }
           groupTarget = newChat.groupId;
-          target = { groupId: groupTarget };
+          destination = { groupId: groupTarget };
         }
         if (!isCurrentAttempt()) return false;
+        const target = attempt.memberGrant
+          ? { ...destination, memberGrant: attempt.memberGrant }
+          : destination;
         const sendWithRoutines =
           plan.shouldRunRoutines &&
           attachments.some((item) =>
@@ -4927,6 +4960,8 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      memberGrant,
+      sharedChat,
       bootstrapMe?.spaceId,
       userId,
       flushPendingBrowserNotifications,
@@ -4964,12 +4999,18 @@ export function ShellPage() {
         await refreshGroupThreadRef.current(groupTarget).catch(() => undefined);
         return;
       }
-      if (!botTarget) return;
+      const threadId = activeSnapshot?.threadId;
+      if (!botTarget || !threadId || activeSnapshot.botId !== botTarget) return;
+      const grant = activeSnapshot.memberGrant;
+      const stillCurrent = () =>
+        activeBotId.current === botTarget &&
+        snapshotRef.current?.threadId === threadId &&
+        snapshotRef.current.memberGrant === grant;
       setSendError(null);
       try {
-        await rpc.threads.stop({ botId: botTarget });
+        await rpc.threads.stop({ botId: botTarget, threadId, memberGrant: grant });
       } catch (error) {
-        if (activeBotId.current === botTarget) {
+        if (stillCurrent()) {
           setSendError(errorText(error, t`Failed to stop`));
         }
         return;
@@ -4977,21 +5018,25 @@ export function ShellPage() {
       // Clear local run/busy immediately rather than waiting for run.cancelled so a
       // superseded in-flight refresh (older cursor) cannot leave Stop enabled / Take control
       // blocked while the API is already idle.
-      if (activeBotId.current === botTarget) {
-        updateSnapshot((prev) =>
-          !prev || (prev.botId !== botTarget && prev.botId) ? prev : clearActiveThreadRuns(prev),
-        );
-        const currentComputer = computerRef.current;
-        if (currentComputer?.busyBotName) {
-          commitComputer({ ...currentComputer, busyBotName: null });
-        }
+      if (!stillCurrent()) return;
+      updateSnapshot((prev) => (prev ? clearActiveThreadRuns(prev) : prev));
+      const currentComputer = computerRef.current;
+      if (currentComputer?.busyBotName) {
+        commitComputer({ ...currentComputer, busyBotName: null });
       }
       await refreshThreadRef.current(botTarget).catch(() => undefined);
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [stopReplyAnnouncements, sending, t]);
+  }, [
+    stopReplyAnnouncements,
+    sending,
+    t,
+    activeSnapshot?.threadId,
+    activeSnapshot?.botId,
+    activeSnapshot?.memberGrant,
+  ]);
   const stopTeaching = useCallback(async () => {
     const id = activeBotId.current;
     if (!id || teachBusy) return;
@@ -7321,6 +7366,7 @@ export function ShellPage() {
                       selectionGeneration: currentSpaceSelectionGeneration(),
                       targetKind: groupId ? "group" : "bot",
                       targetId,
+                      sharedChat,
                     },
                     previewMessageText,
                   );

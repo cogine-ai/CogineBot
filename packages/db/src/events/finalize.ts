@@ -226,17 +226,26 @@ async function finalizeRunOnce(
     if (oneShot) await tx.$queryRaw`SELECT id FROM routines WHERE id = ${oneShot.id} FOR UPDATE`;
     const [target] = await tx.$queryRaw<
       {
+        teamBotId: string | null;
         memberBotId: string | null;
         memberGrant: string | null;
         userId: string;
         retiredMemberBotId: string | null;
       }[]
-    >`SELECT "memberBotId", "memberGrant", "userId", "retiredMemberBotId" FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
+    >`SELECT "teamBotId", "memberBotId", "memberGrant", "userId", "retiredMemberBotId" FROM threads WHERE id = ${input.threadId} FOR UPDATE`;
     if (
       target?.retiredMemberBotId ||
       (target?.memberBotId && (target.memberBotId !== input.botId || !target.memberGrant))
     )
       return null;
+    if (target?.teamBotId) {
+      if (target.teamBotId !== input.botId) return null;
+      const readers = await tx.$queryRaw<
+        unknown[]
+      >`SELECT 1 FROM team_readers r JOIN runs w ON w."threadId"=r."threadId"
+        AND w."userId"=r."userId" AND w."memberGrant"=r."grant" WHERE w.id=${input.runId} AND r."threadId"=${input.threadId} FOR SHARE OF r`;
+      if (!readers.length) return null;
+    }
     let writableRun: Awaited<ReturnType<typeof assertRunCanWriteHistory>>;
     try {
       writableRun = await assertRunCanWriteHistory(tx, input.runId);
@@ -459,7 +468,12 @@ async function finalizeRunOnce(
       await tx.run.update({ where: { id: input.runId }, data: { routineRetryAt: null } });
       routineRetryAt = undefined;
     }
-    if (!target?.memberBotId)
+    if (target?.teamBotId)
+      await tx.teamReader.updateMany({
+        where: { threadId: input.threadId },
+        data: { unread: true },
+      });
+    else if (!target?.memberBotId)
       await tx.bot.update({ where: { id: input.botId }, data: { updatedAt: now } });
     return {
       threadId: lastEvent.threadId,

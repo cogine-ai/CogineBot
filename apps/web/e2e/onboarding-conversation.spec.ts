@@ -4,21 +4,40 @@ import { activeBotId, captureScreenshot, openNewSpace, rpc, signup } from "./hel
 
 async function trackPanel(page: Page) {
   return page.locator(".first-run-panel").evaluateHandle((panel) => {
-    const frames: Array<{ width: number; height: number; leaving: boolean; animation: string }> =
-      [];
+    // A 180 ms fade can begin and end between animation frames on a busy runner.
+    let fades = 0;
+    const observer = new MutationObserver((changes) => {
+      for (const { target } of changes) {
+        if (
+          target instanceof Element &&
+          target.matches(".first-run-pane-flow[data-leaving='true']")
+        ) {
+          fades++;
+        }
+      }
+    });
+    observer.observe(panel, { subtree: true, attributeFilter: ["data-leaving"] });
+    const frames: Array<{ width: number; height: number; animation: string }> = [];
     let frame: number;
     const record = () => {
       const pane = panel.querySelector(".first-run-pane[data-enter='true']");
       frames.push({
         width: panel.offsetWidth,
         height: panel.offsetHeight,
-        leaving: Boolean(panel.querySelector(".first-run-pane-flow[data-leaving='true']")),
         animation: pane ? getComputedStyle(pane).animationName : "none",
       });
       frame = requestAnimationFrame(record);
     };
     record();
-    return { panel, frames, stop: () => cancelAnimationFrame(frame) };
+    return {
+      panel,
+      frames,
+      stop() {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        return fades;
+      },
+    };
   });
 }
 
@@ -174,15 +193,14 @@ for (const colorScheme of ["light", "dark"] as const) {
         page.getByRole("heading", { name: "Connect T3 Code", exact: true }),
       ).toBeVisible();
       const transition = await tracking.evaluate(({ panel, frames, stop }) => {
-        stop();
+        const fades = stop();
         const widths = frames.map(({ width }) => width);
         const heights = frames.map(({ height }) => height);
         return {
           panelPersisted: panel === document.querySelector(".first-run-panel"),
           intermediateWidth: widths.some((width) => width > 440 && width < 540),
           distinctHeights: new Set(heights).size,
-          fades: frames.filter((frame, index) => frame.leaving && !frames[index - 1]?.leaving)
-            .length,
+          fades,
           animatedPanes: frames.some((frame) => frame.animation === "first-run-pane-in"),
         };
       });

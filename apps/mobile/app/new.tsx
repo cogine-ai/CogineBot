@@ -273,7 +273,9 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
         ) : null}
         {client?.team && draft.audience !== "personal" ? (
           <Text style={{ color: tokens.mutedForeground }}>
-            {t("Private chats · Only you and the Space owner can edit")}
+            {draft.audience === "selected"
+              ? t("Shared chat · Only you and the Space owner can edit")
+              : t("Shared chat · Everyone can edit")}
           </Text>
         ) : null}
         <ComputerModePicker

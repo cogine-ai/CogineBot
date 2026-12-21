@@ -203,6 +203,9 @@ export async function assertRunCanWriteHistory(
       firstResponseAt: Date | null;
       trigger: string;
       userId: string;
+      threadId: string;
+      botId: string;
+      memberGrant: string | null;
       leaseOwner: string | null;
     }
   | undefined
@@ -218,6 +221,9 @@ export async function assertRunCanWriteHistory(
       firstResponseAt: true,
       trigger: true,
       userId: true,
+      threadId: true,
+      botId: true,
+      memberGrant: true,
       leaseOwner: true,
       leaseFence: true,
     },

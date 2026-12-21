@@ -69,7 +69,7 @@ import { createPluginUninstaller } from "../plugin-uninstall.js";
 import { assertTeachingSendAllowed, createTaughtSkillsService } from "../taught-skills.js";
 import { asTenant } from "../tenant-context.js";
 import type { ThreadTarget } from "../thread-target.js";
-import { resolveChatTarget, sendThreadMessage } from "../thread-target.js";
+import { resolveChatAction, sendThreadMessage } from "../thread-target.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertMcpRemoteEndpoint,
@@ -139,6 +139,18 @@ async function checkTargetModelAccess(
   allowGuidance: boolean,
 ): Promise<"model_required" | undefined> {
   const setup = await modelSetup(deps, actor);
+  function missingModel(): "model_required" {
+    if (target.kind === "bot" && allowGuidance) return "model_required";
+    if (!setup.platformAllowed)
+      throw new ORPCError("FORBIDDEN", {
+        message: "platform_model_forbidden",
+        data: { reason: "platform_model_forbidden", action: "add_key" },
+      });
+    throw new ORPCError("BAD_REQUEST", { message: "Connect a model to start a run." });
+  }
+  // Member turns use the sender's default, even when the creator opens shared chat.
+  if (target.kind === "bot" && target.memberGrant)
+    return setup.needsModel || setup.defaultUnavailable ? missingModel() : undefined;
   if (!setup.needsModel) return;
   const botIds =
     target.kind === "bot"
@@ -171,15 +183,7 @@ async function checkTargetModelAccess(
           select: { id: true },
         })
       : null;
-    if (!secret) {
-      if (target.kind === "bot" && allowGuidance) return "model_required";
-      if (!setup.platformAllowed)
-        throw new ORPCError("FORBIDDEN", {
-          message: "platform_model_forbidden",
-          data: { reason: "platform_model_forbidden", action: "add_key" },
-        });
-      throw new ORPCError("BAD_REQUEST", { message: "Connect a model to start a run." });
-    }
+    if (!secret) return missingModel();
   }
 }
 
@@ -577,11 +581,11 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
   }
   async function sendComposerMessage(
     actor: Actor,
-    input: Parameters<typeof sendThreadMessage>[3] & { botId?: string; groupId?: string },
+    input: Parameters<typeof sendThreadMessage>[3] & Parameters<typeof resolveChatAction>[2],
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
-    const target = await resolveChatTarget(deps.prisma, actor, input, {
-      openMember: !prepareRoutines,
+    const target = await resolveChatAction(deps.prisma, actor, input, {
+      allowPrivateOpen: !prepareRoutines,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.memberGrant) {

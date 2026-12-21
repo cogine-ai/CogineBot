@@ -15,6 +15,7 @@ export type VerifiedComposerRecoveryTarget = {
   targetKind: "bot" | "group";
   targetId: string;
   threadId: string;
+  sharedChat?: boolean;
 };
 
 type RecoveryRequest = Omit<VerifiedComposerRecoveryTarget, "spaceId" | "threadId">;
@@ -38,6 +39,7 @@ function sameTarget(left: VerifiedComposerRecoveryTarget, right: VerifiedCompose
     left.spaceId === right.spaceId &&
     left.targetKind === right.targetKind &&
     left.targetId === right.targetId &&
+    Boolean(left.sharedChat) === Boolean(right.sharedChat) &&
     left.threadId === right.threadId
   );
 }
@@ -71,7 +73,8 @@ export function prepareRejectedComposerDraft(
     editor.target.selectionId !== request.selectionId ||
     editor.target.selectionGeneration !== request.selectionGeneration ||
     editor.target.targetKind !== request.targetKind ||
-    editor.target.targetId !== request.targetId
+    editor.target.targetId !== request.targetId ||
+    Boolean(editor.target.sharedChat) !== Boolean(request.sharedChat)
   )
     return false;
   const draft = readComposerDraft(editor.key);

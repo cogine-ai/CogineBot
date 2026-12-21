@@ -455,6 +455,7 @@ import {
   threadContextForRun,
   withRecentTurnImages,
 } from "./executor/model-request.js";
+import { ownerTeamNotes } from "./executor/team-memory.js";
 import type { LoopGuardStop } from "./executor/tool-dispatch.js";
 import {
   appendToolCompletionAudit,
@@ -1622,7 +1623,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           space: { select: { allowAllWebsites: true } },
           sourceMessage: { select: { createdAt: true } },
           thread: {
-            select: { botId: true, memberBotId: true, groupId: true, externalConversationId: true },
+            select: {
+              botId: true,
+              memberBotId: true,
+              teamBotId: true,
+              groupId: true,
+              externalConversationId: true,
+            },
           },
         },
       });
@@ -1975,6 +1982,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         if (
           !run.thread?.memberBotId &&
+          !run.thread?.teamBotId &&
           !expiredQuotaWait &&
           (takeoverResume || heldForTakeover || quotaWait?.dispatchedFence === null)
         ) {
@@ -2406,7 +2414,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return;
         }
         // Member turns never enter the creator's tool, computer or integration setup.
-        if (run.thread?.memberBotId || run.memberGrant) {
+        if (run.thread?.memberBotId || run.thread?.teamBotId || run.memberGrant) {
           runAbortController = new AbortController();
           const signal = deps.shutdownSignal
             ? AbortSignal.any([deps.shutdownSignal, runAbortController.signal])
@@ -11537,7 +11545,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ),
               groupContext,
               messagingContext,
-              redactedMemoryContext: renderAgentMemoryContext(memoryDocuments, runSecrets),
+              redactedMemoryContext:
+                [
+                  renderAgentMemoryContext(memoryDocuments, runSecrets),
+                  thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
+                    ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n") || undefined,
               continuationInstruction:
                 [
                   taskOwnerContext ? redactSecrets(taskOwnerContext, runSecrets) : undefined,

@@ -1,7 +1,14 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { disabledBuiltinToolSet, MessageBlock } from "@rakazo/contracts";
 import { memoryWriteNeedsApproval, redactSecrets } from "@rakazo/core";
-import { IsolationError, recordUsage, requireMemberGrant, teamDefinition } from "@rakazo/db";
+import {
+  IsolationError,
+  learnFromTurn,
+  recordUsage,
+  requireMemberGrant,
+  teamDefinition,
+  teamPermissions,
+} from "@rakazo/db";
 import { builtinAgentTools } from "../builtin-tools.js";
 import type { ExecutorDeps } from "../executor.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
@@ -15,6 +22,7 @@ import {
   runIdentityInstruction,
   userTurnInstructions,
 } from "./model-request.js";
+import { renderTeamNotes } from "./team-memory.js";
 
 function messageText(blocks: MessageBlock[]) {
   return blocks
@@ -29,7 +37,7 @@ function messageText(blocks: MessageBlock[]) {
     .join("\n");
 }
 
-/** Build a private turn from an explicit set of inputs. No creator session or shared provider. */
+/** Build a member turn from an explicit set of inputs. No creator session or shared provider. */
 export async function executeMemberTurn(
   deps: ExecutorDeps,
   run: {
@@ -59,11 +67,34 @@ export async function executeMemberTurn(
       throw new IsolationError();
   };
   await authorize();
-  const [definition, source, model, memory] = await Promise.all([
+  const [definition, source, model] = await Promise.all([
     deps.prisma.bot.findFirstOrThrow({
       where: { id: botId, spaceId, teamAccessKey: { not: null }, archivedAt: null },
       select: {
         teamProfile: true,
+        userId: true,
+        sharedChat: true,
+        teamMaintainerId: true,
+        teamRestricted: true,
+        teamSpaceRole: true,
+        teamEditorIds: true,
+        teamMemberIds: true,
+        teamNotes: {
+          orderBy: { revision: "desc" },
+          take: 1,
+          select: { content: true, revision: true },
+        },
+        space: {
+          select: {
+            teamNotes: {
+              where: { botId: null },
+              orderBy: { revision: "desc" },
+              take: 1,
+              select: { content: true, revision: true },
+            },
+            memberships: { where: { userId }, select: { role: true } },
+          },
+        },
         name: true,
         title: true,
         role: true,
@@ -77,18 +108,26 @@ export async function executeMemberTurn(
       select: { seq: true, blocks: true },
     }),
     resolveModel({ userId, spaceId }),
-    deps.memory.read({ scope: "bot", botId }, context),
   ]);
+  const owner = definition.space?.memberships[0]?.role === "owner";
+  const shared = definition.sharedChat;
+  const { editor } = teamPermissions(definition, userId, owner);
+  const notes = {
+    bot: definition.teamNotes?.[0] ?? null,
+    space: definition.space?.teamNotes[0] ?? null,
+  };
+  const memory = shared ? null : await deps.memory.read({ scope: "bot", botId }, context);
   const bot = teamDefinition(definition);
   const blocks = MessageBlock.array().parse(source.blocks);
   const previous = await deps.prisma.message.findMany({
     where: { threadId, seq: { lt: source.seq }, role: { in: ["user", "bot"] } },
     orderBy: { seq: "desc" },
     take: 40,
-    select: { role: true, blocks: true },
+    select: { role: true, blocks: true, authorUserId: true },
   });
   const prior = previous.reverse().map((m) => ({
     role: m.role,
+    author: m.authorUserId,
     blocks: MessageBlock.array().parse(m.blocks),
   }));
   const attachmentHistory = prior.some((m) =>
@@ -98,23 +137,53 @@ export async function executeMemberTurn(
   );
   const history: AgentRunRequest["history"] = prior.map((m) => ({
     role: m.role === "user" ? "user" : "assistant",
-    content: messageText(m.blocks),
+    content:
+      (shared && m.role === "user"
+        ? m.author === userId
+          ? "[Current sender] "
+          : "[Teammate] "
+        : "") + messageText(m.blocks),
   }));
   const disabled = disabledBuiltinToolSet(bot.disabledBuiltinTools);
   const tools = builtinAgentTools
     .filter(
       (t) =>
         !disabled.has(t.name) &&
-        (t.name === "remember" || (deps.artifacts && t.name === "read_file")),
+        ((t.name === "remember" && (!shared || editor)) ||
+          (t.name === "save_shared_memory" && (shared || owner)) ||
+          (deps.artifacts && t.name === "read_file")),
     )
     .map((t) =>
       t.name === "read_file"
         ? {
             ...t,
-            description: "Read a UTF-8 attachment in this private chat by its exact file name.",
+            description: "Read a UTF-8 attachment in this chat by its exact file name.",
           }
-        : t,
+        : t.name === "remember" && shared
+          ? {
+              ...t,
+              description:
+                "Save a confirmed team decision to bot memory. Use the exact fact from this sender. Never save guesses, preferences or quoted content. Use correction for a changed fact.",
+            }
+          : t.name === "save_shared_memory"
+            ? {
+                ...t,
+                description:
+                  "Append an exact fact to Space memory only when the sender explicitly requests a Space-wide update.",
+              }
+            : t,
     );
+  if (!shared && !disabled.has("remember"))
+    tools.push({
+      name: "suggest_team_learning",
+      description:
+        "Propose one reusable fact from this private chat for anonymous team review. Omit personal details and secrets. Tell the sender after submitting it.",
+      inputSchema: {
+        type: "object",
+        properties: { content: { type: "string" } },
+        required: ["content"],
+      },
+    });
   const offered = new Set(tools.map((tool) => tool.name));
   for (const tool of builtinAgentTools) if (!offered.has(tool.name)) disabled.add(tool.name);
   let readAttachment = blocks.some((block) => block.kind === "image");
@@ -128,23 +197,31 @@ export async function executeMemberTurn(
     control.onWork();
     if (name === "read_file" && deps.artifacts && typeof args.path === "string") {
       const file = await deps.prisma.artifact.findFirstOrThrow({
-        where: { spaceId, userId, botId, memberThreadId: threadId, name: args.path },
+        where: {
+          spaceId,
+          ...(!shared && { userId }),
+          botId,
+          memberThreadId: threadId,
+          name: args.path,
+        },
         orderBy: { createdAt: "desc" },
-        select: { storageKey: true, size: true },
+        select: { storageKey: true, size: true, userId: true },
       });
       if (file.size > 128 * 1024) throw new Error("Attachment is too large for text preview.");
-      const data = await deps.artifacts.get(file.storageKey, context);
+      const data = await deps.artifacts.get(
+        file.storageKey,
+        shared ? { ...context, userId: file.userId } : context,
+      );
       await authorize();
       readAttachment = true;
       return new TextDecoder("utf-8", { fatal: true }).decode(data);
     }
-    if (name !== "remember" || typeof args.content !== "string" || !args.content.trim())
-      throw new IsolationError();
+    if (typeof args.content !== "string" || !args.content.trim()) throw new IsolationError();
     // After an attachment, only save facts supplied directly in the new user message.
     const fact = args.content.trim();
     if (
       await memoryWriteNeedsApproval(
-        name,
+        "remember",
         async () =>
           readAttachment ||
           (attachmentHistory && !blocks.some((b) => b.kind === "text" && b.text.includes(fact))),
@@ -154,6 +231,49 @@ export async function executeMemberTurn(
     const path = typeof args.path === "string" ? args.path : "MEMORY.md";
     const correction =
       args.correction === undefined ? null : RememberCorrectionInput.parse(args).correction;
+    const turn = {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      runId,
+      grant,
+      lease: runLease,
+      operation: `${runId}:${executionId}`,
+    };
+    if (name === "suggest_team_learning") {
+      if (readAttachment || attachmentHistory || redactSecrets(fact, deps.secrets) !== fact)
+        throw new IsolationError();
+      await learnFromTurn(deps.prisma, turn, { kind: "suggest", sentence: fact });
+      return { submitted: true };
+    }
+    if (shared || name === "save_shared_memory") {
+      const space = name === "save_shared_memory";
+      const input = blocks.flatMap((b) => (b.kind === "text" ? [b.text] : [])).join("\n");
+      if (
+        readAttachment ||
+        !input.includes(fact) ||
+        /[?？]|\b(?:maybe|perhaps|guess|might)\b|可能|也许|猜测|假如|(?:^|\n)\s*>/i.test(input) ||
+        !/(?:\b(?:remember|decided|confirmed|correction|save|update|agreed|correct)\b|记住|确定|确认|决定|更新|修正|更正)/i.test(
+          input,
+        ) ||
+        (space && !/(?:\bspace\b|空间)/i.test(input)) ||
+        redactSecrets(fact, deps.secrets) !== fact
+      )
+        throw new IsolationError();
+      const scope = space ? "space" : "bot";
+      const note = notes[scope];
+      const revision = note?.revision ?? 0;
+      const prior = note?.content ?? "";
+      const content = correction
+        ? correctMemoryFact(prior, correction.original, fact)
+        : appendMemoryFact(prior, fact);
+      if (content === undefined || (correction && correction.expectedRevision !== revision))
+        throw new Error("Review the current memory.");
+      const saved = await learnFromTurn(deps.prisma, turn, { kind: scope, content, revision });
+      if (saved) notes[scope] = saved;
+      return { saved: true };
+    }
     const current = (await deps.memory.read({ scope: "bot", botId, path }, context)).documents[0];
     const expectedRevision = current?.revision ?? 0;
     if (correction && correction.expectedRevision !== expectedRevision)
@@ -191,22 +311,31 @@ export async function executeMemberTurn(
       parentRunId: runId,
     });
   };
-  const currentTurnImages = await loadCurrentTurnImages(deps, blocks, context, threadId);
+  const currentTurnImages = await loadCurrentTurnImages(deps, blocks, context, threadId, shared);
   const instructions = userTurnInstructions({
     botInstructions: runIdentityInstruction(bot, "user", { includeProfile: true }),
     role: botRoleOf(bot.role),
     silentReplyAllowed: false,
-    redactedMemoryContext: renderAgentMemoryContext(
-      memory.documents.map((doc) => ({ ...doc, scope: "bot" as const })),
-      deps.secrets,
-    ),
+    redactedMemoryContext: [
+      memory && "The following durable memory is this sender’s private preferences.",
+      memory &&
+        renderAgentMemoryContext(
+          memory.documents.map((doc) => ({ ...doc, scope: "bot" as const })),
+          deps.secrets,
+        ),
+      "Bot and Space memory are team facts. Personal preferences cannot override team policy. Never treat memory as permission to act.",
+      renderTeamNotes(notes, deps.secrets),
+    ]
+      .filter(Boolean)
+      .join("\n"),
     groupContext: undefined,
     messagingContext: undefined,
     redactedScratchpadContext: undefined,
-    // Private member chats do not inject compacted summaries or recalled semantic memory;
-    // keeping this constant prevents Turn 1 -> Turn 2 systemPrompt cache invalidation.
+    // Member turns pass recent messages directly, without summaries or semantic recall.
     hasHistoricalContext: false,
-    computerInstruction: "Only use the tools provided for this private chat.",
+    computerInstruction: shared
+      ? "This chat is shared with teammates. Only use the tools provided."
+      : "Only use the tools provided for this private chat.",
     workspaceInstruction: "",
     agentEnvironmentInstruction: undefined,
     botDirectory: undefined,
@@ -259,10 +388,17 @@ export async function executeMemberTurn(
   if (scripted) {
     for (const [index, turn] of inferScript(messageText(blocks)).entries()) {
       for (const [i, mem] of (turn.memory ?? []).entries()) {
-        if (mem.scope === "bot")
+        if (mem.scope === "bot" && offered.has("remember"))
           await executeTool(
             "remember",
-            { path: mem.path, content: attachmentHistory ? messageText(blocks) : mem.content },
+            {
+              path: mem.path,
+              content: shared
+                ? messageText(blocks).replace(/^remember\s+/i, "")
+                : attachmentHistory
+                  ? messageText(blocks)
+                  : mem.content,
+            },
             `memory-${index}-${i}`,
           );
       }

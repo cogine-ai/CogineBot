@@ -15,6 +15,7 @@ import {
   composePullArgv,
   composeUpArgv,
   composeUpdatePlan,
+  composeVerifyArgv,
   DEFAULT_UPDATE_REMOTE,
   forkImageTag,
   gitIndexContentDiffArgv,
@@ -398,7 +399,12 @@ export function createUpdaterApp(
     const value = JSON.parse(result.output) as {
       services?: Record<
         string,
-        { environment?: Record<string, unknown>; command?: unknown; entrypoint?: unknown }
+        {
+          image?: unknown;
+          environment?: Record<string, unknown>;
+          command?: unknown;
+          entrypoint?: unknown;
+        }
       >;
     };
     const services = value.services;
@@ -448,7 +454,7 @@ export function createUpdaterApp(
         .filter((url): url is string => typeof url === "string" && url.trim().length > 0)
         .map((url) => url.trim()),
     );
-    return { urls, selected };
+    return { urls, selected, images: { api: services.api.image, worker: services.worker.image } };
   }
 
   async function writeEnvAssignments(assignments: Record<string, string>) {
@@ -690,13 +696,9 @@ export function createUpdaterApp(
     const steps = composeUpdatePlan({ strategy: "pull", target: composeTarget }).filter(
       (step) => step.id === "stop" || step.id === "recreate",
     );
-    steps.splice(1, 0, {
-      id: "verify-rollback",
-      label: "Verify database readiness before rollback",
-      ...composeMigrationArgv(composeTarget, "verify-rollback"),
-    });
     return rememberRun(
       await execute({
+        rollback: true,
         request: { repoUrl: "", branch: "" },
         strategy: "pull",
         fromTag: tags.currentTag,
@@ -722,6 +724,7 @@ export function createUpdaterApp(
    * leaves the deployment's `.env` pointing at an image the host does not have.
    */
   async function execute(input: {
+    rollback?: boolean;
     request: { repoUrl: string; branch: string };
     strategy: "pull" | "build";
     fromTag: string;
@@ -763,65 +766,135 @@ export function createUpdaterApp(
     let migrationOverride: string | undefined;
     let migrationTarget = composeTarget;
     let runtimeInventory: Set<string> | undefined;
-    let runtimeInventoryVerified = false;
+    let cachedTarget: typeof composeTarget | undefined;
     const overrides: string[] = [];
-    async function pinImage(tag: string, purpose: "rollback-target" | "maintenance") {
-      const preflight = purpose === "rollback-target";
-      if (
-        !(await runStep(record, {
-          id: preflight ? "pin-rollback-target" : "pin-migration",
-          label: preflight
-            ? "Pin the cached rollback image"
-            : "Pin the administrator image identity",
-          command: "docker",
-          args: ["image", "inspect", imageRef(config.image, tag), "--format", "{{.Id}}"],
-        }))
-      )
-        return;
-      const id = record.steps.at(-1)?.output.trim() ?? "";
-      if (!/^sha256:[0-9a-f]{64}$/.test(id)) {
-        record.error = "The administrator image identity could not be verified.";
-        return;
+    async function pinImages(images: { migrate: string } | { api: unknown; worker: unknown }) {
+      const services: Record<string, { image: string }> = {};
+      for (const [service, ref] of Object.entries(images)) {
+        if (typeof ref !== "string" || !ref || ref.startsWith("-")) {
+          record.error = "The service image identity could not be verified.";
+          return;
+        }
+        if (
+          !(await runStep(record, {
+            id: service === "migrate" ? "pin-migration" : `pin-rollback-${service}`,
+            label:
+              service === "migrate"
+                ? "Pin the administrator image identity"
+                : `Pin the cached ${service} image`,
+            command: "docker",
+            args: ["image", "inspect", ref, "--format", "{{.Id}}"],
+          }))
+        )
+          return;
+        const image = record.steps.at(-1)?.output.trim() ?? "";
+        if (!/^sha256:[0-9a-f]{64}$/.test(image)) {
+          record.error = "The service image identity could not be verified.";
+          return;
+        }
+        services[service] = { image };
       }
       const file = path.join(tmpdir(), `coginebot-migration-${randomUUID()}.json`);
       let handle: Awaited<ReturnType<typeof open>> | undefined;
       try {
         handle = await open(file, "wx", 0o600);
         overrides.push(file);
-        const migrate = preflight
-          ? { image: id, environment: { DATABASE_MIGRATION_URL: "" } }
-          : { image: id };
-        await handle.writeFile(JSON.stringify({ services: { migrate } }));
+        await handle.writeFile(JSON.stringify({ services }));
         await handle.sync();
       } catch {
-        record.error = "The administrator image could not be pinned.";
+        record.error = "The service images could not be pinned.";
         return;
       } finally {
         await handle?.close();
       }
       const target = { ...composeTarget, composeFiles: [...composeTarget.composeFiles, file] };
+      return { target, file, services };
+    }
+    async function pinMigration(tag: string): Promise<boolean> {
+      const pin = await pinImages({ migrate: imageRef(config.image, tag) });
+      if (!pin) return false;
       try {
-        const current = await runtimeConfiguration(target, { [IMAGE_TAG_ENV]: tag });
+        const current = await runtimeConfiguration(pin.target, { [IMAGE_TAG_ENV]: tag });
         if (
           current.selected.size === 0 ||
           [...current.urls].some((url) => !current.selected.has(url))
         )
           throw new Error("unverified runtime credential inventory");
-        return { id, file, target, urls: current.urls };
+        runtimeInventory = current.urls;
       } catch {
         record.error = "The runtime configuration is outside the verified credential inventory.";
+        return false;
       }
-    }
-    async function pinMigration(tag: string): Promise<boolean> {
-      const pin = await pinImage(tag, "maintenance");
-      if (!pin) return false;
-      migrationImage = pin.id;
+      migrationImage = pin.services.migrate!.image;
       migrationOverride = pin.file;
       migrationTarget = pin.target;
-      runtimeInventory = pin.urls;
       return true;
     }
+    // The maintenance image knows the database state. Only the returning writers can
+    // prove they support it, including when row policies are disabled.
+    async function planRollback(
+      tag: string,
+      id: "verify-rollback-target" | "verify-rollback" | "verify-recovery",
+    ) {
+      if (
+        !(await runStep(
+          record,
+          {
+            id,
+            label:
+              id === "verify-recovery"
+                ? "Verify database readiness before recovery"
+                : "Verify database readiness before rollback",
+            ...composeVerifyArgv(migrationTarget, "migrate", "plan"),
+          },
+          { [IMAGE_TAG_ENV]: tag },
+        ))
+      )
+        return;
+      const step = record.steps.at(-1)!;
+      const result = step.output.trimEnd().split("\n").at(-1);
+      if (result === "rollback-writers=standard") return "standard" as const;
+      if (result === "rollback-writers=shared-chat") return "shared-chat" as const;
+      step.ok = false;
+      record.error = "Database writer requirements could not be verified.";
+    }
+    async function verifyWriters(
+      tag: string,
+      check: "standard" | "shared-chat",
+      pinned?: typeof composeTarget,
+    ) {
+      const env = { [IMAGE_TAG_ENV]: tag };
+      let previous: Awaited<ReturnType<typeof runtimeConfiguration>>;
+      try {
+        previous = await runtimeConfiguration(pinned ?? composeTarget, env);
+        if (!runtimeInventory || [...previous.urls].some((url) => !runtimeInventory?.has(url)))
+          throw new Error("unverified runtime credential inventory");
+      } catch {
+        record.error =
+          "The previous runtime configuration is outside the verified credential inventory.";
+        return;
+      }
+      const target = pinned ?? (await pinImages(previous.images))?.target;
+      if (!target) return;
+      for (const service of ["api", "worker"] as const) {
+        if (
+          !(await runStep(
+            record,
+            {
+              id: `verify-rollback-${service}`,
+              label: `Verify database compatibility with the cached ${service} image`,
+              ...composeVerifyArgv(target, service, check),
+            },
+            env,
+          ))
+        )
+          return;
+      }
+      return target;
+    }
     function pinnedStep(step: ComposeUpdateStep): ComposeUpdateStep {
+      if (step.id === "recreate" && cachedTarget)
+        return { ...step, ...composeUpArgv(cachedTarget, { noDeps: true }) };
       if (!migrationOverride || step.command !== "docker" || step.args[0] !== "compose")
         return step;
       const at = step.args.lastIndexOf("--file") + 2;
@@ -849,7 +922,6 @@ export function createUpdaterApp(
     try {
       const gitSteps = input.steps.filter((step) => step.command === "git");
       const composeSteps = input.steps.filter((step) => step.command !== "git");
-      const explicitRollback = composeSteps.some((step) => step.id === "verify-rollback");
 
       for (const step of gitSteps) {
         if (step.id === "checkout" || step.id === "merge") checkoutNeedsRestore = true;
@@ -876,20 +948,13 @@ export function createUpdaterApp(
 
       // The current image can accept policies that the cached release cannot load.
       // Check that release before changing the environment or stopping healthy writers.
-      if (explicitRollback) {
-        const cached = await pinImage(toTag, "rollback-target");
-        const compatible =
-          cached &&
-          (await runStep(
-            record,
-            {
-              id: "verify-rollback-target",
-              label: "Verify database compatibility with the cached release",
-              ...composeMigrationArgv(cached.target, "verify"),
-            },
-            { [IMAGE_TAG_ENV]: toTag },
-          ));
-        if (!compatible) {
+      const maintenanceTag = input.rollback ? input.fromTag : toTag;
+      if (input.rollback) {
+        const check =
+          (await pinMigration(maintenanceTag)) &&
+          (await planRollback(maintenanceTag, "verify-rollback-target"));
+        if (check) cachedTarget = await verifyWriters(toTag, check);
+        if (!cachedTarget) {
           record.restartAdvice =
             "The cached release could not be verified. No services were stopped.";
           return record;
@@ -910,35 +975,15 @@ export function createUpdaterApp(
       if (record.toCommit !== null) composeEnv.GIT_SHA = record.toCommit;
 
       for (const step of composeSteps) {
-        const pinReady =
-          step.id !== "stop" || Boolean(migrationImage) || (await pinMigration(input.fromTag));
-        if (pinReady && (step.id === "stop" || step.id === "recreate")) writersMayBeStopped = true;
-        if (pinReady && step.id === "migrate") migrationAttempted = true;
-        let stepOk =
-          pinReady &&
-          (await runStep(
-            record,
-            pinnedStep(step),
-            step.id === "verify-rollback"
-              ? { ...composeEnv, [IMAGE_TAG_ENV]: input.fromTag }
-              : composeEnv,
-          ));
-        if (stepOk && ["pull", "build"].includes(step.id)) stepOk = await pinMigration(toTag);
-        if (stepOk && ["verify-forward", "verify-rollback"].includes(step.id)) {
-          runtimeInventoryVerified = true;
-          if (step.id === "verify-rollback") {
-            try {
-              const previous = await runtimeConfiguration(composeTarget, composeEnv);
-              stepOk =
-                Boolean(runtimeInventory) &&
-                [...previous.urls].every((url) => runtimeInventory!.has(url));
-            } catch {
-              stepOk = false;
-            }
-            if (!stepOk)
-              record.error =
-                "The previous runtime configuration is outside the verified credential inventory.";
-          }
+        if (step.id === "stop" || step.id === "recreate") writersMayBeStopped = true;
+        if (step.id === "migrate") migrationAttempted = true;
+        let stepOk = await runStep(record, pinnedStep(step), composeEnv);
+        if (stepOk && ["pull", "build"].includes(step.id))
+          stepOk = await pinMigration(maintenanceTag);
+        if (stepOk && step.id === "stop" && input.rollback) {
+          // A writer may have enabled shared chat since the preflight.
+          const check = await planRollback(maintenanceTag, "verify-rollback");
+          stepOk = Boolean(check && (await verifyWriters(toTag, check, cachedTarget)));
         }
         if (stepOk && step.id === "migrate")
           stepOk = await inspectMigration(record, migrationImage!, migrationTarget, true);
@@ -946,7 +991,7 @@ export function createUpdaterApp(
           const primaryError = record.error ?? `${step.label} failed.`;
           // The failed revision may have changed Compose or files it references. The old image
           // must be recreated from the old checkout, using the same configured Compose target.
-          let databaseReady = !writersMayBeStopped;
+          let recoveryCheck: "standard" | "shared-chat" | undefined;
           if (writersMayBeStopped) {
             const writersStopped = await runStep(
               record,
@@ -971,69 +1016,44 @@ export function createUpdaterApp(
                 false,
               )) &&
                 (await inspectMigration(record, migrationImage!, migrationTarget, false)));
-            databaseReady =
-              writersStopped &&
-              migrationStopped &&
-              (await runStep(
-                record,
-                {
-                  id: "verify-recovery",
-                  label: "Verify database readiness before recovery",
-                  ...composeMigrationArgv(
-                    migrationTarget,
-                    explicitRollback ? "verify" : "verify-rollback",
-                  ),
-                },
-                {
-                  ...composeEnv,
-                  [IMAGE_TAG_ENV]: step.id === "verify-rollback" ? input.fromTag : toTag,
-                },
-                false,
-              ));
+            if (writersStopped && migrationStopped)
+              recoveryCheck = await planRollback(maintenanceTag, "verify-recovery");
           }
-          if (databaseReady) runtimeInventoryVerified = true;
           const checkoutRestored = await restoreCheckout();
-          let recoveryCompatible = !writersMayBeStopped;
-          if (
-            writersMayBeStopped &&
-            checkoutRestored &&
-            runtimeInventoryVerified &&
-            runtimeInventory
-          ) {
-            try {
-              const previous = await runtimeConfiguration(composeTarget, {
-                [IMAGE_TAG_ENV]: input.fromTag,
-              });
-              recoveryCompatible = [...previous.urls].every((url) => runtimeInventory!.has(url));
-            } catch {
-              recoveryCompatible = false;
-            }
-          }
           const envRestored = await writeEnvAssignments(revertAssignments).then(
             () => true,
             () => false,
           );
           if (writersMayBeStopped) {
-            const previous = composeUpArgv(composeTarget, { noDeps: true });
-            const recovered =
-              databaseReady &&
-              recoveryCompatible &&
+            const previous =
               checkoutRestored &&
+              recoveryCheck &&
+              (await verifyWriters(input.fromTag, recoveryCheck));
+            const recovered =
+              previous &&
               (await runStep(
                 record,
                 {
                   id: "recover",
                   label: `Restore the previously running ${input.fromTag} image`,
-                  command: previous.command,
-                  args: previous.args,
+                  ...composeUpArgv(previous, { noDeps: true }),
                 },
                 { [IMAGE_TAG_ENV]: input.fromTag },
                 false,
               ));
             record.restart = recovered ? "not-required" : "manual";
-            record.restartAdvice = recovered
-              ? `${primaryError} The updater restored the previously running ${input.fromTag} image${envRestored ? " and its environment pin" : ", but could not restore the environment pin"}. Read the failed step output before retrying.`
-              : `${primaryError} Automatic recovery to ${input.fromTag} ${!databaseReady ? "was skipped because database readiness or migration termination could not be verified" : !checkoutRestored ? "was skipped because the previous checkout could not be restored" : !recoveryCompatible ? "was skipped because the previous runtime configuration is outside the verified credential inventory" : "also failed"}${envRestored ? "" : ", and the environment pin could not be restored"}. The runtime may contain a mix of versions; use the recorded commands to recover it manually.`;
+            if (recovered) {
+              record.restartAdvice = `${primaryError} The updater restored the previously running ${input.fromTag} image${envRestored ? " and its environment pin" : ", but could not restore the environment pin"}. Read the failed step output before retrying.`;
+            } else {
+              const reason = !recoveryCheck
+                ? "was skipped because database readiness or migration termination could not be verified."
+                : !checkoutRestored
+                  ? "was skipped because the previous checkout could not be restored."
+                  : !previous
+                    ? `was skipped. ${record.error}`
+                    : "also failed.";
+              record.restartAdvice = `${primaryError} Automatic recovery to ${input.fromTag} ${reason}${envRestored ? "" : " The environment pin could not be restored."} The runtime may contain a mix of versions. Use the recorded commands to recover it manually.`;
+            }
           } else {
             record.restartAdvice = `${primaryError} No service was recreated${envRestored ? ", and the prior environment pin was restored" : ", but the prior environment pin could not be restored"}. Read the failed step output before retrying.`;
           }
@@ -1131,6 +1151,8 @@ export function createUpdaterApp(
     const options = {
       cwd: config.deployDir,
       timeoutMs: STEP_TIMEOUT_MS[step.id] ?? DEFAULT_TIMEOUT_MS,
+      // Compose can emit warnings on stderr after the readiness receipt.
+      configurationRead: step.args.at(-1) === "--plan-rollback",
       env: step.command === "docker" ? { COMPOSE_PROJECT_NAME: config.projectName, ...env } : env,
     };
     let result = await run(step.command, step.args, options);
@@ -1171,7 +1193,7 @@ export function createUpdaterApp(
       label: step.label,
       ok: result.ok,
       exitCode: result.exitCode,
-      output: result.output,
+      output: truncateOutput(result.output),
     });
     if (!result.ok && setError) record.error = `${step.label} failed.`;
     return result.ok;

@@ -129,6 +129,8 @@ beforeEach(() => {
   state.rpc.mockReset().mockImplementation(async (name: string) => {
     if (name === "me") return { userId: "user-1", spaceId: state.params.spaceId };
     if (name === "spaces/list") return { spaces: [{ ...ownerPolicy }] };
+    if (name === "bots/teamMemory")
+      return { revision: 0, content: "", editable: true, suggestions: [] };
     if (name === "spaces/members")
       return {
         spaceId: state.params.spaceId,
@@ -173,8 +175,11 @@ function button(label: string) {
   return control!;
 }
 
-it("loads people and invitation actions for the Space opened in native settings", async () => {
+it("loads people, invitations and memory for the Space opened in native settings", async () => {
   await render();
+  const memory = state.rpc.mock.calls.find(([name]) => name === "bots/teamMemory");
+  expect(memory?.[1]).toEqual({ spaceId: "space-b" });
+  expect(memory?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");
   const request = state.rpc.mock.calls.find(([name]) => name === "spaces/members");
   expect(request?.[1]).toEqual({ spaceId: "space-b" });
   expect(request?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");

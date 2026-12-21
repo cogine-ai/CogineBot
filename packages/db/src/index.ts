@@ -120,6 +120,7 @@ export * from "./scripted-state-failure.js";
 export * from "./sessions.js";
 export * from "./space-members.js";
 export * from "./spaces.js";
+export * from "./team-memory.js";
 export * from "./thinking-defaults.js";
 export { loadThreadAttention } from "./thread-listing.js";
 export * from "./tool-result-history.js";

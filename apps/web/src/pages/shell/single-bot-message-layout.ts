@@ -14,6 +14,7 @@ export function continuesSingleBotGroup(
     !message ||
     (message.role !== "user" && message.role !== "bot") ||
     previous.role !== message.role ||
+    previous.teammate !== message.teammate ||
     separators?.has(message.id) ||
     isPeerReceiptBlocks(previous.blocks) ||
     isPeerReceiptBlocks(message.blocks)

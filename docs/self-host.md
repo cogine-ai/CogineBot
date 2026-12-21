@@ -275,6 +275,29 @@ image instead. Stop all writers first. Keep the API and workers on the same
 release. Older versions can show a restricted bot to the entire Space or use
 the creator’s private instructions, even with row policies enabled.
 
+Before upgrading the API for shared conversations, make the matching mobile
+build available and arrange for team members to update. Deploy the matching web
+bundle at cutover and reload open web and desktop sessions. Stop on a published
+bot now sends the displayed thread ID and, when present, its reader grant.
+Older clients that send only the bot ID get a 403 even in the creator’s original
+private chat. Reactions in shared chats and members’ private chats also return
+403 if the client omits the current reader grant. Update the client and reopen
+the chat to stop any work still running. Verify Stop and reactions in both
+private and shared chats after the upgrade.
+
+Before migrating to shared conversations, stop older API and worker instances.
+The migration updates the active thread and file policies and adds reader and
+memory policies. Existing bots stay in private mode. Verify isolation with
+`pnpm db:row-security verify` on the new release before restarting a deployment
+with row security. Before automatic rollback, Compose checks for unfinished
+computer stops and determines what the cached writers must support. Shared chat,
+restricted team access or retained member chats without row policies require
+both cached images to pass `pnpm db:row-security verify --shared-chat-rollback`.
+This checks the installed policies even when the candidate could also read an
+older schema. If either writer fails, both stay stopped. For manual recovery
+with shared chat, use this same command on the target release instead of
+`--team-access-rollback`. Older releases reject the shared chat option.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and
@@ -1388,17 +1411,20 @@ The updater sidecar has its own image and tag so an update never recreates the p
 it. Move it deliberately by setting `RAKAZO_UPDATER_IMAGE_TAG` to the full `sha-<commit>` tag, then
 running `docker compose … pull updater && docker compose … up -d --wait --pull never updater`.
 
-Before changing the tag or stopping services, `/rollback` runs a read-only
-`db:row-security verify` with the cached target image and runtime credentials.
-If that image is missing or rejects the active policies, the current deployment
-stays in place.
+Use a sidecar and maintenance image that support the rollback checks together.
+Before changing the tag or stopping services, `/rollback` asks the current maintenance
+image to run `db:row-security verify --plan-rollback`. It pins the cached API and worker
+images by local image ID. Each must verify the database with its own runtime credentials,
+including `--shared-chat-rollback` when required. A missing image or failed preflight
+leaves the current deployment running. After stopping writers, the updater repeats
+the checks in case a bot switched to shared chat during preflight.
 
-Both `/apply` and `/rollback` stop database writers before administrator work.
-Before cached runtime recovery, they verify that the canonical migration has
-terminated and run a read-only database check using the pinned current maintenance
-image. Unverified termination or readiness keeps runtime services stopped and
-requires operator recovery; no old migration command is replayed. Automatic
-recovery also resolves the previous Compose configuration and requires its actual
+If `/apply` or `/rollback` fails during shutdown or later, recovery checks that
+writers have stopped and any migration has terminated. The pinned maintenance image
+checks database readiness and the previous API and worker must pass the same
+compatibility checks before restart. An unsettled computer stop, an unknown plan
+or an incompatible writer requires manual recovery. The updater never replays old
+migrations. It resolves the previous Compose configuration and requires its actual
 API/worker/listener URLs to match the verified runtime credential inventory.
 Administrator credential channels or inline migration commands in the old runtime
 configuration require manual recovery. This deliberately refuses older stacks

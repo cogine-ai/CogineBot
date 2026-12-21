@@ -28,6 +28,7 @@ export function settleComposer(submitted: ComposerSnapshot, current: ComposerSna
 }
 
 export type SendPayload = {
+  memberGrant?: string;
   originThreadKey: string;
   displayText: string;
   replyPreview: string | null;
@@ -91,6 +92,7 @@ export async function deliverSend(
         "artifacts/create",
         {
           ...(groupTarget ? { groupId: groupTarget } : { botId: botTarget! }),
+          ...(payload.memberGrant && { memberGrant: payload.memberGrant }),
           name: pending.name,
           mimeType: pending.mimeType,
           contentBase64: pending.contentBase64,
@@ -107,6 +109,7 @@ export async function deliverSend(
     sendWithRoutines ? "threads/sendWithRoutines" : "threads/send",
     {
       ...(groupTarget ? { groupId: groupTarget } : { botId: botTarget! }),
+      ...(payload.memberGrant && { memberGrant: payload.memberGrant }),
       clientNonce: attempt.clientNonce,
       text: plan.trimmed || undefined,
       mentions: plan.mentionPayload.length ? plan.mentionPayload : undefined,

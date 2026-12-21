@@ -9,6 +9,7 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
+import { isOwnThreadMessage } from "@rakazo/contracts";
 import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   formatMessageTime,
@@ -625,6 +626,7 @@ export const Transcript = memo(function Transcript({
               );
             }
             const { message } = item;
+            const ownMessage = isOwnThreadMessage(message);
             const previous = displayItems[index - 1];
             const next = displayItems[index + 1];
             const continues = item.runId
@@ -635,7 +637,7 @@ export const Transcript = memo(function Transcript({
                 !message.blocks.some((block) => block.kind === "text" && block.ownerNotice) &&
                 continuesSingleBotGroup(previous.message, message, singleBotId);
             const userContinues =
-              singleBot && message.role === "user" && next?.kind === "message" && !next.separatorAt
+              singleBot && ownMessage && next?.kind === "message" && !next.separatorAt
                 ? continuesSingleBotGroup(message, next.message, singleBot.id)
                 : false;
             const peerReceipt =
@@ -669,7 +671,7 @@ export const Transcript = memo(function Transcript({
                     className={
                       peerReceipt
                         ? undefined
-                        : `relative flex ${message.role === "user" ? "justify-end" : "justify-start"}`
+                        : `relative flex ${ownMessage ? "justify-end" : "justify-start"}`
                     }
                   >
                     <div
@@ -752,7 +754,7 @@ export const Transcript = memo(function Transcript({
                               message={message}
                               // Reserve space below live choices so hovering cannot scroll them out from under a click.
                               compact={singleChat && !canAnswer}
-                              side={message.role === "user" ? "start" : "end"}
+                              side={ownMessage ? "start" : "end"}
                               onReply={onReply}
                               onReact={onReact}
                             />
@@ -787,7 +789,7 @@ export const Transcript = memo(function Transcript({
                       className={cn(
                         "pointer-events-none absolute top-1 z-10 text-xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 group-has-[[aria-expanded=true]]/message:opacity-100 [@media(hover:none)]:transition-none",
                         // Hover keeps the date in the side margin. Touch leaves that margin for the bubble and drops the revealed time under it.
-                        message.role === "user"
+                        ownMessage
                           ? "start-0 max-w-[max(8rem,16%)] text-start"
                           : "end-0 max-w-[max(8rem,12%)] text-end",
                         "[@media(hover:none)]:group-hover/message:static [@media(hover:none)]:group-focus-within/message:static [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:static",
@@ -795,7 +797,7 @@ export const Transcript = memo(function Transcript({
                         "[@media(hover:none)]:group-hover/message:mt-1 [@media(hover:none)]:group-focus-within/message:mt-1 [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:mt-1",
                         "[@media(hover:none)]:group-hover/message:w-full [@media(hover:none)]:group-focus-within/message:w-full [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:w-full",
                         "[@media(hover:none)]:group-hover/message:max-w-none [@media(hover:none)]:group-focus-within/message:max-w-none [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:max-w-none",
-                        message.role === "user"
+                        ownMessage
                           ? "[@media(hover:none)]:group-hover/message:text-end [@media(hover:none)]:group-focus-within/message:text-end [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:text-end"
                           : "[@media(hover:none)]:group-hover/message:text-start [@media(hover:none)]:group-focus-within/message:text-start [@media(hover:none)]:group-has-[[aria-expanded=true]]/message:text-start",
                       )}
@@ -809,7 +811,7 @@ export const Transcript = memo(function Transcript({
                       className={cn(
                         "mt-1 flex flex-wrap gap-1",
                         alignedBot && "ms-10",
-                        message.role === "user" && "justify-end",
+                        ownMessage && "justify-end",
                       )}
                     >
                       {[...messageReactions].map(([emoji, count]) => (

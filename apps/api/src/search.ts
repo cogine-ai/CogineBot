@@ -1,11 +1,23 @@
 import type { Actor, MessageBlock, SearchHit } from "@rakazo/contracts";
 import { extractLinksFromText, matchesSearchQuery, snippetAroundMatch } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { Prisma, visibleMemberContent } from "@rakazo/db";
+import { Prisma } from "@rakazo/db";
+import { readableFiles } from "./artifacts.js";
 
 const SEARCH_LIMIT = 25;
 /** Cap name matches so content hits (messages/files/links/routines) keep most of the budget. */
 const CONVERSATION_HIT_LIMIT = 5;
+
+function threadVisibleTo(userId: string) {
+  return Prisma.sql`(
+    (t."userId" = ${userId} AND NOT EXISTS (
+      SELECT FROM bots own
+      WHERE own.id = t."botId" AND own."sharedChat" AND own."teamAccessKey" IS NOT NULL
+    )) OR EXISTS (
+      SELECT FROM team_readers r WHERE r."threadId" = t.id AND r."userId" = ${userId}
+    )
+  )`;
+}
 
 async function findArtifactMessages(
   prisma: PrismaClient,
@@ -15,7 +27,9 @@ async function findArtifactMessages(
 ): Promise<Map<string, { id: string; seq: number }>> {
   if (artifacts.length === 0) return new Map();
   const targetColumn =
-    target === "bot" ? Prisma.sql`COALESCE(t."botId", t."memberBotId")` : Prisma.sql`t."groupId"`;
+    target === "bot"
+      ? Prisma.sql`COALESCE(t."botId", t."memberBotId", t."teamBotId")`
+      : Prisma.sql`t."groupId"`;
   const candidates = Prisma.join(
     artifacts.map(({ id, targetId }) => Prisma.sql`(${id}, ${targetId})`),
   );
@@ -28,7 +42,7 @@ async function findArtifactMessages(
         FROM messages m
         INNER JOIN threads t ON t.id = m."threadId"
         WHERE t."spaceId" = ${actor.spaceId}
-          AND t."userId" = ${actor.userId}
+          AND ${threadVisibleTo(actor.userId)}
           AND (t."memberBotId" IS NULL OR t."memberGrant" IS NOT NULL)
           AND ${targetColumn} = candidate."targetId"
           AND m.blocks::text ILIKE ('%' || candidate."artifactId" || '%')
@@ -75,6 +89,7 @@ export async function querySpaceSearch(
         {
           OR: [
             { userId: actor.userId },
+            { teamThread: { teamReaders: { some: { userId: actor.userId } } } },
             {
               teamAccessKey: { not: null },
               memberThreads: { some: { userId: actor.userId, memberGrant: { not: null } } },
@@ -132,8 +147,7 @@ export async function querySpaceSearch(
   const artifacts = await prisma.artifact.findMany({
     where: {
       spaceId: actor.spaceId,
-      userId: actor.userId,
-      ...visibleMemberContent,
+      ...readableFiles(actor.userId),
       groupId: null,
       botId: { not: null },
       name: { contains: literalQuery, mode: "insensitive" },
@@ -262,9 +276,9 @@ export async function querySpaceSearch(
     SELECT m.id, m."threadId", m.seq, m.blocks, b.id AS "botId", b.name AS "botName"
     FROM messages m
     INNER JOIN threads t ON t.id = m."threadId"
-    INNER JOIN bots b ON b.id = COALESCE(t."botId", t."memberBotId")
+    INNER JOIN bots b ON b.id = COALESCE(t."botId", t."memberBotId", t."teamBotId")
     WHERE t."spaceId" = ${actor.spaceId}
-      AND t."userId" = ${actor.userId}
+      AND ${threadVisibleTo(actor.userId)}
       AND b."archivedAt" IS NULL
       AND (t."memberBotId" IS NULL OR t."memberGrant" IS NOT NULL)
       AND ${matchesMessage}
@@ -298,7 +312,7 @@ export async function querySpaceSearch(
     INNER JOIN threads t ON t.id = m."threadId"
     INNER JOIN chat_groups g ON g.id = t."groupId"
     WHERE t."spaceId" = ${actor.spaceId}
-      AND t."userId" = ${actor.userId}
+      AND ${threadVisibleTo(actor.userId)}
       AND t."groupId" IS NOT NULL
       AND ${matchesMessage}
     ORDER BY m."createdAt" DESC

@@ -80,6 +80,13 @@ vi.mock("react-native", () => {
   const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     View,
+    TextInput: ({
+      value,
+      onChangeText,
+    }: {
+      value: string;
+      onChangeText: (value: string) => void;
+    }) => <textarea onInput={(event) => onChangeText(event.currentTarget.value)} value={value} />,
     ScrollView: View,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     Platform: { OS: "ios" },
@@ -110,12 +117,23 @@ vi.mock("react-native", () => {
     ),
   };
 });
-vi.mock("./native", () => ({ native: {}, useThemedStyles: (factory: () => unknown) => factory() }));
+vi.mock("./native", () => ({
+  native: {},
+  useMobileTokens: () => ({}),
+  useThemedStyles: (factory: () => unknown) => factory(),
+}));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("./i18n", () => {
   const t = (text: string) => text;
   return { t, useI18n: () => ({ t }) };
 });
+vi.mock("../components/native-action-button", () => ({
+  NativeActionButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/glass-title", () => ({ glassHeaderOptions: () => ({}) }));
 vi.mock("../components/row-accessories", () => ({ Chevron: () => null }));
@@ -767,10 +785,14 @@ it("waits for the Bot profile before loading creator routines on retry", async (
 it.each([true, false])(
   "keeps a private bot profile read-only and gates Space owner withdrawal (%s)",
   async (canWithdraw) => {
-    state.rpc.mockImplementation(async () => ({
-      ...bot,
-      chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
-    }));
+    state.rpc.mockImplementation(async (proc) =>
+      proc === "bots/teamMemory"
+        ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
+        : {
+            ...bot,
+            chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
+          },
+    );
     await render();
     expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
     expect(container.textContent).not.toContain("Chat settings");
@@ -779,6 +801,111 @@ it.each([true, false])(
     expect(toggle()).toBeNull();
   },
 );
+
+it.each([true, false])(
+  "shows team memory in both modes and only opens personal notes in private (shared %s)",
+  async (sharedChat) => {
+    const note = { id: "one", path: "MEMORY.md", revision: 3, content: "Private preference" };
+    state.rpc.mockImplementation(async (proc) => {
+      if (proc === "bots/teamMemory")
+        return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+      if (proc === "memory/list") return [note];
+      if (proc === "memory/update") return { ...note, revision: 4 };
+      return {
+        ...bot,
+        chatAccess: { kind: "member", sharedChat, canWithdraw: false, revision: "r", grant: "g" },
+      };
+    });
+    await render();
+    expect(container.textContent).toContain("Team rule");
+    expect(state.rpc.mock.calls.some(([p]) => p === "memory/list")).toBe(false);
+    expect(container.textContent?.includes("Your private memory")).toBe(!sharedChat);
+    if (sharedChat) return;
+    await act(async () => button("Your private memory").click());
+    await act(async () => button(note.path).click());
+    const editor = container.querySelector("textarea")!;
+    expect(editor.value).toBe(note.content);
+    await act(async () => {
+      editor.value = "Updated preference";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Save").click());
+    expect(state.rpc.mock.calls.find(([p]) => p === "memory/update")?.[1]).toEqual({
+      documentId: note.id,
+      content: "Updated preference",
+      expectedRevision: 3,
+    });
+    expect(state.rpc.mock.calls.some(([p]) => p === "bots/changeTeamMemory")).toBe(false);
+  },
+);
+
+it("reloads memory permissions when a shared chat switches to private during a save", async () => {
+  let shared = true;
+  const saved = deferred<unknown>();
+  state.rpc.mockImplementation(async (proc) => {
+    if (proc === "bots/teamMemory")
+      return {
+        revision: 1,
+        content: shared ? "First rule" : "Current rule",
+        editable: shared,
+        suggestions: [],
+      };
+    if (proc === "bots/changeTeamMemory") return saved.promise;
+    if (proc === "spaces/members") return { people: [] };
+    if (proc === "bots/audience") return { profile: bot, canManage: false, selected: [] };
+    return {
+      ...bot,
+      chatAccess: { kind: "member", sharedChat: shared, canEdit: shared, grant: "g" },
+    };
+  });
+  await render();
+  const edit = [...container.querySelectorAll("button")].find(
+    (node) => node.textContent === "Edit",
+  );
+  await act(async () => edit!.click());
+  const save = button("Save");
+  await act(async () => {
+    save.click();
+    save.click();
+  });
+  expect(state.rpc.mock.calls.filter(([p]) => p === "bots/changeTeamMemory")).toHaveLength(1);
+  shared = false;
+  await refocus();
+  await act(async () =>
+    saved.resolve({ revision: 2, content: "Older result", editable: true, suggestions: [] }),
+  );
+  expect(container.textContent).toContain("Current rule");
+  expect(container.textContent).not.toContain("Older result");
+  expect(container.textContent).not.toContain("Edit");
+});
+
+it("keeps a private draft open while retrying a failed team memory read", async () => {
+  const retry = deferred<unknown>();
+  let attempts = 0;
+  state.rpc.mockImplementation(async (proc) => {
+    if (proc === "bots/teamMemory") {
+      if (++attempts === 1) throw new Error("offline");
+      return retry.promise;
+    }
+    if (proc === "memory/list")
+      return [{ id: "one", path: "MEMORY.md", revision: 3, content: "Private" }];
+    return { ...bot, chatAccess: { kind: "member", sharedChat: false, grant: "g" } };
+  });
+  await render();
+  await act(async () => button("Your private memory").click());
+  await act(async () => button("MEMORY.md").click());
+  const editor = container.querySelector("textarea")!;
+  await act(async () => {
+    editor.value = "Keep this draft";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("Couldn’t update memory.").click());
+  expect(container.querySelector("textarea")).toBe(editor);
+  await act(async () =>
+    retry.resolve({ revision: 1, content: "Team rule", editable: false, suggestions: [] }),
+  );
+  expect(container.querySelector("textarea")?.value).toBe("Keep this draft");
+});
 
 it("does not substitute another archived Bot for a missing historical profile", async () => {
   state.params.readOnly = "1";

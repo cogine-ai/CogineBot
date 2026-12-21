@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import ts from "typescript";
+import { describe, expect, it, vi } from "vitest";
+import type { MobileSnapshot } from "./api";
 
 const mobileRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -252,9 +254,6 @@ describe("Android mobile platform contract", () => {
   it("keeps send and stop separate while steering active work", () => {
     const thread = readFileSync(resolve(mobileRoot, "app/thread.tsx"), "utf8");
     const composer = readFileSync(resolve(mobileRoot, "components/thread-composer.tsx"), "utf8");
-    const stopStart = thread.indexOf("async function stop()");
-    const stopSource = thread.slice(stopStart, thread.indexOf("const answerMessage", stopStart));
-    expect(stopStart).toBeGreaterThan(-1);
     expect(composer).toContain('accessibilityLabel={t("Send")}');
     expect(composer).toContain('accessibilityLabel={t("Stop")}');
     expect(thread).toMatch(
@@ -265,18 +264,92 @@ describe("Android mobile platform contract", () => {
     expect(thread).not.toContain("steering message");
     expect(thread).toContain('t("Message {name}"');
     expect(thread).toContain("feedback.sendAttempt({");
-    expect(thread).toContain("Work stopped, but the thread could not refresh");
-    expect(stopSource).toContain("const targetBotId = botId;");
-    expect(stopSource).toContain("const targetGroupId = groupId;");
-    expect(stopSource).toContain(
-      "targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! },",
+  });
+
+  // Run the screen handler without loading React Native.
+  function stopScreen(groupId?: string) {
+    const thread = readFileSync(resolve(mobileRoot, "app/thread.tsx"), "utf8");
+    const stopStart = thread.indexOf("async function stop()");
+    const stopSource = thread.slice(stopStart, thread.indexOf("const answerMessage", stopStart));
+    expect(stopStart).toBeGreaterThan(-1);
+    const snap: Pick<MobileSnapshot, "botId" | "groupId" | "threadId" | "memberGrant"> = groupId
+      ? { groupId, threadId: "group-thread" }
+      : { botId: "bot", threadId: "thread", memberGrant: "grant" };
+    const scope = {
+      botId: snap.botId,
+      groupId,
+      snap,
+      snapRef: { current: snap },
+      readOnly: false,
+      sending: false,
+      isCurrentTarget: vi.fn(() => true),
+      rpc: vi.fn(),
+      refresh: vi.fn(),
+      stopReplyAnnouncements: vi.fn(),
+      setSending: vi.fn(),
+      setError: vi.fn(),
+      Alert: { alert: vi.fn() },
+      t: (text: string) => text,
+      errorText: () => "offline",
+    };
+    const code = ts.transpileModule(`${stopSource}\nreturn stop;`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const stop = new Function(...Object.keys(scope), code)(
+      ...Object.values(scope),
+    ) as () => Promise<void>;
+    return { ...scope, stop };
+  }
+
+  it("stops the displayed bot thread with its grant and keeps group stops scoped to the group", async () => {
+    const bot = stopScreen();
+    await bot.stop();
+    expect(bot.rpc).toHaveBeenCalledWith("threads/stop", {
+      botId: "bot",
+      threadId: "thread",
+      memberGrant: "grant",
+    });
+    expect(bot.refresh).toHaveBeenCalledOnce();
+
+    const group = stopScreen("group");
+    await group.stop();
+    expect(group.rpc).toHaveBeenCalledWith("threads/stop", { groupId: "group" });
+  });
+
+  it("ignores a late stop after switching threads or reopening with a new grant", async () => {
+    const screen = stopScreen();
+    const stopped = screen.stop();
+    screen.snapRef.current = { ...screen.snap, threadId: "another" };
+    await stopped;
+    expect(screen.refresh).not.toHaveBeenCalled();
+
+    const reopened = stopScreen();
+    reopened.rpc.mockRejectedValueOnce(new Error("offline"));
+    const failed = reopened.stop();
+    reopened.snapRef.current = { ...reopened.snap, memberGrant: "new" };
+    await failed;
+    expect(reopened.Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it("reports stop and refresh failures only in the originating chat", async () => {
+    const screen = stopScreen();
+    screen.rpc.mockRejectedValueOnce(new Error("offline"));
+    await screen.stop();
+    expect(screen.Alert.alert).toHaveBeenCalledWith("Failed to stop work", "offline");
+    expect(screen.refresh).not.toHaveBeenCalled();
+
+    screen.refresh.mockRejectedValueOnce(new Error("offline"));
+    await screen.stop();
+    expect(screen.setError).toHaveBeenCalledWith(
+      "Work stopped, but the thread could not refresh: {detail}",
     );
-    expect(stopSource).toMatch(
-      /if \(isCurrentTarget\(targetBotId, targetGroupId\)\) \{\s*Alert\.alert\(t\("Failed to stop work"\), errorText\(err, t\("Try again\."\)\)\);/,
-    );
-    expect(stopSource).toMatch(
-      /if \(isCurrentTarget\(targetBotId, targetGroupId\)\) \{\s*(?:const detail = [^\n]+;\s*)?setError\(t\("Work stopped, but the thread could not refresh: \{detail\}", \{ detail \}\)\);/,
-    );
+
+    screen.refresh.mockImplementationOnce(() => {
+      screen.isCurrentTarget.mockReturnValue(false);
+      throw new Error("offline");
+    });
+    await screen.stop();
+    expect(screen.setError).toHaveBeenCalledOnce();
   });
 
   it("clears the unchanged composer only after preparing the scoped optimistic send", () => {

@@ -574,6 +574,8 @@ rollback() {
     exit 1
   fi
   echo "Deployment failed; restoring the previous revision ${previous_revision}." >&2
+  local readiness
+  local -a writer_check=(verify)
   if [[ "${writers_may_be_stopped}" == 1 ]]; then
     if ! stop_runtime_writers "${ROLLBACK_TIMEOUT}"; then
       echo "Database writers could not be stopped; runtime recovery was not started." >&2; exit 1
@@ -587,9 +589,16 @@ rollback() {
         echo "The administrator migration termination could not be verified; runtime recovery was not started." >&2; exit 1
       fi
     fi
-    if ! docker_command "${ROLLBACK_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" -f "${state_dir}/forward.json" run --rm --no-deps --pull never -T migrate pnpm --filter @rakazo/api run db:row-security verify --computer-rollback; then
+    if ! readiness="$(compose "${ROLLBACK_TIMEOUT}" -f "${state_dir}/forward.json" \
+      run --rm --no-deps --pull never -T migrate pnpm --filter @rakazo/api run db:row-security verify --plan-rollback)"; then
       echo "Database readiness failed; runtime recovery was not started." >&2; exit 1
     fi
+    # Old writers can pass a plain verify when row policies are disabled.
+    case "${readiness##*$'\n'}" in
+      rollback-writers=standard) ;;
+      rollback-writers=shared-chat) writer_check+=(--shared-chat-rollback) ;;
+      *) echo "Database writer requirements could not be verified. Writers remain stopped." >&2; exit 1 ;;
+    esac
   fi
   if ! git reset --hard "${previous_revision}" >/dev/null; then echo "Rollback failed while restoring the checkout." >&2; exit 1; fi
   if ! restore_legacy; then
@@ -625,6 +634,15 @@ rollback() {
   override="$(jq -cn --argjson images "${before_services}" '{services:($images|map({key:.service,value:{image:.ref}})|from_entries)}')"
   write_json "${state_dir}/rollback.json" "${override}"
   check_engine
+  # A committed policy migration can be valid for the candidate but unknown to the cached writers.
+  local writer
+  for writer in api worker; do
+    if ! compose "${ROLLBACK_TIMEOUT}" -f "${state_dir}/rollback.json" \
+      run --rm --no-deps --pull never -T "${writer}" pnpm --filter @rakazo/api --fail-if-no-match run db:row-security "${writer_check[@]}"; then
+      echo "The previous ${writer} image could not verify the database. Writers remain stopped. Recover with a compatible release." >&2
+      exit 1
+    fi
+  done
   if ! docker_command "${ROLLBACK_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
     -f "${state_dir}/rollback.json" up -d --remove-orphans --no-deps --no-build --pull never "${rollback_services[@]}"; then
     echo "Exact-image rollback could not restart the previous deployment." >&2; exit 1

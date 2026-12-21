@@ -137,9 +137,43 @@ describe("row-security maintenance command", () => {
       mocks.requiresTeamAccess.mockResolvedValue(true);
       await run("verify", flag);
       expect(process.exitCode).toBe(blocked ? 1 : undefined);
-      if (blocked) expect(output(stderr)).toContain("--team-access-rollback");
+      if (blocked) expect(output(stderr)).toContain("--shared-chat-rollback");
     },
   );
+
+  it.each([
+    [false, false, "standard"],
+    [true, false, "shared-chat"],
+    [false, true, "shared-chat"],
+  ] as const)(
+    "plans rollback for team access=%s and retained private chats=%s",
+    async (team, chats, writers) => {
+      mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies: "unverified" });
+      mocks.requiresTeamAccess.mockResolvedValue(team);
+      mocks.queryRaw
+        .mockResolvedValueOnce([{ present: true, teams: true }])
+        .mockResolvedValueOnce([{ pending: false }])
+        .mockResolvedValueOnce([{ present: chats }]);
+      await run("verify", "--plan-rollback");
+      expect(output(stdout)).toBe(`rollback-writers=${writers}\n`);
+    },
+  );
+
+  it("requires the cached shared-chat writer's current policies and settled computers", async () => {
+    mocks.queryRaw
+      .mockResolvedValueOnce([{ present: true, teams: true }])
+      .mockResolvedValueOnce([{ pending: true }]);
+    await run("verify", "--shared-chat-rollback");
+    expect(mocks.verify).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        allowPreMemberChats: false,
+        allowPreTeamConversations: false,
+      }),
+    );
+    expect(process.exitCode).toBe(1);
+    expect(output(stderr)).toContain("Resolve unconfirmed computer stops");
+  });
 
   it("allows verification before the computer stop migration", async () => {
     mocks.queryRaw.mockResolvedValueOnce([{ present: false }]);
@@ -152,6 +186,7 @@ describe("row-security maintenance command", () => {
       allowPreAudit: true,
       allowPreComputerCleanup: true,
       allowPreMemberChats: true,
+      allowPreTeamConversations: true,
     });
   });
 
@@ -183,6 +218,7 @@ describe("row-security maintenance command", () => {
       allowPreAudit: false,
       allowPreComputerCleanup: false,
       allowPreMemberChats: false,
+      allowPreTeamConversations: false,
     });
   });
 

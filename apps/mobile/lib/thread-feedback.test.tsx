@@ -197,11 +197,14 @@ describe("scoped mobile outbox", () => {
     root = createRoot(container);
     act(() => root.render(<Probe threadKey="bot-1" />));
   });
-  it("keeps an unconfirmed send available for retry with the original nonce", async () => {
+  it("keeps the original chat grant and nonce across upload and unconfirmed send retry", async () => {
     request.mockResolvedValueOnce({ id: "artifact-a" }).mockResolvedValueOnce({});
     let attempt!: SendAttempt;
     act(() => {
-      attempt = feedback.sendAttempt(payload("Keep this message"));
+      attempt = feedback.sendAttempt({
+        ...payload("Keep this message"),
+        memberGrant: "original-grant",
+      });
     });
     await act(async () => feedback.send(attempt));
     expect(attempt.state).toBe("failed");
@@ -210,6 +213,10 @@ describe("scoped mobile outbox", () => {
     await act(async () => feedback.send(attempt, true));
     const sends = request.mock.calls.filter(([proc]) => proc === "threads/send");
     expect(sends).toHaveLength(2);
+    expect(request.mock.calls.find(([proc]) => proc === "artifacts/create")?.[1]).toMatchObject({
+      memberGrant: "original-grant",
+    });
+    expect(sends[0]?.[1]).toMatchObject({ memberGrant: "original-grant" });
     expect(sends[1]?.[1]).toEqual(sends[0]?.[1]);
     expect(attempt.acceptedSeq).toBe(42);
   });

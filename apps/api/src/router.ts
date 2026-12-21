@@ -92,6 +92,7 @@ import {
   listArtifactVersions,
   listSpaceArtifacts,
   readArtifact,
+  readableFiles,
   requireArtifactListAccess,
 } from "./artifacts.js";
 import type { BillingService } from "./billing.js";
@@ -154,7 +155,7 @@ import {
   UpdaterProxyError,
 } from "./server-update.js";
 import { loadAllMessages, projectThreadPageFallbacks } from "./thread-message-pages.js";
-import { resolveChatTarget, threadSnapshot } from "./thread-target.js";
+import { resolveChatAction, resolveChatTarget, threadSnapshot } from "./thread-target.js";
 import {
   disconnectVoiceCredential,
   listVoiceCatalog,
@@ -580,7 +581,7 @@ export function createRouter(deps: RouterDeps) {
       const active = bots.find((bot) => bot.id === input.botId) ?? bots[0];
       const [thread, routines] = active
         ? await Promise.all([
-            resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: true }).then(
+            resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: "any" }).then(
               (target) => threadSnapshot(deps, target, input.includeRunActivity),
             ),
             active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
@@ -1761,11 +1762,10 @@ export function createRouter(deps: RouterDeps) {
         await requireArtifactListAccess(deps.prisma, context.actor, input.botId);
         const rows = await deps.prisma.artifact.findMany({
           where: {
-            ...visibleMemberContent,
+            ...readableFiles(context.actor.userId),
             botId: input.botId,
             groupId: null,
             spaceId: context.actor.spaceId,
-            userId: context.actor.userId,
           },
         });
         return rows.map((row) => ({
@@ -1800,7 +1800,9 @@ export function createRouter(deps: RouterDeps) {
       }),
       create: authed.artifacts.create.handler(async ({ context, input }) => {
         const chat = input.botId
-          ? await resolveChatTarget(deps.prisma, context.actor, input, { openMember: true })
+          ? await resolveChatAction(deps.prisma, context.actor, input, {
+              allowPrivateOpen: true,
+            })
           : null;
         const botId = input.botId
           ? input.botId

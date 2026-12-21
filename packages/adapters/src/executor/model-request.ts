@@ -1145,6 +1145,7 @@ export async function loadCurrentTurnImages(
     signal: AbortSignal;
   },
   memberThreadId?: string,
+  sharedChat = false,
 ) {
   if (!deps.artifacts || !blocks?.length) return undefined;
   const imageBlocks = blocks.filter(
@@ -1157,7 +1158,7 @@ export async function loadCurrentTurnImages(
       id: { in: imageBlocks.map((block) => block.artifactId) },
       ...(memberThreadId && { memberThreadId, botId: context.botId }),
       spaceId: context.spaceId,
-      userId: context.userId,
+      ...(!(sharedChat && memberThreadId) && { userId: context.userId }),
     },
   });
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -1167,7 +1168,10 @@ export async function loadCurrentTurnImages(
     const row = byId.get(block.artifactId);
     if (!row || !isAttachmentImageMimeType(block.mimeType)) continue;
     try {
-      const bytes = await deps.artifacts.get(row.storageKey, context);
+      const bytes = await deps.artifacts.get(
+        row.storageKey,
+        sharedChat ? { ...context, userId: row.userId } : context,
+      );
       images.push({
         name: block.name,
         mimeType: block.mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif",

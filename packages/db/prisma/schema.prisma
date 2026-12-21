@@ -223,6 +223,7 @@ model Member {
 }
 
 model Space {
+  teamNotes TeamNote[]
   computerCleanupPlans ComputerCleanupPlan[]
   botPackagePreviews BotPackagePreview[]
   botPackageImports BotPackageImport[]
@@ -294,6 +295,7 @@ model Space {
 }
 
 model SpaceMember {
+  teamReaders TeamReader[]
   id               String                 @id
   spaceId          String
   organizationId   String
@@ -547,6 +549,11 @@ model Bot {
   teamMemberIds     String[]          @default([])
   teamSpaceRole     String            @default("user")
   teamProfile       Json?
+  sharedChat        Boolean @default(false)
+  teamEditorIds     String[] @default([])
+  teamThread        Thread? @relation("TeamChat")
+  teamNotes         TeamNote[]
+  suggestions       TeamSuggestion[]
   memberThreads     Thread[] @relation("MemberChat")
   settingsRevision  Int               @default(0)
   settingsHistory   Json              @default("[]")
@@ -774,6 +781,9 @@ model Thread {
   externalConversation        ExternalConversation? @relation(fields: [externalConversationId], references: [id], onDelete: Cascade)
   userId                      String
   retiredMemberBotId         String?
+  teamBotId                   String? @unique
+  teamBot                     Bot? @relation("TeamChat", fields: [teamBotId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
+  teamReaders                 TeamReader[]
   memberBotId                 String?
   memberBot                   Bot? @relation("MemberChat", fields: [memberBotId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction)
   memberGrant                 String?
@@ -795,9 +805,60 @@ model Thread {
   runs                        Run[]
   routines                    Routine[]
 
+  @@unique([teamBotId, spaceId])
+  @@unique([id, spaceId])
   @@unique([memberBotId, userId])
   @@index([spaceId])
   @@map("threads")
+  @@schema("public")
+}
+
+/// Each viewer of a shared transcript has an independent grant and unread flag.
+model TeamReader {
+  threadId String
+  spaceId  String
+  userId   String
+  grant    String      @unique
+  unread   Boolean     @default(false)
+  thread   Thread      @relation(fields: [threadId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
+  member   SpaceMember @relation(fields: [spaceId, userId], references: [spaceId, userId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([threadId, userId])
+  @@index([spaceId, userId])
+  @@map("team_readers")
+  @@schema("public")
+}
+
+/// Append-only revisions. A null bot belongs to the whole Space.
+model TeamNote {
+  id        String   @id @default(cuid())
+  spaceId   String
+  botId     String?
+  space     Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  bot       Bot?     @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
+  revision  Int
+  content   String
+  operation String   @unique
+  createdAt DateTime @default(now())
+
+  @@index([spaceId, botId, revision])
+  @@map("team_notes")
+  @@schema("public")
+}
+
+model TeamSuggestion {
+  id         String   @id @default(cuid())
+  spaceId    String
+  botId      String
+  bot        Bot      @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
+  proposerId String
+  pendingReviewerIds String[] @default([])
+  sentence   String
+  operation  String   @unique
+  createdAt  DateTime @default(now())
+
+  @@index([spaceId, botId])
+  @@map("team_suggestions")
   @@schema("public")
 }
 

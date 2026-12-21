@@ -15,9 +15,36 @@ import {
   lockMemberGrant,
   Prisma,
   requireMemberGrant,
-  visibleMemberContent,
   withResolvedArtifactVersion,
 } from "@rakazo/db";
+
+// Both the uploader and subsequent readers need a current grant to this conversation.
+export function readableFiles(userId: string): Prisma.ArtifactWhereInput {
+  return {
+    OR: [
+      {
+        userId,
+        memberThreadId: null,
+        OR: [
+          { groupId: { not: null } },
+          { botId: null },
+          { bot: { sharedChat: false } },
+          { bot: { teamAccessKey: null } },
+        ],
+      },
+      { userId, memberThread: { userId, memberGrant: { not: null } } },
+      { memberThread: { teamBotId: { not: null }, teamReaders: { some: { userId } } } },
+    ],
+  };
+}
+function fileAccess(userId: string) {
+  return Prisma.sql`LEFT JOIN threads t ON t.id=a."memberThreadId" AND t."spaceId"=a."spaceId"
+    LEFT JOIN team_readers r ON r."threadId"=t.id AND r."userId"=${userId}
+    WHERE ((a."userId"=${userId} AND ((a."memberThreadId" IS NULL AND (a."groupId" IS NOT NULL OR NOT EXISTS
+        (SELECT FROM bots b WHERE b.id=a."botId" AND b."sharedChat" AND b."teamAccessKey" IS NOT NULL)))
+        OR (t."userId"=${userId} AND t."memberGrant" IS NOT NULL)))
+        OR (t."teamBotId"=a."botId" AND r."grant" IS NOT NULL))`;
+}
 
 function adapterContext(
   actor: Pick<Actor, "spaceId" | "userId">,
@@ -144,7 +171,6 @@ async function findReplayedArtifact(
   if (!input.clientNonce) return null;
   const row = await db.artifact.findFirst({
     where: {
-      ...visibleMemberContent,
       spaceId: actor.spaceId,
       userId: actor.userId,
       clientNonce: input.clientNonce,
@@ -194,12 +220,9 @@ export async function readArtifact(
         : Prisma.empty;
   // Pin the grant in the same database snapshot as the file, before reading its bytes.
   const [row] = await prisma.$queryRaw<(ArtifactRow & { memberGrant: string | null })[]>`
-    SELECT a.*, t."memberGrant"
-    FROM artifacts a
-    LEFT JOIN threads t ON t.id = a."memberThreadId"
-      AND t."spaceId" = a."spaceId" AND t."userId" = a."userId"
-    WHERE a.id = ${artifactId} AND a."spaceId" = ${actor.spaceId} AND a."userId" = ${actor.userId}
-      AND (a."memberThreadId" IS NULL OR t."memberGrant" <> '')
+    SELECT a.*, COALESCE(t."memberGrant",r."grant") AS "memberGrant"
+    FROM artifacts a ${fileAccess(actor.userId)}
+    AND a.id = ${artifactId} AND a."spaceId" = ${actor.spaceId}
       ${scope}`;
   if (!row) throw new IsolationError();
 
@@ -207,7 +230,11 @@ export async function readArtifact(
     target.kind === "group" ? target.contextBotId : (row.botId ?? row.groupId ?? row.id);
   const bytes = await artifacts.get(
     row.storageKey,
-    adapterContext(actor, contextBotId, `artifact-get:${row.id}`),
+    adapterContext(
+      { spaceId: actor.spaceId, userId: row.userId },
+      contextBotId,
+      `artifact-get:${row.id}`,
+    ),
   );
   if (row.memberThreadId !== null && row.memberGrant !== null)
     await requireMemberGrant(prisma, actor, row.memberThreadId, row.memberGrant);
@@ -293,7 +320,7 @@ export async function listSpaceArtifacts(
 ) {
   const take = Math.min(Math.max(input.limit ?? 30, 1), 60);
   const scopeBotId = input.botId ?? null;
-  const botFilter = scopeBotId ? Prisma.sql`AND "botId" = ${scopeBotId}` : Prisma.empty;
+  const botFilter = scopeBotId ? Prisma.sql`AND a."botId" = ${scopeBotId}` : Prisma.empty;
 
   let asOf = new Date();
   let cursorFilter = Prisma.empty;
@@ -307,13 +334,9 @@ export async function listSpaceArtifacts(
 
   const rows = await deps.prisma.$queryRaw<ListSpaceRow[]>(Prisma.sql`
     WITH scoped AS (
-      SELECT * FROM "artifacts"
-      WHERE "spaceId" = ${actor.spaceId} AND "userId" = ${actor.userId} ${botFilter}
-        AND ("memberThreadId" IS NULL OR EXISTS (
-          SELECT 1 FROM threads t WHERE t.id = artifacts."memberThreadId"
-            AND t."memberGrant" IS NOT NULL AND t."userId" = ${actor.userId}
-        ))
-        AND "createdAt" <= ${asOf}
+      SELECT a.* FROM "artifacts" a ${fileAccess(actor.userId)}
+      AND a."spaceId" = ${actor.spaceId} ${botFilter}
+        AND a."createdAt" <= ${asOf}
     ),
     latest AS (
       SELECT DISTINCT ON (COALESCE("rootArtifactId", id))
@@ -375,10 +398,9 @@ export async function listArtifactVersions(
 ) {
   const anchor = await deps.prisma.artifact.findFirst({
     where: {
-      ...visibleMemberContent,
+      ...readableFiles(actor.userId),
       id: input.familyId,
       spaceId: actor.spaceId,
-      userId: actor.userId,
     },
     select: { id: true, rootArtifactId: true, memberThreadId: true },
   });
@@ -387,9 +409,8 @@ export async function listArtifactVersions(
   const rows = await deps.prisma.artifact.findMany({
     where: {
       spaceId: actor.spaceId,
-      userId: actor.userId,
       memberThreadId: anchor.memberThreadId,
-      AND: [visibleMemberContent],
+      AND: [readableFiles(actor.userId)],
       OR: [{ id: rootId }, { rootArtifactId: rootId }],
     },
     orderBy: { version: "desc" },
@@ -417,6 +438,7 @@ export async function eraseMemberChats(
   await prisma.$transaction(async (tx) => {
     await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
     await tx.thread.updateMany({ where, data: { memberGrant: null } });
+    await tx.teamReader.deleteMany({ where: { userId } });
   });
   const files = await prisma.artifact.findMany({
     where: { userId, memberThreadId: { not: null } },
@@ -441,7 +463,7 @@ export async function deleteArtifactFamily(
 ) {
   const anchor = await deps.prisma.artifact.findFirst({
     where: {
-      ...visibleMemberContent,
+      ...readableFiles(actor.userId),
       id: input.familyId,
       spaceId: actor.spaceId,
       userId: actor.userId,
@@ -450,13 +472,18 @@ export async function deleteArtifactFamily(
       id: true,
       rootArtifactId: true,
       memberThreadId: true,
-      memberThread: { select: { memberGrant: true } },
+      memberThread: {
+        select: {
+          memberGrant: true,
+          teamReaders: { where: { userId: actor.userId }, select: { grant: true } },
+        },
+      },
     },
   });
   if (!anchor) throw new IsolationError();
   const rootId = anchor.rootArtifactId ?? anchor.id;
   const { memberThreadId, memberThread } = anchor;
-  const grant = memberThread?.memberGrant;
+  const grant = memberThread?.memberGrant ?? memberThread?.teamReaders?.[0]?.grant;
 
   for (;;) {
     const [next] = await deps.prisma.artifact.findMany({
@@ -464,7 +491,7 @@ export async function deleteArtifactFamily(
         spaceId: actor.spaceId,
         userId: actor.userId,
         memberThreadId,
-        AND: [visibleMemberContent],
+        AND: [readableFiles(actor.userId)],
         OR: [{ id: rootId }, { rootArtifactId: rootId }],
       },
       select: { id: true, storageKey: true, botId: true },
@@ -568,18 +595,19 @@ export async function resolveSendAttachments(
   actor: Actor,
   botId: string,
   artifactIds: string[] | undefined,
+  threadId?: string,
 ) {
   const ids = normalizeAttachmentIds(artifactIds);
   if (!ids.length) return toAttachmentResolution(ids, [] as SendAttachmentRow[]);
 
   const rows = await deps.prisma.artifact.findMany({
     where: {
-      ...visibleMemberContent,
+      ...readableFiles(actor.userId),
       id: { in: ids },
       botId,
       groupId: null,
       spaceId: actor.spaceId,
-      userId: actor.userId,
+      memberThreadId: threadId ?? null,
     },
   });
   return toAttachmentResolution(ids, rows);

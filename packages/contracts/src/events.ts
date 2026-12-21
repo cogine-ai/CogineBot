@@ -439,6 +439,7 @@ export type ProductEvent = z.infer<typeof ProductEventSchema>;
 
 export const ReplyPreviewSchema = z.object({
   role: MessageRole,
+  teammate: z.string().optional(),
   /** The parent is a page card. */
   page: z.literal(true).optional(),
   botId: Id.optional(),
@@ -461,6 +462,7 @@ export const MessagingDeliverySchema = z.object({
 export type MessagingDelivery = z.infer<typeof MessagingDeliverySchema>;
 
 export const ThreadMessageSchema = z.object({
+  teammate: z.string().optional(),
   id: Id,
   threadId: Id,
   seq: z.number().int().nonnegative(),
@@ -477,6 +479,10 @@ export const ThreadMessageSchema = z.object({
   createdAt: z.string(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
+
+export function isOwnThreadMessage(message: Pick<ThreadMessage, "role" | "teammate">): boolean {
+  return message.role === "user" && message.teammate === undefined;
+}
 
 export function canReactToThreadMessage(message: Pick<ThreadMessage, "id" | "blocks">): boolean {
   return (

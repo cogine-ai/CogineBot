@@ -16,6 +16,7 @@ import {
   DelegatedApprovalAction,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
+  isOwnThreadMessage,
 } from "@rakazo/contracts";
 import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
 import {
@@ -220,6 +221,7 @@ import {
   subscribeSessionGeneration,
 } from "../lib/session";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { threadDrafts } from "../lib/thread-drafts";
 import type { SendAttempt } from "../lib/thread-feedback";
 import { confirmEchoes, subscribeDelivered, useThreadFeedback } from "../lib/thread-feedback";
 import { ThreadJumpAnchor } from "../lib/thread-jump";
@@ -715,7 +717,11 @@ function Thread({
   const readVisibleTarget = useRef<string | null>(null);
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
-  const threadKey = groupId ?? botId;
+  const [snap, setSnap] = useState<MobileSnapshot | null>(null);
+  // Remount for a different audience. Restore only text from the verified thread below.
+  const threadKey = groupId ?? (snap?.sharedChat && snap.botId === botId ? snap.threadId : botId);
+  const activeThreadKey = useRef(threadKey);
+  activeThreadKey.current = threadKey;
   const [threadScrollState, setThreadScrollState] = useState<ThreadScrollState>(() =>
     scrollBehavior.current.state(),
   );
@@ -724,10 +730,13 @@ function Thread({
   }, []);
   useLayoutEffect(() => {
     scrollBehavior.current.openThread(threadKey ?? "");
-    expandedHistoryThread.current = null;
-    pinnedAroundRef.current = null;
-    jumpScrollTarget.current = null;
-    jumpAnchor.current.release();
+    // A cold jump can open its window in the same commit that resolves the shared thread key.
+    if (!threadKey || expandedHistoryThread.current !== threadKey) {
+      expandedHistoryThread.current = null;
+      pinnedAroundRef.current = null;
+      jumpScrollTarget.current = null;
+      jumpAnchor.current.release();
+    }
     joinPinnedAfterLayout.current = null;
     loadingOlderContent.current = false;
     publishThreadScrollState(scrollBehavior.current.state());
@@ -743,7 +752,6 @@ function Thread({
     currentSpaceSelectionGeneration,
     currentSpaceSelectionGeneration,
   );
-  const [snap, setSnap] = useState<MobileSnapshot | null>(null);
   const modelScope = JSON.stringify([ownerUserId, sessionEpoch, spaceEpoch]);
   const latestModelGuidance = snap?.messages.findLast((message) =>
     message.blocks.some(
@@ -1857,6 +1865,7 @@ function Thread({
     if (!botId && !groupId) return;
     const targetBotId = botId;
     const targetGroupId = groupId;
+    const targetThreadKey = activeThreadKey.current;
     const epoch = historyEpoch.current;
     const origin = {
       sessionGeneration: currentSessionGeneration(),
@@ -1914,7 +1923,7 @@ function Thread({
       setShowingSaved(false);
     }
     if (isCurrentTarget(targetBotId, targetGroupId)) {
-      feedback.refreshed(targetGroupId ?? targetBotId);
+      feedback.refreshed(targetThreadKey);
     }
     return (result.commit ? snapRef.current : result.snapshot) ?? undefined;
   }
@@ -2414,7 +2423,7 @@ function Thread({
           liveSubscriptionGeneration.current !== subscriptionGeneration
         )
           break;
-        if (memberGrant && denied) {
+        if (denied && (memberGrant || (!groupId && next?.botId))) {
           commitSnap(null);
           router.replace("/");
           break;
@@ -2538,7 +2547,9 @@ function Thread({
     const initialBotTarget = botId;
     const initialGroupTarget = groupId;
     if ((!initialBotTarget && !initialGroupTarget) || sending || preparingSend.current) return;
-    const originThreadKey = initialGroupTarget ?? initialBotTarget;
+    const originThreadKey = threadKey;
+    const grant = snap?.memberGrant;
+    if (!initialGroupTarget && grant !== snapRef.current?.memberGrant) return;
     const submitted = composerRef.current?.snapshot();
     if (!submitted) return;
     const submittedPage = replyPage.current;
@@ -2568,6 +2579,8 @@ function Thread({
     }
     if (
       !isCurrentTarget(initialBotTarget, initialGroupTarget) ||
+      originThreadKey !== activeThreadKey.current ||
+      grant !== snapRef.current?.memberGrant ||
       pageScope !== pageScopeKey() ||
       JSON.stringify(submitted) !== JSON.stringify(composerRef.current?.snapshot())
     )
@@ -2596,6 +2609,7 @@ function Thread({
     let attempt: SendAttempt;
     try {
       attempt = feedback.sendAttempt({
+        ...(!groupTarget && botTarget === botId && grant && { memberGrant: grant }),
         originThreadKey: originThreadKey!,
         displayText: fromPage.text === plan.trimmed ? submitted.promptText : fromPage.text,
         replyPreview: pageCard
@@ -2652,10 +2666,7 @@ function Thread({
           return resumeLiveNotifications(apiBase, token, spaceId ?? "");
       })
       .catch(() => undefined);
-    if (
-      attempt.payload.originThreadKey !== (activeGroupId.current ?? activeBotId.current) ||
-      !navigation.isFocused()
-    )
+    if (attempt.payload.originThreadKey !== activeThreadKey.current || !navigation.isFocused())
       return;
     if (reroutedToGroup && groupTarget) {
       router.push({
@@ -2674,11 +2685,11 @@ function Thread({
   afterDeliveredRef.current = afterDelivered;
   useEffect(() => subscribeDelivered((attempt) => afterDeliveredRef.current(attempt)), []);
   useEffect(() => {
-    if (snap && (snap.groupId ?? snap.botId) === threadKey) {
+    if (snap && (snap.groupId ?? (snap.sharedChat ? snap.threadId : snap.botId)) === threadKey) {
       confirmEchoes(
         threadKey!,
         snap.messages.flatMap((message) =>
-          message.role === "user" && message.seq !== undefined ? [message.seq] : [],
+          isOwnThreadMessage(message) && message.seq !== undefined ? [message.seq] : [],
         ),
       );
     }
@@ -2689,24 +2700,31 @@ function Thread({
     const targetBotId = botId;
     const targetGroupId = groupId;
     if ((!targetBotId && !targetGroupId) || sending) return;
+    if (!targetGroupId && snap?.botId !== targetBotId) return;
+    const stillCurrent = () =>
+      isCurrentTarget(targetBotId, targetGroupId) &&
+      snapRef.current?.threadId === snap?.threadId &&
+      snapRef.current?.memberGrant === snap?.memberGrant;
     stopReplyAnnouncements();
     setSending(true);
     try {
       await rpc(
         "threads/stop",
-        targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! },
+        targetGroupId
+          ? { groupId: targetGroupId }
+          : { botId: targetBotId!, threadId: snap?.threadId, memberGrant: snap?.memberGrant },
       );
     } catch (err) {
-      if (isCurrentTarget(targetBotId, targetGroupId)) {
+      if (stillCurrent()) {
         Alert.alert(t("Failed to stop work"), errorText(err, t("Try again.")));
       }
       setSending(false);
       return;
     }
     try {
-      await refresh();
+      if (stillCurrent()) await refresh();
     } catch (err) {
-      if (isCurrentTarget(targetBotId, targetGroupId)) {
+      if (stillCurrent()) {
         const detail = errorText(err, t("Failed to refresh"));
         setError(t("Work stopped, but the thread could not refresh: {detail}", { detail }));
       }
@@ -2931,10 +2949,10 @@ function Thread({
       skipped: Array<{ name: string; reason: string }>;
     }>,
   ) {
-    const targetKey = groupId ?? botId;
+    const targetKey = threadKey;
     if (!targetKey) return;
     const result = await picker(activePendingAttachments.length);
-    if ((groupId ?? botId) !== targetKey) return;
+    if (activeThreadKey.current !== targetKey) return;
     if (result.attachments.length) {
       setPendingAttachments((current) => [
         ...current,
@@ -3041,6 +3059,14 @@ function Thread({
     };
   }
 
+  function saveDraftText(text: string) {
+    const scope = verifiedDraftScope();
+    if (scope?.targetKind !== "bot" || scope.threadId !== snap?.threadId) return;
+    const key = JSON.stringify(scope);
+    if (text) threadDrafts.set(key, text);
+    else threadDrafts.delete(key);
+  }
+
   useLayoutEffect(() => {
     rejectedDraftCapture.current = () => {
       const scope = verifiedDraftScope();
@@ -3091,7 +3117,10 @@ function Thread({
 
   useLayoutEffect(() => {
     const scope = verifiedDraftScope();
-    if (!scope) return;
+    if (!scope || scope.threadId !== snap?.threadId) return;
+    const text = threadDrafts.get(JSON.stringify(scope));
+    if (text)
+      composerRef.current?.restoreEditableTextIfEmpty(text, () => verifiedDraftScope() !== null);
     restoreRejectedSessionDraft(scope, currentSessionGeneration(), (content) => {
       const composer = composerRef.current;
       if (
@@ -3198,6 +3227,7 @@ function Thread({
     );
   }
 
+  const reactionGrant = snap?.memberGrant;
   async function reactToMessage(message: MobileMessage, reaction: MessageReaction) {
     if (readOnly) return;
     const targetBotId = botId;
@@ -3205,13 +3235,19 @@ function Thread({
     if (!targetBotId && !targetGroupId) return;
     try {
       await rpc("threads/react", {
-        ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+        ...(targetGroupId
+          ? { groupId: targetGroupId }
+          : { botId: targetBotId!, memberGrant: reactionGrant }),
         messageId: message.id,
         reaction,
         clientNonce: newClientNonce(),
       });
     } catch (err) {
-      if (!isCurrentTarget(targetBotId, targetGroupId)) return;
+      if (
+        !isCurrentTarget(targetBotId, targetGroupId) ||
+        snapRef.current?.memberGrant !== reactionGrant
+      )
+        return;
       Alert.alert(t("Could not update reaction"), errorText(err, t("Try again.")));
     }
   }
@@ -3272,7 +3308,11 @@ function Thread({
       quote: (message) => rowActionsRef.current.quote(message),
       select: (text) => rowActionsRef.current.select(text),
       speak: (message) => rowActionsRef.current.speak(message),
-      react: (message, reaction) => rowActionsRef.current.react(message, reaction),
+      react: (message, reaction) => {
+        // A native reaction menu can outlive the grant under which it opened.
+        if (reactionGrant === snapRef.current?.memberGrant)
+          rowActionsRef.current.react(message, reaction);
+      },
       answer: (message, answer, username, login) =>
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
@@ -3283,7 +3323,7 @@ function Thread({
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
       layout: (id, y, index) => rowActionsRef.current.layout(id, y, index),
     }),
-    [],
+    [reactionGrant],
   );
 
   const renderMessageRow = useCallback(
@@ -3294,7 +3334,7 @@ function Thread({
       const replyBotId = message.replyPreview?.botId ?? parent?.botId;
       const replyAuthor =
         (message.replyPreview?.role ?? parent?.role) === "user"
-          ? t("You")
+          ? (message.replyPreview?.teammate ?? parent?.teammate ?? t("You"))
           : (memberName(snap?.members, replyBotId) ??
             mentionBots.find((bot) => bot.id === replyBotId)?.name ??
             displayName ??
@@ -3733,7 +3773,7 @@ function Thread({
             <ComposerReplyPreview
               author={
                 replyTarget.role === "user"
-                  ? t("You")
+                  ? (replyTarget.teammate ?? t("You"))
                   : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot"))
               }
               quote={replyQuote}
@@ -3843,6 +3883,7 @@ function Thread({
           imageHandling={imageHandling}
           onImageQuery={hasPendingImages ? updateImageQuery : undefined}
           onEmptied={composerEmptied}
+          onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
           agentSkills={snap?.memberGrant ? [] : agentSkills}

@@ -467,37 +467,47 @@ export function composeUpArgv(
   return { command: "docker", args };
 }
 
-/** Operations on the canonical administrator service, independent of long-lived runtime services. */
+/** Inspect the Compose configuration or stop services before migration and recovery. */
 export function composeMigrationArgv(
   target: ComposeTarget,
-  operation: "status" | "stop" | "stop-writers" | "verify" | "verify-rollback" | "configuration",
+  operation: "status" | "stop" | "stop-writers" | "configuration",
 ): ComposeInvocation {
-  const args =
-    operation === "configuration"
-      ? ["config", "--format", "json"]
-      : operation === "status"
-        ? ["ps", "--all", "--quiet", "migrate"]
-        : operation === "stop"
-          ? ["stop", "--timeout", "120", "migrate"]
-          : operation === "stop-writers"
-            ? ["stop", "--timeout", "120", ...targetServices(target)]
-            : [
-                "run",
-                "--rm",
-                "--no-deps",
-                "--pull",
-                "never",
-                "-T",
-                "migrate",
-                "pnpm",
-                "--filter",
-                "@rakazo/api",
-                "run",
-                "db:row-security",
-                "verify",
-                ...(operation === "verify-rollback" ? ["--computer-rollback"] : []),
-              ];
+  const args = {
+    configuration: ["config", "--format", "json"],
+    status: ["ps", "--all", "--quiet", "migrate"],
+    stop: ["stop", "--timeout", "120", "migrate"],
+    "stop-writers": ["stop", "--timeout", "120", ...targetServices(target)],
+  }[operation];
   return { command: "docker", args: [...composeBase(target), ...args] };
+}
+
+/** Use the service's own image and database credentials without starting its dependencies. */
+export function composeVerifyArgv(
+  target: ComposeTarget,
+  service: "migrate" | "api" | "worker",
+  check: "standard" | "plan" | "shared-chat" = "standard",
+): ComposeInvocation {
+  return {
+    command: "docker",
+    args: [
+      ...composeBase(target),
+      "run",
+      "--rm",
+      "--no-deps",
+      "--pull",
+      "never",
+      "-T",
+      service,
+      "pnpm",
+      "--filter",
+      "@rakazo/api",
+      ...(service === "migrate" ? [] : ["--fail-if-no-match"]),
+      "run",
+      "db:row-security",
+      "verify",
+      ...(check === "standard" ? [] : [`--${check}-rollback`]),
+    ],
+  };
 }
 
 export function composePsArgv(target: ComposeTarget): ComposeInvocation {
@@ -687,7 +697,7 @@ export function composeUpdatePlan(input: ComposeUpdatePlanInput): ComposeUpdateS
     {
       id: "verify-forward",
       label: "Verify database readiness before starting services",
-      ...composeMigrationArgv(input.target, "verify"),
+      ...composeVerifyArgv(input.target, "migrate"),
     },
     { id: "recreate", label: "Recreate the services", command: up.command, args: up.args },
   );
