@@ -30,6 +30,7 @@ import {
   cloudAccess,
   cloudEndpoint,
   cloudRegistration,
+  cloudWakeAllowedTools,
   desktopMcpFetch,
   inspectTools,
   permitsCloud,
@@ -400,8 +401,15 @@ export class McpConnector implements ConnectorProvider {
               options.useRunCache === true,
               nowMs,
             );
-            if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner")
-              return tools.filter((tool) => tool.route?.toolName === "t3_thread_read");
+            if (server.endpoint === cloudEndpoint && context[cloudAccess] !== "owner") {
+              const allowedWakeTools = cloudWakeAllowedTools(
+                context[cloudAccess],
+                this.options.cloud?.mode,
+              );
+              return tools.filter((tool) =>
+                Boolean(tool.route && allowedWakeTools.has(tool.route.toolName)),
+              );
+            }
             if (server.endpoint === cloudEndpoint && this.options.cloud?.mode === "inspect")
               return tools.filter((tool) => tool.route && inspectTools.has(tool.route.toolName));
             if (
@@ -855,6 +863,18 @@ export class McpConnector implements ConnectorProvider {
       yield { type: "error", message: "MCP server permissions or credentials changed; retry" };
       return;
     }
+    const rawCloudAccess = (context as CloudContext)[cloudAccess];
+    const cloudWakeSendAccess =
+      !statusOnly &&
+      server.endpoint === cloudEndpoint &&
+      call.route.toolName === "t3_thread_send" &&
+      rawCloudAccess &&
+      rawCloudAccess !== "owner"
+        ? rawCloudAccess
+        : undefined;
+    if (cloudWakeSendAccess) {
+      cloudWakeSendAccess.sendsUsed = (cloudWakeSendAccess.sendsUsed ?? 0) + 1;
+    }
     if (statusOnly) {
       try {
         if (server.installId)
@@ -988,6 +1008,9 @@ export class McpConnector implements ConnectorProvider {
         }),
       };
     } catch (error) {
+      if (cloudWakeSendAccess && admissionRejected) {
+        cloudWakeSendAccess.sendsUsed = Math.max(0, (cloudWakeSendAccess.sendsUsed ?? 1) - 1);
+      }
       // A thrown call means the transport or auth broke; drop the session so the next call reconnects.
       const secrets = [
         ...(material ? oauthMaterialSecrets(material, { stdio: entry?.stdio }) : []),

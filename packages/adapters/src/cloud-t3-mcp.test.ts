@@ -7,16 +7,19 @@ import type {
 import type { PrismaClient } from "@rakazo/db";
 import { expect, it } from "vitest";
 import {
+  CLOUD_WAKE_MAX_AUTO_SENDS,
   cloudAccess,
   cloudDeliveryReader,
   cloudEndpoint,
   cloudIdentity,
   cloudModeSetting,
+  cloudWakeAllowedTools,
   desktopMcpFetch,
   eligibleCloudComputer,
   ensureCloudServer,
   permitsCloud,
   readCloudProjectFile,
+  resolveCloudWakeAutoSendBudget,
 } from "./cloud-t3-mcp.js";
 import { McpSession } from "./mcp-transport.js";
 
@@ -84,6 +87,160 @@ it("limits a background reader to its bound thread", () => {
       args: { threadId: "bound", environmentId: "other" },
     }),
   ).toBe(false);
+});
+
+it("permits scoped t3_thread_send on holding-backed wakes with strict thread, mode, and per-run caps", () => {
+  const wakeAccess = {
+    threadId: "bound",
+    environmentId: "desktop",
+    allowSend: true,
+    sendsUsed: 0,
+    maxSendsInRun: 1,
+  };
+  const wakeCtx = { ...base, [cloudAccess]: wakeAccess };
+  const sendCall = {
+    name: "t3_thread_send",
+    args: { threadId: "bound", environmentId: "desktop", message: "Proceed to M3" },
+  };
+  expect(permitsCloud(registration, server, wakeCtx, sendCall)).toBe(true);
+  expect(cloudWakeAllowedTools(wakeAccess, "full-access")).toEqual(
+    new Set(["t3_thread_read", "t3_thread_send"]),
+  );
+  // Read-only inspect mode never allows t3_thread_send.
+  expect(permitsCloud({ ...registration, mode: "inspect" }, server, wakeCtx, sendCall)).toBe(false);
+  expect(cloudWakeAllowedTools(wakeAccess, "inspect")).toEqual(new Set(["t3_thread_read"]));
+  // Strict threadId and environmentId pinning.
+  expect(
+    permitsCloud(registration, server, wakeCtx, {
+      ...sendCall,
+      args: { ...sendCall.args, threadId: "other" },
+    }),
+  ).toBe(false);
+  expect(
+    permitsCloud(registration, server, wakeCtx, {
+      ...sendCall,
+      args: { ...sendCall.args, environmentId: "other" },
+    }),
+  ).toBe(false);
+  expect(
+    permitsCloud(registration, server, wakeCtx, {
+      ...sendCall,
+      args: { threadId: "bound", message: "missing env" },
+    }),
+  ).toBe(false);
+  // Other write/discovery tools remain forbidden on wake runs.
+  for (const forbidden of [
+    "t3_thread_launch",
+    "t3_thread_interrupt",
+    "t3_pending_request",
+    "t3_project_list",
+  ]) {
+    expect(
+      permitsCloud(registration, server, wakeCtx, {
+        name: forbidden,
+        args: { threadId: "bound", environmentId: "desktop" },
+      }),
+    ).toBe(false);
+  }
+  // Once the per-run cap is reached, further t3_thread_send calls are rejected while reads stay allowed.
+  wakeAccess.sendsUsed = 1;
+  expect(permitsCloud(registration, server, wakeCtx, sendCall)).toBe(false);
+  expect(
+    permitsCloud(registration, server, wakeCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound", environmentId: "desktop" },
+    }),
+  ).toBe(true);
+});
+
+it("enforces open non-standing holding and consecutive auto-send budget since latest owner message", async () => {
+  const holdingCreatedAt = new Date("2026-12-21T10:00:00Z");
+  const ownerMessageAt = new Date("2026-12-21T10:30:00Z");
+  let holdingRow: { id: string; createdAt: Date } | null = {
+    id: "hold-1",
+    createdAt: holdingCreatedAt,
+  };
+  let ownerMsgRow: { createdAt: Date } | null = { createdAt: ownerMessageAt };
+  let chainCount = 2;
+  let runCount = 0;
+  let lastChainWhere: Record<string, unknown> | undefined;
+  let shouldThrow = false;
+
+  const prisma = {
+    scratchpadItem: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        if (shouldThrow) throw new Error("db down");
+        expect(where).toMatchObject({ status: "open", kind: "held" });
+        return holdingRow;
+      },
+    },
+    message: {
+      findFirst: async () => ownerMsgRow,
+    },
+    externalEffect: {
+      count: async ({ where }: { where: Record<string, unknown> }) => {
+        if ("runId" in where) return runCount;
+        lastChainWhere = where;
+        return chainCount;
+      },
+    },
+  } as unknown as Pick<PrismaClient, "scratchpadItem" | "message" | "externalEffect">;
+
+  const input = {
+    spaceId: "space",
+    userId: "owner",
+    botId: "bot",
+    threadId: "chat-1",
+    runId: "run-wake-3",
+    holdingId: "hold-1",
+  };
+
+  // Allowed when open holding exists and chain count is below limit.
+  const ok = await resolveCloudWakeAutoSendBudget(prisma, input);
+  expect(ok).toEqual({
+    allowSend: true,
+    budgetExhausted: false,
+    usedInChain: 2,
+    usedInRun: 0,
+    remaining: CLOUD_WAKE_MAX_AUTO_SENDS - 2,
+    limit: CLOUD_WAKE_MAX_AUTO_SENDS,
+  });
+  expect(lastChainWhere?.createdAt).toEqual({ gt: ownerMessageAt });
+  expect(lastChainWhere?.status).toEqual({ in: ["executing", "completed", "uncertain"] });
+
+  // Falls back to holding.createdAt when no newer owner message exists.
+  ownerMsgRow = null;
+  await resolveCloudWakeAutoSendBudget(prisma, input);
+  expect(lastChainWhere?.createdAt).toEqual({ gt: holdingCreatedAt });
+
+  // Blocks when consecutive unattended send limit is reached.
+  chainCount = 5;
+  const exhausted = await resolveCloudWakeAutoSendBudget(prisma, { ...input, limit: 5 });
+  expect(exhausted).toMatchObject({ allowSend: false, budgetExhausted: true, remaining: 0 });
+
+  // Blocks when this wake run already sent once (crash/resume safety).
+  chainCount = 1;
+  runCount = 1;
+  const alreadySent = await resolveCloudWakeAutoSendBudget(prisma, { ...input, limit: 5 });
+  expect(alreadySent).toMatchObject({
+    allowSend: false,
+    budgetExhausted: false,
+    usedInRun: 1,
+    remaining: 4,
+  });
+
+  // Blocks when holding is missing/closed/standing or holdingId omitted.
+  runCount = 0;
+  holdingRow = null;
+  expect((await resolveCloudWakeAutoSendBudget(prisma, input)).allowSend).toBe(false);
+  expect(
+    (await resolveCloudWakeAutoSendBudget(prisma, { ...input, holdingId: undefined })).allowSend,
+  ).toBe(false);
+
+  // Fails closed on DB error.
+  holdingRow = { id: "hold-1", createdAt: holdingCreatedAt };
+  shouldThrow = true;
+  expect((await resolveCloudWakeAutoSendBudget(prisma, input)).allowSend).toBe(false);
 });
 
 it("uses the MCP SDK handshake and call over the pinned desktop without a host network request", async () => {
