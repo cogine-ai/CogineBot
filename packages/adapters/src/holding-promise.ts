@@ -56,6 +56,7 @@ export function buildHoldingWakePrompt(input: {
   kind: string;
   why: string;
   wakeNote?: string;
+  quietIfNothingNew?: boolean;
   budgetDeferredNote?: string;
   now?: Date;
   timeZone?: string | null;
@@ -67,6 +68,11 @@ export function buildHoldingWakePrompt(input: {
   }
   lines.push(`Desk update — "${escapeLine(input.title, 160)}" (id ${idLabel})`);
   lines.push(`Fact: ${input.why}`);
+  if (input.quietIfNothingNew) {
+    lines.push(
+      "Quiet check (quietIfNothingNew): only inspect channels, inbox connectors, or task records that can plausibly carry new updates for this item — do NOT waste tool calls rummaging unrelated local files, shell, or browser when no matching source is connected. If nothing new has arrived, update the holding only if needed and reply with exact NO_RESPONSE.",
+    );
+  }
   if (input.budgetDeferredNote) {
     lines.push(input.budgetDeferredNote);
   }

@@ -315,6 +315,7 @@ export async function processHoldingWake(
         kind: holding.kind,
         why: `a holding wake was scheduled for ${decision.scheduledFor.toISOString()}`,
         wakeNote: holding.wakeNote,
+        quietIfNothingNew: holding.quietIfNothingNew,
         budgetDeferredNote: deferredNote,
         now,
         timeZone: owner?.timezone,
