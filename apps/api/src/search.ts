@@ -224,16 +224,14 @@ export async function querySpaceSearch(
 
   const routines = await prisma.routine.findMany({
     where: {
-      AND: [
-        {
-          OR: [
-            { memberThreadId: null },
-            { memberThread: { memberGrant: { not: null }, userId: actor.userId } },
-          ],
-        },
-      ],
       spaceId: actor.spaceId,
       userId: actor.userId,
+      AND: {
+        OR: [
+          { memberThreadId: null },
+          { memberThread: { memberGrant: { not: null }, userId: actor.userId } },
+        ],
+      },
       OR: [
         { name: { contains: literalQuery, mode: "insensitive" } },
         { prompt: { contains: literalQuery, mode: "insensitive" } },
@@ -253,6 +251,7 @@ export async function querySpaceSearch(
   });
   for (const routine of routines) {
     const memberGrant = routine.memberThread?.memberGrant;
+    // Prisma fetches the thread separately. Access can end between the two reads.
     if (routine.memberThreadId && !memberGrant) continue;
     pushInto(
       contentHits,

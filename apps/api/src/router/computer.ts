@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { MiddlewareNextFn } from "@orpc/server";
 import { ORPCError } from "@orpc/server";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
 import { ComputerStorageFullError, computerControlExpireJobKey } from "@rakazo/adapter-kit";
@@ -375,6 +376,22 @@ export function createComputerRoutes({
   taughtSkills,
   procedures: { authed, newWork },
 }: RouterBindings) {
+  // A grant can be withdrawn while the provider is reading data or opening a terminal.
+  async function readAuth<T>(
+    { context, next }: { context: { actor: Actor }; next: MiddlewareNextFn<T> },
+    { botId, memberGrant }: { botId: string; memberGrant?: string },
+  ) {
+    if (!memberGrant) return next();
+    try {
+      const result = await next();
+      await privateToolThread(deps.prisma, context.actor, botId, memberGrant);
+      return result;
+    } catch (error) {
+      if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+      throw error;
+    }
+  }
+
   return {
     diskUsage: authed.computer.diskUsage.handler(async ({ context, input }) => {
       const result = await readComputerDiskUsage(input, context, computerStorageDeps);
@@ -972,7 +989,7 @@ export function createComputerRoutes({
       scheduleComputerSleep(deps.jobs, computer.id);
       return { ok: true as const };
     }),
-    files: authed.computer.files.handler(async ({ context, input }) => {
+    files: authed.computer.files.use(readAuth).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const computer = bot.computer;
@@ -998,14 +1015,12 @@ export function createComputerRoutes({
       } else {
         entries = await deps.home.list(computer.homeKey, storedPath, ctx);
       }
-      if (input.memberGrant)
-        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
       return entries.map((entry) => ({
         ...entry,
         path: displayBotWorkspacePath(computerMode, bot.id, input.path, entry.path),
       }));
     }),
-    readFile: authed.computer.readFile.handler(async ({ context, input }) => {
+    readFile: authed.computer.readFile.use(readAuth).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const computerMode = parseComputerMode(bot.computer.scope);
@@ -1040,11 +1055,9 @@ export function createComputerRoutes({
           throw error;
         }
       }
-      if (input.memberGrant)
-        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
       return { path: input.path, content };
     }),
-    downloadFile: authed.computer.downloadFile.handler(async ({ context, input }) => {
+    downloadFile: authed.computer.downloadFile.use(readAuth).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       const computer = bot.computer;
       if (!computer) throw new IsolationError();
@@ -1078,8 +1091,6 @@ export function createComputerRoutes({
         }
         throw error;
       }
-      if (input.memberGrant)
-        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
       return { path: input.path, contentBase64: Buffer.from(bytes).toString("base64") };
     }),
     uploadFile: newWork.computer.uploadFile.handler(async ({ context, input }) => {
@@ -1134,7 +1145,7 @@ export function createComputerRoutes({
       }
       return { ok: true as const };
     }),
-    commands: authed.computer.commands.handler(async ({ context, input }) => {
+    commands: authed.computer.commands.use(readAuth).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       const events = await deps.prisma.event.findMany({
         where: {
@@ -1156,7 +1167,7 @@ export function createComputerRoutes({
         }),
       );
     }),
-    terminalUrl: newWork.computer.terminalUrl.handler(async ({ context, input }) => {
+    terminalUrl: newWork.computer.terminalUrl.use(readAuth).handler(async ({ context, input }) => {
       let bot = await computerBot(deps, context.actor, input);
       if (await expireStaleComputerControl(deps, bot.computer)) {
         bot = await computerBot(deps, context.actor, input);
@@ -1193,8 +1204,6 @@ export function createComputerRoutes({
         )
         .catch((error: unknown) => clearGoneSandbox(deps, computer, error));
       if (!session) return { url: null };
-      if (input.memberGrant)
-        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
       scheduleComputerSleep(deps.jobs, computer.id);
       return {
         url: addScreenProxyCapability(

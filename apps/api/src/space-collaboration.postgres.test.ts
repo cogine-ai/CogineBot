@@ -1324,6 +1324,27 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("withholds a private file if access ends during the read", async () => {
+    const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const read = vi.spyOn(handles.sandbox, "readFile").mockImplementationOnce(async () => {
+      await change({ kind: "pause" });
+      return Buffer.from("Working notes");
+    });
+    try {
+      const preview = () =>
+        request("computer/readFile", { ...target, path: "notes.md" }, cookie, spaceId);
+      const response = await preview();
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toContain("Working notes");
+      expect((await preview()).status).toBe(404);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each(["run", "takeover"])(
     "saves newer private files after a %s even if the provider already stopped",
     async (activity) => {
