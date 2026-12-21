@@ -1,14 +1,15 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import { enqueueBotSignal } from "@rakazo/adapters";
+import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import { readBoundedBody } from "./http-body.js";
+import type { WebhookDeps, WebhookSecretCache } from "./webhook-inbound.js";
 import {
   deliverWebhookEvent,
   loadWebhookTarget,
   parseWebhookPayload,
   WEBHOOK_MAX_BODY_BYTES,
-  type WebhookDeps,
-  type WebhookSecretCache,
 } from "./webhook-inbound.js";
 
 export function hasValidGithubSignature(
@@ -167,6 +168,16 @@ export function githubWebhookPath(botId: string): string {
   return `/api/v1/bots/${botId}/github`;
 }
 
+function githubSignalTitle(
+  event: string,
+  metadata: Record<string, string | number | boolean>,
+): string {
+  const parts = [`GitHub ${event}`];
+  if (typeof metadata.action === "string") parts.push(`(${metadata.action})`);
+  if (typeof metadata.number === "number") parts.push(`#${metadata.number}`);
+  return parts.join(" ");
+}
+
 /** Mount the signed GitHub delivery route onto the shared webhook deps. */
 export function mountGithubWebhookRoute(
   app: Hono,
@@ -196,6 +207,10 @@ export function mountGithubWebhookRoute(
       return unauthorized();
     }
 
+    const deliveryId = c.req.header("x-github-delivery")?.trim();
+    const payload = parseWebhookPayload(raw, c.req.header("content-type"));
+    const githubEvent = githubEventName(c.req.header("x-github-event"));
+
     const githubRoutines = await deps.prisma.routine.findMany({
       where: {
         botId: target.bot.id,
@@ -218,15 +233,48 @@ export function mountGithubWebhookRoute(
       take: 5,
     });
     if (githubRoutines.length === 0) {
+      // Thin Signal Adapter #1: when no GitHub routine owns this delivery, enqueue a
+      // metadata-only untrusted signal only if the bot has an active open Holding (open loop).
+      if (deliveryId && deps.prisma.botSignal && deps.prisma.scratchpadItem) {
+        const activeHolding = await deps.prisma.scratchpadItem.findFirst({
+          where: {
+            botId: target.bot.id,
+            spaceId: target.bot.spaceId,
+            userId: target.bot.userId,
+            status: "open",
+          },
+          select: { id: true },
+        });
+        if (activeHolding) {
+          const metadata = githubDeliveryMetadata(githubEvent, payload);
+          const result = await enqueueBotSignal(
+            { prisma: deps.prisma, jobs: deps.jobs },
+            {
+              spaceId: target.bot.spaceId,
+              userId: target.bot.userId,
+              botId: target.bot.id,
+              source: "github",
+              trusted: false,
+              dedupeKey: deliveryId,
+              title: githubSignalTitle(githubEvent, metadata),
+              summary: JSON.stringify(metadata),
+              metadata,
+            },
+          ).catch((error) => {
+            getLogger().warn("github signal pool enqueue failed", error);
+            return null;
+          });
+          if (result && (result.enqueued || result.deduplicated)) {
+            return c.json({ ok: true, queued: "signal_pool" as const });
+          }
+        }
+      }
       return c.json({ ok: true, ignored: true });
     }
 
     // GitHub always sends X-GitHub-Delivery; without it retries cannot be deduped.
-    const deliveryId = c.req.header("x-github-delivery")?.trim();
     if (!deliveryId) return unauthorized();
 
-    const payload = parseWebhookPayload(raw, c.req.header("content-type"));
-    const githubEvent = githubEventName(c.req.header("x-github-event"));
     const eventPrompt = formatGithubEventPrompt(githubEvent, payload);
 
     return c.json(

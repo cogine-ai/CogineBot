@@ -79,6 +79,7 @@ import {
   runQuotaWaitStateSchema,
   SecretHttpRequest,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
+  SIGNAL_POOL_TRIGGER,
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
@@ -6377,6 +6378,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if ("result" in proposed) throw new SharedPageUpdateRefusal(proposed.result);
                   if (
                     run.trigger === "webhook" ||
+                    run.trigger === SIGNAL_POOL_TRIGGER ||
                     messagingChannelRun ||
                     thread.externalConversationId ||
                     (scripted && (!isSteeringContinuation || !lastScriptedState))
@@ -6387,7 +6389,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     });
                   return proposed.request;
                 }
-              : authenticatedRequest && !(run.trigger === "webhook" && siteGate === "new")
+              : authenticatedRequest &&
+                  !(
+                    (run.trigger === "webhook" || run.trigger === SIGNAL_POOL_TRIGGER) &&
+                    siteGate === "new"
+                  )
                 ? () => prepareBotSecretHttpEffect(deps.prisma, run, args)
                 : undefined;
           let applied: Awaited<ReturnType<typeof recordEffect>> | undefined;
@@ -13090,6 +13096,7 @@ export function completionMarksUnread(trigger: string, text: string): boolean {
     (trigger !== "routine" &&
       trigger !== "cloud_agent" &&
       trigger !== HOLDING_TRIGGER &&
+      trigger !== SIGNAL_POOL_TRIGGER &&
       trigger !== "tickets" &&
       trigger !== "webhook") ||
     Boolean(text)

@@ -1,5 +1,5 @@
 import type { ActionApprovalRule as StoredActionApprovalRule } from "@rakazo/contracts";
-import { SecretHttpRequest } from "@rakazo/contracts";
+import { SecretHttpRequest, SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
 import { normalizedHttpUrl, urlSite } from "./egress.js";
 
 const APPROVAL_EXEMPT_TOOLS = new Set([
@@ -70,6 +70,14 @@ const UNATTENDED_SAFE_BUILTIN_TOOLS = new Set([
   "web_search",
 ]);
 
+/** Signal pool triage runs may reconcile the bot's own open loops without pausing for owner approval. */
+const SIGNAL_POOL_HOLDING_TOOLS = new Set([
+  "holding_list",
+  "holding_add",
+  "holding_update",
+  "holding_close",
+]);
+
 const READ_ONLY_CONNECTOR_PATTERN = /(^|_)(get|list|search|find|read)(_|$)/i;
 const MUTATING_CONNECTOR_PATTERN =
   /(^|_)(accept|add|approve|archive|assign|buy|cancel|charge|checkout|close|commit|copy|create|delete|deploy|disable|enable|execute|forward|grant|invite|link|mark|merge|modify|move|patch|pay|post|publish|purchase|put|register|reject|remove|rename|replace|reply|reset|revoke|run|schedule|send|set|share|start|stop|submit|subscribe|trigger|unassign|unlink|unsubscribe|update|upload|upsert|write)(_|$)/i;
@@ -132,17 +140,17 @@ export function isOwnerStartedRun(trigger: string, followUpFromUser: boolean): b
   return trigger === "user" || trigger === "call_end";
 }
 
-/** External webhook runs may inspect state unattended, but side effects always need the owner. */
+/** External webhook and signal-pool runs may inspect state unattended, but side effects always need the owner. */
 export function unattendedTriggerToolRequiresApproval(
   trigger: string,
   toolName: string,
   viaConnector: boolean,
   readOnly?: boolean,
 ): boolean {
-  if (trigger !== "webhook") return false;
-  return viaConnector
-    ? connectorToolRequiresApproval(toolName, readOnly)
-    : !UNATTENDED_SAFE_BUILTIN_TOOLS.has(toolName);
+  if (trigger !== "webhook" && trigger !== SIGNAL_POOL_TRIGGER) return false;
+  if (viaConnector) return connectorToolRequiresApproval(toolName, readOnly);
+  if (trigger === SIGNAL_POOL_TRIGGER && SIGNAL_POOL_HOLDING_TOOLS.has(toolName)) return false;
+  return !UNATTENDED_SAFE_BUILTIN_TOOLS.has(toolName);
 }
 
 /**
@@ -222,13 +230,13 @@ export function outboundSiteGate(input: {
   return input.trusted || siteAlwaysAllowed(input.rules, input.site) ? "allow" : "new";
 }
 
-/** A webhook cannot pause for a person to approve a destination it discovered. */
+/** A webhook or signal-pool run cannot pause for a person to approve a destination it discovered. */
 export function newSiteOutcome(input: {
   trigger: string;
   decision: "ask" | "allow";
 }): "ask" | "allow" | "deny" {
   if (input.decision === "allow") return "allow";
-  return input.trigger === "webhook" ? "deny" : "ask";
+  return input.trigger === "webhook" || input.trigger === SIGNAL_POOL_TRIGGER ? "deny" : "ask";
 }
 
 /** Tools whose approval cards can save a durable site allowance. */

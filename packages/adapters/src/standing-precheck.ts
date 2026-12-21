@@ -1,4 +1,4 @@
-import { HOLDING_TRIGGER } from "@rakazo/contracts";
+import { HOLDING_TRIGGER, SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { ActiveHoursConfig } from "./active-hours.js";
@@ -182,7 +182,7 @@ export function createHoldingTimerPrecheck(
       where: {
         spaceId: holding.spaceId,
         botId: holding.botId,
-        trigger: HOLDING_TRIGGER,
+        trigger: { in: [HOLDING_TRIGGER, SIGNAL_POOL_TRIGGER] },
         createdAt: { gt: hourCutoff },
       },
       orderBy: [{ createdAt: "asc" }],

@@ -2,6 +2,7 @@ import type { MessageBlock, PageTextContext } from "@rakazo/contracts";
 import {
   MessageBlock as MessageBlockSchema,
   PageTitleSchema,
+  SIGNAL_POOL_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
@@ -65,7 +66,12 @@ async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRu
       (child.origin === "bot_peer" && child.trigger === "bot_message") ||
       (child.origin === "group_handoff" && child.trigger === "follow_up") ||
       (child.origin === "child_prompt" && child.trigger === "spawn");
-    if (child.trigger === "webhook" || child.trigger === WORK_POOL_TRIGGER) break;
+    if (
+      child.trigger === "webhook" ||
+      child.trigger === SIGNAL_POOL_TRIGGER ||
+      child.trigger === WORK_POOL_TRIGGER
+    )
+      break;
     if (!child.parentRunId) {
       const delegated =
         child.origin === "bot_peer" ||
@@ -426,7 +432,11 @@ export function createRunTrust(
   const mayUseSpaceWebsiteAccess = async () => (await loadWebsiteProvenance()).allowsSpaceSetting;
   const loadOwnerWebsiteSites = async () => {
     const sites = new Set(await loadInheritedOwnerWebsiteSites());
-    if (run.trigger !== "webhook" && run.trigger !== "routine") {
+    if (
+      run.trigger !== "webhook" &&
+      run.trigger !== SIGNAL_POOL_TRIGGER &&
+      run.trigger !== "routine"
+    ) {
       for (const site of sitesInText(await loadOwnerWords())) sites.add(site);
     }
     return sites;
