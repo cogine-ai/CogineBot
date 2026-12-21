@@ -298,20 +298,54 @@ def is_safe_git_config_file(dir_fd, filename, required=True):
         return False
     return UNSAFE_GIT_CONFIG_RE.search(raw) is None
 
+def has_entry(dir_fd, filename):
+    try:
+        os.lstat(filename, dir_fd=dir_fd)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+def commondir_matches(dir_fd, base_dir, expected_common_dir):
+    try:
+        st = os.lstat("commondir", dir_fd=dir_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1024:
+        return False
+    try:
+        fd = os.open("commondir", os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            raw = os.read(fd, 1025).decode("utf-8", errors="ignore").strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    if not raw or "\0" in raw or len(raw) > 1024:
+        return False
+    resolved = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(base_dir, raw))
+    return resolved == expected_common_dir
+
 try:
     is_safe_git = False
     resolved_git_dir = None
+    resolved_common_dir = None
     try:
         git_st = os.lstat(".git", dir_fd=root_fd)
         if stat.S_ISDIR(git_st.st_mode):
             gd_fd = os.open(".git", os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=root_fd)
             try:
                 is_safe_git = (
-                    is_safe_git_config_file(gd_fd, "config", required=True)
+                    not has_entry(gd_fd, "commondir")
+                    and is_safe_git_config_file(gd_fd, "config", required=True)
                     and is_safe_git_config_file(gd_fd, "config.worktree", required=False)
                 )
                 if is_safe_git:
                     resolved_git_dir = os.path.join(root, ".git")
+                    resolved_common_dir = resolved_git_dir
             finally:
                 os.close(gd_fd)
         elif stat.S_ISREG(git_st.st_mode) and git_st.st_nlink == 1:
@@ -330,12 +364,16 @@ try:
                         common_fd = open_safe_root(common_git_path)
                         try:
                             is_safe_git = (
-                                is_safe_git_config_file(common_fd, "config", required=True)
+                                commondir_matches(wt_fd, gd_path, common_git_path)
+                                and not has_entry(common_fd, "commondir")
+                                and is_safe_git_config_file(common_fd, "config", required=True)
+                                and is_safe_git_config_file(common_fd, "config.worktree", required=False)
                                 and is_safe_git_config_file(wt_fd, "config.worktree", required=False)
                                 and is_safe_git_config_file(wt_fd, "config", required=False)
                             )
                             if is_safe_git:
                                 resolved_git_dir = gd_path
+                                resolved_common_dir = common_git_path
                         finally:
                             os.close(common_fd)
                     finally:
@@ -343,7 +381,7 @@ try:
     except OSError:
         is_safe_git = False
 
-    if is_safe_git and resolved_git_dir:
+    if is_safe_git and resolved_git_dir and resolved_common_dir:
         git_env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": "/nonexistent",
@@ -352,6 +390,7 @@ try:
             "GIT_ATTR_NOSYSTEM": "1",
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_DIR": resolved_git_dir,
+            "GIT_COMMON_DIR": resolved_common_dir,
             "GIT_WORK_TREE": root,
         }
         base_cmd = [
