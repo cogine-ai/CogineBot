@@ -329,6 +329,12 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         tenantPredicate: local(),
       },
       {
+        model: "BotSignal",
+        table: "bot_signals",
+        scope: "tenant",
+        tenantPredicate: all(local(), own()),
+      },
+      {
         model: "TaughtSkill",
         table: "taught_skills",
         scope: "tenant",

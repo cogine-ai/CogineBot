@@ -3,6 +3,7 @@ x-app-environment: &app-environment
   DATABASE_URL: postgres://rakazo_app:topology-only-runtime-password@postgres:5432/rakazo
   DATA_DIR: /data
   ENCRYPTION_KEY: topology-only-encryption-key-at-least-32-characters
+  CLOUD_T3_MODE: ${CLOUD_T3_MODE:-}
   SANDBOX_SUPERVISOR_URL: http://supervisor:7091
   SANDBOX_GIT_SOCKET: /run/git-bridge/supervisor.sock
   SANDBOX_SUPERVISOR_TOKEN: topology-only-supervisor-token-at-least-32-characters

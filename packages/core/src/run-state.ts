@@ -1,6 +1,7 @@
 import type { RunStatus } from "@rakazo/contracts";
 import {
   HOLDING_TRIGGER,
+  SIGNAL_POOL_TRIGGER,
   WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
@@ -35,6 +36,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
   WORK_POOL_TRIGGER,
   WORK_POOL_ASSIGNMENT_TRIGGER,
   HOLDING_TRIGGER,
+  SIGNAL_POOL_TRIGGER,
   "bot_message",
 ]);
 

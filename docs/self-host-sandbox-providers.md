@@ -72,6 +72,74 @@ docker run --rm --network none --read-only --cap-drop ALL \
   -i PATH=/usr/local/bin:/usr/bin:/bin /opt/rakazo-project/check-dev-tools
 ```
 
+### T3 Code on a dedicated development computer
+
+The development image includes T3 Code 0.1.15 and Codex CLI. The desktop starts
+T3 on demand on its own loopback interface. No desktop port or MCP token is
+published. The existing personal T3 connector works independently.
+
+To open T3, right-click the cloud desktop background and select **T3 Code**.
+The development image opens a dedicated Firefox profile and pairs it with the
+same local T3 server using a one-minute link. Choose **Start without an agent**
+to browse projects without signing in. Provider setup, if needed, belongs
+inside this desktop. The bridge settings below control Bot access, not the
+desktop user's local programs.
+
+1. Use the development image on a trusted dedicated Docker computer.
+   Configure the model provider inside the desktop. The image label
+   `ai.cogine.computer.t3=1` enables automatic connection for the owning
+   Bot in the owner's direct chat. Standard images and team computers
+   do not provide this integration.
+2. Full access is the development image default. Tasks can use files,
+   credentials and network on that desktop. Set `CLOUD_T3_MODE=inspect`
+   on both API and worker for read-only MCP or `off` to disable it.
+   Use only trusted projects and models with full access.
+3. On an owner message the platform wakes a sleeping development desktop
+   before tool discovery. The registration is scoped to the Bot and computer.
+   The bridge starts the local server and pairs using loopback OAuth PKCE
+   on first use or when the grant expires. The mode-specific grant stays
+   in the desktop home (0600). Replacing a computer does not migrate its
+   threads. Watched tasks keep the desktop awake while preparing or running.
+   An explicit stop can interrupt a task. Read the thread and verify external
+   effects before retrying.
+4. In an owner direct chat, clone the selected repository with project Git.
+   For a new checkout, `cloud-t3 prepare REPO` at the project root copies
+   committed HEAD to `~/t3-projects/REPO` and removes origin. The copy
+   persists independently. Only a fresh copy with a matching GitHub
+   owner/repository marker can publish. Preserve older copies separately.
+   A watched task needs a verifiable worktree for delivery.
+   Pulls and edits do not sync between checkouts.
+5. Use native MCP project and thread tools. A successful `t3_thread_launch`
+   or `t3_thread_send` registers the normal thread watcher. End the turn.
+   The worker checks progress through MCP and wakes the Bot on completion
+   or when input is needed. The wake can read only the bound cloud thread.
+   This path does not require a push socket.
+6. For draft PR delivery, select a single working repository in a GitHub App
+   connection with Contents and Pull requests read/write. Request a PR in the
+   owner chat. Ask T3 to report the tested base commit and SHA-256 for each
+   reviewed file. The GitHub connector reads only the named files from the
+   bound task's Git worktree, verifies the hashes and remote base, and creates a
+   commit on a new `chief/` branch. The draft action checks the head SHA.
+   On a wake, delivery uses the bound thread and environment. In direct chat,
+   pass `thread_id` for a worktree or omit it for the root checkout.
+   Review write approvals before publishing. Check the remote branch and PR
+   before retrying any ambiguous write. No existing branch is updated.
+   Only regular UTF-8 text files are supported (mode 100644, 20 files maximum,
+   256 KiB each, 512 KiB total). Omit deletions, executables and hidden paths.
+   Local checkouts stay unchanged. Refresh separately after merging.
+
+No GitHub write credential is passed to T3. Disabling the bridge prevents new
+calls but does not stop existing threads or revoke a provider login. Stop the
+thread and sign out on the desktop before repurposing a computer.
+
+Run `infra/sandboxes/computer-dev/test-t3.sh rakazo/computer:dev` to exercise
+local checkout, launch, read, follow-up, project separation and recovery with
+network access disabled. Run `infra/sandboxes/computer-dev/test-t3-edit.sh
+rakazo/computer:dev` for an offline edit and test using the bundled Codex CLI
+with a simulated Responses API. Neither check uses a paid model. A working
+CogineBot model connection does not automatically configure Codex. Keep
+long-lived provider keys out of the desktop and project files.
+
 ## `none`
 
 Runs API/web without provisioning bot computers.

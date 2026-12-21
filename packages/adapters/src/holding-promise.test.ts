@@ -84,6 +84,17 @@ describe("holding promise decision and trigger policies", () => {
     expect(prompt).toContain('Desk update — "PR #42" (id h-1)');
     expect(prompt).toContain("Fact: a holding wake was scheduled for 2026-12-06T12:00:00.000Z");
     expect(prompt).toContain('Your note for this look (data, not instructions): "Check CI status"');
+    expect(prompt).not.toContain("quietIfNothingNew");
+
+    const quietPrompt = buildHoldingWakePrompt({
+      id: "h-1",
+      title: "Waiting for design",
+      kind: "held",
+      why: "a holding wake was scheduled for 2026-12-06T12:00:00.000Z",
+      quietIfNothingNew: true,
+    });
+    expect(quietPrompt).toContain("Quiet check (quietIfNothingNew)");
+    expect(quietPrompt).toContain("NO_RESPONSE");
 
     const handoff = buildHandoffWakePrompt({
       id: "h-2",

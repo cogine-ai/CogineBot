@@ -1,4 +1,4 @@
-import { isBuiltinToolName } from "@rakazo/contracts";
+import { isBuiltinToolName, SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   connectorReadRequiresApproval,
@@ -41,9 +41,11 @@ describe("run result provenance", () => {
       expect(toolResultTaintsRun(name)).toBe(true);
   });
 
-  it("cannot ask an unattended webhook to approve a new site", () => {
+  it("cannot ask an unattended webhook or signal_pool run to approve a new site", () => {
     expect(newSiteOutcome({ trigger: "webhook", decision: "ask" })).toBe("deny");
     expect(newSiteOutcome({ trigger: "webhook", decision: "allow" })).toBe("allow");
+    expect(newSiteOutcome({ trigger: SIGNAL_POOL_TRIGGER, decision: "ask" })).toBe("deny");
+    expect(newSiteOutcome({ trigger: SIGNAL_POOL_TRIGGER, decision: "allow" })).toBe("allow");
     expect(newSiteOutcome({ trigger: "user", decision: "ask" })).toBe("ask");
   });
 
@@ -51,7 +53,15 @@ describe("run result provenance", () => {
     expect(isOwnerStartedRun("user", false)).toBe(true);
     expect(isOwnerStartedRun("call_end", false)).toBe(true);
     expect(isOwnerStartedRun("follow_up", true)).toBe(true);
-    for (const trigger of ["follow_up", "routine", "messaging", "bot_message", "webhook", "new"])
+    for (const trigger of [
+      "follow_up",
+      "routine",
+      "messaging",
+      "bot_message",
+      "webhook",
+      SIGNAL_POOL_TRIGGER,
+      "new",
+    ])
       expect(isOwnerStartedRun(trigger, false)).toBe(false);
   });
 

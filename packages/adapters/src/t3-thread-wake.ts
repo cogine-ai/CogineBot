@@ -3,6 +3,23 @@ import { z } from "zod";
 
 /** How often a watched thread is read while no push stream is delivering its changes. */
 export const T3_POLL_MS = 60_000;
+/** Cloud T3 servers use synthetic `ct3<30-hex>` IDs and have no push socket. */
+export function isCloudT3ServerId(serverId: string | null | undefined): boolean {
+  return typeof serverId === "string" && /^ct3[a-f0-9]{30}$/.test(serverId);
+}
+/**
+ * Adaptive polling schedule for Cloud T3 threads (which have no push socket):
+ * fast early checks cut post-completion wake lag from ~30s down to 2–5s, then back off on
+ * long-running tasks to keep background load low.
+ */
+export function adaptiveCloudT3PollMs(ageMs: number): number {
+  const age = Math.max(0, ageMs);
+  if (age < 30_000) return 2_000;
+  if (age < 120_000) return 3_000;
+  if (age < 300_000) return 5_000;
+  if (age < 900_000) return 15_000;
+  return 30_000;
+}
 /** A reconciling read while the push stream is healthy; it only catches missed events. */
 export const T3_PUSH_RECONCILE_MS = 5 * 60_000;
 /** A push-reported interruption is confirmed by a read, because a restart interrupts first. */
@@ -141,6 +158,10 @@ export type T3Observation = {
   /** The newest messages a read returned, oldest first. Absent when the source cannot list them. */
   messages?: T3TimelineMessage[];
   messagesIncomplete?: boolean;
+  /** When the currently followed run started/was requested (used for adaptive Cloud T3 polling). */
+  runStartedAt?: Date | null;
+  /** Deterministic evidence + independent cold verification summary (anti-hallucination check). */
+  verificationSummary?: string;
 };
 
 export type T3BindingState = {
@@ -479,6 +500,7 @@ export function buildT3WakePrompt(
           observation.pending ? pendingText(observation.pending) : ""
         }`.trim(),
     ...messageLines(messages, observation.messagesIncomplete),
+    ...(observation.verificationSummary ? ["", observation.verificationSummary] : []),
   ];
   return lines.join("\n");
 }
@@ -523,7 +545,16 @@ export const T3ThreadReadResult = z
       })
       .passthrough(),
     recentRuns: z
-      .array(z.object({ runId: z.string(), status: z.string() }).passthrough())
+      .array(
+        z
+          .object({
+            runId: z.string(),
+            status: z.string(),
+            startedAt: z.string().nullish(),
+            requestedAt: z.string().nullish(),
+          })
+          .passthrough(),
+      )
       .optional(),
     items: z
       .array(
@@ -614,6 +645,14 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
     .map((item, index) => ({ item, order: item.position ?? index }))
     .filter(({ item }) => item.createdBy !== "user" && item.text?.trim())
     .sort((a, b) => b.order - a.order)[0]?.item;
+  const activeOrLatestId = activeRunId ?? latestRunId;
+  const followedRun = activeOrLatestId
+    ? recentRuns.find((run) => run.runId === activeOrLatestId)
+    : recentRuns[0];
+  const rawStarted = followedRun?.startedAt ?? followedRun?.requestedAt;
+  const parsedStarted = rawStarted ? new Date(rawStarted) : null;
+  const runStartedAt =
+    parsedStarted && Number.isFinite(parsedStarted.getTime()) ? parsedStarted : null;
   return {
     source: "read",
     title: thread.title,
@@ -633,6 +672,7 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
       ? { role: latest.createdBy ?? "assistant", text: latest.text }
       : null,
     ...(messages ? { messages } : {}),
+    ...(runStartedAt ? { runStartedAt } : {}),
   };
 }
 

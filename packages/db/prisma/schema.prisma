@@ -590,6 +590,7 @@ model Bot {
   role              String            @default("general")
   routines          Routine[]
   scratchpadItems   ScratchpadItem[]
+  botSignals        BotSignal[]
   taughtSkills      TaughtSkill[]
   memoryDocuments   MemoryDocument[]
   agentHome         AgentHome?
@@ -1424,6 +1425,32 @@ model ScratchpadItem {
   @@index([spaceId, botId, updatedAt])
   // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")
+  @@schema("public")
+}
+
+model BotSignal {
+  id          String    @id @default(cuid())
+  spaceId     String
+  userId      String
+  botId       String
+  bot         Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  source      String
+  dedupeKey   String
+  trusted     Boolean   @default(false)
+  title       String
+  summary     String    @db.Text
+  url         String?
+  sender      String?
+  metadata    Json      @default("{}")
+  status      String    @default("pending")
+  batchId     String?
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([botId, source, dedupeKey])
+  @@index([botId, status, createdAt])
+  @@index([spaceId, userId, botId])
+  @@map("bot_signals")
   @@schema("public")
 }
 

@@ -28,6 +28,7 @@ import type {
   probeCatalogProviderModels,
   probeModelInference,
   RemoteConnectorDependencies,
+  T3SessionController,
   T3ThreadReader,
   TicketChangeNotifier,
 } from "@rakazo/adapters";
@@ -261,6 +262,7 @@ export interface RouterDeps {
   mcpOAuth?: McpOAuthBroker;
   mcpConnector?: Pick<McpConnector, "check">;
   readT3Thread?: T3ThreadReader;
+  t3SessionController?: T3SessionController;
   connectors: ConnectorRegistry;
   remoteConnectors?: RemoteConnectorDependencies;
   artifacts: ArtifactStore;

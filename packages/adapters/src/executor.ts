@@ -79,6 +79,7 @@ import {
   runQuotaWaitStateSchema,
   SecretHttpRequest,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
+  SIGNAL_POOL_TRIGGER,
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
@@ -313,6 +314,7 @@ import {
   browserActFromTool,
   browserNavigateFromTool,
   browserResultForModel,
+  browserScreenshotPath,
   browserSnapshotFromTool,
   redactBrowserResult,
 } from "./browser-tools.js";
@@ -328,6 +330,25 @@ import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import { executeCloudAgentTool } from "./cloud-agent-service.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
+import { cloudT3Command, cloudT3Mode } from "./cloud-t3.js";
+import {
+  formatCloudT3EnvInstruction,
+  inspectCloudT3Project,
+  readCloudT3EnvSnapshot,
+} from "./cloud-t3-context.js";
+import {
+  CLOUD_WAKE_MAX_AUTO_SENDS,
+  type CloudWakeAccess,
+  cloudAccess,
+  cloudComputer,
+  cloudDeliveryReader,
+  cloudIdentity,
+  cloudModeSetting,
+  cloudProjectFile,
+  eligibleCloudComputer,
+  ensureCloudServer,
+  resolveCloudWakeAutoSendBudget,
+} from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
 import type { PluginConnectionRow } from "./composio-connector.js";
@@ -350,6 +371,7 @@ import {
   renewComputerExecutionLease,
   screenLeaseIdForRun,
 } from "./computer-lifecycle.js";
+import { isComputerScreenUnavailable } from "./computer-screens.js";
 import {
   displayBotWorkspacePath,
   resolveBotUploadPath,
@@ -497,6 +519,7 @@ import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import {
   appendMemoryFact,
   correctMemoryFact,
+  MEMORY_MUTATION_TOOL_NAMES,
   RememberCorrectionInput,
   SEMANTIC_MEMORY_MUTATION_TOOLS,
 } from "./memory-tools.js";
@@ -591,6 +614,7 @@ import {
   searchChartCatalog,
 } from "./plot-tool.js";
 import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
+import { resolveCanonicalProjectSlug } from "./project-facts.js";
 import type { ProjectGitAuth } from "./project-git.js";
 import { authorizeProjectGit, parseProjectGit } from "./project-git.js";
 import { withoutMisroutedLoginUsername } from "./protected-tool-checkpoint.js";
@@ -731,6 +755,7 @@ import {
 } from "./skill-tools.js";
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
+  buildT3LosslessEnvelopePrompt,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -745,6 +770,8 @@ import {
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
 } from "./t3-thread-binding.js";
+import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
 import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 import { recordT3CheckFailure } from "./t3-wake-delivery.js";
 import {
@@ -791,7 +818,7 @@ import {
 } from "./ticket-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import { advanceToolCallLoopGuard, loopGuardStopText, toolResultFingerprint } from "./tool-loop.js";
-import { isFailedToolResult } from "./tool-result-error.js";
+import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 import { textContentArg } from "./tool-text.js";
 import {
   botMessageOutcomeFromMidTurn,
@@ -864,12 +891,7 @@ export {
 
 export { mayOpenModelStream } from "./run-lifecycle.js";
 
-const MEMORY_MUTATION_TOOLS = new Set([
-  "remember",
-  "save_shared_memory",
-  "save_memory",
-  "forget_memory",
-]);
+const MEMORY_MUTATION_TOOLS = MEMORY_MUTATION_TOOL_NAMES;
 
 const MEMORY_MUTATION_EFFECT_PREFIX = "memory-write:";
 
@@ -903,6 +925,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "browser_snapshot",
   "list_secrets",
   "cloud_agent_status",
+  "t3_project_inspect",
 ]);
 
 // This is narrower than READ_ONLY_AGENT_TOOLS: external reads can transmit their inputs.
@@ -920,6 +943,7 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "scratchpad_list",
   "search_history",
   "skill_read",
+  "t3_project_inspect",
   "task_catalog",
   "ticket_get",
 ]);
@@ -970,6 +994,7 @@ const pendingRunConnection = {
 
 export interface ExecutorDeps {
   projectGitAuth?: ProjectGitAuth;
+  cloudT3?: { mode?: string };
   runLease?: RunLease & { runId: string };
   contextStrategy?: AgentContextStrategy;
   /** Routine schedule and model-visible current time. Leases use wall time. */
@@ -2991,6 +3016,173 @@ export function createRunExecutor(deps: ExecutorDeps) {
           lease: { owner: workerId, fence },
         });
 
+        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
+        const sourceClientNonce =
+          run.trigger === "user" || run.trigger === "follow_up"
+            ? (sourceMessage?.clientNonce ?? null)
+            : null;
+        // A hang-up run has no source message: its own nonce carries the call it closes.
+        const callEndRun = run.trigger === "call_end";
+        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
+        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
+        const directOwnedChat =
+          !voiceCall &&
+          !messagingChannelRun &&
+          !thread.groupId &&
+          !thread.externalConversationId &&
+          !channelId &&
+          thread.userId === run.userId &&
+          thread.botId === bot.id &&
+          (run.trigger === "user" || run.trigger === "follow_up") &&
+          sourceMessage?.role === "user" &&
+          sourceMessage.authorUserId === run.userId;
+        const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
+          const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
+          const currentRules = await loadApprovalRules(tx);
+          for (const alias of [toolName, "t3_thread_read"]) {
+            const policy = resolveActionApprovalDetail({
+              toolName: alias,
+              connectorKind: connectorKindFromToolName(alias, connectorProviders),
+              rules: currentRules,
+            });
+            if (policy.decision !== "allow") {
+              throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
+            }
+          }
+        };
+        const modeSetting = cloudModeSetting(deps.cloudT3?.mode);
+        const desktop = bot.computer;
+        let cachedProvisionKind: string | undefined;
+        let dedicatedT3: string | undefined;
+        let coldWokeDesktop = false;
+        if (
+          deps.connector &&
+          deps.sandbox &&
+          modeSetting &&
+          !heldForTakeover &&
+          bot.userId === run.userId &&
+          desktop &&
+          (directOwnedChat ||
+            (run.trigger === "cloud_agent" &&
+              continuation?.serverId === cloudIdentity(bot.id, desktop.id).id))
+        ) {
+          try {
+            let cloudSandboxKind: string | undefined;
+            if (
+              desktop.kind === "fake" &&
+              desktop.scope === "dedicated" &&
+              desktop.state === "stopped" &&
+              desktop.providerRef === null
+            ) {
+              cachedProvisionKind = await deps.sandbox.provisionKind?.();
+              cloudSandboxKind = cachedProvisionKind ?? deps.sandbox.describe().id;
+            }
+            if (eligibleCloudComputer(desktop, context, { sandboxKind: cloudSandboxKind })) {
+              const supportsT3 =
+                desktop.state === "running"
+                  ? desktop.providerRef &&
+                    (await deps.sandbox.supportsCloudT3?.(context.signal, {
+                      id: desktop.providerRef,
+                      botId: bot.id,
+                      spaceId: run.spaceId,
+                    }))
+                  : await deps.sandbox.supportsCloudT3?.(context.signal);
+              if (supportsT3) {
+                const serverId = await ensureCloudServer(deps.prisma, context, desktop.id);
+                if (serverId) {
+                  if (desktop.state !== "running") {
+                    const computer = await provisionComputer(deps, desktop.id, context, "bot");
+                    screenRelease = { computer, context };
+                    scheduleComputerSleep(deps.jobs, desktop.id);
+                    coldWokeDesktop = true;
+                  }
+                  dedicatedT3 = serverId;
+                  Object.assign(context, { [cloudComputer]: desktop.id });
+                }
+              }
+            }
+          } catch {
+            context.signal.throwIfAborted();
+            getLogger().warn("Dedicated T3 is unavailable for this run");
+          }
+        }
+        const cloudWake =
+          dedicatedT3 &&
+          run.trigger === "cloud_agent" &&
+          continuation?.serverId === dedicatedT3 &&
+          continuation.t3ThreadId;
+        const privateOwnerWake = Boolean(
+          cloudWake &&
+            modeSetting === "full-access" &&
+            thread.userId === run.userId &&
+            thread.botId === bot.id &&
+            !thread.groupId &&
+            !thread.externalConversationId &&
+            !channelId &&
+            !messagingChannelRun,
+        );
+        const cloudWakeAutoSend =
+          privateOwnerWake && !isT3PendingWake(run.clientNonce) && taskHoldingId
+            ? await resolveCloudWakeAutoSendBudget(deps.prisma, {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                threadId: thread.id,
+                runId: run.id,
+                holdingId: taskHoldingId,
+              })
+            : {
+                allowSend: false,
+                budgetExhausted: false,
+                usedInChain: 0,
+                usedInRun: 0,
+                remaining: 0,
+                limit: CLOUD_WAKE_MAX_AUTO_SENDS,
+              };
+        if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
+        else if (cloudWake) {
+          const wakeAccess: CloudWakeAccess = {
+            threadId: cloudWake,
+            environmentId: continuation?.environmentId,
+            ...(cloudWakeAutoSend.allowSend
+              ? { allowSend: true, sendsUsed: cloudWakeAutoSend.usedInRun, maxSendsInRun: 1 }
+              : {}),
+          };
+          Object.assign(context, { [cloudAccess]: wakeAccess });
+        }
+        const cloudDelivery =
+          dedicatedT3 &&
+          modeSetting === "full-access" &&
+          (directOwnedChat ||
+            (cloudWake &&
+              thread.userId === run.userId &&
+              thread.botId === bot.id &&
+              !thread.groupId &&
+              !thread.externalConversationId &&
+              !channelId &&
+              !messagingChannelRun));
+        if (cloudDelivery && desktop && deps.connector) {
+          const registration = {
+            mode: modeSetting,
+            botId: bot.id,
+            computerId: desktop.id,
+            serverId: dedicatedT3,
+            sandbox: deps.sandbox,
+          };
+          Object.assign(context, {
+            [cloudProjectFile]: cloudDeliveryReader(
+              deps.prisma,
+              registration,
+              context,
+              createT3ThreadReader({
+                prisma: deps.prisma,
+                connector: deps.connector,
+                beforeDispatch: checkT3ReadRules,
+                signal: context.signal,
+              }),
+            ),
+          });
+        }
         // Use unified raw catalog discovery only when the runtime declares unifiedToolCatalog
         // (i.e. partitions all tools into the single 2-hop `find_tool` + `use_tool` registry).
         // Fall back to legacy 3-hop `discoverTools` for scripted/non-unified runtimes or in-flight
@@ -3194,6 +3386,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
           })(),
         ]);
         stopContextParallelTimer();
+        let cloudT3Env =
+          dedicatedT3 && directOwnedChat && !cloudWake && desktop && deps.connector
+            ? await readCloudT3EnvSnapshot({
+                connector: deps.connector,
+                discoveredTools: discovered,
+                serverId: dedicatedT3,
+                computerId: desktop.id,
+                context,
+                forceRefresh: coldWokeDesktop,
+                timeoutMs: coldWokeDesktop ? 12_000 : undefined,
+                retryOnEmpty: coldWokeDesktop,
+              }).catch(() => undefined)
+            : undefined;
         let whileYouWaited: string | undefined;
         if (resumedFromHumanWait && !messagingChannelRun && !scopedTask) {
           const pauseEvent =
@@ -3504,6 +3709,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const storedComputer = bot.computer;
         const computerKind =
           retainedComputerKind ??
+          cachedProvisionKind ??
           (await deps.sandbox.provisionKind?.()) ??
           deps.sandbox.describe().id;
         const computerMode = parseComputerMode(storedComputer.scope);
@@ -3678,11 +3884,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         // The user can hand back control while this attempt is setting up.
         registerRetainedScreen();
-        // Calls carry no schema flag: the sending client encodes them in the clientNonce.
-        const sourceClientNonce =
-          run.trigger === "user" || run.trigger === "follow_up"
-            ? (sourceMessage?.clientNonce ?? null)
-            : null;
         const ownerStartedRun = isOwnerStartedRun(
           run.trigger,
           sourceMessage?.role === "user" && sourceMessage.authorUserId === run.userId,
@@ -3692,21 +3893,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
           sourceMessage,
           Boolean(thread.externalConversationId || messagingChannelRun || channelId),
         );
-        // A hang-up run has no source message: its own nonce carries the call it closes.
-        const callEndRun = run.trigger === "call_end";
-        const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
-        const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const directOwnedChat =
-          !voiceCall &&
-          !messagingChannelRun &&
-          !thread.groupId &&
-          !thread.externalConversationId &&
-          !channelId &&
-          thread.userId === run.userId &&
-          thread.botId === bot.id &&
-          (run.trigger === "user" || run.trigger === "follow_up") &&
-          sourceMessage?.role === "user" &&
-          sourceMessage.authorUserId === run.userId;
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
@@ -3715,6 +3901,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Shared external messages can run with the linked user's Bot identity.
         if (messagingChannelRun || thread.externalConversationId)
           disabledBuiltinTools.add("generate_secret");
+        if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop)
+          disabledBuiltinTools.add("t3_project_inspect");
+        // Dedicated Cloud T3 wakes are strictly read-only on the bound T3 thread (+ optional GitHub
+        // PR delivery). Never expose desktop GUI, browser, file, or shell tools on a Cloud T3 wake
+        // so a failed T3 provider or untrusted T3 output cannot trigger GUI clicking loops, shell
+        // probing, or workspace edits.
+        if (cloudWake) {
+          for (const name of [
+            "computer_act",
+            "computer_observe",
+            "launch_app",
+            "open_path",
+            "shell",
+            "browser_snapshot",
+            "browser_act",
+            "browser_navigate",
+            "browser_screenshot",
+            "save_page",
+            "list_files",
+            "read_file",
+            "write_file",
+            "attach_file",
+            "message_bot",
+          ]) {
+            disabledBuiltinTools.add(name);
+          }
+        }
         const toolResultHistoryEnabled = discovered.some(
           (tool) =>
             tool.route &&
@@ -3759,6 +3972,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             voiceCall,
             appConnectionsEnabled,
             t3ConnectionEnabled: directOwnedChat && !run.clientNonce?.startsWith("t3-connect:"),
+            t3ProjectInspectEnabled: Boolean(
+              dedicatedT3 && directOwnedChat && !cloudWake && desktop,
+            ),
             disabledBuiltinTools: [...disabledBuiltinTools],
           }),
           // Cross-owner agent connections only exist for chat-linked bots.
@@ -4006,12 +4222,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const computerInstruction = dockerToolInstruction
           ? `${baseComputerInstruction} ${dockerToolInstruction}`
           : baseComputerInstruction;
+        const cloudMode = cloudT3Mode(modeSetting, {
+          selected: Boolean(dedicatedT3),
+          kind: computerKind,
+          mode: computerMode,
+          owner: bot.userId === run.userId,
+          direct: directOwnedChat,
+          held: heldForTakeover,
+        });
+        const cloudInstruction = cloudWake
+          ? cloudWakeAutoSend.allowSend
+            ? `The dedicated T3 task has returned under an open holding. This wake has scoped access to the bound T3 thread (\`t3_thread_read\` and at most one \`t3_thread_send\` to the same bound thread; auto-continuation budget remaining: ${cloudWakeAutoSend.remaining}/${cloudWakeAutoSend.limit} since the last owner message). Verify the latest status and assistant reply with \`t3_thread_read\` first, then update your holding and project memory with verified facts. If the previous step succeeded and more milestones remain under the open holding, post a concise progress update and dispatch at most ONE \`t3_thread_send\` to the same bound thread for the next milestone, then end your turn immediately. If the task failed on a credential/provider/environment error, requires owner input or approval, or all milestones are complete, do NOT call \`t3_thread_send\` — report the exact outcome to the user and close the holding when complete.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
+            : `The dedicated T3 task has returned. This wake has read-only access to the bound T3 thread (\`t3_thread_read\`) only — you cannot launch, send, or retry T3 tasks in this wake.${cloudWakeAutoSend.budgetExhausted ? ` The automatic continuation limit (${cloudWakeAutoSend.limit} consecutive milestones without an owner reply) has been reached; report the verified status and wait for the owner to reply before continuing.` : ""} Verify the latest status and assistant reply with \`t3_thread_read\` for the bound thread once, then immediately report the exact outcome (or exact failure, provider, or credential error) to the user and end your turn.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
+          : dedicatedT3 && cloudMode === "inspect"
+            ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
+            : dedicatedT3 && cloudMode
+              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}${!cloudT3Env?.projects.length ? "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. " : ""}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the image in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
+              : "";
         const workspaceInstruction =
           computerKind === "docker"
-            ? (directOwnedChat && deps.projectGitAuth
+            ? cloudInstruction +
+              (cloudDelivery
+                ? "Only when the owner explicitly requests a PR: ask T3 to report the full base HEAD and sha256sum of each tested file. On completion review the result, then use the selected GitHub App github.branches.create with only reviewed paths and hashes, followed by github.pulls.create for a draft. Pass thread_id to read the reviewed T3 worktree. A task wake already identifies its thread. Never publish unrelated edits. "
+                : "") +
+              (directOwnedChat && deps.projectGitAuth
                 ? "For the selected GitHub App repository only, run standalone git clone https://github.com/OWNER/REPO.git at the project root, git -C REPO fetch origin or git -C REPO pull --ff-only. No push. "
                 : "") +
-              "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work."
+              (cloudWake
+                ? ""
+                : "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work.")
             : computerMode === "team"
               ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
@@ -4856,10 +5095,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const preparedInput = prepareBuiltinToolInput(name, args);
           if ("error" in preparedInput) return preparedInput;
           args = preparedInput.args;
-          if (
-            historyEvidence !== undefined &&
-            ["remember", "save_shared_memory", "save_memory", "forget_memory"].includes(name)
-          ) {
+          if (historyEvidence !== undefined && MEMORY_MUTATION_TOOLS.has(name)) {
             return {
               error:
                 "Cross-chat history is evidence for this reply. Ask in a new message to change permanent memory.",
@@ -4958,6 +5194,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (approvedReplay.error) return { error: approvedReplay.error };
           if (approvedReplay.args) connectorCall.args = approvedReplay.args;
           let catalogRemapped = false;
+          let catalogWrapperTool: string | undefined;
           let resolvedTool: ConnectorTool | undefined;
           if (name.startsWith("cloud_agent_") && !validCloudAgentArgs(name, args)) {
             return {
@@ -4979,6 +5216,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 catalogRemapped = onCatalogExecuteRoute;
                 resolvedTool = resolved.tool;
                 if (catalogRemapped) {
+                  catalogWrapperTool = connectorCall.tool;
                   const route =
                     resolved.tool.route?.resourceId &&
                     resolved.tool.route.connectorId &&
@@ -5547,6 +5785,108 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const connectorTool = viaConnector
             ? (resolvedTool ?? connectorTools.get(name))
             : undefined;
+          const updateT3LaunchArgs = (nextArgs: Record<string, unknown>) => {
+            args = nextArgs;
+            if (catalogRemapped && catalogWrapperTool) {
+              effectRequest = catalogApprovalRequest(
+                catalogWrapperTool,
+                liveRoute ? { id: catalogIdForRoute(liveRoute), arguments: args } : args,
+                CATALOG_APPROVAL_TOOL,
+                liveRoute,
+              );
+            } else if (liveRoute) {
+              effectRequest = boundDirectApprovalRequest(liveRoute, args, CATALOG_APPROVAL_TOOL);
+            } else {
+              effectRequest = args;
+            }
+          };
+          const schemaProps =
+            connectorTool?.inputSchema &&
+            typeof connectorTool.inputSchema === "object" &&
+            "properties" in connectorTool.inputSchema &&
+            connectorTool.inputSchema.properties &&
+            typeof connectorTool.inputSchema.properties === "object"
+              ? (connectorTool.inputSchema.properties as Record<string, unknown>)
+              : undefined;
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            typeof args.prompt === "string" &&
+            args.message === undefined &&
+            schemaProps &&
+            "message" in schemaProps &&
+            !("prompt" in schemaProps)
+          ) {
+            const { prompt: promptText, ...rest } = args;
+            updateT3LaunchArgs({ ...rest, message: promptText });
+          }
+          const launchMessageKey =
+            typeof args.message === "string"
+              ? "message"
+              : typeof args.prompt === "string"
+                ? "prompt"
+                : undefined;
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            dedicatedT3 &&
+            directOwnedChat &&
+            !cloudWake &&
+            launchMessageKey &&
+            ownerTaskPrompt.trim()
+          ) {
+            const rawAgentMessage = String(args[launchMessageKey] ?? "");
+            const matchedProject =
+              typeof args.projectId === "string"
+                ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                : undefined;
+            const rootSlug = matchedProject
+              ? resolveCanonicalProjectSlug({ workspaceRoot: matchedProject.workspaceRoot })
+              : undefined;
+            const titleSlug =
+              matchedProject?.title &&
+              !matchedProject.title.includes("/") &&
+              !matchedProject.title.includes("\\")
+                ? matchedProject.title
+                : undefined;
+            const projectHints = [rootSlug, titleSlug].filter((value): value is string =>
+              Boolean(value),
+            );
+            const priorOwnerMessages =
+              ownerTaskPrompt.trim().length < 160
+                ? [...messages]
+                    .reverse()
+                    .filter(
+                      (msg) =>
+                        msg.role === "user" &&
+                        msg.authorUserId === run.userId &&
+                        msg.id !== run.sourceMessageId,
+                    )
+                    .map((msg) =>
+                      (Array.isArray(msg.blocks) ? (msg.blocks as MessageBlock[]) : [])
+                        .filter((block) => block.kind === "text")
+                        .map((block) => block.text)
+                        .join("\n")
+                        .trim(),
+                    )
+                    .filter(Boolean)
+                : undefined;
+            const enrichedMessage = buildT3LosslessEnvelopePrompt({
+              agentPrompt: rawAgentMessage,
+              ownerVerbatim: ownerTaskPrompt,
+              priorOwnerMessages,
+              memoryDocs: memoryDocuments,
+              projectSlugs: projectHints,
+              secrets: runSecrets,
+            });
+            if (enrichedMessage !== rawAgentMessage) {
+              updateT3LaunchArgs({ ...args, [launchMessageKey]: enrichedMessage });
+            }
+          }
           const declaredReadOnly = connectorTool?.readOnly;
           const authenticatedRequest = name === "secret_request";
           const sendsToSite = OUTBOUND_HTTP_TOOLS.has(name);
@@ -6146,6 +6486,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if ("result" in proposed) throw new SharedPageUpdateRefusal(proposed.result);
                   if (
                     run.trigger === "webhook" ||
+                    run.trigger === SIGNAL_POOL_TRIGGER ||
                     messagingChannelRun ||
                     thread.externalConversationId ||
                     (scripted && (!isSteeringContinuation || !lastScriptedState))
@@ -6156,7 +6497,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     });
                   return proposed.request;
                 }
-              : authenticatedRequest && !(run.trigger === "webhook" && siteGate === "new")
+              : authenticatedRequest &&
+                  !(
+                    (run.trigger === "webhook" || run.trigger === SIGNAL_POOL_TRIGGER) &&
+                    siteGate === "new"
+                  )
                 ? () => prepareBotSecretHttpEffect(deps.prisma, run, args)
                 : undefined;
           let applied: Awaited<ReturnType<typeof recordEffect>> | undefined;
@@ -7562,6 +7907,43 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : { ok: true, completed: result.completed };
             }, finish);
           }
+          if (name === "t3_project_inspect") {
+            if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop || !modeSetting) {
+              return finish({
+                error: "Read-only Cloud T3 project inspection is unavailable in this run.",
+              });
+            }
+            const inspectResult = await inspectCloudT3Project({
+              prisma: deps.prisma,
+              config: {
+                botId: bot.id,
+                computerId: desktop.id,
+                serverId: dedicatedT3,
+                mode: modeSetting,
+                sandbox: deps.sandbox,
+              },
+              context,
+              projects: cloudT3Env?.projects ?? [],
+              refreshProjects: deps.connector
+                ? async () => {
+                    const refreshed = await readCloudT3EnvSnapshot({
+                      connector: deps.connector!,
+                      discoveredTools: discovered,
+                      serverId: dedicatedT3,
+                      computerId: desktop.id,
+                      context,
+                      forceRefresh: true,
+                      timeoutMs: 12_000,
+                    }).catch(() => undefined);
+                    if (refreshed) cloudT3Env = refreshed;
+                    return cloudT3Env?.projects ?? [];
+                  }
+                : undefined,
+              args,
+              redact: (value) => redactSecrets(value, runSecrets),
+            });
+            return finish(inspectResult);
+          }
           if (name === "list_files") {
             const requestedPath = String(args.path ?? "");
             const entries = await deps.sandbox.listFiles(
@@ -7787,19 +8169,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ) {
                     throw new ActionRuleDispatchError("The T3 registration is unavailable.");
                   }
-                  const currentRules = await loadApprovalRules(tx);
-                  for (const alias of [toolName, "t3_thread_read"]) {
-                    const policy = resolveActionApprovalDetail({
-                      toolName: alias,
-                      connectorKind: connectorKindFromToolName(alias, connectorProviders),
-                      rules: currentRules,
-                    });
-                    if (policy.decision !== "allow") {
-                      throw new ActionRuleDispatchError(
-                        "An action rule restricts T3 session reads.",
-                      );
-                    }
-                  }
+                  await checkT3ReadRules(toolName, route, tx);
                   const trusted = await trust.loadTrustedConnectors();
                   const keys = connectorTrustKeys(
                     undefined,
@@ -7998,6 +8368,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (projectComputer && (!deps.sandbox.executeProject || computer.kind !== "docker")) {
                 throw new Error("Isolated project execution is unavailable on this computer");
               }
+              const t3Args = projectComputer
+                ? cloudT3Command(command, bot.id, cloudMode)
+                : undefined;
+              if (t3Args && cwd && cwd !== "." && cwd !== "/workspace")
+                throw new Error("Run cloud-t3 from the project root.");
               const gitRequest =
                 projectComputer && directOwnedChat && deps.projectGitAuth
                   ? parseProjectGit(command, cwd)
@@ -8016,37 +8391,48 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   git.accessToken,
                   Buffer.from(`x-access-token:${git.accessToken}`).toString("base64"),
                 ]);
-              const events = projectComputer
-                ? deps.sandbox.executeProject!(
+              const events = t3Args
+                ? deps.sandbox.execute(
                     computer,
-                    { command, cwd, timeoutMs: sandboxCommandTimeoutMs(), ...(git ? { git } : {}) },
+                    { argv: t3Args, timeoutMs: sandboxCommandTimeoutMs() },
                     context,
                   )
-                : deps.sandbox.execute(
-                    computer,
-                    {
-                      argv: [
-                        "bash",
-                        "-c",
-                        BACKGROUND_WORK_LAUNCH,
-                        "rakazo-background-launch",
-                        // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
-                        // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
-                        storedComputer.id,
-                        runId,
-                        commandId,
+                : projectComputer
+                  ? deps.sandbox.executeProject!(
+                      computer,
+                      {
                         command,
-                      ],
-                      cwd,
-                      env:
-                        commandEnvironment && Object.keys(commandEnvironment.env).length > 0
-                          ? commandEnvironment.env
-                          : undefined,
-                      unsetEnv: commandEnvironment?.unsetEnv,
-                      timeoutMs: sandboxCommandTimeoutMs(),
-                    },
-                    context,
-                  );
+                        cwd,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                        ...(git ? { git } : {}),
+                      },
+                      context,
+                    )
+                  : deps.sandbox.execute(
+                      computer,
+                      {
+                        argv: [
+                          "bash",
+                          "-c",
+                          BACKGROUND_WORK_LAUNCH,
+                          "rakazo-background-launch",
+                          // Marker id must match sleepComputerIfIdle's probe (DB id), not ComputerRef.id
+                          // (providerRef via toComputerRef). Scope launches to this run for cancel teardown.
+                          storedComputer.id,
+                          runId,
+                          commandId,
+                          command,
+                        ],
+                        cwd,
+                        env:
+                          commandEnvironment && Object.keys(commandEnvironment.env).length > 0
+                            ? commandEnvironment.env
+                            : undefined,
+                        unsetEnv: commandEnvironment?.unsetEnv,
+                        timeoutMs: sandboxCommandTimeoutMs(),
+                      },
+                      context,
+                    );
               const observed = await observeShellCommand(events, {
                 secrets: runSecrets,
                 onVerifiedExit: (code) => {
@@ -8469,6 +8855,141 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
             }
             return completed;
+          }
+          if (name === "browser_screenshot") {
+            if (heldForTakeover) {
+              return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
+            }
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+              return finish({
+                error: "Teaching is in progress. Stop teaching before using the computer.",
+              });
+            }
+            const teamBotOnly = computerMode === "team";
+            const preCheckPath = browserScreenshotPath(args.path, { teamBotOnly });
+            if ("error" in preCheckPath) {
+              return finish({ error: preCheckPath.error });
+            }
+            const wantsAttach = args.attach !== false;
+            const safeName =
+              typeof args.name === "string" ? redactSecrets(args.name, runSecrets) : undefined;
+            const safeDescription =
+              typeof args.description === "string"
+                ? redactSecrets(args.description, runSecrets)
+                : undefined;
+            return computerScreenToolResult(async () => {
+              const computer = await runComputer.get();
+              const observation = await deps.sandbox.observe(computer, context);
+              const outPathResult = browserScreenshotPath(args.path, {
+                mimeType: observation.mimeType,
+                teamBotOnly,
+              });
+              if ("error" in outPathResult) {
+                return { error: outPathResult.error };
+              }
+              const outPath = outPathResult.path;
+              if (!observation.image || observation.image.byteLength === 0) {
+                const emptyError = "Captured screenshot was empty.";
+                await recordComputerAction(wantsAttach ? "attach_file" : "write_file", outPath, {
+                  error: emptyError,
+                });
+                return { error: emptyError, path: outPath };
+              }
+              const storedPath = teamBotOnly
+                ? `${teamBotWorkspaceDirectory(bot.id)}/${outPath}`
+                : resolveBotWorkspacePath(computerMode, bot.id, outPath);
+              try {
+                workspaceCheckpoint.markDirty();
+                await deps.sandbox.writeFile(
+                  computer,
+                  {
+                    path: storedPath,
+                    content: observation.image,
+                  },
+                  context,
+                );
+                let attached:
+                  | {
+                      artifactId: string;
+                      block: Extract<MessageBlock, { kind: "image" | "file" }>;
+                    }
+                  | undefined;
+                let attachNote: string | undefined;
+                if (wantsAttach) {
+                  if (isBackgroundRunTrigger(run.trigger)) {
+                    attachNote =
+                      "Screenshot saved to workspace; chat attachments are skipped on background runs.";
+                  } else if (!deps.artifacts) {
+                    attachNote = "Screenshot saved to workspace; artifact storage is unavailable.";
+                  } else {
+                    context.signal.throwIfAborted();
+                    attached = await attachWorkspaceFileToThread(
+                      {
+                        prisma: deps.prisma,
+                        artifacts: deps.artifacts,
+                        publish: {
+                          threadId: run.threadId,
+                          lease: runLeaseFor(deps, run.id),
+                          notify: deps.events.notify,
+                        },
+                      },
+                      {
+                        spaceId: run.spaceId,
+                        userId: run.userId,
+                        botId: bot.id,
+                        groupId: thread.groupId ?? undefined,
+                        runId: run.id,
+                        filePath: outPath,
+                        mimeType: observation.mimeType,
+                        bytes: observation.image,
+                        operationId: executionId,
+                        name: safeName,
+                        description: safeDescription,
+                      },
+                    );
+                  }
+                }
+                await recordComputerAction(attached ? "attach_file" : "write_file", outPath, {
+                  bytes: observation.image.byteLength,
+                });
+                return {
+                  ok: true,
+                  path: outPath,
+                  attached: Boolean(attached),
+                  ...(attached ? { artifactId: attached.artifactId } : {}),
+                  ...(attachNote ? { note: attachNote } : {}),
+                  width: observation.width,
+                  height: observation.height,
+                  bytes: observation.image.byteLength,
+                  ...(observation.activeWindow
+                    ? {
+                        activeWindow: {
+                          id: observation.activeWindow.id,
+                          ...(observation.activeWindow.title
+                            ? { title: redactSecrets(observation.activeWindow.title, runSecrets) }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                };
+              } catch (error) {
+                if (
+                  context.signal.aborted ||
+                  isComputerScreenUnavailable(error) ||
+                  error instanceof RunHistoryWriteError
+                ) {
+                  throw error;
+                }
+                const message = redactSecrets(
+                  error instanceof Error ? error.message : "could not capture screenshot",
+                  runSecrets,
+                );
+                await recordComputerAction(wantsAttach ? "attach_file" : "write_file", outPath, {
+                  error: message,
+                });
+                return { error: message, path: outPath };
+              }
+            }, finish);
           }
           if (PAGE_BROWSER_TOOL_NAMES.has(name)) {
             if (heldForTakeover) {
@@ -10459,10 +10980,36 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const t3Tools = await t3ServerTools(connectorCall.route, connectorContext);
             const t3ServerId = t3ServerOf(t3Tools, connectorCall.route);
             if (t3ServerId) {
+              const launchProject =
+                connectorCall.route?.toolName === T3_LAUNCH_TOOL &&
+                typeof args.projectId === "string"
+                  ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                  : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
-                  ? t3LaunchArgs(args, connectorTool?.inputSchema)
+                  ? t3LaunchArgs(
+                      args,
+                      connectorTool?.inputSchema,
+                      launchProject ? { hasGit: launchProject.hasGit } : undefined,
+                    )
                   : withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
+            }
+            if (
+              cloudWake &&
+              connectorCall.route?.connectorId === "mcp" &&
+              connectorCall.route.resourceId === dedicatedT3 &&
+              (connectorCall.route.toolName === "t3_thread_read" ||
+                (cloudWakeAutoSend.allowSend &&
+                  connectorCall.route.toolName === "t3_thread_send")) &&
+              continuation?.environmentId
+            ) {
+              const cleaned = withoutEmptyOptionalArgs(
+                dispatchCall.args,
+                connectorTool?.inputSchema,
+              );
+              if (cleaned.threadId === cloudWake && cleaned.environmentId === undefined) {
+                dispatchCall.args = { ...cleaned, environmentId: continuation.environmentId };
+              }
             }
             let blockedAtDispatch = false;
             let autoReviewAdmittedAt: Date | undefined;
@@ -10734,6 +11281,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
           return pause.owned && pause.result === true;
         };
 
+        const MAX_CONSECUTIVE_COMPUTER_BUSY_ERRORS = 2;
+        const COMPUTER_BUSY_GUARD_TOOLS = new Set([
+          "computer_act",
+          "computer_observe",
+          "shell",
+          "list_files",
+          "read_file",
+          "write_file",
+          "attach_file",
+          "launch_app",
+          "open_path",
+          "browser_snapshot",
+          "browser_act",
+          "browser_navigate",
+          "browser_screenshot",
+          "save_page",
+        ]);
+        const repeatedBusyErrorResult = () => ({
+          error:
+            computerMode === "dedicated"
+              ? "Your dedicated computer is still busy with another in-flight run of this bot. Stop calling computer tools and do not message other bots; end your turn."
+              : "Computer is still busy. Stop retrying computer tools in this turn.",
+        });
+        let consecutiveComputerBusyErrors = 0;
+        let lastComputerBusyError: ComputerBusyError | undefined;
+
         const applyTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -10749,9 +11322,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
             | ((result: { error: string }, outcome: "error") => Promise<unknown>)
             | undefined;
           try {
+            if (
+              consecutiveComputerBusyErrors >= MAX_CONSECUTIVE_COMPUTER_BUSY_ERRORS &&
+              COMPUTER_BUSY_GUARD_TOOLS.has(name)
+            ) {
+              toolStatus = "error";
+              reportedComputerBusy = true;
+              const result = repeatedBusyErrorResult();
+              if (trace.enabled) toolResultChars = JSON.stringify(result).length;
+              return result;
+            }
             const res = await dispatchTool(name, args, executionId, route, observer, (finish) => {
               finishFailure = finish;
             });
+            if (COMPUTER_BUSY_GUARD_TOOLS.has(name) && toolResultError(res) === undefined) {
+              consecutiveComputerBusyErrors = 0;
+              lastComputerBusyError = undefined;
+            }
             if (trace.enabled) {
               try {
                 toolResultChars = JSON.stringify(res)?.length ?? 0;
@@ -10768,9 +11355,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
               error instanceof ComputerBusyError &&
               runComputer.failedWith(error)
             ) {
+              // Always clear the failed start so the run can conclude cleanly if the model obeys
+              // and ends its turn; fast-fail subsequent calls in this turn via the counter above.
               runComputer.retryBusyStart(error);
+              if (error !== lastComputerBusyError) {
+                lastComputerBusyError = error;
+                consecutiveComputerBusyErrors += 1;
+              }
               reportedComputerBusy = true;
-              const result = { error: "Computer is busy. This tool did not run." };
+              const result =
+                consecutiveComputerBusyErrors === 1
+                  ? { error: "Computer is busy. This tool did not run." }
+                  : repeatedBusyErrorResult();
               return finishFailure ? await finishFailure(result, "error") : result;
             }
             if (
@@ -11111,6 +11707,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
               discovered_tools: discovered.length,
             });
           }
+          const activeSubagentProjectSlugs = (() => {
+            const projects = cloudT3Env?.projects ?? [];
+            if (projects.length === 0) return [];
+            if (projects.length === 1) {
+              const slug = resolveCanonicalProjectSlug({
+                workspaceRoot: projects[0]!.workspaceRoot,
+              });
+              return slug ? [slug] : [];
+            }
+            const promptLower = ownerTaskPrompt.toLowerCase();
+            if (!promptLower.trim()) return [];
+            const matched: string[] = [];
+            for (const project of projects) {
+              const slug = resolveCanonicalProjectSlug({ workspaceRoot: project.workspaceRoot });
+              if (!slug) continue;
+              const escaped = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              if (
+                new RegExp(`(?:^|[^a-z0-9._-])${escaped}(?:$|[^a-z0-9._-])`, "i").test(promptLower)
+              ) {
+                matched.push(slug);
+              }
+            }
+            return matched;
+          })();
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -11278,6 +11898,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       return reserved;
                     },
                     pageToolSecrets: () => runSecrets,
+                    ...(memoryDocuments.length > 0 ? { memoryDocuments } : {}),
+                    ...(activeSubagentProjectSlugs.length > 0
+                      ? { memoryProjectSlugs: activeSubagentProjectSlugs }
+                      : {}),
                     turnCheckpoint: turnState.blob,
                     ...(turnState.recoveredMemoryToolResults
                       ? { recoveredMemoryToolResults: turnState.recoveredMemoryToolResults }
@@ -12570,6 +13194,7 @@ export function completionMarksUnread(trigger: string, text: string): boolean {
     (trigger !== "routine" &&
       trigger !== "cloud_agent" &&
       trigger !== HOLDING_TRIGGER &&
+      trigger !== SIGNAL_POOL_TRIGGER &&
       trigger !== "tickets" &&
       trigger !== "webhook") ||
     Boolean(text)

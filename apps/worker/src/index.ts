@@ -21,6 +21,7 @@ import {
   CodexCatalogCache,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
+  createCloudT3Verifier,
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
@@ -32,7 +33,9 @@ import {
   createRunExecutor,
   createRunSandbox,
   createRunSecretWriter,
+  createRuntimeColdReviewJudge,
   createT3AttachmentSource,
+  createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -66,6 +69,7 @@ import {
   reconcileCloudAgents,
   reconcileComputerMaintenance,
   reconcileHoldings,
+  reconcilePendingSignals,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
@@ -87,6 +91,7 @@ import {
   isTooManyDatabaseConnections,
   parsePositiveInteger,
   pushSessionExpiresAt,
+  recordUsage,
   runAsSystem,
   verifyRealtimeDatabase,
   verifyRuntimeDatabase,
@@ -169,10 +174,12 @@ async function main() {
     databaseUrl,
   };
   const mcpOAuth = new McpOAuthBroker(prisma, secrets, {}, allowPrivateEndpoint, stdio);
+  const cloudT3 = { mode: process.env.CLOUD_T3_MODE };
   const mcp = new McpConnector(
     prisma,
     secrets,
     {
+      cloud: { sandbox, ...cloudT3 },
       stdioEnabled: stdio.enabled,
       allowedCommands: stdio.allowedCommands,
       events,
@@ -275,7 +282,15 @@ async function main() {
     connector: mcp,
     allowPrivateEndpoint,
   });
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
+  const memoryStore = new MarkdownMemoryStore(prisma);
+  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
+  const t3SessionController = createT3SessionController({
+    prisma,
+    jobs,
+    events,
+    connector: mcp,
+    cloudMode: cloudT3.mode,
+  });
   const executor = createRunExecutor({
     prisma,
     runtime,
@@ -285,7 +300,7 @@ async function main() {
       logger.warn(`${message}. Live model discovery is disabled.`),
     ),
     sandbox,
-    memory: new MarkdownMemoryStore(prisma),
+    memory: memoryStore,
     memoryProviders,
     home,
     artifacts,
@@ -299,6 +314,7 @@ async function main() {
       allowPrivateEndpoint,
     }),
     projectGitAuth: native.oauth,
+    cloudT3,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -385,6 +401,21 @@ async function main() {
     t3Watch: {
       readThread: readT3Thread,
       pushHealthy: () => t3Push.healthy(),
+      verifyCompletedCloudT3: createCloudT3Verifier({
+        prisma,
+        sandbox,
+        readThread: readT3Thread,
+        controller: t3SessionController,
+        events,
+        memory: memoryStore,
+        coldReviewJudge: createRuntimeColdReviewJudge({
+          runtime,
+          resolveModel: (scope) => executor.resolveModel(scope).catch(() => undefined),
+          onUsage: async (event, scope) => {
+            await recordUsage(prisma, event, { ...scope, operationKind: "setup" });
+          },
+        }),
+      }),
     },
   });
   const reconciler = createJobReconciler({
@@ -403,6 +434,9 @@ async function main() {
         notifications,
         beforeTimerWake: holdingBeforeTimerWake,
       });
+    },
+    reconcileSignalPools: async () => {
+      await reconcilePendingSignals({ prisma, jobs });
     },
     reconcileComputerUpdates: () =>
       reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),

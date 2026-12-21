@@ -7,6 +7,7 @@ import {
   messagingDeliverJob,
   parseBackgroundJob,
   routineRetryJob,
+  signalPoolDrainJob,
   t3ThreadWatchJob,
 } from "./background-jobs.js";
 import type { BackgroundJobHandlers } from "./types.js";
@@ -30,6 +31,7 @@ function handlers(): BackgroundJobHandlers {
     "cloud_agent.poll": vi.fn(async () => undefined),
     "t3.thread.watch": vi.fn(async () => undefined),
     "holding.wake": vi.fn(async () => undefined),
+    "signal.pool.drain": vi.fn(async () => undefined),
   };
 }
 
@@ -117,6 +119,30 @@ describe("background job contracts", () => {
     await dispatchBackgroundJob(target, job.name, job.payload);
     expect(target["t3.thread.watch"]).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding-1" });
     expect(() => parseBackgroundJob("t3.thread.watch", { bindingId: "" })).toThrow();
+  });
+
+  it("keys a signal pool drain job by bot so bursts coalesce cleanly", async () => {
+    const target = handlers();
+    const availableAt = new Date("2026-12-21T10:00:30.000Z");
+    const job = signalPoolDrainJob(
+      { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      availableAt,
+    );
+    expect(job).toEqual({
+      name: "signal.pool.drain",
+      payload: { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      replaceKey: "signal.pool.drain:bot-1",
+      availableAt,
+    });
+    await dispatchBackgroundJob(target, job.name, job.payload);
+    expect(target["signal.pool.drain"]).toHaveBeenCalledExactlyOnceWith({
+      botId: "bot-1",
+      spaceId: "space-1",
+      userId: "user-1",
+    });
+    expect(() =>
+      parseBackgroundJob("signal.pool.drain", { botId: "", spaceId: "s", userId: "u" }),
+    ).toThrow();
   });
 
   it("validates and dispatches a control-expiry job", async () => {

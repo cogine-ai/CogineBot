@@ -2,6 +2,7 @@
   "name": "computer-dev-tools",
   "private": true,
   "dependencies": {
+    "@openai/codex": "0.178.0",
     "tsx": "4.23.16"
   }
 }

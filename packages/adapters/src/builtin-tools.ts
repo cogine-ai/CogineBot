@@ -339,6 +339,34 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "browser_screenshot",
+    description:
+      "Capture a screenshot image of the live browser view on this bot's computer, save it into this bot's home, and attach it directly to the chat (default attach: true). Use after browser_navigate or browser_act when the user asks to see a screenshot of a page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Optional relative .png or .jpg path in this bot's home matching the capture format (default screenshots/browser-<timestamp>.png or .jpg).",
+        },
+        attach: {
+          type: "boolean",
+          description: "Attach the captured screenshot to the current chat (default true).",
+        },
+        name: {
+          type: "string",
+          description: "Optional display name for the attached screenshot.",
+        },
+        description: {
+          type: "string",
+          description: "Optional one-line description for the attached screenshot.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "list_files",
     description:
       "List files and directories in this bot's home. On a Team Computer, relative paths use the bot folder; use shared/... for shared work or bots/... to inspect the Team root.",
@@ -1560,6 +1588,44 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "t3_project_inspect",
+    description:
+      "Read-only code inspection inside a Cloud T3 project on your dedicated computer (list files, read line ranges, or grep). Use this for targeted code diagnosis, architecture questions, or finding exact line numbers without modifying files or starting a writable T3 coding thread. Keep inspection shallow (at most ~5 quick calls); if deeper cross-file tracing, debugging, or running commands/tests is needed, escalate to Cloud T3 instead of looping.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: {
+          type: "string",
+          description:
+            "The Cloud T3 projectId from the known projects list (or an unambiguous project title or directory basename).",
+        },
+        action: {
+          type: "string",
+          enum: ["list", "read", "grep"],
+          description: "list files, read a file, or grep for text/regex.",
+        },
+        path: {
+          type: "string",
+          description:
+            "Relative path inside the project root. Required for read; optional subdirectory for list/grep.",
+        },
+        query: {
+          type: "string",
+          description: "Search string or regex (required for grep).",
+        },
+        startLine: {
+          type: "integer",
+          description: "1-based start line for read (optional).",
+        },
+        endLine: {
+          type: "integer",
+          description: "1-based inclusive end line for read (optional).",
+        },
+      },
+      required: ["projectId", "action"],
     },
   },
 ];

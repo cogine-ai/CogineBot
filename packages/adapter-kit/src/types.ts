@@ -633,6 +633,16 @@ export interface AgentRunRequest {
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */
   pageToolSecrets?: () => string[];
+  /** Pre-loaded scoped memory documents for bounded, read-only subagent memory injection. */
+  memoryDocuments?: ReadonlyArray<{
+    scope: "bot" | "user";
+    path: string;
+    content: string;
+    revision?: number;
+    updatedAt?: string;
+  }>;
+  /** Optional canonical project slugs active in this run for scoped subagent memory selection. */
+  memoryProjectSlugs?: readonly string[];
   /** Canonicalize fresh scripted call inputs, then recheck them before durable checkpoints. */
   prepareScriptedToolArgs?: (
     name: string,
@@ -929,6 +939,8 @@ export interface BackgroundJobPayloads {
   "t3.thread.watch": { bindingId: string };
   /** Wake a bot for one due holding item; scope is loaded from the item. */
   "holding.wake": { holdingId: string };
+  /** Drain and triage a coalesced batch of pending external/internal signals for one bot. */
+  "signal.pool.drain": { botId: string; spaceId: string; userId: string };
 }
 
 export type BackgroundJobName = keyof BackgroundJobPayloads;

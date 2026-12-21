@@ -20,6 +20,12 @@ const LOOP_GUARD_STOP_PATTERN = new RegExp(
 export type LoopGuardStop = { kind: "identical" | "similar" | "same_result"; count: number };
 
 export function loopGuardStop(streak: LoopGuardStreak): LoopGuardStop | undefined {
+  if ((streak.desktopRevisitedSteps ?? 0) >= MAX_REVISITED_DESKTOP_FRAMES) {
+    return { kind: "same_result", count: streak.desktopRevisitedSteps! };
+  }
+  if ((streak.computerErrorSteps ?? 0) >= MAX_CONSECUTIVE_COMPUTER_ERROR_STEPS) {
+    return { kind: "same_result", count: streak.computerErrorSteps! };
+  }
   const shapeCount = streak.shapeCount ?? 0;
   const failed = (streak.failures ?? 0) >= MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS - 1;
   const sameResultLimit = isSearchOrLookupTool(streak.name)
@@ -60,8 +66,34 @@ const MAX_CONSECUTIVE_SIMILAR_TOOL_CALLS = 25;
 // Search/lookup tools that keep returning the exact same answer (e.g. empty matches) across
 // query variations are thrashing rather than polling a changing resource, so stop them early.
 const MAX_CONSECUTIVE_SAME_RESULT_SEARCH_CALLS = 5;
+// Desktop GUI screenshot actions (`computer_act` / `computer_observe`) cycling across already-seen
+// screens (e.g. toggling A <-> B or alternating computer_act <-> computer_observe on a dead UI)
+// bypass single-result matching; stop revisited desktop cycles early while letting genuine new
+// screens make forward progress.
+const MAX_REVISITED_DESKTOP_FRAMES = 12;
+const MAX_TRACKED_DESKTOP_FRAMES = 64;
+// Cross-tool identical computer failure streak (e.g. rotating computer_observe -> shell ->
+// list_files when the computer returns the exact same busy/unavailable error) stops early instead
+// of resetting on each tool switch, while distinct per-file debugging errors remain unaffected.
+const MAX_CONSECUTIVE_COMPUTER_ERROR_STEPS = 4;
 const FAILED_RESULT = "failed:";
+const FRAME_RESULT = "frame:";
 const MAX_REPEATED_INPUT_ERRORS = 3;
+
+const DESKTOP_GUI_TOOLS = new Set(["computer_act", "computer_observe"]);
+const COMPUTER_FAILURE_GUARD_TOOLS = new Set([
+  "computer_act",
+  "computer_observe",
+  "shell",
+  "list_files",
+  "read_file",
+  "write_file",
+  "attach_file",
+  "browser_snapshot",
+  "browser_act",
+  "browser_navigate",
+  "launch_app",
+]);
 
 function isSearchOrLookupTool(name: string | undefined): boolean {
   if (!name) return false;
@@ -95,6 +127,11 @@ export type LoopGuardStreak = ToolCallStreak & {
   sameResultCount?: number;
   inputError?: string;
   inputErrorCount?: number;
+  desktopSeenFrames?: string[];
+  desktopLastFrame?: string;
+  desktopRevisitedSteps?: number;
+  computerErrorFingerprint?: string;
+  computerErrorSteps?: number;
 };
 
 function stripEchoedSearchQuery(value: unknown): unknown {
@@ -155,7 +192,8 @@ export function toolResultFingerprint(result: unknown, error?: unknown): string 
   const seen =
     error !== undefined || typeof frameId === "string" ? rawSeen : stripEchoedSearchQuery(rawSeen);
   const failed = error !== undefined || toolResultError(result) !== undefined;
-  return `${failed ? FAILED_RESULT : ""}${createHash("sha256")
+  const prefix = failed ? FAILED_RESULT : typeof frameId === "string" ? FRAME_RESULT : "";
+  return `${prefix}${createHash("sha256")
     .update(JSON.stringify(seen) ?? "")
     .digest("hex")}`;
 }
@@ -219,6 +257,88 @@ export function advanceToolCallLoopGuard(
   const sameResult = sameStep
     ? { sameResult: streak.sameResult, sameResultCount: streak.sameResultCount }
     : sameResultRun(streak, name, responseResult, response);
+  const singlePreviousResult =
+    previousResponseResults !== undefined
+      ? previousResponseResults.length === 1
+        ? previousResponseResults[0]
+        : undefined
+      : previousResult;
+  const previousResponseSucceeded =
+    previousResponseResults !== undefined
+      ? previousResponseResults.length > 0 &&
+        previousResponseResults.every((r) => r !== undefined && !r.startsWith(FAILED_RESULT))
+      : previousResult !== undefined && !previousResult.startsWith(FAILED_RESULT);
+  let desktopSeenFrames: string[] | undefined = streak.desktopSeenFrames;
+  let desktopLastFrame: string | undefined = streak.desktopLastFrame;
+  let desktopRevisitedSteps = streak.desktopRevisitedSteps ?? 0;
+  if (DESKTOP_GUI_TOOLS.has(name)) {
+    const priorFrames = streak.desktopSeenFrames ?? [];
+    if (!sameResponse) {
+      if (
+        singlePreviousResult?.startsWith(FRAME_RESULT) &&
+        DESKTOP_GUI_TOOLS.has(streak.name ?? "")
+      ) {
+        const alreadySeen = priorFrames.includes(singlePreviousResult);
+        const switchedGuiTool = streak.name !== name;
+        const oscillatedBack =
+          alreadySeen &&
+          (switchedGuiTool ||
+            (streak.desktopLastFrame !== undefined &&
+              singlePreviousResult !== streak.desktopLastFrame));
+        desktopSeenFrames = alreadySeen
+          ? priorFrames
+          : [...priorFrames, singlePreviousResult].slice(-MAX_TRACKED_DESKTOP_FRAMES);
+        desktopLastFrame = singlePreviousResult;
+        desktopRevisitedSteps = oscillatedBack ? (streak.desktopRevisitedSteps ?? 0) + 1 : 0;
+      } else if (
+        streak.name !== undefined &&
+        !DESKTOP_GUI_TOOLS.has(streak.name) &&
+        previousResponseSucceeded
+      ) {
+        // Returning to desktop GUI after a productive non-GUI tool succeeded starts a fresh cycle.
+        desktopSeenFrames = [];
+        desktopLastFrame = undefined;
+        desktopRevisitedSteps = 0;
+      } else {
+        desktopSeenFrames = priorFrames;
+        desktopLastFrame = streak.desktopLastFrame;
+        desktopRevisitedSteps = streak.desktopRevisitedSteps ?? 0;
+      }
+    }
+  } else if (
+    !sameResponse &&
+    previousResponseSucceeded &&
+    streak.name !== undefined &&
+    !DESKTOP_GUI_TOOLS.has(streak.name)
+  ) {
+    // Two consecutive non-GUI turns where the previous non-GUI step succeeded reset GUI memory.
+    desktopSeenFrames = undefined;
+    desktopLastFrame = undefined;
+    desktopRevisitedSteps = 0;
+  }
+  const previousResponseSameFailure =
+    response !== undefined &&
+    previousResponseResults !== undefined &&
+    previousResponseResults.length > 0 &&
+    previousResponseResults.every(
+      (r): r is string => Boolean(r?.startsWith(FAILED_RESULT)) && r === previousResponseResults[0],
+    )
+      ? previousResponseResults[0]
+      : undefined;
+  let computerErrorFingerprint: string | undefined;
+  let computerErrorSteps = 0;
+  if (response !== undefined && COMPUTER_FAILURE_GUARD_TOOLS.has(name)) {
+    if (sameResponse) {
+      computerErrorFingerprint = streak.computerErrorFingerprint;
+      computerErrorSteps = streak.computerErrorSteps ?? 0;
+    } else if (previousResponseSameFailure && COMPUTER_FAILURE_GUARD_TOOLS.has(streak.name ?? "")) {
+      computerErrorFingerprint = previousResponseSameFailure;
+      computerErrorSteps =
+        streak.computerErrorFingerprint === previousResponseSameFailure
+          ? (streak.computerErrorSteps ?? 0) + 1
+          : 1;
+    }
+  }
   const updated = {
     ...next,
     name,
@@ -227,6 +347,11 @@ export function advanceToolCallLoopGuard(
     ...sameResult,
     inputError,
     inputErrorCount,
+    ...(desktopSeenFrames !== undefined ? { desktopSeenFrames } : {}),
+    ...(desktopLastFrame !== undefined ? { desktopLastFrame } : {}),
+    desktopRevisitedSteps,
+    ...(computerErrorFingerprint !== undefined ? { computerErrorFingerprint } : {}),
+    computerErrorSteps,
   };
   // The first call has no answer yet, so six identical failing calls have five failures.
   const stop =

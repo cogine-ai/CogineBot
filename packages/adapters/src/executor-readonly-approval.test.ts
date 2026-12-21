@@ -12681,3 +12681,156 @@ describe("scheduling from a routine run", () => {
     expect(await scheduleTools(null)).not.toContain("schedule_create");
   });
 });
+
+describe("browser_screenshot executor hardening", () => {
+  const graphicalSandbox = (
+    overrides: Partial<SandboxProvider> = {},
+  ): Partial<SandboxProvider> => ({
+    describe: () => ({
+      id: "docker",
+      contractVersion: "1",
+      adapterVersion: "1",
+      capabilities: {
+        graphical: true,
+        pty: true,
+        snapshots: false,
+        takeover: false,
+        persistentHome: true,
+      },
+    }),
+    observe: vi.fn(async () => ({
+      frameId: "frame-1",
+      capturedAt: new Date().toISOString(),
+      width: 1280,
+      height: 800,
+      mimeType: "image/png" as const,
+      image: new Uint8Array([137, 80, 78, 71]),
+      activeWindow: { id: "win-1", title: "App" },
+    })),
+    writeFile: vi.fn(async () => {}),
+    ...overrides,
+  });
+
+  const graphicalBrowser = () => ({
+    describe: () => ({
+      id: "computer",
+      contractVersion: "1",
+      adapterVersion: "1",
+      capabilities: { page: true, refs: true, keyless: true },
+    }),
+    navigate: vi.fn(),
+    snapshot: vi.fn(),
+    act: vi.fn(),
+  });
+
+  it("guards against empty screenshot images without calling writeFile", async () => {
+    const writeFile = vi.fn(async () => {});
+    const f = fixture({
+      name: "browser_screenshot",
+      builtin: true,
+      sandboxProvider: graphicalSandbox({
+        observe: vi.fn(async () => ({
+          frameId: "frame-empty",
+          capturedAt: new Date().toISOString(),
+          width: 1280,
+          height: 800,
+          mimeType: "image/png" as const,
+          image: new Uint8Array(0),
+        })),
+        writeFile,
+      }),
+      browser: graphicalBrowser(),
+    });
+    f.setCalls([{ args: { path: "shots/ui.png" }, executionId: "shot-empty" }]);
+    await f.run();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(f.results).toEqual([{ error: "Captured screenshot was empty.", path: "shots/ui.png" }]);
+  });
+
+  it("catches writeFile errors gracefully and returns a tool error instead of crashing", async () => {
+    const checkpointSpy = vi
+      .spyOn(ComputerWorkspaceModule, "checkpointRunComputerWorkspace")
+      .mockResolvedValue(undefined);
+    try {
+      const f = fixture({
+        name: "browser_screenshot",
+        builtin: true,
+        sandboxProvider: graphicalSandbox({
+          writeFile: vi.fn(async () => {
+            throw new Error("disk full");
+          }),
+        }),
+        browser: graphicalBrowser(),
+      });
+      f.setCalls([{ args: { path: "shots/ui.png" }, executionId: "shot-fail" }]);
+      await f.run();
+      expect(f.results).toEqual([{ error: "disk full", path: "shots/ui.png" }]);
+    } finally {
+      checkpointSpy.mockRestore();
+    }
+  });
+
+  it("skips chat attachment on background runs while still saving to workspace", async () => {
+    const checkpointSpy = vi
+      .spyOn(ComputerWorkspaceModule, "checkpointRunComputerWorkspace")
+      .mockResolvedValue(undefined);
+    try {
+      const writeFile = vi.fn(async () => {});
+      const f = fixture({
+        name: "browser_screenshot",
+        builtin: true,
+        trigger: "tickets",
+        sandboxProvider: graphicalSandbox({ writeFile }),
+        browser: graphicalBrowser(),
+      });
+      f.setCalls([{ args: { path: "shots/bg.png" }, executionId: "shot-bg" }]);
+      await f.run();
+      expect(writeFile).toHaveBeenCalledOnce();
+      expect(f.results[0]).toMatchObject({
+        ok: true,
+        path: "shots/bg.png",
+        attached: false,
+        note: expect.stringContaining("background runs"),
+      });
+    } finally {
+      checkpointSpy.mockRestore();
+    }
+  });
+
+  it("enforces bot-home isolation on team computers and rejects mismatched JPEG/PNG extensions", async () => {
+    const checkpointSpy = vi
+      .spyOn(ComputerWorkspaceModule, "checkpointRunComputerWorkspace")
+      .mockResolvedValue(undefined);
+    try {
+      const writeFile = vi.fn(async () => {});
+      const f = fixture({
+        name: "browser_screenshot",
+        builtin: true,
+        sandboxProvider: graphicalSandbox({
+          observe: vi.fn(async () => ({
+            frameId: "frame-jpg",
+            capturedAt: new Date().toISOString(),
+            width: 1280,
+            height: 800,
+            mimeType: "image/jpeg" as const,
+            image: new Uint8Array([255, 216, 255]),
+          })),
+          writeFile,
+        }),
+        browser: graphicalBrowser(),
+      });
+      f.setCalls([
+        { args: { path: "shots/wrong.png" }, executionId: "shot-mismatch" },
+        { args: { path: "shots/right.jpg" }, executionId: "shot-jpeg" },
+      ]);
+      await f.run();
+      expect(f.results[0]).toEqual({
+        error: "browser_screenshot path must end with .jpg or .jpeg for JPEG captures.",
+      });
+      expect(f.results[1]).toMatchObject({ ok: true, path: "shots/right.jpg" });
+      expect(writeFile).toHaveBeenCalledOnce();
+    } finally {
+      checkpointSpy.mockRestore();
+    }
+  });
+});

@@ -229,6 +229,7 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "ExternalEffect",
   "Routine",
   "ScratchpadItem",
+  "BotSignal",
   "TaughtSkill",
   "AgentSkill",
   "Connection",
