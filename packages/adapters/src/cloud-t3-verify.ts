@@ -10,14 +10,15 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { redactSecretText } from "@rakazo/logging/redaction";
 import { z } from "zod";
+import type { CloudT3EvidencePack } from "./cloud-t3-evidence.js";
 import {
-  type CloudT3EvidencePack,
   collectContainerDiffEvidence,
   extractT3ActivityEvidence,
   formatVerificationEvidenceSummary,
   isSafeMemoryTestCommand,
 } from "./cloud-t3-evidence.js";
-import { appendMemoryFact } from "./memory-tools.js";
+import type { ProjectFactInput } from "./project-facts.js";
+import { resolveCanonicalProjectSlug, upsertProjectFacts } from "./project-facts.js";
 import type { T3ControlBinding, T3SessionController } from "./t3-session-control.js";
 import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
 import type { T3Observation } from "./t3-thread-wake.js";
@@ -186,6 +187,41 @@ export function buildStructuredRetryPrompt(
 }
 
 /**
+ * Strictly extract ONLY objective, anti-poisoning keyed engineering facts eligible for Bot
+ * durable project memory. Never accepts arbitrary LLM output or unverified command strings.
+ */
+export function extractSafeProjectFacts(evidence: CloudT3EvidencePack): ProjectFactInput[] {
+  const facts: ProjectFactInput[] = [];
+  if (evidence.containerDiff && !evidence.containerDiff.error) {
+    facts.push({
+      key: "repo_type",
+      value: evidence.containerDiff.isGit
+        ? "git (supports isolated worktree launches)."
+        : 'non-git directory (use workspaceStrategy: {"type":"root"}).',
+      ttlDays: 90,
+    });
+  }
+  const safeTestCmds = evidence.activity.passedSafeTestCommands
+    .filter((cmd) => isSafeMemoryTestCommand(cmd))
+    .slice(0, 2);
+  if (safeTestCmds[0]) {
+    facts.push({
+      key: "test_cmd:primary",
+      value: `\`${safeTestCmds[0]}\``,
+      ttlDays: 30,
+    });
+  }
+  if (safeTestCmds[1]) {
+    facts.push({
+      key: "test_cmd:secondary",
+      value: `\`${safeTestCmds[1]}\``,
+      ttlDays: 30,
+    });
+  }
+  return facts;
+}
+
+/**
  * Strictly extract ONLY objective, anti-poisoning engineering facts eligible for Bot durable memory.
  * Never accepts arbitrary LLM output or unverified command strings.
  */
@@ -207,14 +243,8 @@ export function extractSafeEngineeringFacts(evidence: CloudT3EvidencePack): stri
 }
 
 export function projectMemoryPathFromRoot(projectRoot: string): string | undefined {
-  const slug = projectRoot
-    .split("/")
-    .filter(Boolean)
-    .at(-1)
-    ?.replace(/[^a-zA-Z0-9._-]/g, "-")
-    .slice(0, 64);
-  if (!slug || slug === "." || slug === "..") return undefined;
-  return `projects/${slug}.md`;
+  const slug = resolveCanonicalProjectSlug({ workspaceRoot: projectRoot });
+  return slug ? `projects/${slug}.md` : undefined;
 }
 
 export type CloudT3VerifyResult = {
@@ -525,9 +555,14 @@ export function createCloudT3Verifier(deps: {
     }
 
     // 5. On verified PASS, persist ONLY strict anti-poisoning objective engineering facts.
-    if (verdict?.verdict === "pass" && deps.memory && inferredRoot) {
-      const memPath = projectMemoryPathFromRoot(inferredRoot);
-      const facts = extractSafeEngineeringFacts(evidence);
+    if (verdict?.verdict === "pass" && deps.memory) {
+      const canonicalSlug = resolveCanonicalProjectSlug({
+        repoRoot: threadProjectRoot,
+        workspaceRoot: inferredRoot,
+        worktreePath,
+      });
+      const memPath = canonicalSlug ? `projects/${canonicalSlug}.md` : undefined;
+      const facts = extractSafeProjectFacts(evidence);
       if (memPath && facts.length > 0) {
         await writeSafeProjectFacts(deps.memory, binding, memPath, facts, signal).catch(
           () => undefined,
@@ -733,7 +768,7 @@ async function writeSafeProjectFacts(
   memory: MemoryStore,
   binding: { spaceId: string; userId: string; botId: string },
   path: string,
-  facts: readonly string[],
+  facts: readonly ProjectFactInput[],
   signal: AbortSignal,
 ): Promise<void> {
   const ctx = {
@@ -746,11 +781,8 @@ async function writeSafeProjectFacts(
   };
   const snapshot = await memory.read({ scope: "bot", botId: binding.botId }, ctx);
   const existing = snapshot.documents.find((doc) => doc.path === path);
-  let nextContent = existing?.content ?? "";
-  for (const fact of facts) {
-    nextContent = appendMemoryFact(nextContent, fact);
-  }
-  if (nextContent === (existing?.content ?? "")) return;
+  const { content: nextContent, changed } = upsertProjectFacts(existing?.content ?? "", facts);
+  if (!changed) return;
   await memory.commit(
     {
       scope: "bot",

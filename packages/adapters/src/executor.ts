@@ -608,6 +608,7 @@ import {
   searchChartCatalog,
 } from "./plot-tool.js";
 import { actorMayUsePrivateEndpoint } from "./private-endpoint.js";
+import { resolveCanonicalProjectSlug } from "./project-facts.js";
 import type { ProjectGitAuth } from "./project-git.js";
 import { authorizeProjectGit, parseProjectGit } from "./project-git.js";
 import { withoutMisroutedLoginUsername } from "./protected-tool-checkpoint.js";
@@ -5745,7 +5746,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const projectHints = matchedProject
               ? [
                   matchedProject.title,
-                  matchedProject.workspaceRoot.split("/").filter(Boolean).at(-1) ?? "",
+                  resolveCanonicalProjectSlug({ workspaceRoot: matchedProject.workspaceRoot }) ??
+                    "",
                 ].filter(Boolean)
               : [];
             const relevantMemory = selectRelevantT3Memory(memoryDocuments, projectHints);
@@ -5773,6 +5775,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ownerVerbatim: ownerTaskPrompt,
               priorOwnerMessages,
               memoryDocs: relevantMemory,
+              projectSlugs: projectHints,
               secrets: runSecrets,
             });
             if (enrichedMessage !== rawAgentMessage) {
@@ -11771,6 +11774,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       return reserved;
                     },
                     pageToolSecrets: () => runSecrets,
+                    ...(memoryDocuments.length > 0 ? { memoryDocuments } : {}),
                     turnCheckpoint: turnState.blob,
                     ...(turnState.recoveredMemoryToolResults
                       ? { recoveredMemoryToolResults: turnState.recoveredMemoryToolResults }

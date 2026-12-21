@@ -4,6 +4,12 @@
  */
 
 import type { ConnectorRoute, ConnectorTool } from "@rakazo/adapter-kit";
+import type { MemoryPacketDoc } from "./memory-packet.js";
+import {
+  compileMemoryPacket,
+  extractProjectDocSlug,
+  selectMemoryPacketDocuments,
+} from "./memory-packet.js";
 import { T3_BINDING_TOOLS } from "./t3-thread-binding.js";
 import { byteLength, truncateUtf8 } from "./utf8.js";
 
@@ -79,14 +85,9 @@ function supportsRootWorkspace(schema: unknown): boolean {
 const LOSSLESS_ENVELOPE_MARKER = "<owner_verbatim_request>";
 const MAX_T3_ENVELOPE_BYTES = 28 * 1024;
 const MAX_MEMORY_EXCERPT_BYTES = 4 * 1024;
-const MAX_ROOT_BOT_MEMORY_BYTES = 1536;
 const MAX_PRIOR_OWNER_BYTES = 4 * 1024;
 
-export type T3EnvelopeMemoryDoc = {
-  scope: "bot" | "user";
-  path: string;
-  content: string;
-};
+export type T3EnvelopeMemoryDoc = MemoryPacketDoc;
 
 function redactSecretStrings(text: string, secrets: readonly string[]): string {
   let out = text;
@@ -98,47 +99,26 @@ function redactSecretStrings(text: string, secrets: readonly string[]): string {
   return out;
 }
 
-function isRootBotMemoryPath(doc: Pick<T3EnvelopeMemoryDoc, "scope" | "path">): boolean {
-  return doc.scope === "bot" && doc.path.trim().replaceAll("\\", "/").toLowerCase() === "memory.md";
+function inferPreselectedProjectSlugs(documents: readonly T3EnvelopeMemoryDoc[]): string[] {
+  const slugs: string[] = [];
+  for (const doc of documents) {
+    if (doc.scope !== "bot") continue;
+    const slug = extractProjectDocSlug(doc.path);
+    if (slug) slugs.push(slug);
+  }
+  return slugs;
 }
 
 /**
- * Select durable user preferences, project-scoped bot memory, and root bot MEMORY.md relevant to
- * a T3 launch, ordered by priority so user/project docs are never starved by general bot memory.
+ * Select durable user preferences, exact-slug project bot memory, and root bot MEMORY.md relevant
+ * to a T3 launch, ordered by priority so user/project docs are never starved by general bot memory.
  * Never includes arbitrary unrelated or nested project MEMORY.md notes.
  */
 export function selectRelevantT3Memory(
   documents: readonly T3EnvelopeMemoryDoc[],
   projectHints: readonly string[],
 ): T3EnvelopeMemoryDoc[] {
-  const hints = projectHints
-    .map((hint) => hint.trim().toLowerCase())
-    .filter((hint) => hint.length >= 2);
-  const userDocs: T3EnvelopeMemoryDoc[] = [];
-  const projectDocs: T3EnvelopeMemoryDoc[] = [];
-  const preferenceDocs: T3EnvelopeMemoryDoc[] = [];
-  const rootBotMemoryDocs: T3EnvelopeMemoryDoc[] = [];
-
-  for (const doc of documents) {
-    if (!doc.content.trim()) continue;
-    if (doc.scope === "user") {
-      userDocs.push(doc);
-      continue;
-    }
-    const normalized = doc.path.trim().replaceAll("\\", "/").toLowerCase();
-    if (normalized === "memory.md") {
-      rootBotMemoryDocs.push(doc);
-      continue;
-    }
-    if (hints.some((hint) => normalized.includes(hint))) {
-      projectDocs.push(doc);
-      continue;
-    }
-    if (normalized.includes("preference") || normalized.includes("convention")) {
-      preferenceDocs.push(doc);
-    }
-  }
-  return [...userDocs, ...projectDocs, ...preferenceDocs, ...rootBotMemoryDocs];
+  return selectMemoryPacketDocuments(documents, projectHints);
 }
 
 /**
@@ -152,8 +132,10 @@ export function buildT3LosslessEnvelopePrompt(input: {
   ownerVerbatim: string;
   priorOwnerMessages?: readonly string[];
   memoryDocs?: readonly T3EnvelopeMemoryDoc[];
+  projectSlugs?: readonly string[];
   secrets?: readonly string[];
   maxBytes?: number;
+  now?: Date;
 }): string {
   const agentPrompt = input.agentPrompt.trim();
   if (agentPrompt.includes(LOSSLESS_ENVELOPE_MARKER)) return input.agentPrompt;
@@ -164,39 +146,20 @@ export function buildT3LosslessEnvelopePrompt(input: {
   const maxBytes = Math.min(input.maxBytes ?? MAX_T3_ENVELOPE_BYTES, MAX_T3_ENVELOPE_BYTES);
   const safeAgent = redactSecretStrings(agentPrompt, secrets);
 
-  // Build memory block (strictly bounded).
+  // Build memory block via unified compiler (strict priority, TTL filter, redaction & XML escape).
   let memoryBlock = "";
   if (input.memoryDocs?.length) {
-    const pieces: string[] = [];
-    let remainingMem = MAX_MEMORY_EXCERPT_BYTES;
-    for (const doc of input.memoryDocs) {
-      const header = `[${doc.scope}:${doc.path}]\n`;
-      const body = redactSecretStrings(doc.content.trim(), secrets);
-      const isRootBotMemory = isRootBotMemoryPath(doc);
-      const docBudget = isRootBotMemory
-        ? Math.min(remainingMem, MAX_ROOT_BOT_MEMORY_BYTES)
-        : remainingMem;
-      const entry = `${header}${body}`;
-      const size = byteLength(entry);
-      if (size <= docBudget) {
-        pieces.push(entry);
-        remainingMem -= size + 2;
-      } else if (docBudget > byteLength(header) + 64) {
-        const truncatedBody = truncateUtf8(
-          body,
-          docBudget - byteLength(header),
-          isRootBotMemory ? "end" : "start",
-        );
-        const truncatedEntry = `${header}${truncatedBody}`;
-        pieces.push(truncatedEntry);
-        remainingMem -= byteLength(truncatedEntry) + 2;
-        if (!isRootBotMemory) break;
-      } else if (!isRootBotMemory) {
-        break;
-      }
-    }
-    if (pieces.length > 0) {
-      memoryBlock = `<durable_preferences_and_project_memory>\n${pieces.join("\n\n")}\n</durable_preferences_and_project_memory>\n\n`;
+    const projectSlugs = input.projectSlugs ?? inferPreselectedProjectSlugs(input.memoryDocs);
+    const packet = compileMemoryPacket({
+      documents: input.memoryDocs,
+      target: "t3",
+      projectSlugs,
+      maxBytes: MAX_MEMORY_EXCERPT_BYTES,
+      runSecrets: secrets,
+      ...(input.now ? { now: input.now } : {}),
+    });
+    if (packet) {
+      memoryBlock = `${packet}\n\n`;
     }
   }
 
