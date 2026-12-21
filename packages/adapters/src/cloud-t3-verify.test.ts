@@ -12,6 +12,7 @@ import {
   buildStructuredRetryPrompt,
   createCloudT3Verifier,
   extractSafeEngineeringFacts,
+  hasCodeChangesEvidence,
   parseColdReviewVerdict,
   projectMemoryPathFromRoot,
 } from "./cloud-t3-verify.js";
@@ -621,5 +622,245 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       "run-1",
     );
     expect(fullSuitePass.unrecoveredFailedCommands).toEqual([]);
+  });
+
+  it("detects non-code helper turns and adapts cold review without relaxing failed-command checks", async () => {
+    const screenshotOnlyEvidence = {
+      activity: {
+        commands: [
+          {
+            position: 1,
+            title: "python3 take_screenshot.py pomodoro-ui.png",
+            status: "completed",
+            failed: false,
+            excerpt: "saved pomodoro-ui.png",
+          },
+        ],
+        unrecoveredFailedCommands: [],
+        passedSafeTestCommands: [],
+        fileChanges: [],
+      },
+      containerDiff: {
+        root: "/home/rakazo/T3-Starter",
+        isGit: false,
+        recentFiles: [{ path: "pomodoro-kanban/pomodoro-ui.png", lines: 0, bytes: 48200 }],
+      },
+    };
+    expect(hasCodeChangesEvidence(screenshotOnlyEvidence)).toBe(false);
+
+    const gitArtifactOnlyEvidence = {
+      activity: screenshotOnlyEvidence.activity,
+      containerDiff: {
+        root: "/home/rakazo/t3-projects/demo",
+        isGit: true,
+        statusShort: "?? pomodoro-ui.png\n?? server.log\n",
+        diffExcerpt: "",
+      },
+    };
+    expect(hasCodeChangesEvidence(gitArtifactOnlyEvidence)).toBe(false);
+
+    expect(
+      hasCodeChangesEvidence({
+        activity: {
+          ...screenshotOnlyEvidence.activity,
+          fileChanges: ["/home/rakazo/T3-Starter/pomodoro-kanban/server.py"],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasCodeChangesEvidence({
+        activity: screenshotOnlyEvidence.activity,
+        containerDiff: {
+          root: "/home/rakazo/t3-projects/demo",
+          isGit: true,
+          statusShort: " M src/app.ts\n",
+        },
+      }),
+    ).toBe(true);
+    expect(
+      hasCodeChangesEvidence({
+        activity: screenshotOnlyEvidence.activity,
+        containerDiff: {
+          root: "/home/rakazo/T3-Starter",
+          isGit: false,
+          recentFiles: [{ path: "pomodoro-kanban/server.py", lines: 120, bytes: 3400 }],
+        },
+      }),
+    ).toBe(true);
+
+    const nonCodePrompt = buildColdReviewPrompt({
+      ownerRequirements: [
+        "Build pomodoro-kanban with unit tests",
+        "Start pomodoro-kanban and capture a screenshot of pomodoro-ui.png",
+      ],
+      evidence: screenshotOnlyEvidence,
+      executorFinalText: "Started server and captured pomodoro-ui.png.",
+    });
+    expect(nonCodePrompt).toContain("Detected code changes in this turn: no");
+    expect(nonCodePrompt).toContain(
+      'FIRST: Return `verdict: "fail"` if the latest requirement explicitly asked for code',
+    );
+    expect(nonCodePrompt).toContain(
+      "ONLY IF the latest requirement itself was a non-code helper task",
+    );
+    expect(nonCodePrompt.indexOf("FIRST: Return")).toBeLessThan(
+      nonCodePrompt.indexOf("ONLY IF the latest requirement"),
+    );
+    expect(nonCodePrompt).toContain("primarily against the latest requirement");
+
+    // End-to-end verifier: non-code helper turn passes cleanly without false-alarm retry.
+    const serverId = cloudIdentity("bot-1", "comp-1").id;
+    const updatedAt = new Date("2026-12-21T02:00:00Z");
+    const prisma = {
+      bot: { findFirst: vi.fn().mockResolvedValue(null) },
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "m2",
+            blocks: [{ kind: "text", text: "Capture screenshot pomodoro-ui.png" }],
+            createdAt: new Date("2026-12-21T01:59:00Z"),
+            seq: 2,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue({ createdAt: new Date("2026-12-21T01:59:00Z") }),
+      },
+      event: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        count: vi.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaClient;
+
+    const screenshotPayload = {
+      thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-4" },
+      items: [
+        {
+          position: 10,
+          runId: "run-4",
+          type: "command_execution",
+          status: "completed",
+          title: "python3 take_screenshot.py pomodoro-ui.png",
+          text: "saved pomodoro-ui.png",
+        },
+        {
+          position: 11,
+          runId: "run-4",
+          type: "assistant_message",
+          status: "completed",
+          text: "Captured pomodoro-ui.png.",
+        },
+      ],
+      hasMore: false,
+      nextPosition: 11,
+    };
+
+    const judgePrompts: string[] = [];
+    const sendSpy = vi.fn();
+    const verifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: screenshotPayload }),
+      controller: { send: sendSpy, interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: vi.fn(async ({ prompt }) => {
+        judgePrompts.push(prompt);
+        return {
+          verdict: "pass" as const,
+          summary: "Screenshot captured cleanly.",
+          blockingIssues: [],
+        };
+      }),
+    });
+
+    const result = await verifier(
+      {
+        id: "bind-helper",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: 9,
+        ownerMessageIds: ["m2"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-4",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Captured pomodoro-ui.png." },
+      },
+      screenshotPayload,
+    );
+
+    expect(result?.retried).toBe(false);
+    expect(result?.evidenceSummary).toContain("PASS");
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(judgePrompts[0]).toContain(
+      "ONLY IF the latest requirement itself was a non-code helper task",
+    );
+
+    // Failed command on a non-code turn STILL deterministically fails before cold review.
+    const failedHelperPayload = {
+      thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-5" },
+      items: [
+        {
+          position: 12,
+          runId: "run-5",
+          type: "command_execution",
+          status: "failed",
+          title: "python3 take_screenshot.py pomodoro-ui.png",
+          text: "ConnectionRefusedError",
+        },
+      ],
+      hasMore: false,
+      nextPosition: 12,
+    };
+    const neverJudge = vi.fn();
+    const failedVerifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: failedHelperPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: neverJudge,
+      maxAutoRetries: 0,
+    });
+    const failedResult = await failedVerifier(
+      {
+        id: "bind-helper",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: 11,
+        ownerMessageIds: ["m2"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-5",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done" },
+      },
+      failedHelperPayload,
+    );
+    expect(failedResult?.retried).toBe(false);
+    expect(failedResult?.evidenceSummary).toContain("FAIL");
+    expect(failedResult?.evidenceSummary).toContain("1 unrecovered failure(s)");
+    expect(neverJudge).not.toHaveBeenCalled();
   });
 });

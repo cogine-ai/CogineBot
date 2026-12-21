@@ -234,6 +234,7 @@ export const PAGE_BROWSER_TOOL_NAMES = new Set([
   "browser_navigate",
   "browser_snapshot",
   "browser_act",
+  "browser_screenshot",
 ]);
 
 export function filterPageBrowserTools<T extends { name: string }>(

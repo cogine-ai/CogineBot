@@ -8,6 +8,7 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "browser_navigate",
   "browser_snapshot",
   "browser_act",
+  "browser_screenshot",
   "list_files",
   "read_file",
   "read_history",

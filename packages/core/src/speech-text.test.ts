@@ -195,6 +195,7 @@ describe("narrateTool", () => {
     expect(narrateTool("screenshot")).toBe("looking at the screen");
     expect(narrateTool("computer_observe")).toBe("looking at the screen");
     expect(narrateTool("browser_snapshot")).toBe("using the page");
+    expect(narrateTool("browser_screenshot")).toBe("using the page");
     expect(narrateTool("write_file")).toBe("writing a file");
     expect(narrateTool("run_subagent")).toBe("starting a subagent");
   });
