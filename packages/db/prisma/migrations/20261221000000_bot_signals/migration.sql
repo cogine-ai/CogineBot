@@ -40,6 +40,7 @@ BEGIN
   IF (SELECT relrowsecurity FROM pg_catalog.pg_class
       WHERE oid = 'public.bots'::regclass) THEN
     ALTER TABLE "public"."bot_signals" ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE "public"."bot_signals" FORCE ROW LEVEL SECURITY;
     CREATE POLICY "bot_signals_tenant" ON "public"."bot_signals"
       FOR ALL TO PUBLIC
       USING (

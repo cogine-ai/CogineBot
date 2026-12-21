@@ -46,6 +46,89 @@ import { extractT3WatchdogSnapshot, feedT3WatchdogSignal } from "./t3-watchdog.j
 
 const t3WatchdogStates = new Map<string, T3WatchdogState>();
 const MAX_T3_WATCHDOG_STATES = 2_000;
+const MAX_T3_WATCHDOG_ACTIVITY_PAGES = 6;
+const T3_WATCHDOG_OVERLAP_ITEMS = 20;
+
+function latestUserMessagePosition(readData: unknown): number | null {
+  if (!readData || typeof readData !== "object" || Array.isArray(readData)) return null;
+  const rawItems = (readData as Record<string, unknown>).items;
+  if (!Array.isArray(rawItems)) return null;
+  let latest: number | null = null;
+  for (const rawItem of rawItems) {
+    if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+    const item = rawItem as Record<string, unknown>;
+    const kind = typeof item.kind === "string" ? item.kind.toLowerCase() : "";
+    const role = typeof item.role === "string" ? item.role.toLowerCase() : "";
+    const pos =
+      typeof item.position === "number" && Number.isFinite(item.position) ? item.position : null;
+    if (pos !== null && (kind === "user_message" || kind === "user" || role === "user")) {
+      if (latest === null || pos > latest) latest = pos;
+    }
+  }
+  return latest;
+}
+
+async function readT3WatchdogActivityData(
+  readThread: T3ThreadReader,
+  binding: T3ReadBinding,
+  initialReadData: unknown,
+  prev: T3WatchdogState | null,
+  activeRunId: string,
+): Promise<unknown | null> {
+  const userAnchor = latestUserMessagePosition(initialReadData);
+  let cursor =
+    prev?.runId === activeRunId && prev.lastPosition !== null
+      ? Math.max(0, prev.lastPosition - T3_WATCHDOG_OVERLAP_ITEMS)
+      : userAnchor !== null
+        ? Math.max(0, userAnchor - 1)
+        : 0;
+  const itemsByPosition = new Map<number, Record<string, unknown>>();
+  const unpositionedItems: Record<string, unknown>[] = [];
+  let hasMore = false;
+  let lastMeta: Record<string, unknown> | null = null;
+
+  for (let page = 0; page < MAX_T3_WATCHDOG_ACTIVITY_PAGES; page += 1) {
+    const activityRead = await readThread(binding, { afterPosition: cursor });
+    if (!activityRead.ok) return null;
+    const data = activityRead.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const record = data as Record<string, unknown>;
+    lastMeta = record;
+    const rawItems = Array.isArray(record.items) ? record.items : [];
+    let maxPos = cursor;
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+      const item = rawItem as Record<string, unknown>;
+      const pos =
+        typeof item.position === "number" && Number.isFinite(item.position) ? item.position : null;
+      if (pos !== null) {
+        itemsByPosition.set(pos, item);
+        if (pos > maxPos) maxPos = pos;
+      } else {
+        unpositionedItems.push(item);
+      }
+    }
+    hasMore = record.hasMore === true;
+    if (!hasMore || maxPos <= cursor) break;
+    cursor = maxPos;
+  }
+
+  // If activity pagination did not reach the live tail within the page bound, skip this
+  // watchdog tick rather than evaluating stale history and firing a false silent-stall alert.
+  if (hasMore) return null;
+
+  const mergedItems = [
+    ...Array.from(itemsByPosition.entries())
+      .sort(([left], [right]) => left - right)
+      .map(([, item]) => item),
+    ...unpositionedItems,
+  ];
+  return {
+    ...(lastMeta ?? {}),
+    items: mergedItems,
+    hasMore: false,
+  };
+}
 
 function setT3WatchdogState(bindingId: string, state: T3WatchdogState | null): void {
   t3WatchdogStates.delete(bindingId);
@@ -285,18 +368,29 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         !isT3TerminalStatus(observation.status) &&
         observation.activeRunId !== null &&
         observation.pending === null &&
-        read.ok
+        read.ok &&
+        deps.prisma.botSignal &&
+        deps.prisma.bot
       ) {
-        const snapshot = extractT3WatchdogSnapshot(read.data, {
-          t3ThreadId: binding.t3ThreadId,
-          runId: observation.activeRunId,
-          title: observation.title ?? binding.title,
-          status: observation.status,
-          runStartedAt: observation.runStartedAt ?? null,
-          now: new Date(now),
-        });
-        if (snapshot && deps.prisma.botSignal && deps.prisma.bot) {
-          const prev = t3WatchdogStates.get(bindingId) ?? null;
+        const prev = t3WatchdogStates.get(bindingId) ?? null;
+        const activityData = await readT3WatchdogActivityData(
+          deps.readThread,
+          binding,
+          read.data,
+          prev,
+          observation.activeRunId,
+        ).catch(() => null);
+        const snapshot = activityData
+          ? extractT3WatchdogSnapshot(activityData, {
+              t3ThreadId: binding.t3ThreadId,
+              runId: observation.activeRunId,
+              title: observation.title ?? binding.title,
+              status: observation.status,
+              runStartedAt: observation.runStartedAt ?? null,
+              now: new Date(now),
+            })
+          : null;
+        if (snapshot) {
           const evaluated = await feedT3WatchdogSignal(
             { prisma: deps.prisma, jobs: deps.jobs },
             { spaceId: binding.spaceId, userId: binding.userId, botId: binding.botId },

@@ -359,6 +359,56 @@ export async function processSignalPoolDrain(
       return { action: "deferred", reason: "outside_active_hours", retryAt };
     }
 
+    const hasPending = await tx.botSignal.findFirst({
+      where: {
+        botId: payload.botId,
+        spaceId: payload.spaceId,
+        userId: payload.userId,
+        status: "pending",
+      },
+      select: { id: true },
+    });
+    if (!hasPending) return { action: "idle" };
+
+    // Acquire the common wake target lock BEFORE checking the shared hourly budget so
+    // concurrent `processHoldingWake` and `processSignalPoolDrain` runs serialize on the
+    // same thread lock and cannot both observe the last remaining hourly slot.
+    const thread = await tx.thread.findFirst({
+      where: {
+        spaceId: payload.spaceId,
+        userId: payload.userId,
+        botId: payload.botId,
+        groupId: null,
+      },
+      select: { id: true },
+    });
+    const reachable =
+      thread !== null &&
+      (await lockReachableWakeTarget(tx, {
+        spaceId: payload.spaceId,
+        userId: payload.userId,
+        botId: payload.botId,
+        threadId: thread.id,
+      }));
+    if (!reachable || !thread) {
+      const dropRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM public.bot_signals
+        WHERE "botId" = ${payload.botId}
+          AND "spaceId" = ${payload.spaceId}
+          AND "userId" = ${payload.userId}
+          AND status = 'pending'
+        ORDER BY "createdAt" ASC, id ASC
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      `;
+      if (dropRows.length === 0) return { action: "idle" };
+      await tx.botSignal.updateMany({
+        where: { id: { in: dropRows.map((row) => row.id) }, status: "pending" },
+        data: { status: "dropped", batchId, processedAt: now },
+      });
+      return { action: "dropped", count: dropRows.length };
+    }
+
     const hourCutoff = new Date(now.getTime() - 60 * 60_000);
     const recentRuns = await tx.run.findMany({
       where: {
@@ -372,16 +422,6 @@ export async function processSignalPoolDrain(
       take: maxWakesPerBotHour,
     });
     if (recentRuns.length >= maxWakesPerBotHour) {
-      const pending = await tx.botSignal.findFirst({
-        where: {
-          botId: payload.botId,
-          spaceId: payload.spaceId,
-          userId: payload.userId,
-          status: "pending",
-        },
-        select: { id: true },
-      });
-      if (!pending) return { action: "idle" };
       const oldest = recentRuns[0]!;
       return {
         action: "deferred",
@@ -403,30 +443,6 @@ export async function processSignalPoolDrain(
     if (lockedRows.length === 0) return { action: "idle" };
 
     const ids = lockedRows.map((row) => row.id);
-    const thread = await tx.thread.findFirst({
-      where: {
-        spaceId: payload.spaceId,
-        userId: payload.userId,
-        botId: payload.botId,
-        groupId: null,
-      },
-      select: { id: true },
-    });
-    const reachable =
-      thread !== null &&
-      (await lockReachableWakeTarget(tx, {
-        spaceId: payload.spaceId,
-        userId: payload.userId,
-        botId: payload.botId,
-        threadId: thread.id,
-      }));
-    if (!reachable || !thread) {
-      await tx.botSignal.updateMany({
-        where: { id: { in: ids }, status: "pending" },
-        data: { status: "dropped", batchId, processedAt: now },
-      });
-      return { action: "dropped", count: ids.length };
-    }
 
     const signals = await tx.botSignal.findMany({
       where: { id: { in: ids }, status: "pending" },
