@@ -79,6 +79,10 @@ const RESOURCE_HEADERS = new Set(["mcp-session-id", "mcp-protocol-version", "las
 const DEFAULT_MAX_URL_LENGTH = 2_048;
 const toolDispatchCheck = new AsyncLocalStorage<() => Promise<void>>();
 
+export function checkComputerDispatch() {
+  return toolDispatchCheck.getStore()?.();
+}
+
 function validateUrl(raw: string | URL, policy: McpUrlPolicy = {}): URL {
   const url = new URL(raw.toString());
   const max = policy.maxUrlLength ?? DEFAULT_MAX_URL_LENGTH;
@@ -284,6 +288,13 @@ export class McpSession {
     );
   }
 
+  async connectComputer(url: string, fetch: typeof globalThis.fetch, signal: AbortSignal) {
+    const transport = new StreamableHTTPClientTransport(new URL(url), { fetch });
+    this.transport = transport;
+    await this.connectTransport(transport, signal, 15000);
+    this.connected = true;
+  }
+
   async connectRemote(
     options: McpRemoteOptions,
   ): Promise<{ transport: McpRemoteTransport; usedFallback: boolean }> {
@@ -384,6 +395,10 @@ export class McpSession {
     return withRequestSignal(signal, (requestSignal) =>
       withAbort(this.client.connect(transport, { signal: requestSignal, timeout }), requestSignal),
     );
+  }
+
+  async ping(signal: AbortSignal) {
+    await withRequestSignal(signal, (active) => this.client.ping({ signal: active }));
   }
 
   async listTools(options?: { signal?: AbortSignal }): Promise<ListToolsResult> {

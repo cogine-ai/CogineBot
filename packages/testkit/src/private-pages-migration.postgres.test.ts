@@ -99,6 +99,7 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "team_readers",
       "team_notes",
       "team_suggestions",
+      "bot_signals",
     ];
     // Pages fingerprints the exact pre-Pages policies too. Before private member
     // chats these seven tenant policies only checked the current Space.

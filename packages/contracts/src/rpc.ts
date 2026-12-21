@@ -266,7 +266,14 @@ import {
   TeamMemoryInput,
   TeamMemorySchema,
 } from "./space-members.js";
-import { BotT3SessionSchema, T3SessionInputSchema, T3SessionPageSchema } from "./t3-session.js";
+import {
+  BotT3SessionSchema,
+  T3SessionControlResultSchema,
+  T3SessionInputSchema,
+  T3SessionInterruptInputSchema,
+  T3SessionPageSchema,
+  T3SessionSendInputSchema,
+} from "./t3-session.js";
 
 const botId = z.object({ botId: Id });
 const groupId = z.object({ groupId: Id });
@@ -1290,6 +1297,10 @@ export const appContract = {
       remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
     },
     t3Session: oc.input(T3SessionInputSchema).output(T3SessionPageSchema),
+    t3SessionSend: oc.input(T3SessionSendInputSchema).output(T3SessionControlResultSchema),
+    t3SessionInterrupt: oc
+      .input(T3SessionInterruptInputSchema)
+      .output(T3SessionControlResultSchema),
     assignments: {
       list: oc.input(botId).output(z.array(BotMcpServerSchema)),
       all: oc.output(z.array(BotMcpServerSchema)),

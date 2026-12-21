@@ -15,6 +15,7 @@ import {
   HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  SIGNAL_POOL_TRIGGER,
   WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
@@ -126,6 +127,7 @@ export function selectBuiltinToolsForRun(options: {
   voiceCall?: boolean;
   appConnectionsEnabled?: boolean;
   t3ConnectionEnabled?: boolean;
+  t3ProjectInspectEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
@@ -164,6 +166,7 @@ export function selectBuiltinToolsForRun(options: {
           tool.name === "work_pool_comment")) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
+      (options.t3ProjectInspectEnabled || tool.name !== "t3_project_inspect") &&
       (!isBackgroundRunTrigger(options.trigger) ||
         (options.trigger === "tickets" &&
           ["message_user", "message_bot", "handoff_to_bot"].includes(tool.name)) ||
@@ -232,6 +235,7 @@ export const PAGE_BROWSER_TOOL_NAMES = new Set([
   "browser_navigate",
   "browser_snapshot",
   "browser_act",
+  "browser_screenshot",
 ]);
 
 export function filterPageBrowserTools<T extends { name: string }>(
@@ -641,12 +645,15 @@ export function runAllowsSilentEmpty(trigger: string): boolean {
     trigger === "cloud_agent" ||
     trigger === WORK_POOL_ASSIGNMENT_TRIGGER ||
     trigger === HOLDING_TRIGGER ||
+    trigger === SIGNAL_POOL_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );
 }
 
 export function runPromotesMidTurnNarration(trigger: string): boolean {
-  return trigger !== "routine" && !isBackgroundRunTrigger(trigger);
+  return (
+    trigger !== "routine" && trigger !== SIGNAL_POOL_TRIGGER && !isBackgroundRunTrigger(trigger)
+  );
 }
 
 export function runReplyGuidance(trigger: string): string | undefined {

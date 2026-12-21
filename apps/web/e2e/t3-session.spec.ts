@@ -124,7 +124,7 @@ for (const { colorScheme, idFormat, prompt, threadSegment } of [
     await expect(panel.locator("header").getByText("Developer", { exact: true })).toBeVisible();
     await expect(panel.locator("time")).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
     await expect(panel.getByRole("button", { name: "Open in T3" })).toBeVisible();
-    await expect(panel.getByRole("textbox")).toHaveCount(0);
+    await expect(panel.getByPlaceholder("Steer or follow up directly in T3…")).toBeVisible();
     await expect(log.getByText("Compare the imported row count", { exact: false })).toBeVisible();
     const refreshError = panel
       .getByRole("alert")

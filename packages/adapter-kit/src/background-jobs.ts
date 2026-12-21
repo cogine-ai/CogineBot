@@ -44,6 +44,11 @@ const payloadSchemas = {
   "cloud_agent.poll": z.object({ agentId: z.string().min(1) }),
   "t3.thread.watch": z.object({ bindingId: z.string().min(1) }),
   "holding.wake": z.object({ holdingId: z.string().min(1) }),
+  "signal.pool.drain": z.object({
+    botId: z.string().min(1),
+    spaceId: z.string().min(1),
+    userId: z.string().min(1),
+  }),
 } satisfies { [Name in BackgroundJobName]: z.ZodType<BackgroundJobPayloads[Name]> };
 
 export function parseBackgroundJob(name: string, payload: unknown): BackgroundJob {
@@ -246,6 +251,22 @@ export function holdingWakeJob(
     name: "holding.wake",
     payload,
     replaceKey: holdingWakeJobKey(payload.holdingId),
+    ...(availableAt ? { availableAt } : {}),
+  };
+}
+
+export function signalPoolDrainJobKey(botId: string): string {
+  return `signal.pool.drain:${botId}`;
+}
+
+export function signalPoolDrainJob(
+  payload: BackgroundJobPayloads["signal.pool.drain"],
+  availableAt?: Date,
+): BackgroundJob {
+  return {
+    name: "signal.pool.drain",
+    payload,
+    replaceKey: signalPoolDrainJobKey(payload.botId),
     ...(availableAt ? { availableAt } : {}),
   };
 }

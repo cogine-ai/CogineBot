@@ -6,9 +6,47 @@ import {
   boundDirectApprovalDetails,
   catalogApprovalDetails,
   catalogApprovalInnerArgs,
+  connectorApprovalFromEffect,
 } from "../approval-effect.js";
 import { asRecord } from "../connector-http.js";
 import { NativeActionError } from "./action.js";
+
+/** Only the same wake's confirmed branch creation authorizes a draft. */
+export async function requireWakeBranch(
+  prisma: PrismaClient,
+  context: AdapterContext,
+  call: ConnectorCall,
+) {
+  if (!context.runId || !context.botId || !call.route?.connectionId)
+    throw new NativeActionError("invalid_input", "Missing delivery run.");
+  const effects = await prisma.externalEffect.findMany({
+    where: {
+      spaceId: context.spaceId,
+      runId: context.runId,
+      status: "completed",
+      run: { botId: context.botId, userId: context.userId, status: "running" },
+      result: { path: ["sha"], equals: call.args.head_sha as string },
+    },
+    select: { request: true, result: true },
+  });
+  for (const effect of effects) {
+    const prior = connectorApprovalFromEffect(effect.request);
+    const result = asRecord(effect.result);
+    if (
+      prior?.route?.connectorId === "native" &&
+      prior.route.toolName === "github.branches.create" &&
+      prior.route.connectionId === call.route.connectionId &&
+      prior.route.resourceRevision === call.route.resourceRevision &&
+      prior.route.resourceId === call.route.resourceId &&
+      result?.write_outcome === "confirmed" &&
+      result.sha === call.args.head_sha &&
+      result.branch === call.args.branch &&
+      ["owner", "repo", "base", "branch"].every((key) => prior.args?.[key] === call.args[key])
+    )
+      return;
+  }
+  throw new NativeActionError("invalid_input", "Use a branch published by this task.");
+}
 
 const MARKER = "__rakazoCatalogTool";
 /** New native receipts are redacted before persistence, including interrupted runs. */

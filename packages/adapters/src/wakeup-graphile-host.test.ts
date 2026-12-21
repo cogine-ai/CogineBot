@@ -56,6 +56,7 @@ function handlers(): BackgroundJobHandlers {
     "cloud_agent.poll": vi.fn(async () => undefined),
     "t3.thread.watch": vi.fn(async () => undefined),
     "holding.wake": vi.fn(async () => undefined),
+    "signal.pool.drain": vi.fn(async () => undefined),
   };
 }
 

@@ -1,9 +1,11 @@
 import type { AdapterContext, MemorySnapshot, MemoryStore } from "@rakazo/adapter-kit";
 import { escapePromptData } from "@rakazo/core";
+import { filterFreshProjectFacts } from "./project-facts.js";
 import { byteLength, truncateUtf8 } from "./utf8.js";
 
 const MAX_AGENT_MEMORY_BYTES = 32 * 1024;
 const MEMORY_SCAN_CHUNK_CODE_UNITS = 1024;
+const PROJECT_MEMORY_DOC_PATH_RE = /^projects\/.+\.md$/i;
 
 type ScopedMemoryDocument = MemorySnapshot["documents"][number] & {
   scope: "bot" | "user";
@@ -28,10 +30,23 @@ export function renderAgentMemoryContext(
   documents: readonly ScopedMemoryDocument[],
   secrets: string[],
   maxBytes = MAX_AGENT_MEMORY_BYTES,
+  now: Date = new Date(),
 ): string | undefined {
   if (documents.length === 0) return undefined;
 
-  const ordered = documents.toSorted(
+  const activeDocuments: ScopedMemoryDocument[] = [];
+  for (const document of documents) {
+    if (PROJECT_MEMORY_DOC_PATH_RE.test(document.path)) {
+      const freshContent = filterFreshProjectFacts(document.content, now);
+      if (!freshContent.trim()) continue;
+      activeDocuments.push({ ...document, content: freshContent });
+    } else {
+      activeDocuments.push(document);
+    }
+  }
+  if (activeDocuments.length === 0) return undefined;
+
+  const ordered = activeDocuments.toSorted(
     (left, right) =>
       memoryTimestamp(right.updatedAt) - memoryTimestamp(left.updatedAt) ||
       right.revision - left.revision ||

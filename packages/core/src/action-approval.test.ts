@@ -1,3 +1,4 @@
+import { SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   type ActionApprovalRule,
@@ -140,6 +141,36 @@ describe("unattendedTriggerToolRequiresApproval", () => {
     expect(unattendedTriggerToolRequiresApproval("user", "read_profile_card", true, false)).toBe(
       false,
     );
+  });
+
+  it("enforces unattended approval for signal_pool side effects while allowing holding reconciliation", () => {
+    for (const name of [
+      "shell",
+      "write_file",
+      "browser_act",
+      "browser_navigate",
+      "browser_screenshot",
+      "computer_act",
+      "open_path",
+      "launch_app",
+      "schedule_create",
+      "notify_owner",
+      "remember",
+    ]) {
+      expect(unattendedTriggerToolRequiresApproval(SIGNAL_POOL_TRIGGER, name, false)).toBe(true);
+    }
+    for (const name of ["holding_list", "holding_add", "holding_update", "holding_close"]) {
+      expect(unattendedTriggerToolRequiresApproval(SIGNAL_POOL_TRIGGER, name, false)).toBe(false);
+    }
+    expect(
+      unattendedTriggerToolRequiresApproval(SIGNAL_POOL_TRIGGER, "github_create_issue", true),
+    ).toBe(true);
+    expect(
+      unattendedTriggerToolRequiresApproval(SIGNAL_POOL_TRIGGER, "read_profile_card", true, false),
+    ).toBe(true);
+    expect(
+      unattendedTriggerToolRequiresApproval(SIGNAL_POOL_TRIGGER, "github_get_issue", true),
+    ).toBe(false);
   });
 });
 

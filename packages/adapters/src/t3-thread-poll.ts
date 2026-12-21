@@ -11,6 +11,14 @@ import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
+import {
+  cloudAccess,
+  cloudComputer,
+  cloudEndpoint,
+  cloudIdentity,
+  cloudModeSetting,
+} from "./cloud-t3-mcp.js";
+import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import {
   applyT3Observation,
@@ -19,6 +27,7 @@ import {
 } from "./t3-thread-binding.js";
 import {
   decideT3Wake,
+  isCloudT3ServerId,
   isT3TerminalStatus,
   readT3ThreadObservation,
   T3_MAX_READ_ERRORS,
@@ -32,6 +41,104 @@ import {
   NO_DELIVERY,
   settleT3WakeDelivery,
 } from "./t3-wake-delivery.js";
+import type { T3WatchdogState } from "./t3-watchdog.js";
+import { extractT3WatchdogSnapshot, feedT3WatchdogSignal } from "./t3-watchdog.js";
+
+const t3WatchdogStates = new Map<string, T3WatchdogState>();
+const MAX_T3_WATCHDOG_STATES = 2_000;
+const MAX_T3_WATCHDOG_ACTIVITY_PAGES = 6;
+const T3_WATCHDOG_OVERLAP_ITEMS = 20;
+
+function latestUserMessagePosition(readData: unknown): number | null {
+  if (!readData || typeof readData !== "object" || Array.isArray(readData)) return null;
+  const rawItems = (readData as Record<string, unknown>).items;
+  if (!Array.isArray(rawItems)) return null;
+  let latest: number | null = null;
+  for (const rawItem of rawItems) {
+    if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+    const item = rawItem as Record<string, unknown>;
+    const kind = typeof item.kind === "string" ? item.kind.toLowerCase() : "";
+    const role = typeof item.role === "string" ? item.role.toLowerCase() : "";
+    const pos =
+      typeof item.position === "number" && Number.isFinite(item.position) ? item.position : null;
+    if (pos !== null && (kind === "user_message" || kind === "user" || role === "user")) {
+      if (latest === null || pos > latest) latest = pos;
+    }
+  }
+  return latest;
+}
+
+async function readT3WatchdogActivityData(
+  readThread: T3ThreadReader,
+  binding: T3ReadBinding,
+  initialReadData: unknown,
+  prev: T3WatchdogState | null,
+  activeRunId: string,
+): Promise<unknown | null> {
+  const userAnchor = latestUserMessagePosition(initialReadData);
+  let cursor =
+    prev?.runId === activeRunId && prev.lastPosition !== null
+      ? Math.max(0, prev.lastPosition - T3_WATCHDOG_OVERLAP_ITEMS)
+      : userAnchor !== null
+        ? Math.max(0, userAnchor - 1)
+        : 0;
+  const itemsByPosition = new Map<number, Record<string, unknown>>();
+  const unpositionedItems: Record<string, unknown>[] = [];
+  let hasMore = false;
+  let lastMeta: Record<string, unknown> | null = null;
+
+  for (let page = 0; page < MAX_T3_WATCHDOG_ACTIVITY_PAGES; page += 1) {
+    const activityRead = await readThread(binding, { afterPosition: cursor });
+    if (!activityRead.ok) return null;
+    const data = activityRead.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const record = data as Record<string, unknown>;
+    lastMeta = record;
+    const rawItems = Array.isArray(record.items) ? record.items : [];
+    let maxPos = cursor;
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+      const item = rawItem as Record<string, unknown>;
+      const pos =
+        typeof item.position === "number" && Number.isFinite(item.position) ? item.position : null;
+      if (pos !== null) {
+        itemsByPosition.set(pos, item);
+        if (pos > maxPos) maxPos = pos;
+      } else {
+        unpositionedItems.push(item);
+      }
+    }
+    hasMore = record.hasMore === true;
+    if (!hasMore || maxPos <= cursor) break;
+    cursor = maxPos;
+  }
+
+  // If activity pagination did not reach the live tail within the page bound, skip this
+  // watchdog tick rather than evaluating stale history and firing a false silent-stall alert.
+  if (hasMore) return null;
+
+  const mergedItems = [
+    ...Array.from(itemsByPosition.entries())
+      .sort(([left], [right]) => left - right)
+      .map(([, item]) => item),
+    ...unpositionedItems,
+  ];
+  return {
+    ...(lastMeta ?? {}),
+    items: mergedItems,
+    hasMore: false,
+  };
+}
+
+function setT3WatchdogState(bindingId: string, state: T3WatchdogState | null): void {
+  t3WatchdogStates.delete(bindingId);
+  if (!state) return;
+  if (t3WatchdogStates.size >= MAX_T3_WATCHDOG_STATES) {
+    const oldest = t3WatchdogStates.keys().next().value;
+    if (oldest !== undefined) t3WatchdogStates.delete(oldest);
+  }
+  t3WatchdogStates.set(bindingId, state);
+}
 
 /** Longest wait between failed reads of one thread. */
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -56,7 +163,7 @@ export type T3ReadDispatchCheck = (
 
 type T3ThreadReadOutcome =
   | { ok: true; data: unknown }
-  | { ok: false; reason: string; blockedByRule?: true };
+  | { ok: false; reason: string; blockedByRule?: true; paused?: true };
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
@@ -70,6 +177,9 @@ export type T3ThreadReader = (
 
 /** Read a watched thread through the user's own MCP server, the same path the Bot's tools take. */
 export function createT3ThreadReader(deps: {
+  beforeDispatch?: T3ReadDispatchCheck;
+  cloudMode?: string;
+  signal?: AbortSignal;
   prisma: PrismaClient;
   connector: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
@@ -84,11 +194,23 @@ export function createT3ThreadReader(deps: {
         enabled: true,
         ...(authorization ? { revision: authorization.serverRevision } : {}),
       },
-      select: { id: true, slug: true, revision: true },
+      select: { id: true, slug: true, revision: true, endpoint: true },
     });
     if (!server) return { ok: false, reason: "The T3 server is not registered or is disabled." };
+    let computerId: string | undefined;
+    if (server.endpoint === cloudEndpoint) {
+      if (!cloudModeSetting(deps.cloudMode))
+        return { ok: false, paused: true, reason: "Cloud T3 is disabled." };
+      const bot = await deps.prisma.bot.findFirst({
+        where: { id: binding.botId, userId: binding.userId, spaceId: binding.spaceId },
+        select: { computerId: true },
+      });
+      if (!bot?.computerId || cloudIdentity(binding.botId, bot.computerId).id !== server.id)
+        return { ok: false, reason: "The dedicated T3 computer changed." };
+      computerId = bot.computerId;
+    }
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
-    const callerSignal = authorization?.signal ?? page?.signal;
+    const callerSignal = authorization?.signal ?? page?.signal ?? deps.signal;
     const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
     const operation = `t3-watch:${binding.id}:${Date.now()}`;
     const tool = `mcp__${server.slug}__t3_thread_read`;
@@ -98,7 +220,7 @@ export function createT3ThreadReader(deps: {
       resourceId: server.id,
       resourceRevision: server.revision,
     };
-    const check = authorization?.beforeDispatch;
+    const check = deps.beforeDispatch ?? authorization?.beforeDispatch;
     let ruleError: ActionRuleDispatchError | undefined;
     const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
       try {
@@ -144,6 +266,13 @@ export function createT3ThreadReader(deps: {
           route,
         },
         {
+          ...{
+            [cloudAccess]: {
+              threadId: binding.t3ThreadId,
+              environmentId: binding.environmentId ?? undefined,
+            },
+            [cloudComputer]: computerId,
+          },
           operationId: operation,
           traceId: operation,
           spaceId: binding.spaceId,
@@ -175,6 +304,8 @@ export type T3PollDeps = {
   readThread: T3ThreadReader;
   /** True while the push stream is delivering changes, so reads only reconcile. */
   pushHealthy?: () => boolean;
+  /** Optional post-completion deterministic verification & bounded auto-retry hook for Cloud T3. */
+  verifyCompletedCloudT3?: CloudT3Verifier;
 };
 
 /**
@@ -204,7 +335,9 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         })
       : undefined;
     if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
-      if (decideT3Wake(binding, observation).wake) {
+      const plannedWake = decideT3Wake(binding, observation).wake;
+      let observedBindingAt = binding.updatedAt;
+      if (plannedWake) {
         const complete = await readWakeMessages(
           deps.readThread,
           binding,
@@ -212,11 +345,85 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         );
         if (complete) observation.messages = complete;
         else observation.messagesIncomplete = true;
+
+        if (
+          deps.verifyCompletedCloudT3 &&
+          plannedWake.reason === "terminal" &&
+          observation.status === "completed" &&
+          isCloudT3ServerId(binding.serverId) &&
+          !binding.workPoolRunId
+        ) {
+          const verified = await deps
+            .verifyCompletedCloudT3(binding, observation, read.ok ? read.data : undefined)
+            .catch(() => undefined);
+          if (verified?.updatedBindingAt) observedBindingAt = verified.updatedBindingAt;
+          if (verified?.retried) return;
+          if (verified?.evidenceSummary) {
+            observation.verificationSummary = verified.evidenceSummary;
+          }
+        }
+      }
+      if (
+        !plannedWake &&
+        !isT3TerminalStatus(observation.status) &&
+        observation.activeRunId !== null &&
+        observation.pending === null &&
+        read.ok &&
+        deps.prisma.botSignal &&
+        deps.prisma.bot
+      ) {
+        const prev = t3WatchdogStates.get(bindingId) ?? null;
+        const activityData = await readT3WatchdogActivityData(
+          deps.readThread,
+          binding,
+          read.data,
+          prev,
+          observation.activeRunId,
+        ).catch(() => null);
+        const snapshot = activityData
+          ? extractT3WatchdogSnapshot(activityData, {
+              t3ThreadId: binding.t3ThreadId,
+              runId: observation.activeRunId,
+              title: observation.title ?? binding.title,
+              status: observation.status,
+              runStartedAt: observation.runStartedAt ?? null,
+              now: new Date(now),
+            })
+          : null;
+        if (snapshot) {
+          const evaluated = await feedT3WatchdogSignal(
+            { prisma: deps.prisma, jobs: deps.jobs },
+            { spaceId: binding.spaceId, userId: binding.userId, botId: binding.botId },
+            prev,
+            snapshot,
+          ).catch((error) => {
+            getLogger().warn("T3 mid-flight watchdog signal failed", error);
+            return null;
+          });
+          if (evaluated) setT3WatchdogState(bindingId, evaluated.nextState);
+        }
+      } else if (
+        isT3TerminalStatus(observation.status) ||
+        observation.activeRunId === null ||
+        observation.pending !== null
+      ) {
+        setT3WatchdogState(bindingId, null);
       }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
-        observedBindingAt: binding.updatedAt,
+        observedBindingAt,
       });
+    } else if (!read.ok && read.paused) {
+      // An operator pause is not a failed read. Retain the watch and its idle hold.
+      const nextCheckAt = new Date(now + BASE_BACKOFF_MS);
+      const updated = await deps.prisma.t3ThreadBinding.updateMany({
+        where: { id: bindingId, watching: true, updatedAt: binding.updatedAt },
+        data: { nextCheckAt },
+      });
+      if (updated.count)
+        await deps.jobs
+          .enqueue(t3ThreadWatchJob({ bindingId }, nextCheckAt))
+          .catch(() => undefined);
     } else {
       await recordFailedRead(deps, binding, read, now);
     }

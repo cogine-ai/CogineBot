@@ -1,6 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
-import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { parseT3SessionLink, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
@@ -17,9 +17,11 @@ import type { ContinuationTask } from "./continuation-context.js";
 import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import { DEFERRED_PEER_REQUEST } from "./peer-delegations.js";
 import {
+  adaptiveCloudT3PollMs,
   buildT3WakePrompt,
   decideT3Messages,
   decideT3Wake,
+  isCloudT3ServerId,
   isT3CheckRoutine,
   isT3TerminalStatus,
   T3_POLL_MS,
@@ -58,6 +60,8 @@ export const T3_STOP_TOOL = "t3_thread_interrupt";
 const receiptSchema = z
   .object({
     threadId: z.string().min(1).max(512).optional(),
+    environmentId: z.string().min(1).max(200).optional(),
+    link: z.string().max(1024).optional(),
     runId: z.string().min(1).max(512).nullish(),
     status: z.string().max(64).optional(),
     messageId: z.string().min(1).max(512).optional(),
@@ -184,22 +188,25 @@ export async function recordT3ThreadBinding(
   const runId = parsed?.runId;
   const status = parsed?.status;
   const messageId = parsed?.messageId;
+  const linkEnvironmentId = parsed?.link
+    ? parseT3SessionLink(parsed.link)?.environmentId?.slice(0, 200)
+    : undefined;
   const environmentId =
     typeof input.args.environmentId === "string" && input.args.environmentId
       ? input.args.environmentId.slice(0, 200)
-      : null;
+      : (parsed?.environmentId?.slice(0, 200) ?? linkEnvironmentId ?? null);
   const title =
     input.toolName === "t3_thread_launch" && typeof input.args.title === "string"
       ? input.args.title.slice(0, 200)
       : undefined;
-  const nextCheckAt = new Date(Date.now() + T3_POLL_MS);
+  const initialPollMs = isCloudT3ServerId(input.serverId) ? adaptiveCloudT3PollMs(0) : T3_POLL_MS;
+  const nextCheckAt = new Date(Date.now() + initialPollMs);
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
     ...(input.workPoolRunId || input.toolName === "t3_thread_launch"
       ? { workPoolRunId: input.workPoolRunId ?? null }
       : {}),
-    environmentId,
     runId: runId ?? null,
     status: status ?? "running",
     watching: true,
@@ -232,6 +239,7 @@ export async function recordT3ThreadBinding(
         botId: input.botId,
         serverId: input.serverId,
         t3ThreadId,
+        environmentId,
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
@@ -241,6 +249,7 @@ export async function recordT3ThreadBinding(
         ...state,
       },
       update: {
+        ...(environmentId ? { environmentId } : {}),
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(newAssignment
@@ -402,6 +411,7 @@ export type T3ContinuationContext = {
    */
   bindingId?: string;
   t3ThreadId?: string;
+  environmentId?: string;
   serverId?: string;
   holdingId?: string | null;
   ownerMessageIds?: string[];
@@ -458,6 +468,7 @@ export async function loadT3ContinuationContext(
     const select = {
       id: true,
       t3ThreadId: true,
+      environmentId: true,
       serverId: true,
       holdingId: true,
       ownerMessageIds: true,
@@ -465,6 +476,7 @@ export async function loadT3ContinuationContext(
     let binding: {
       id: string;
       t3ThreadId: string;
+      environmentId: string | null;
       serverId: string;
       holdingId: string | null;
       ownerMessageIds: string[];
@@ -511,6 +523,7 @@ export async function loadT3ContinuationContext(
     return {
       bindingId: binding.id,
       t3ThreadId: binding.t3ThreadId,
+      ...(binding.environmentId ? { environmentId: binding.environmentId } : {}),
       serverId: binding.serverId,
       holdingId: binding.holdingId,
       ownerMessageIds: binding.ownerMessageIds,
@@ -681,7 +694,11 @@ export async function applyT3Observation(
     let interval =
       options.pushHealthy && decision.checkInMs === T3_POLL_MS
         ? T3_PUSH_RECONCILE_MS
-        : decision.checkInMs;
+        : decision.checkInMs === T3_POLL_MS && isCloudT3ServerId(binding.serverId)
+          ? adaptiveCloudT3PollMs(
+              Date.now() - (observation.runStartedAt ?? binding.createdAt).getTime(),
+            )
+          : decision.checkInMs;
     if (delivery.wakeKey !== null) {
       interval = Math.min(interval ?? T3_WAKE_SETTLE_MS, T3_WAKE_SETTLE_MS);
     }

@@ -133,6 +133,11 @@ export interface SandboxProvider {
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;
+  /** Check the configured image, or the actual managed container when specified. */
+  supportsCloudT3?(
+    signal: AbortSignal,
+    target?: { id: string; botId: string; spaceId: string },
+  ): Promise<boolean>;
   /**
    * The kind provision() would return now, without starting anything. Only providers that
    * choose between kinds at provision time implement it.

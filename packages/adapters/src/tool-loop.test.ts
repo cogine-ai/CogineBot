@@ -693,3 +693,129 @@ it("stops the same validation failure across changed arguments and allows a corr
     ).stop,
   ).toEqual({ kind: "same_result", count: 3 });
 });
+
+describe("desktop GUI and cross-tool computer failure circuit breakers", () => {
+  it("stops desktop GUI cycles oscillating across already-seen frames or alternating act/observe", () => {
+    const frameA = toolResultFingerprint({ details: { frameId: "frame-a" } });
+    const frameB = toolResultFingerprint({ details: { frameId: "frame-b" } });
+    const result = stopsAtResponse(
+      (response) => [
+        {
+          name: response % 2 ? "computer_act" : "computer_observe",
+          args: { action: "click", x: 100 + response * 17, y: 200 + response * 11 },
+          result: response % 2 ? frameA : frameB,
+        },
+      ],
+      30,
+    );
+    expect(result.response).toBe(15);
+    const stop = loopGuardStop(result.streak);
+    expect(stop).toEqual({ kind: "same_result", count: 12 });
+    expect(isLoopGuardStopText(loopGuardStopText("Computer act", stop!))).toBe(true);
+  });
+
+  it("resets the desktop GUI cycle detector after a productive non-GUI tool succeeds, but not on failed non-GUI calls", () => {
+    const frameA = toolResultFingerprint({ details: { frameId: "frame-a" } });
+    const frameB = toolResultFingerprint({ details: { frameId: "frame-b" } });
+    const productive = stopsAtResponse(
+      (response) => [
+        response % 5 === 0
+          ? {
+              name: "shell",
+              args: { command: `echo step-${response}` },
+              result: answer(`ok-${response}`),
+            }
+          : {
+              name: response % 2 ? "computer_act" : "computer_observe",
+              args: { action: "click", x: 50 + response * 7, y: 80 + response * 3 },
+              result: response % 2 ? frameA : frameB,
+            },
+      ],
+      25,
+    );
+    expect(productive.response).toBeUndefined();
+
+    // Failed non-GUI calls must NOT wipe desktop GUI cycle memory.
+    const failingInterleave = stopsAtResponse(
+      (response) => [
+        response % 6 === 0
+          ? {
+              name: "shell",
+              args: { command: `bad-${response}` },
+              result: failure(`err-${response}`),
+            }
+          : {
+              name: response % 2 ? "computer_act" : "computer_observe",
+              args: { action: "click", x: 50 + response * 7, y: 80 + response * 3 },
+              result: response % 2 ? frameA : frameB,
+            },
+      ],
+      30,
+    );
+    expect(failingInterleave.response).toBe(21);
+  });
+
+  it("ignores non-frame computer_act acks when tracking revisited desktop frames", () => {
+    const ack = returned({ ok: true, completed: 1 });
+    const result = stopsAtResponse(
+      (response) => [
+        {
+          name: response % 2 ? "computer_act" : "computer_observe",
+          args: { action: "type", text: word(response) },
+          result: ack,
+        },
+      ],
+      20,
+    );
+    expect(result.response).toBeUndefined();
+  });
+
+  it("stops rotating computer tools that all fail with the exact same error across consecutive responses", () => {
+    const tools = ["computer_observe", "shell", "list_files", "computer_act", "browser_snapshot"];
+    const result = stopsAtResponse(
+      (response) => [
+        {
+          name: tools[(response - 1) % tools.length]!,
+          args: { attempt: word(response) },
+          result: failure("Computer is busy. This tool did not run."),
+        },
+      ],
+      15,
+    );
+    expect(result.response).toBe(5);
+    expect(loopGuardStop(result.streak)).toEqual({ kind: "same_result", count: 4 });
+  });
+
+  it("does not false-positive when rotating computer tools hit distinct per-file debugging errors", () => {
+    const tools = ["read_file", "read_file", "list_files", "read_file", "write_file"];
+    const result = stopsAtResponse(
+      (response) => [
+        {
+          name: tools[(response - 1) % tools.length]!,
+          args: { path: `file-${word(response)}.ts` },
+          result: failure(`ENOENT: file-${response}.ts`),
+        },
+      ],
+      10,
+    );
+    expect(result.response).toBeUndefined();
+  });
+
+  it("resets the cross-tool computer failure streak after any successful computer call", () => {
+    const tools = ["computer_observe", "shell", "list_files", "computer_act"];
+    const result = stopsAtResponse(
+      (response) => [
+        {
+          name: tools[(response - 1) % tools.length]!,
+          args: { attempt: word(response) },
+          result:
+            response % 3 === 0
+              ? answer(`ok-${response}`)
+              : failure("Computer is busy. This tool did not run."),
+        },
+      ],
+      12,
+    );
+    expect(result.response).toBeUndefined();
+  });
+});

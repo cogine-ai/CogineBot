@@ -50,6 +50,7 @@ import {
   createRunSecretWriter,
   createSecretStore,
   createT3AttachmentSource,
+  createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -88,6 +89,7 @@ import {
   RunStarter,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcilePendingSignals,
   removePiUserSessions,
   ScriptedAgentRuntime,
   SlackInstallProvider,
@@ -457,10 +459,12 @@ async function buildApp(
     settleComputerTeardown: groupRunTeardowns.settle,
   });
   const memory = new MarkdownMemoryStore(prisma);
+  const cloudT3 = { mode: process.env.CLOUD_T3_MODE };
   const mcp = new McpConnector(
     prisma,
     secrets,
     {
+      cloud: { sandbox, ...cloudT3 },
       stdioEnabled: env.mcpStdioEnabled,
       allowedCommands: env.mcpStdioAllowedCommands,
       network: remoteConnectors,
@@ -634,7 +638,18 @@ async function buildApp(
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
     allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
   });
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
+  const readT3Thread = createT3ThreadReader({
+    prisma,
+    connector: mcp,
+    cloudMode: cloudT3?.mode,
+  });
+  const t3SessionController = createT3SessionController({
+    prisma,
+    jobs,
+    events,
+    connector: mcp,
+    cloudMode: cloudT3?.mode,
+  });
   const executor = createRunExecutor({
     contextStrategy,
     routineClock,
@@ -658,6 +673,7 @@ async function buildApp(
       network: remoteConnectors,
     }),
     projectGitAuth: native.oauth,
+    cloudT3,
     connectors: stack.connector,
     listConnectedPluginSlugs: async (userId) => {
       const provider = await integrationSettings.resolve("composio");
@@ -737,6 +753,9 @@ async function buildApp(
         events,
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
+        reconcileSignalPools: async () => {
+          await reconcilePendingSignals({ prisma, jobs });
+        },
         reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,
@@ -794,6 +813,7 @@ async function buildApp(
     localT3Probe,
     mcpConnector: mcp,
     readT3Thread,
+    t3SessionController,
     composio: stack.composio,
     connectors: stack.connector,
     remoteConnectors,
