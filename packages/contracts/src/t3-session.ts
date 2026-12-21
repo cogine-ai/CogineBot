@@ -86,3 +86,17 @@ export const T3SessionPageSchema = z.object({
   entries: z.array(T3SessionEntrySchema),
 });
 export type T3SessionPage = z.infer<typeof T3SessionPageSchema>;
+
+export const T3SessionSendInputSchema = T3SessionRefSchema.extend({
+  message: z.string().trim().min(1).max(8_000),
+});
+export type T3SessionSendInput = z.infer<typeof T3SessionSendInputSchema>;
+
+export const T3SessionInterruptInputSchema = T3SessionRefSchema;
+export type T3SessionInterruptInput = z.infer<typeof T3SessionInterruptInputSchema>;
+
+export const T3SessionControlResultSchema = z.object({
+  ok: z.literal(true),
+  status: z.string(),
+});
+export type T3SessionControlResult = z.infer<typeof T3SessionControlResultSchema>;

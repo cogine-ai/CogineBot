@@ -126,6 +126,7 @@ export function selectBuiltinToolsForRun(options: {
   voiceCall?: boolean;
   appConnectionsEnabled?: boolean;
   t3ConnectionEnabled?: boolean;
+  t3ProjectInspectEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
@@ -164,6 +165,7 @@ export function selectBuiltinToolsForRun(options: {
           tool.name === "work_pool_comment")) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
+      (options.t3ProjectInspectEnabled || tool.name !== "t3_project_inspect") &&
       (!isBackgroundRunTrigger(options.trigger) ||
         (options.trigger === "tickets" &&
           ["message_user", "message_bot", "handoff_to_bot"].includes(tool.name)) ||

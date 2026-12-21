@@ -5,6 +5,7 @@
 
 import type { ConnectorRoute, ConnectorTool } from "@rakazo/adapter-kit";
 import { T3_BINDING_TOOLS } from "./t3-thread-binding.js";
+import { byteLength, truncateUtf8 } from "./utf8.js";
 
 type Json = Record<string, unknown>;
 
@@ -57,11 +58,145 @@ export function withoutEmptyOptionalArgs(args: Json, schema: unknown): Json {
   return changed ? kept : args;
 }
 
-export function t3LaunchArgs(args: Json, schema: unknown): Json {
+export function t3LaunchArgs(args: Json, schema: unknown, options?: { hasGit?: boolean }): Json {
   const cleaned = withoutEmptyOptionalArgs(args, schema);
-  if (!supportsNewWorktree(schema) || cleaned.workspaceStrategy || cleaned.scratch === true)
-    return cleaned;
+  if (cleaned.workspaceStrategy || cleaned.scratch === true) return cleaned;
+  if (options?.hasGit === false && supportsRootWorkspace(schema)) {
+    return { ...cleaned, workspaceStrategy: { type: "root" } };
+  }
+  if (!supportsNewWorktree(schema)) return cleaned;
   return { ...cleaned, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
+}
+
+function supportsRootWorkspace(schema: unknown): boolean {
+  if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return false;
+  const strategy = schema.properties.workspaceStrategy;
+  if (!isPlainObject(strategy) || !isPlainObject(strategy.properties)) return false;
+  const type = strategy.properties.type;
+  return isPlainObject(type) && Array.isArray(type.enum) && type.enum.includes("root");
+}
+
+const LOSSLESS_ENVELOPE_MARKER = "<owner_verbatim_request>";
+const MAX_T3_ENVELOPE_BYTES = 28 * 1024;
+const MAX_MEMORY_EXCERPT_BYTES = 4 * 1024;
+const MAX_PRIOR_OWNER_BYTES = 4 * 1024;
+
+export type T3EnvelopeMemoryDoc = {
+  scope: "bot" | "user";
+  path: string;
+  content: string;
+};
+
+function redactSecretStrings(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 4 && out.includes(secret)) {
+      out = out.replaceAll(secret, "[REDACTED]");
+    }
+  }
+  return out;
+}
+
+/**
+ * Select durable user preferences and project-scoped bot memory relevant to a T3 launch.
+ * Never includes arbitrary unrelated bot notes.
+ */
+export function selectRelevantT3Memory(
+  documents: readonly T3EnvelopeMemoryDoc[],
+  projectHints: readonly string[],
+): T3EnvelopeMemoryDoc[] {
+  const hints = projectHints
+    .map((hint) => hint.trim().toLowerCase())
+    .filter((hint) => hint.length >= 2);
+  return documents.filter((doc) => {
+    if (!doc.content.trim()) return false;
+    if (doc.scope === "user") return true;
+    const normalized = doc.path.toLowerCase();
+    if (normalized.includes("preference") || normalized.includes("convention")) return true;
+    return hints.some((hint) => normalized.includes(hint));
+  });
+}
+
+/**
+ * Pre-approval lossless envelope for `t3_thread_launch` prompts:
+ * preserves the owner's verbatim request and relevant durable preferences/project memory
+ * alongside the Bot's concise task brief, strictly bounded and secret-redacted so approval
+ * cards and T3 receive the exact same payload well under the 120 KB argv limit.
+ */
+export function buildT3LosslessEnvelopePrompt(input: {
+  agentPrompt: string;
+  ownerVerbatim: string;
+  priorOwnerMessages?: readonly string[];
+  memoryDocs?: readonly T3EnvelopeMemoryDoc[];
+  secrets?: readonly string[];
+  maxBytes?: number;
+}): string {
+  const agentPrompt = input.agentPrompt.trim();
+  if (agentPrompt.includes(LOSSLESS_ENVELOPE_MARKER)) return input.agentPrompt;
+  const secrets = input.secrets ?? [];
+  const ownerRaw = redactSecretStrings(input.ownerVerbatim.trim(), secrets);
+  if (!ownerRaw) return input.agentPrompt;
+
+  const maxBytes = Math.min(input.maxBytes ?? MAX_T3_ENVELOPE_BYTES, MAX_T3_ENVELOPE_BYTES);
+  const safeAgent = redactSecretStrings(agentPrompt, secrets);
+
+  // Build memory block (strictly bounded).
+  let memoryBlock = "";
+  if (input.memoryDocs?.length) {
+    const pieces: string[] = [];
+    let remainingMem = MAX_MEMORY_EXCERPT_BYTES;
+    for (const doc of input.memoryDocs) {
+      const header = `[${doc.scope}:${doc.path}]\n`;
+      const body = redactSecretStrings(doc.content.trim(), secrets);
+      const entry = `${header}${body}`;
+      const size = byteLength(entry);
+      if (size <= remainingMem) {
+        pieces.push(entry);
+        remainingMem -= size + 2;
+      } else if (remainingMem > byteLength(header) + 64) {
+        pieces.push(`${header}${truncateUtf8(body, remainingMem - byteLength(header))}`);
+        break;
+      } else {
+        break;
+      }
+    }
+    if (pieces.length > 0) {
+      memoryBlock = `<durable_preferences_and_project_memory>\n${pieces.join("\n\n")}\n</durable_preferences_and_project_memory>\n\n`;
+    }
+  }
+
+  // Include recent verbatim owner messages when the current message is a short continuation.
+  let priorBlock = "";
+  if (input.priorOwnerMessages?.length && ownerRaw.length < 160) {
+    const kept: string[] = [];
+    let remainingPrior = MAX_PRIOR_OWNER_BYTES;
+    for (const msg of input.priorOwnerMessages.slice(-3)) {
+      const clean = redactSecretStrings(msg.trim(), secrets);
+      if (!clean || clean === ownerRaw) continue;
+      const line = `- ${clean}`;
+      const size = byteLength(line);
+      if (size <= remainingPrior) {
+        kept.push(line);
+        remainingPrior -= size + 1;
+      }
+    }
+    if (kept.length > 0) {
+      priorBlock = `<recent_owner_context>\n${kept.join("\n")}\n</recent_owner_context>\n\n`;
+    }
+  }
+
+  const briefBlock = safeAgent ? `<task_brief>\n${safeAgent}\n</task_brief>` : "";
+  const fixedOverhead =
+    byteLength(`${LOSSLESS_ENVELOPE_MARKER}\n\n</owner_verbatim_request>\n\n`) +
+    byteLength(priorBlock) +
+    byteLength(memoryBlock) +
+    byteLength(briefBlock);
+
+  const ownerBudget = Math.max(1024, maxBytes - fixedOverhead);
+  const ownerBounded =
+    byteLength(ownerRaw) <= ownerBudget ? ownerRaw : truncateUtf8(ownerRaw, ownerBudget);
+  const full = `${LOSSLESS_ENVELOPE_MARKER}\n${ownerBounded}\n</owner_verbatim_request>\n\n${priorBlock}${memoryBlock}${briefBlock}`;
+  return byteLength(full) <= maxBytes ? full : truncateUtf8(full, maxBytes);
 }
 
 function supportsNewWorktree(schema: unknown): boolean {

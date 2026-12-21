@@ -1,6 +1,8 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { describe, expect, it } from "vitest";
 import {
+  buildT3LosslessEnvelopePrompt,
+  selectRelevantT3Memory,
   t3LaunchArgs,
   t3LaunchDescription,
   t3ServerOf,
@@ -89,6 +91,65 @@ it("uses a worktree for new projects and preserves an explicit workspace", () =>
     workspaceStrategy: { type: "root" },
   });
   expect(t3LaunchArgs({ scratch: true }, schema)).toEqual({ scratch: true });
+  expect(t3LaunchArgs({ projectId: "project" }, schema, { hasGit: false })).toMatchObject({
+    workspaceStrategy: { type: "root" },
+  });
+  expect(t3LaunchArgs({ projectId: "project" }, schema, { hasGit: true })).toMatchObject({
+    workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+  });
+});
+
+describe("T3 lossless envelope prompt", () => {
+  it("preserves verbatim owner request, redacts secrets, attaches relevant memory, and stays idempotent", () => {
+    const memory = selectRelevantT3Memory(
+      [
+        { scope: "user", path: "preferences.md", content: "禁止 emoji，禁止修改默认配置。" },
+        {
+          scope: "bot",
+          path: "projects/pomodoro-kanban.md",
+          content: "测试命令: python3 -m unittest",
+        },
+        { scope: "bot", path: "projects/unrelated-app.md", content: "不相关项目笔记" },
+      ],
+      ["pomodoro-kanban", "T3-Starter"],
+    );
+    expect(memory.map((m) => m.path)).toEqual(["preferences.md", "projects/pomodoro-kanban.md"]);
+
+    const prompt = buildT3LosslessEnvelopePrompt({
+      agentPrompt: "在 pomodoro-kanban 下新增 /health 接口",
+      ownerVerbatim: "帮我加 /health 接口，测试 token sk-secret-9999 不要写进代码",
+      memoryDocs: memory,
+      secrets: ["sk-secret-9999"],
+    });
+    expect(prompt).toContain("<owner_verbatim_request>");
+    expect(prompt).toContain("帮我加 /health 接口");
+    expect(prompt).not.toContain("sk-secret-9999");
+    expect(prompt).toContain("[REDACTED]");
+    expect(prompt).toContain("禁止 emoji");
+    expect(prompt).toContain("projects/pomodoro-kanban.md");
+    expect(prompt).not.toContain("unrelated-app");
+    expect(prompt).toContain("<task_brief>");
+
+    // Idempotent on replay / approval resume
+    expect(
+      buildT3LosslessEnvelopePrompt({
+        agentPrompt: prompt,
+        ownerVerbatim: "ignored duplicate",
+      }),
+    ).toBe(prompt);
+  });
+
+  it("includes recent verbatim owner context for short follow-up commands and caps total bytes", () => {
+    const prompt = buildT3LosslessEnvelopePrompt({
+      agentPrompt: "按方案 B 落地",
+      ownerVerbatim: "按刚才定的 B 干",
+      priorOwnerMessages: ["我们选 B 方案，并且保持纯标准库不引入第三方包。"],
+      maxBytes: 2048,
+    });
+    expect(prompt).toContain("<recent_owner_context>");
+    expect(prompt).toContain("保持纯标准库");
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(2048);
+  });
 });
 
 it("appends the worktree behavior to the server's launch documentation", () => {

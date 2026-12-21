@@ -57,7 +57,7 @@ import {
 } from "../mcp-material.js";
 import { rethrowNativeRoutineError } from "../native-routine-errors.js";
 import { markAppConnected, resumeLocalT3Work } from "../onboarding.js";
-import { readT3Session } from "../t3-session.js";
+import { interruptT3Session, readT3Session, sendT3Session } from "../t3-session.js";
 import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
@@ -417,6 +417,26 @@ export function createMcpRoutes({
     t3Session: authed.mcp.t3Session.handler(({ context, input }) => {
       if (!deps.readT3Thread) throw new ORPCError("NOT_IMPLEMENTED");
       return readT3Session(deps.prisma, deps.readT3Thread, context.actor, input, context.signal);
+    }),
+    t3SessionSend: newWork.mcp.t3SessionSend.handler(({ context, input }) => {
+      if (!deps.t3SessionController) throw new ORPCError("NOT_IMPLEMENTED");
+      return sendT3Session(
+        deps.prisma,
+        deps.t3SessionController,
+        context.actor,
+        input,
+        context.signal,
+      );
+    }),
+    t3SessionInterrupt: newWork.mcp.t3SessionInterrupt.handler(({ context, input }) => {
+      if (!deps.t3SessionController) throw new ORPCError("NOT_IMPLEMENTED");
+      return interruptT3Session(
+        deps.prisma,
+        deps.t3SessionController,
+        context.actor,
+        input,
+        context.signal,
+      );
     }),
     servers: {
       localT3: authed.mcp.servers.localT3.handler(async ({ context }) => {

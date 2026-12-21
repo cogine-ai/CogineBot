@@ -31,6 +31,7 @@ import { toComputerRef } from "./computer-support.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
 import { ComputerCheckpointChangedError } from "./computer-workspace.js";
 import { isSandboxGoneError } from "./e2b-sandbox.js";
+import { t3WakeNonce } from "./t3-thread-wake.js";
 
 export const DEFAULT_SANDBOX_IDLE_MS = 10 * 60 * 1000;
 const BACKGROUND_WORK_MARKER_PREFIX = "/tmp/rakazo-background-";
@@ -334,7 +335,7 @@ export async function sleepComputerIfIdle(
       });
     const run = await findActiveRun(deps.prisma, computerId, activeStatuses);
     if (run || desktop.kind !== "docker" || desktop.scope !== "dedicated") return run;
-    return deps.prisma.t3ThreadBinding.findFirst({
+    const activeCloud = await deps.prisma.t3ThreadBinding.findFirst({
       where: {
         botId: desktop.homeKey,
         serverId: cloudIdentity(desktop.homeKey, computerId).id,
@@ -343,6 +344,44 @@ export async function sleepComputerIfIdle(
         watching: true,
         stoppedAt: null,
         status: { in: ["preparing", "starting", "running", "queued"] },
+      },
+      select: { id: true },
+    });
+    if (activeCloud) return activeCloud;
+    // Keep a blocked/waiting desktop awake only for 30 min from the pending wake run creation
+    // (never using @updatedAt which resets on every poll, and never relying solely on wakeRunId
+    // which settleT3WakeDelivery clears to null seconds after delivering the prompt).
+    const blockedBindings = await deps.prisma.t3ThreadBinding.findMany({
+      where: {
+        botId: desktop.homeKey,
+        serverId: cloudIdentity(desktop.homeKey, computerId).id,
+        userId: desktop.userId,
+        spaceId: desktop.spaceId,
+        watching: true,
+        stoppedAt: null,
+        status: { in: ["blocked", "waiting"] },
+      },
+      select: { id: true, pendingKey: true, wakeRunId: true },
+    });
+    if (blockedBindings.length === 0) return null;
+    const pendingNonces = blockedBindings
+      .filter((b): b is { id: string; pendingKey: string; wakeRunId: string | null } =>
+        Boolean(b.pendingKey),
+      )
+      .map((b) => t3WakeNonce(b.id, b.pendingKey));
+    const wakeRunIds = blockedBindings
+      .map((b) => b.wakeRunId)
+      .filter((id): id is string => Boolean(id));
+    if (pendingNonces.length === 0 && wakeRunIds.length === 0) return null;
+    const cutoff = new Date(Date.now() - 30 * 60_000);
+    return deps.prisma.run.findFirst({
+      where: {
+        spaceId: desktop.spaceId,
+        createdAt: { gte: cutoff },
+        OR: [
+          ...(pendingNonces.length > 0 ? [{ clientNonce: { in: pendingNonces } }] : []),
+          ...(wakeRunIds.length > 0 ? [{ id: { in: wakeRunIds } }] : []),
+        ],
       },
       select: { id: true },
     });

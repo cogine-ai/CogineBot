@@ -50,6 +50,7 @@ import {
   createRunSecretWriter,
   createSecretStore,
   createT3AttachmentSource,
+  createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
   createWebProvider,
@@ -636,7 +637,18 @@ async function buildApp(
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
     allowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
   });
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp });
+  const readT3Thread = createT3ThreadReader({
+    prisma,
+    connector: mcp,
+    cloudMode: cloudT3?.mode,
+  });
+  const t3SessionController = createT3SessionController({
+    prisma,
+    jobs,
+    events,
+    connector: mcp,
+    cloudMode: cloudT3?.mode,
+  });
   const executor = createRunExecutor({
     contextStrategy,
     routineClock,
@@ -797,6 +809,7 @@ async function buildApp(
     localT3Probe,
     mcpConnector: mcp,
     readT3Thread,
+    t3SessionController,
     composio: stack.composio,
     connectors: stack.connector,
     remoteConnectors,

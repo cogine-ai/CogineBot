@@ -1562,6 +1562,43 @@ export const builtinAgentTools: ConnectorTool[] = [
       required: ["message"],
     },
   },
+  {
+    name: "t3_project_inspect",
+    description:
+      "Read-only code inspection inside a Cloud T3 project on your dedicated computer (list files, read line ranges, or grep). Use this for targeted code diagnosis, architecture questions, or finding exact line numbers without modifying files or starting a writable T3 coding thread. Keep inspection shallow (at most ~5 quick calls); if deeper cross-file tracing, debugging, or running commands/tests is needed, escalate to Cloud T3 instead of looping.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: {
+          type: "string",
+          description: "The Cloud T3 projectId from the known projects list.",
+        },
+        action: {
+          type: "string",
+          enum: ["list", "read", "grep"],
+          description: "list files, read a file, or grep for text/regex.",
+        },
+        path: {
+          type: "string",
+          description:
+            "Relative path inside the project root. Required for read; optional subdirectory for list/grep.",
+        },
+        query: {
+          type: "string",
+          description: "Search string or regex (required for grep).",
+        },
+        startLine: {
+          type: "integer",
+          description: "1-based start line for read (optional).",
+        },
+        endLine: {
+          type: "integer",
+          description: "1-based inclusive end line for read (optional).",
+        },
+      },
+      required: ["projectId", "action"],
+    },
+  },
 ];
 
 /** Agent-connection tools, exposed only when the messaging surface is enabled. */

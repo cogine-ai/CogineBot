@@ -21,6 +21,7 @@ export const BUILTIN_TOOL_NAMES = [
   "request_secret",
   "connect_app",
   "request_t3_connection",
+  "t3_project_inspect",
   "generate_secret",
   "list_secrets",
   "secret_request",
