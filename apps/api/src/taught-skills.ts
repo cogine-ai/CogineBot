@@ -108,9 +108,10 @@ export async function assertTeachingSendAllowed(
 async function cancelActiveRuns(
   deps: TaughtSkillsDeps,
   actor: SkillActor,
-  botId: string,
+  bot: Awaited<ReturnType<typeof computerBot>>,
   memberThreadId: string | null,
 ): Promise<void> {
+  const { id: botId, computer } = bot;
   const cancelled = await deps.prisma.$transaction(async (tx) => {
     if (memberThreadId && actor.memberGrant)
       await lockMemberGrant(tx, actor, memberThreadId, actor.memberGrant);
@@ -129,10 +130,10 @@ async function cancelActiveRuns(
     await clearEndedRunState(tx, runs);
     return runs;
   });
-  if (!memberThreadId) {
-    await expireComputerExecutionLeases(deps.prisma, { botId });
+  if (!memberThreadId && computer) {
+    await expireComputerExecutionLeases(deps.prisma, { botId, computerId: computer.id });
     await deps.prisma.computer.updateMany({
-      where: { executionBotId: botId },
+      where: { id: computer.id, executionBotId: botId },
       data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
     });
   }
@@ -365,7 +366,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (alreadyRecording) {
         throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
       }
-      await cancelActiveRuns(deps, actor, botId, memberThreadId);
+      await cancelActiveRuns(deps, actor, bot, memberThreadId);
       bot = await ensureGraphicalComputer(deps, actor, bot);
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());

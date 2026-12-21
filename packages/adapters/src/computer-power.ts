@@ -107,6 +107,7 @@ export async function savedComputerPowerState(
   computer: {
     id: string;
     spaceId: string;
+    memberThreadId: string | null;
     homeRevisionAt?: Date | null;
     restorePending?: boolean;
     controlHolder: string;
@@ -125,17 +126,23 @@ export async function savedComputerPowerState(
   ) {
     return undefined;
   }
-  const bots = { computerId: computer.id };
-  const assigned = await deps.prisma.bot.findMany({ where: bots, select: { id: true } });
+  // Private runs and takeovers only affect the workspace attached to their thread.
+  const { id: computerId, memberThreadId } = computer;
+  const assigned = memberThreadId
+    ? []
+    : await deps.prisma.bot.findMany({ where: { computerId }, select: { id: true } });
+  const target = memberThreadId
+    ? { threadId: memberThreadId }
+    : { botId: { in: assigned.map(({ id }) => id) }, thread: { memberBotId: null } };
   const [run, takeover] = await Promise.all([
     deps.prisma.run.findFirst({
-      where: { bot: bots, updatedAt: { gt: savedAt } },
+      where: { ...target, updatedAt: { gt: savedAt } },
       select: { id: true },
     }),
     deps.prisma.event.findFirst({
       where: {
         spaceId: computer.spaceId,
-        botId: { in: assigned.map(({ id }) => id) },
+        ...target,
         type: "computer.takeover.granted",
         createdAt: { gt: savedAt },
       },

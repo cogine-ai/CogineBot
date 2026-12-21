@@ -617,6 +617,7 @@ function loadComputer(prisma: PrismaClient, computerId: string) {
       id: true,
       homeKey: true,
       scope: true,
+      memberThreadId: true,
       memberCleanup: true,
       providerRef: true,
       providerAuthority: true,

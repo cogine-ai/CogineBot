@@ -1145,6 +1145,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       active: true,
     });
     expect(await call("routines/list", { botId })).toEqual([]);
+    const searchReminder = () => call("search/query", { q: "My reminder" }, memberCookie, spaceId);
+    expect(await searchReminder()).toMatchObject({
+      hits: [{ routineId: routine.id, memberGrant: first.memberGrant }],
+    });
     expect(await handles.prisma.routine.findUnique({ where: { id: routine.id } })).toMatchObject({
       memberThreadId: first.threadId,
     });
@@ -1172,6 +1176,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       await handles.executor.wakeRoutine(routine.id, due.toISOString());
     };
     await change(true, 1);
+    expect(await searchReminder()).toEqual({ hits: [] });
     await fire();
     expect(
       await handles.prisma.run.count({
@@ -1191,6 +1196,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(next.threadId).toBe(first.threadId);
     expect((await request("computer/boot", input, memberCookie, spaceId)).ok).toBe(false);
     const fresh = { memberGrant: next.memberGrant };
+    expect(await searchReminder()).toMatchObject({
+      hits: [{ routineId: routine.id, memberGrant: next.memberGrant }],
+    });
     await use("computer/status", fresh);
     expect((await machine()).homeKey).not.toBe(before.homeKey);
     const failOnce = vi
@@ -1287,8 +1295,113 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       handles.prisma.computer.findFirstOrThrow({
         where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
       });
-    return { spaceId, userId, cookie, change, openPrivate, machine };
+    const runPrivateTurn = async (
+      target: Awaited<ReturnType<typeof openPrivate>>,
+      text: string,
+      script: typeof handles.runtime.run,
+    ) => {
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation((input, context) =>
+          input.botId === botId ? script(input, context) : run(input, context),
+        );
+      try {
+        const { runId } = await call<{ runId: string }>(
+          "threads/send",
+          { ...target, text },
+          cookie,
+          spaceId,
+        );
+        await handles.awaitIdle!();
+        await expectCompleted([runId]);
+        return runId;
+      } finally {
+        runtime.mockRestore();
+      }
+    };
+    return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
+
+  it.each(["run", "takeover"])(
+    "saves newer private files after a %s even if the provider already stopped",
+    async (activity) => {
+      const { spaceId, cookie, openPrivate, machine, runPrivateTurn } =
+        await memberComputerFixture();
+      const target = await openPrivate();
+      const use = (route: string, extra: object = {}) =>
+        call(route, { ...target, ...extra }, cookie, spaceId);
+      const path = "notes.md";
+      const upload = async (text: string) => {
+        await use("computer/takeover");
+        await use("computer/uploadFile", {
+          path,
+          contentBase64: Buffer.from(text).toString("base64"),
+        });
+        await use("computer/release");
+      };
+      await use("computer/boot");
+      await upload("Original");
+      await use("computer/stop");
+      await use("computer/boot");
+      if (activity === "takeover") {
+        await upload("Updated");
+      } else {
+        await runPrivateTurn(target, "Update my notes.", async function* () {
+          yield {
+            type: "tool",
+            name: "write_file",
+            args: { path, content: "Updated" },
+            executionId: "write",
+          };
+          yield { type: "text", text: "Updated." };
+        });
+      }
+      expect(await use("computer/readFile", { path })).toMatchObject({ content: "Updated" });
+      const { providerRef } = await machine();
+      const inspect = handles.sandbox.inspectPowerState;
+      handles.sandbox.inspectPowerState = async (ref) =>
+        ref.providerRef === providerRef ? "stopped" : "unknown";
+      try {
+        await use("computer/stop");
+      } finally {
+        handles.sandbox.inspectPowerState = inspect;
+      }
+      expect(await use("computer/readFile", { path, source: "saved" })).toMatchObject({
+        content: "Updated",
+      });
+    },
+  );
+
+  it("keeps a member's screen lease when the creator starts teaching the same bot", async () => {
+    const { openPrivate, machine, runPrivateTurn } = await memberComputerFixture();
+    const target = await openPrivate();
+    const act = vi.spyOn(handles.sandbox, "act");
+    try {
+      const runId = await runPrivateTurn(target, "Move the pointer.", async function* () {
+        yield { type: "tool", name: "computer_observe", args: {}, executionId: "observe" };
+        const { id } = await call<{ id: string }>("skills/start", {
+          botId: target.botId,
+          goal: "Teach on the original computer",
+        });
+        yield {
+          type: "tool",
+          name: "computer_act",
+          args: { actions: [{ kind: "move", x: 10, y: 10 }] },
+          executionId: "move",
+        };
+        await call("skills/stop", { skillId: id });
+        yield { type: "text", text: "Done." };
+      });
+      expect(act).toHaveBeenCalledWith(
+        expect.objectContaining({ providerRef: (await machine()).providerRef }),
+        expect.anything(),
+        expect.objectContaining({ runId }),
+      );
+    } finally {
+      act.mockRestore();
+    }
+  });
 
   it("protects a slow member boot and releases the screen after a cold start", async () => {
     const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
