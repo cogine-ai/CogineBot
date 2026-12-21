@@ -10,23 +10,26 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { redactSecretText } from "@rakazo/logging/redaction";
 import { z } from "zod";
+import type { CloudT3EvidencePack } from "./cloud-t3-evidence.js";
 import {
-  type CloudT3EvidencePack,
   collectContainerDiffEvidence,
   extractT3ActivityEvidence,
   formatVerificationEvidenceSummary,
   isSafeMemoryTestCommand,
 } from "./cloud-t3-evidence.js";
-import { appendMemoryFact } from "./memory-tools.js";
+import type { ProjectFactInput } from "./project-facts.js";
+import { resolveCanonicalProjectSlug, upsertProjectFacts } from "./project-facts.js";
 import type { T3ControlBinding, T3SessionController } from "./t3-session-control.js";
 import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 import { T3ThreadReadResult } from "./t3-thread-wake.js";
 import { loadTaskOwnerMessages } from "./task-context.js";
+import { byteLength } from "./utf8.js";
 
 export const MAX_CLOUD_T3_AUTO_RETRIES = 2;
 export const T3_AUTO_RETRY_EVENT_TYPE = "thread.message.updated" as const;
 const COLD_REVIEW_TIMEOUT_MS = 18_000;
+const MAX_PROJECT_FACTS_DOC_BYTES = 8 * 1024;
 
 export const ColdReviewVerdictSchema = z.object({
   verdict: z.enum(["pass", "fail"]),
@@ -186,6 +189,41 @@ export function buildStructuredRetryPrompt(
 }
 
 /**
+ * Strictly extract ONLY objective, anti-poisoning keyed engineering facts eligible for Bot
+ * durable project memory. Never accepts arbitrary LLM output or unverified command strings.
+ */
+export function extractSafeProjectFacts(evidence: CloudT3EvidencePack): ProjectFactInput[] {
+  const facts: ProjectFactInput[] = [];
+  if (evidence.containerDiff && !evidence.containerDiff.error) {
+    facts.push({
+      key: "repo_type",
+      value: evidence.containerDiff.isGit
+        ? "git (supports isolated worktree launches)."
+        : 'non-git directory (use workspaceStrategy: {"type":"root"}).',
+      ttlDays: 90,
+    });
+  }
+  const safeTestCmds = evidence.activity.passedSafeTestCommands
+    .filter((cmd) => isSafeMemoryTestCommand(cmd))
+    .slice(0, 2);
+  if (safeTestCmds[0]) {
+    facts.push({
+      key: "test_cmd:primary",
+      value: `\`${safeTestCmds[0]}\``,
+      ttlDays: 30,
+    });
+  }
+  if (safeTestCmds[1]) {
+    facts.push({
+      key: "test_cmd:secondary",
+      value: `\`${safeTestCmds[1]}\``,
+      ttlDays: 30,
+    });
+  }
+  return facts;
+}
+
+/**
  * Strictly extract ONLY objective, anti-poisoning engineering facts eligible for Bot durable memory.
  * Never accepts arbitrary LLM output or unverified command strings.
  */
@@ -207,14 +245,8 @@ export function extractSafeEngineeringFacts(evidence: CloudT3EvidencePack): stri
 }
 
 export function projectMemoryPathFromRoot(projectRoot: string): string | undefined {
-  const slug = projectRoot
-    .split("/")
-    .filter(Boolean)
-    .at(-1)
-    ?.replace(/[^a-zA-Z0-9._-]/g, "-")
-    .slice(0, 64);
-  if (!slug || slug === "." || slug === "..") return undefined;
-  return `projects/${slug}.md`;
+  const slug = resolveCanonicalProjectSlug({ workspaceRoot: projectRoot });
+  return slug ? `projects/${slug}.md` : undefined;
 }
 
 export type CloudT3VerifyResult = {
@@ -525,13 +557,22 @@ export function createCloudT3Verifier(deps: {
     }
 
     // 5. On verified PASS, persist ONLY strict anti-poisoning objective engineering facts.
-    if (verdict?.verdict === "pass" && deps.memory && inferredRoot) {
-      const memPath = projectMemoryPathFromRoot(inferredRoot);
-      const facts = extractSafeEngineeringFacts(evidence);
+    if (verdict?.verdict === "pass" && deps.memory) {
+      const canonicalSlug = resolveCanonicalProjectSlug({
+        repoRoot: threadProjectRoot,
+        workspaceRoot: inferredRoot,
+        worktreePath,
+      });
+      const memPath = canonicalSlug ? `projects/${canonicalSlug}.md` : undefined;
+      const facts = extractSafeProjectFacts(evidence);
       if (memPath && facts.length > 0) {
-        await writeSafeProjectFacts(deps.memory, binding, memPath, facts, signal).catch(
-          () => undefined,
-        );
+        await writeSafeProjectFacts(deps.memory, binding, memPath, facts, signal).catch((error) => {
+          getLogger().warn("Cloud T3 project facts write-back failed", {
+            bindingId: binding.id,
+            path: memPath,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
     }
 
@@ -733,7 +774,7 @@ async function writeSafeProjectFacts(
   memory: MemoryStore,
   binding: { spaceId: string; userId: string; botId: string },
   path: string,
-  facts: readonly string[],
+  facts: readonly ProjectFactInput[],
   signal: AbortSignal,
 ): Promise<void> {
   const ctx = {
@@ -745,17 +786,27 @@ async function writeSafeProjectFacts(
     signal,
   };
   const snapshot = await memory.read({ scope: "bot", botId: binding.botId }, ctx);
-  const existing = snapshot.documents.find((doc) => doc.path === path);
-  let nextContent = existing?.content ?? "";
-  for (const fact of facts) {
-    nextContent = appendMemoryFact(nextContent, fact);
+  // Match existing project docs case-insensitively and reuse the stored path so mixed-case
+  // legacy docs (e.g. `projects/My-App.md`) never split-brain with lowercase `projects/my-app.md`.
+  const targetLower = path.toLowerCase();
+  const existing = snapshot.documents.find((doc) => doc.path.toLowerCase() === targetLower);
+  const commitPath = existing?.path ?? targetLower;
+  const { content: nextContent, changed } = upsertProjectFacts(existing?.content ?? "", facts);
+  if (!changed) return;
+  if (byteLength(nextContent) > MAX_PROJECT_FACTS_DOC_BYTES) {
+    getLogger().warn("Skipping Cloud T3 project facts write-back: document exceeds byte cap", {
+      botId: binding.botId,
+      path: commitPath,
+      bytes: byteLength(nextContent),
+      maxBytes: MAX_PROJECT_FACTS_DOC_BYTES,
+    });
+    return;
   }
-  if (nextContent === (existing?.content ?? "")) return;
   await memory.commit(
     {
       scope: "bot",
       botId: binding.botId,
-      path,
+      path: commitPath,
       content: nextContent,
       ...(existing ? { expectedRevision: existing.revision } : {}),
     },
