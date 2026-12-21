@@ -127,6 +127,7 @@ export function createJobReconciler(
     reconcileCloudAgents?: () => Promise<void>;
     reconcileT3Watches?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
+    reconcileSignalPools?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
     auditRetentionDays?: number;
   },
@@ -235,6 +236,7 @@ export function createJobReconciler(
           deps.reconcileCloudAgents,
           deps.reconcileT3Watches,
           deps.reconcileHoldings,
+          deps.reconcileSignalPools,
           deps.reconcileComputerUpdates,
           deps.reconcileNativeEvents,
           async () => {

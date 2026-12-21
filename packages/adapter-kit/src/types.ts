@@ -929,6 +929,8 @@ export interface BackgroundJobPayloads {
   "t3.thread.watch": { bindingId: string };
   /** Wake a bot for one due holding item; scope is loaded from the item. */
   "holding.wake": { holdingId: string };
+  /** Drain and triage a coalesced batch of pending external/internal signals for one bot. */
+  "signal.pool.drain": { botId: string; spaceId: string; userId: string };
 }
 
 export type BackgroundJobName = keyof BackgroundJobPayloads;

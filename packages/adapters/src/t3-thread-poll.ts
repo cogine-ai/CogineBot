@@ -41,6 +41,21 @@ import {
   NO_DELIVERY,
   settleT3WakeDelivery,
 } from "./t3-wake-delivery.js";
+import type { T3WatchdogState } from "./t3-watchdog.js";
+import { extractT3WatchdogSnapshot, feedT3WatchdogSignal } from "./t3-watchdog.js";
+
+const t3WatchdogStates = new Map<string, T3WatchdogState>();
+const MAX_T3_WATCHDOG_STATES = 2_000;
+
+function setT3WatchdogState(bindingId: string, state: T3WatchdogState | null): void {
+  t3WatchdogStates.delete(bindingId);
+  if (!state) return;
+  if (t3WatchdogStates.size >= MAX_T3_WATCHDOG_STATES) {
+    const oldest = t3WatchdogStates.keys().next().value;
+    if (oldest !== undefined) t3WatchdogStates.delete(oldest);
+  }
+  t3WatchdogStates.set(bindingId, state);
+}
 
 /** Longest wait between failed reads of one thread. */
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -264,6 +279,41 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
             observation.verificationSummary = verified.evidenceSummary;
           }
         }
+      }
+      if (
+        !plannedWake &&
+        !isT3TerminalStatus(observation.status) &&
+        observation.activeRunId !== null &&
+        observation.pending === null &&
+        read.ok
+      ) {
+        const snapshot = extractT3WatchdogSnapshot(read.data, {
+          t3ThreadId: binding.t3ThreadId,
+          runId: observation.activeRunId,
+          title: observation.title ?? binding.title,
+          status: observation.status,
+          runStartedAt: observation.runStartedAt ?? null,
+          now: new Date(now),
+        });
+        if (snapshot && deps.prisma.botSignal && deps.prisma.bot) {
+          const prev = t3WatchdogStates.get(bindingId) ?? null;
+          const evaluated = await feedT3WatchdogSignal(
+            { prisma: deps.prisma, jobs: deps.jobs },
+            { spaceId: binding.spaceId, userId: binding.userId, botId: binding.botId },
+            prev,
+            snapshot,
+          ).catch((error) => {
+            getLogger().warn("T3 mid-flight watchdog signal failed", error);
+            return null;
+          });
+          if (evaluated) setT3WatchdogState(bindingId, evaluated.nextState);
+        }
+      } else if (
+        isT3TerminalStatus(observation.status) ||
+        observation.activeRunId === null ||
+        observation.pending !== null
+      ) {
+        setT3WatchdogState(bindingId, null);
       }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,

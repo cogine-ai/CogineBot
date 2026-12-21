@@ -69,6 +69,7 @@ import {
   reconcileCloudAgents,
   reconcileComputerUpdates,
   reconcileHoldings,
+  reconcilePendingSignals,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
   resolvePiSessionRoot,
@@ -433,6 +434,9 @@ async function main() {
         notifications,
         beforeTimerWake: holdingBeforeTimerWake,
       });
+    },
+    reconcileSignalPools: async () => {
+      await reconcilePendingSignals({ prisma, jobs });
     },
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),

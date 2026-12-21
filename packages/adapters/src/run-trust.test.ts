@@ -1,3 +1,4 @@
+import { SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
 import { withPageReplyContext } from "@rakazo/core";
 import { historyMyChatsAllowed } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -102,6 +103,26 @@ describe("website trust across Bot assignments", () => {
     }
     expect(
       await fixture(assignment("tester", "root"), [webhook]).trust.mayUseSpaceWebsiteAccess(),
+    ).toBe(false);
+
+    // Signal pool runs must never inherit Space-wide website access (direct or delegated).
+    const signalPool = { ...owner(), trigger: SIGNAL_POOL_TRIGGER };
+    const directSignalPoolTrust = createRunTrust(
+      { run: { findFirst: vi.fn() } } as unknown as Parameters<typeof createRunTrust>[0],
+      {
+        run: signalPool,
+        sourceMessage: null,
+        ownerStartedRun: false,
+        messagingChannelRun: false,
+        restored: false,
+        connectedProviders: [],
+        catalogApprovalMarker: "catalog",
+      },
+    );
+    expect(await directSignalPoolTrust.mayUseSpaceWebsiteAccess()).toBe(false);
+    expect(await directSignalPoolTrust.isTainted()).toBe(true);
+    expect(
+      await fixture(assignment("tester", "root"), [signalPool]).trust.mayUseSpaceWebsiteAccess(),
     ).toBe(false);
   });
 

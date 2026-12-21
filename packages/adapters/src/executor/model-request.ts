@@ -15,6 +15,7 @@ import {
   HOLDING_TRIGGER,
   isAttachmentImageMimeType,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  SIGNAL_POOL_TRIGGER,
   WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
@@ -644,12 +645,15 @@ export function runAllowsSilentEmpty(trigger: string): boolean {
     trigger === "cloud_agent" ||
     trigger === WORK_POOL_ASSIGNMENT_TRIGGER ||
     trigger === HOLDING_TRIGGER ||
+    trigger === SIGNAL_POOL_TRIGGER ||
     isBackgroundRunTrigger(trigger)
   );
 }
 
 export function runPromotesMidTurnNarration(trigger: string): boolean {
-  return trigger !== "routine" && !isBackgroundRunTrigger(trigger);
+  return (
+    trigger !== "routine" && trigger !== SIGNAL_POOL_TRIGGER && !isBackgroundRunTrigger(trigger)
+  );
 }
 
 export function runReplyGuidance(trigger: string): string | undefined {

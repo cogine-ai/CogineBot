@@ -33,6 +33,8 @@ import {
   verifyRoutineRetryNativeSource,
 } from "./native-connectors/events/store.js";
 import { pauseRoutineAfterRepeatedFailures } from "./routine-failure-pause.js";
+import type { SignalPoolDrainOptions } from "./signal-pool.js";
+import { processSignalPoolDrain } from "./signal-pool.js";
 import { pollT3Thread, type T3ThreadReader } from "./t3-thread-poll.js";
 import { expireTaughtSkillTeaching } from "./teaching-session.js";
 
@@ -78,6 +80,7 @@ export function createBackgroundJobHandlers(deps: {
   };
   notifications?: Pick<NotificationProvider, "send">;
   holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
+  signalPoolOptions?: Pick<SignalPoolDrainOptions, "activeHours" | "maxWakesPerBotHour">;
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
     Partial<Pick<NativeRoutineEventService, "slackSignal" | "slackLifecycle" | "discordSignal">>;
 }): BackgroundJobHandlers {
@@ -97,6 +100,10 @@ export function createBackgroundJobHandlers(deps: {
     deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId }, select: OWNER });
   const holdingItem = ({ holdingId }: { holdingId: string }) =>
     deps.prisma.scratchpadItem.findUnique({ where: { id: holdingId }, select: OWNER });
+  const signalBot = async (payload: { botId: string; spaceId: string; userId: string }) => {
+    const owner = await deps.prisma.bot.findUnique({ where: { id: payload.botId }, select: OWNER });
+    return owner?.spaceId === payload.spaceId && owner.userId === payload.userId ? owner : null;
+  };
   const updatedComputer = async ({ updateId }: { updateId: string }) =>
     (
       await deps.prisma.computerUpdate.findUnique({
@@ -254,6 +261,13 @@ export function createBackgroundJobHandlers(deps: {
           beforeTimerWake: deps.holdingBeforeTimerWake,
         },
         payload.holdingId,
+      );
+    }),
+    "signal.pool.drain": asOwner(signalBot, async (payload) => {
+      await processSignalPoolDrain(
+        { prisma: deps.prisma, jobs: deps.jobs },
+        payload,
+        deps.signalPoolOptions,
       );
     }),
     "history.compact": asOwner(thread, async (payload) => {
