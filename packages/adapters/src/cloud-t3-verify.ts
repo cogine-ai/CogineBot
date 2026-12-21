@@ -24,10 +24,12 @@ import type { T3ReadBinding, T3ThreadReader } from "./t3-thread-poll.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 import { T3ThreadReadResult } from "./t3-thread-wake.js";
 import { loadTaskOwnerMessages } from "./task-context.js";
+import { byteLength } from "./utf8.js";
 
 export const MAX_CLOUD_T3_AUTO_RETRIES = 2;
 export const T3_AUTO_RETRY_EVENT_TYPE = "thread.message.updated" as const;
 const COLD_REVIEW_TIMEOUT_MS = 18_000;
+const MAX_PROJECT_FACTS_DOC_BYTES = 8 * 1024;
 
 export const ColdReviewVerdictSchema = z.object({
   verdict: z.enum(["pass", "fail"]),
@@ -564,9 +566,13 @@ export function createCloudT3Verifier(deps: {
       const memPath = canonicalSlug ? `projects/${canonicalSlug}.md` : undefined;
       const facts = extractSafeProjectFacts(evidence);
       if (memPath && facts.length > 0) {
-        await writeSafeProjectFacts(deps.memory, binding, memPath, facts, signal).catch(
-          () => undefined,
-        );
+        await writeSafeProjectFacts(deps.memory, binding, memPath, facts, signal).catch((error) => {
+          getLogger().warn("Cloud T3 project facts write-back failed", {
+            bindingId: binding.id,
+            path: memPath,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
     }
 
@@ -780,14 +786,27 @@ async function writeSafeProjectFacts(
     signal,
   };
   const snapshot = await memory.read({ scope: "bot", botId: binding.botId }, ctx);
-  const existing = snapshot.documents.find((doc) => doc.path === path);
+  // Match existing project docs case-insensitively and reuse the stored path so mixed-case
+  // legacy docs (e.g. `projects/My-App.md`) never split-brain with lowercase `projects/my-app.md`.
+  const targetLower = path.toLowerCase();
+  const existing = snapshot.documents.find((doc) => doc.path.toLowerCase() === targetLower);
+  const commitPath = existing?.path ?? targetLower;
   const { content: nextContent, changed } = upsertProjectFacts(existing?.content ?? "", facts);
   if (!changed) return;
+  if (byteLength(nextContent) > MAX_PROJECT_FACTS_DOC_BYTES) {
+    getLogger().warn("Skipping Cloud T3 project facts write-back: document exceeds byte cap", {
+      botId: binding.botId,
+      path: commitPath,
+      bytes: byteLength(nextContent),
+      maxBytes: MAX_PROJECT_FACTS_DOC_BYTES,
+    });
+    return;
+  }
   await memory.commit(
     {
       scope: "bot",
       botId: binding.botId,
-      path,
+      path: commitPath,
       content: nextContent,
       ...(existing ? { expectedRevision: existing.revision } : {}),
     },

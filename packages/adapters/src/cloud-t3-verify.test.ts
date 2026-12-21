@@ -110,8 +110,11 @@ describe("cloud-t3-evidence & anti-poisoning memory extraction", () => {
       'Repository type: non-git directory (use workspaceStrategy: {"type":"root"}).',
       "Verified passing test command: `python3 -m unittest discover -s tests -v`",
     ]);
-    expect(projectMemoryPathFromRoot("/home/rakazo/T3-Starter")).toBe("projects/T3-Starter.md");
+    expect(projectMemoryPathFromRoot("/home/rakazo/T3-Starter")).toBe("projects/t3-starter.md");
     expect(projectMemoryPathFromRoot("/home/rakazo/.rakazo-t3/worktrees/my-app/wt-9f2a1")).toBe(
+      "projects/my-app.md",
+    );
+    expect(projectMemoryPathFromRoot("/home/rakazo/.rakazo-t3/worktrees/My-App/wt-9f2a1")).toBe(
       "projects/my-app.md",
     );
     expect(projectMemoryPathFromRoot("/tmp/wt-9f2a1")).toBeUndefined();
@@ -941,13 +944,15 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       nextPosition: 2,
     };
 
-    const commitSpy = vi.fn().mockResolvedValue({ path: "projects/my-app.md", revision: 2 });
+    const commitSpy = vi.fn().mockResolvedValue({ path: "projects/My-App.md", revision: 2 });
     const memory = {
       read: vi.fn().mockResolvedValue({
         documents: [
           {
             id: "doc-1",
-            path: "projects/my-app.md",
+            // Mixed-case legacy path must be matched case-insensitively and reused in-place
+            // so `My-App` and `my-app` never create duplicate conflicting docs.
+            path: "projects/My-App.md",
             revision: 1,
             content: [
               'Repository type: non-git directory (use workspaceStrategy: {"type":"root"}).',
@@ -1008,7 +1013,7 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       content: string;
       expectedRevision?: number;
     };
-    expect(commitArg.path).toBe("projects/my-app.md");
+    expect(commitArg.path).toBe("projects/My-App.md");
     expect(commitArg.expectedRevision).toBe(1);
     expect(commitArg.content).toMatch(
       /^- \[key:repo_type\] git \(supports isolated worktree launches\)\. <!-- verified:\S+ ttl:90d -->$/m,
@@ -1019,5 +1024,116 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(commitArg.content).not.toContain("non-git");
     expect(commitArg.content).not.toContain("unittest");
     expect(commitArg.content).not.toContain("curl");
+
+    // Brand-new project doc with mixed-case root normalizes to lowercase `projects/my-app.md`.
+    const freshCommitSpy = vi.fn().mockResolvedValue({ path: "projects/my-app.md", revision: 1 });
+    const freshMemory = {
+      read: vi.fn().mockResolvedValue({ documents: [] }),
+      commit: freshCommitSpy,
+    } as unknown as MemoryStore;
+    const mixedCasePayload = {
+      ...passPayload,
+      thread: {
+        ...passPayload.thread,
+        worktreePath: "/home/rakazo/.rakazo-t3/worktrees/My-App/wt-9f2a1",
+      },
+    };
+    const freshVerifier = createCloudT3Verifier({
+      prisma,
+      sandbox,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: mixedCasePayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      memory: freshMemory,
+      coldReviewJudge: vi.fn().mockResolvedValue({
+        verdict: "pass",
+        summary: "All tests pass cleanly.",
+        blockingIssues: [],
+      }),
+    });
+    await freshVerifier(
+      {
+        id: "bind-wt-fresh",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m1"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-wt-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done." },
+      },
+      mixedCasePayload,
+    );
+    expect(freshCommitSpy).toHaveBeenCalledTimes(1);
+    expect((freshCommitSpy.mock.calls[0]![0] as { path: string }).path).toBe("projects/my-app.md");
+
+    // Oversized project doc (> 8 KiB) skips write-back instead of committing unbounded data.
+    const oversizedCommitSpy = vi.fn();
+    const oversizedMemory = {
+      read: vi.fn().mockResolvedValue({
+        documents: [
+          {
+            id: "doc-big",
+            path: "projects/my-app.md",
+            revision: 3,
+            content: `${"H".repeat(9000)}\n`,
+          },
+        ],
+      }),
+      commit: oversizedCommitSpy,
+    } as unknown as MemoryStore;
+    const oversizedVerifier = createCloudT3Verifier({
+      prisma,
+      sandbox,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      memory: oversizedMemory,
+      coldReviewJudge: vi.fn().mockResolvedValue({
+        verdict: "pass",
+        summary: "All tests pass cleanly.",
+        blockingIssues: [],
+      }),
+    });
+    await oversizedVerifier(
+      {
+        id: "bind-wt-big",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m1"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-wt-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done." },
+      },
+      passPayload,
+    );
+    expect(oversizedCommitSpy).not.toHaveBeenCalled();
   });
 });

@@ -26,7 +26,9 @@ const OPEN_TAG = "<durable_preferences_and_project_memory>\n";
 const CLOSE_TAG = "\n</durable_preferences_and_project_memory>";
 const MAX_ROOT_BOT_MEMORY_BYTES = 1536;
 const MIN_TRUNCATED_BODY_BYTES = 32;
+const MIN_RUNTIME_SECRET_LENGTH = 4;
 const PROJECT_DOC_PATH_RE = /^projects\/([^/]+)\.md$/i;
+const REDACTION_PLACEHOLDER_SOURCE = "\\[(?:REDACTED|Redacted)\\]";
 
 function normalizeMemoryPath(rawPath: string): string {
   return rawPath
@@ -56,26 +58,42 @@ function normalizeProjectSlugSet(projectSlugs?: readonly string[]): Set<string> 
       const fromDocPath = extractProjectDocSlug(trimmed);
       if (fromDocPath) {
         const clean = normalizeProjectSlugCandidate(fromDocPath);
-        if (clean) set.add(clean.toLowerCase());
+        if (clean) set.add(clean);
         continue;
       }
       const resolved = resolveCanonicalProjectSlug({ workspaceRoot: trimmed });
-      if (resolved) set.add(resolved.toLowerCase());
+      if (resolved) set.add(resolved);
       continue;
     }
     const stem = trimmed.toLowerCase().endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
     const clean = normalizeProjectSlugCandidate(stem);
-    if (clean) set.add(clean.toLowerCase());
+    if (clean) set.add(clean);
   }
   return set;
 }
 
+function memoryTimestamp(updatedAt: string | undefined): number {
+  const timestamp = Date.parse(updatedAt ?? "");
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function sortWithinTier<T extends MemoryPacketDoc>(docs: readonly T[]): T[] {
+  return docs.toSorted(
+    (left, right) =>
+      memoryTimestamp(right.updatedAt) - memoryTimestamp(left.updatedAt) ||
+      (right.revision ?? 0) - (left.revision ?? 0) ||
+      left.scope.localeCompare(right.scope) ||
+      left.path.localeCompare(right.path),
+  );
+}
+
 /**
  * Select and strictly order durable memory documents into 4 priority tiers:
- *   1. `scope === "user"` (user preferences & cross-project context)
- *   2. Exact-slug matched `projects/<slug>.md` (case-insensitive exact match only)
+ *   1. `scope === "user"` non-project docs (user preferences & cross-project context)
+ *   2. Exact-slug matched `projects/<slug>.md` (case-insensitive exact match only, both scopes)
  *   3. `scope === "bot"` non-project `preference` / `convention` docs
  *   4. Root `scope === "bot"` `MEMORY.md` only (never nested `projects/.../MEMORY.md`)
+ * Within each tier, newer documents (`updatedAt DESC, revision DESC`) sort ahead of older ones.
  */
 export function selectMemoryPacketDocuments<T extends MemoryPacketDoc>(
   documents: readonly T[],
@@ -89,16 +107,24 @@ export function selectMemoryPacketDocuments<T extends MemoryPacketDoc>(
 
   for (const doc of documents) {
     if (!doc.content.trim()) continue;
+    const normalizedLower = normalizeMemoryPath(doc.path).toLowerCase();
+    const docSlug = extractProjectDocSlug(doc.path);
+
     if (doc.scope === "user") {
+      if (normalizedLower.startsWith("projects/")) {
+        if (docSlug && slugSet.has(docSlug)) {
+          tier2Project.push(doc);
+        }
+        continue;
+      }
       tier1User.push(doc);
       continue;
     }
-    const normalizedLower = normalizeMemoryPath(doc.path).toLowerCase();
+
     if (normalizedLower === "memory.md") {
       tier4RootBotMemory.push(doc);
       continue;
     }
-    const docSlug = extractProjectDocSlug(doc.path);
     if (docSlug) {
       if (slugSet.has(docSlug)) {
         tier2Project.push(doc);
@@ -113,27 +139,49 @@ export function selectMemoryPacketDocuments<T extends MemoryPacketDoc>(
     }
   }
 
-  return [...tier1User, ...tier2Project, ...tier3Preference, ...tier4RootBotMemory];
+  return [
+    ...sortWithinTier(tier1User),
+    ...sortWithinTier(tier2Project),
+    ...sortWithinTier(tier3Preference),
+    ...sortWithinTier(tier4RootBotMemory),
+  ];
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function redactRuntimeSecrets(text: string, runSecrets: readonly string[]): string {
-  const active = [...new Set(runSecrets.filter((secret) => secret.length > 0))].sort(
-    (left, right) => right.length - left.length,
-  );
+  const active = [
+    ...new Set(runSecrets.filter((secret) => secret.length >= MIN_RUNTIME_SECRET_LENGTH)),
+  ].sort((left, right) => right.length - left.length);
   if (active.length === 0) return text;
-  let out = text;
-  for (const secret of active) {
-    if (out.includes(secret)) {
-      out = out.replaceAll(secret, "[REDACTED]");
-    }
-  }
-  return out;
+  // Preserve existing `[REDACTED]`/`[Redacted]` markers in the same pass so runtime secrets that
+  // overlap placeholder text never corrupt redaction markers.
+  const pattern = new RegExp(
+    `(${REDACTION_PLACEHOLDER_SOURCE})|${active.map(escapeRegExp).join("|")}`,
+    "g",
+  );
+  return text.replace(pattern, (match, placeholder?: string) =>
+    placeholder ? match : "[REDACTED]",
+  );
 }
 
 function sanitizeMemoryText(text: string, runSecrets: readonly string[]): string {
-  const withoutRuntimeSecrets = redactRuntimeSecrets(text, runSecrets);
-  const withoutPatternSecrets = redactSecretText(withoutRuntimeSecrets);
-  return escapePromptData(withoutPatternSecrets);
+  // Run pattern-based redaction BEFORE literal runtime secret substitution so short or partial
+  // runtime values cannot break key=value secret syntax (e.g. `password=...`, `API_KEY=...`).
+  const withoutPatternSecrets = redactSecretText(text);
+  const withoutRuntimeSecrets = redactRuntimeSecrets(withoutPatternSecrets, runSecrets);
+  return escapePromptData(withoutRuntimeSecrets);
+}
+
+function sanitizeMemoryPath(rawPath: string, runSecrets: readonly string[]): string {
+  const singleLineNoBrackets = rawPath
+    .replace(/[\r\n\u2028\u2029]+/g, " ")
+    .replaceAll("[", "(")
+    .replaceAll("]", ")")
+    .trim();
+  return sanitizeMemoryText(singleLineNoBrackets, runSecrets);
 }
 
 /**
@@ -150,8 +198,10 @@ export function compileMemoryPacket(input: {
   now?: Date;
 }): string {
   if (input.documents.length === 0) return "";
+  if (!Number.isFinite(input.maxBytes)) return "";
+  const maxBytes = Math.floor(input.maxBytes);
   const wrapperBytes = byteLength(OPEN_TAG) + byteLength(CLOSE_TAG);
-  if (input.maxBytes <= wrapperBytes) return "";
+  if (maxBytes <= wrapperBytes) return "";
 
   const now = input.now ?? new Date();
   const runSecrets = input.runSecrets ?? [];
@@ -159,16 +209,16 @@ export function compileMemoryPacket(input: {
   if (selected.length === 0) return "";
 
   const pieces: string[] = [];
-  let remainingBytes = input.maxBytes - wrapperBytes;
+  let remainingBytes = maxBytes - wrapperBytes;
 
   for (const doc of selected) {
-    const isProjectDoc = doc.scope === "bot" && extractProjectDocSlug(doc.path) !== undefined;
+    const isProjectDoc = extractProjectDocSlug(doc.path) !== undefined;
     const rawBody = isProjectDoc
       ? filterFreshProjectFacts(doc.content, now).trim()
       : doc.content.trim();
     if (!rawBody) continue;
 
-    const safePath = sanitizeMemoryText(doc.path.trim(), runSecrets);
+    const safePath = sanitizeMemoryPath(doc.path, runSecrets);
     const safeBody = sanitizeMemoryText(rawBody, runSecrets);
     if (!safeBody) continue;
 
@@ -176,7 +226,7 @@ export function compileMemoryPacket(input: {
     const headerBytes = byteLength(header);
     const sepBytes = pieces.length === 0 ? 0 : 2;
     const available = remainingBytes - sepBytes;
-    if (available <= headerBytes) break;
+    if (available <= headerBytes) continue;
 
     const isRootBotMemory = isRootBotMemoryPath(doc);
     const entryBudget = isRootBotMemory
@@ -201,8 +251,6 @@ export function compileMemoryPacket(input: {
         remainingBytes -= sepBytes + byteLength(truncatedEntry);
       }
       if (!isRootBotMemory) break;
-    } else if (!isRootBotMemory) {
-      break;
     }
   }
 

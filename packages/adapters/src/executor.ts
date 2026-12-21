@@ -514,6 +514,7 @@ import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import {
   appendMemoryFact,
   correctMemoryFact,
+  MEMORY_MUTATION_TOOL_NAMES,
   RememberCorrectionInput,
   SEMANTIC_MEMORY_MUTATION_TOOLS,
 } from "./memory-tools.js";
@@ -750,7 +751,6 @@ import {
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   buildT3LosslessEnvelopePrompt,
-  selectRelevantT3Memory,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -882,12 +882,7 @@ export {
 
 export { mayOpenModelStream } from "./run-lifecycle.js";
 
-const MEMORY_MUTATION_TOOLS = new Set([
-  "remember",
-  "save_shared_memory",
-  "save_memory",
-  "forget_memory",
-]);
+const MEMORY_MUTATION_TOOLS = MEMORY_MUTATION_TOOL_NAMES;
 
 const MEMORY_MUTATION_EFFECT_PREFIX = "memory-write:";
 
@@ -4991,10 +4986,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const preparedInput = prepareBuiltinToolInput(name, args);
           if ("error" in preparedInput) return preparedInput;
           args = preparedInput.args;
-          if (
-            historyEvidence !== undefined &&
-            ["remember", "save_shared_memory", "save_memory", "forget_memory"].includes(name)
-          ) {
+          if (historyEvidence !== undefined && MEMORY_MUTATION_TOOLS.has(name)) {
             return {
               error:
                 "Cross-chat history is evidence for this reply. Ask in a new message to change permanent memory.",
@@ -5743,14 +5735,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
               typeof args.projectId === "string"
                 ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
                 : undefined;
-            const projectHints = matchedProject
-              ? [
-                  matchedProject.title,
-                  resolveCanonicalProjectSlug({ workspaceRoot: matchedProject.workspaceRoot }) ??
-                    "",
-                ].filter(Boolean)
-              : [];
-            const relevantMemory = selectRelevantT3Memory(memoryDocuments, projectHints);
+            const rootSlug = matchedProject
+              ? resolveCanonicalProjectSlug({ workspaceRoot: matchedProject.workspaceRoot })
+              : undefined;
+            const titleSlug =
+              matchedProject?.title &&
+              !matchedProject.title.includes("/") &&
+              !matchedProject.title.includes("\\")
+                ? matchedProject.title
+                : undefined;
+            const projectHints = [rootSlug, titleSlug].filter((value): value is string =>
+              Boolean(value),
+            );
             const priorOwnerMessages =
               ownerTaskPrompt.trim().length < 160
                 ? [...messages]
@@ -5774,7 +5770,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               agentPrompt: rawAgentMessage,
               ownerVerbatim: ownerTaskPrompt,
               priorOwnerMessages,
-              memoryDocs: relevantMemory,
+              memoryDocs: memoryDocuments,
               projectSlugs: projectHints,
               secrets: runSecrets,
             });
@@ -11607,6 +11603,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
               discovered_tools: discovered.length,
             });
           }
+          const activeSubagentProjectSlugs = (() => {
+            const projects = cloudT3Env?.projects ?? [];
+            if (projects.length === 0) return [];
+            if (projects.length === 1) {
+              const slug = resolveCanonicalProjectSlug({
+                workspaceRoot: projects[0]!.workspaceRoot,
+              });
+              return slug ? [slug] : [];
+            }
+            const promptLower = ownerTaskPrompt.toLowerCase();
+            if (!promptLower.trim()) return [];
+            const matched: string[] = [];
+            for (const project of projects) {
+              const slug = resolveCanonicalProjectSlug({ workspaceRoot: project.workspaceRoot });
+              if (!slug) continue;
+              const escaped = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              if (
+                new RegExp(`(?:^|[^a-z0-9._-])${escaped}(?:$|[^a-z0-9._-])`, "i").test(promptLower)
+              ) {
+                matched.push(slug);
+              }
+            }
+            return matched;
+          })();
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -11775,6 +11795,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     },
                     pageToolSecrets: () => runSecrets,
                     ...(memoryDocuments.length > 0 ? { memoryDocuments } : {}),
+                    ...(activeSubagentProjectSlugs.length > 0
+                      ? { memoryProjectSlugs: activeSubagentProjectSlugs }
+                      : {}),
                     turnCheckpoint: turnState.blob,
                     ...(turnState.recoveredMemoryToolResults
                       ? { recoveredMemoryToolResults: turnState.recoveredMemoryToolResults }
