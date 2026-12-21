@@ -373,8 +373,9 @@ try:
         target_fd, owned = resolve_rel_dir(root_fd, rel)
         try:
             files = []
-            walk_files(target_fd, rel, files, 200)
-            print(json.dumps({"ok": True, "files": files, "truncated": len(files) >= 200}, ensure_ascii=False))
+            walk_files(target_fd, rel, files, 201)
+            truncated = len(files) > 200
+            print(json.dumps({"ok": True, "files": files[:200], "truncated": truncated}, ensure_ascii=False))
         finally:
             if owned:
                 os.close(target_fd)
@@ -415,17 +416,19 @@ try:
         target_fd, owned = resolve_rel_dir(root_fd, rel)
         try:
             files = []
-            walk_files(target_fd, rel, files, 300)
+            walk_files(target_fd, rel, files, 301)
         finally:
             if owned:
                 os.close(target_fd)
+        walk_truncated = len(files) > 300
+        files = files[:300]
         try:
             pattern = re.compile(query, re.IGNORECASE)
         except re.error:
             pattern = re.compile(re.escape(query), re.IGNORECASE)
         matches = []
         used = 0
-        truncated = False
+        truncated = walk_truncated
         for fpath in files:
             if len(matches) >= 80 or used >= MAX_BYTES:
                 truncated = True
