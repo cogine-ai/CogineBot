@@ -387,6 +387,7 @@ export async function feedT3WatchdogSignal(
     title: evaluation.alert.title,
     summary: evaluation.alert.summary,
     metadata: evaluation.alert.metadata,
+    debounceMs: 5_000,
     now: snapshot.now,
   });
 
