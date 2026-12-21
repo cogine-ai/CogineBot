@@ -7792,7 +7792,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 error: "Read-only Cloud T3 project inspection is unavailable in this run.",
               });
             }
-            if (!cloudT3Env?.projects.length && deps.connector) {
+            const requestedProjectId =
+              typeof args.projectId === "string" ? args.projectId.trim() : "";
+            const missingRequestedProject =
+              Boolean(requestedProjectId) &&
+              !cloudT3Env?.projects.some((project) => project.id === requestedProjectId);
+            if ((!cloudT3Env?.projects.length || missingRequestedProject) && deps.connector) {
               cloudT3Env = await readCloudT3EnvSnapshot({
                 connector: deps.connector,
                 discoveredTools: discovered,

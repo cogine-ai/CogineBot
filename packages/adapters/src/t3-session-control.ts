@@ -45,14 +45,22 @@ export type T3ControlOutcome =
       ok: false;
       code: "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" | "SERVICE_UNAVAILABLE";
       message: string;
+      /** True only when the request was definitively rejected before reaching the T3 connector. */
+      preDispatch?: boolean;
     };
+
+export type T3ControlSendOptions = {
+  recordOwnerSteering?: boolean;
+  /** When true (automated worker retries), also block on `require_approval` (`ask`) rules. */
+  enforceApprovalPolicy?: boolean;
+};
 
 export type T3SessionController = {
   send(
     binding: T3ControlBinding,
     message: string,
     signal?: AbortSignal,
-    options?: { recordOwnerSteering?: boolean },
+    options?: T3ControlSendOptions,
   ): Promise<T3ControlOutcome>;
   interrupt(binding: T3ControlBinding, signal?: AbortSignal): Promise<T3ControlOutcome>;
 };
@@ -71,7 +79,7 @@ export function createT3SessionController(deps: {
     toolName: typeof T3_SEND_TOOL | typeof T3_STOP_TOOL,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    options?: { recordOwnerSteering?: boolean },
+    options?: T3ControlSendOptions,
   ): Promise<T3ControlOutcome> {
     if (binding.workPoolRunId) {
       return {
@@ -79,6 +87,7 @@ export function createT3SessionController(deps: {
         code: "CONFLICT",
         message:
           "This T3 session is managed by a work pool assignment and cannot be steered directly.",
+        preDispatch: true,
       };
     }
     const bot = await deps.prisma.bot.findFirst({
@@ -110,6 +119,7 @@ export function createT3SessionController(deps: {
         ok: false,
         code: "FORBIDDEN",
         message: "Only the Bot owner can steer this T3 session.",
+        preDispatch: true,
       };
     }
 
@@ -130,7 +140,12 @@ export function createT3SessionController(deps: {
       },
     });
     if (!server) {
-      return { ok: false, code: "NOT_FOUND", message: "The T3 server is not available." };
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: "The T3 server is not available.",
+        preDispatch: true,
+      };
     }
     const allowed =
       server.allowAllTools ||
@@ -140,6 +155,7 @@ export function createT3SessionController(deps: {
         ok: false,
         code: "FORBIDDEN",
         message: `${toolName} is not enabled on this T3 server.`,
+        preDispatch: true,
       };
     }
 
@@ -150,6 +166,7 @@ export function createT3SessionController(deps: {
           ok: false,
           code: "FORBIDDEN",
           message: "Direct steering requires Cloud T3 full-access mode.",
+          preDispatch: true,
         };
       }
       const computer = bot.computer;
@@ -167,6 +184,7 @@ export function createT3SessionController(deps: {
           ok: false,
           code: "FORBIDDEN",
           message: "The dedicated T3 computer is unavailable or currently controlled directly.",
+          preDispatch: true,
         };
       }
       if (computer.state !== "running") {
@@ -174,6 +192,7 @@ export function createT3SessionController(deps: {
           ok: false,
           code: "SERVICE_UNAVAILABLE",
           message: "The dedicated T3 computer is asleep. Send a chat message to wake it first.",
+          preDispatch: true,
         };
       }
       computerId = bot.computerId;
@@ -196,15 +215,16 @@ export function createT3SessionController(deps: {
           ok: false,
           code: "FORBIDDEN",
           message: `${toolName} is not enabled for this Bot's T3 assignment.`,
+          preDispatch: true,
         };
       }
     }
 
-    const denyRules = (await deps.prisma.actionApprovalRule.findMany({
+    const rules = (await deps.prisma.actionApprovalRule.findMany({
       where: {
         spaceId: binding.spaceId,
         createdByUserId: binding.userId,
-        effect: "deny",
+        ...(options?.enforceApprovalPolicy ? {} : { effect: "deny" }),
       },
       select: { effect: true, matchKind: true, matchValue: true },
     })) as ActionApprovalRule[];
@@ -213,13 +233,20 @@ export function createT3SessionController(deps: {
       const decision = resolveActionApprovalDetail({
         toolName: candidate,
         readOnly: false,
-        rules: denyRules,
+        rules,
       });
-      if (decision.decision === "deny") {
+      if (
+        decision.decision === "deny" ||
+        (options?.enforceApprovalPolicy && decision.decision === "ask")
+      ) {
         return {
           ok: false,
           code: "FORBIDDEN",
-          message: `${toolName} is blocked by an action rule.`,
+          message:
+            decision.decision === "ask"
+              ? `${toolName} requires explicit owner approval.`
+              : `${toolName} is blocked by an action rule.`,
+          preDispatch: true,
         };
       }
     }

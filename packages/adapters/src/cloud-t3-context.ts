@@ -120,6 +120,7 @@ async function runConnectorRead(
 export async function readCloudT3EnvSnapshot(deps: {
   connector: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
+    discoverCatalogTools?(context: AdapterContext): Promise<ConnectorTool[]>;
   };
   discoveredTools: readonly ConnectorTool[];
   serverId: string;
@@ -136,18 +137,22 @@ export async function readCloudT3EnvSnapshot(deps: {
       return cached;
     }
   }
-  const projectListTool = deps.discoveredTools.find(
-    (tool) =>
-      tool.route?.connectorId === "mcp" &&
-      tool.route.resourceId === deps.serverId &&
-      tool.route.toolName === "t3_project_list",
-  );
-  const capabilitiesTool = deps.discoveredTools.find(
-    (tool) =>
-      tool.route?.connectorId === "mcp" &&
-      tool.route.resourceId === deps.serverId &&
-      tool.route.toolName === T3_CAPABILITIES_TOOL,
-  );
+  const findServerTool = (tools: readonly ConnectorTool[], toolName: string) =>
+    tools.find(
+      (tool) =>
+        tool.route?.connectorId === "mcp" &&
+        tool.route.resourceId === deps.serverId &&
+        tool.route.toolName === toolName,
+    );
+  let projectListTool = findServerTool(deps.discoveredTools, "t3_project_list");
+  let capabilitiesTool = findServerTool(deps.discoveredTools, T3_CAPABILITIES_TOOL);
+  if ((!projectListTool || !capabilitiesTool) && deps.connector.discoverCatalogTools) {
+    const catalogTools = await deps.connector
+      .discoverCatalogTools(deps.context)
+      .catch(() => [] as ConnectorTool[]);
+    projectListTool ??= findServerTool(catalogTools, "t3_project_list");
+    capabilitiesTool ??= findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
+  }
   if (!projectListTool && !capabilitiesTool) return undefined;
 
   const [projectsOutcome, capabilitiesOutcome] = await Promise.allSettled([
@@ -558,9 +563,22 @@ export async function inspectCloudT3Project(deps: {
     return { error: deps.redact ? deps.redact(reason) : reason };
   }
   try {
-    const text = deps.redact ? deps.redact(stdout) : stdout;
-    return JSON.parse(text) as Record<string, unknown>;
+    const parsed = JSON.parse(stdout) as unknown;
+    return (deps.redact ? redactJsonValue(parsed, deps.redact) : parsed) as Record<string, unknown>;
   } catch {
     return { error: "Read-only project inspection returned invalid output." };
   }
+}
+
+function redactJsonValue(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === "string") return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, redact));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[redact(k)] = redactJsonValue(v, redact);
+    }
+    return out;
+  }
+  return value;
 }

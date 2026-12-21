@@ -28,7 +28,7 @@ function makeDeps(
     cloudMode?: string;
     controlHolder?: string | null;
     computerState?: string;
-    denyRule?: boolean | "connector" | "connector-t3";
+    denyRule?: boolean | "connector" | "connector-t3" | "require_approval";
     nonCloudServer?: boolean;
     botMcpAllowAll?: boolean;
     botMcpAllowedTools?: string[];
@@ -78,13 +78,15 @@ function makeDeps(
       findMany: vi
         .fn()
         .mockResolvedValue(
-          options.denyRule === "connector-t3"
-            ? [{ effect: "deny", matchKind: "connector", matchValue: "t3" }]
-            : options.denyRule === "connector"
-              ? [{ effect: "deny", matchKind: "connector", matchValue: "mcp" }]
-              : options.denyRule
-                ? [{ effect: "deny", matchKind: "tool", matchValue: "T3_THREAD_SEND" }]
-                : [],
+          options.denyRule === "require_approval"
+            ? [{ effect: "require_approval", matchKind: "tool", matchValue: "t3_thread_send" }]
+            : options.denyRule === "connector-t3"
+              ? [{ effect: "deny", matchKind: "connector", matchValue: "t3" }]
+              : options.denyRule === "connector"
+                ? [{ effect: "deny", matchKind: "connector", matchValue: "mcp" }]
+                : options.denyRule
+                  ? [{ effect: "deny", matchKind: "tool", matchValue: "T3_THREAD_SEND" }]
+                  : [],
         ),
     },
     t3ThreadBinding: {
@@ -212,6 +214,19 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(await deniedT3Connector.controller.send(makeBinding(), "hi")).toMatchObject({
       ok: false,
       code: "FORBIDDEN",
+      preDispatch: true,
+    });
+
+    const requireApproval = makeDeps({ denyRule: "require_approval" });
+    expect(
+      await requireApproval.controller.send(makeBinding(), "hi", undefined, {
+        recordOwnerSteering: false,
+        enforceApprovalPolicy: true,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "FORBIDDEN",
+      preDispatch: true,
     });
 
     const nonCloudDenied = makeDeps({
