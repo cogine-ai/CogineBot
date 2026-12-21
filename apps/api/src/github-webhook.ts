@@ -72,6 +72,18 @@ const GITHUB_ACTIONS = new Set([
   "unpublished",
 ]);
 
+const GITHUB_CONCLUSIONS = new Set([
+  "action_required",
+  "cancelled",
+  "failure",
+  "neutral",
+  "skipped",
+  "stale",
+  "startup_failure",
+  "success",
+  "timed_out",
+]);
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -104,6 +116,8 @@ function githubDeliveryMetadata(
   const issue = record(payload.issue);
   const comment = record(payload.comment);
   const workflowRun = record(payload.workflow_run);
+  const checkSuite = record(payload.check_suite);
+  const checkRun = record(payload.check_run);
   const release = record(payload.release);
 
   const fields: Array<[string, unknown]> = [
@@ -116,6 +130,8 @@ function githubDeliveryMetadata(
     ["issueId", issue?.id],
     ["commentId", comment?.id],
     ["workflowRunId", workflowRun?.id],
+    ["checkSuiteId", checkSuite?.id],
+    ["checkRunId", checkRun?.id],
     ["releaseId", release?.id],
   ];
   for (const [key, value] of fields) {
@@ -125,6 +141,10 @@ function githubDeliveryMetadata(
 
   if (typeof payload.action === "string" && GITHUB_ACTIONS.has(payload.action)) {
     metadata.action = payload.action;
+  }
+  const rawConclusion = workflowRun?.conclusion ?? checkSuite?.conclusion ?? checkRun?.conclusion;
+  if (typeof rawConclusion === "string" && GITHUB_CONCLUSIONS.has(rawConclusion)) {
+    metadata.conclusion = rawConclusion;
   }
   for (const [key, value] of [
     ["created", payload.created],
@@ -143,6 +163,8 @@ function githubDeliveryMetadata(
     ["headSha", record(pullRequest?.head)?.sha],
     ["baseSha", record(pullRequest?.base)?.sha],
     ["workflowHeadSha", workflowRun?.head_sha],
+    ["checkSuiteHeadSha", checkSuite?.head_sha],
+    ["checkRunHeadSha", checkRun?.head_sha],
   ] as const) {
     const sha = safeSha(value);
     if (sha) metadata[key] = sha;
