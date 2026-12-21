@@ -1,5 +1,75 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { embeddableScreenUrl, loadComputerScreen, screenIframeSandbox } from "./computer-screen";
+import {
+  embeddableScreenUrl,
+  isControlScreen,
+  loadComputerScreen,
+  observeDesktopSize,
+  screenIframeSandbox,
+} from "./computer-screen";
+
+describe("adaptive control surface", () => {
+  it("waits for the interactive screen, not just the takeover status", () => {
+    expect(isControlScreen(null)).toBe(false);
+    expect(isControlScreen("https://example.test/novnc/session/view/sample")).toBe(false);
+    expect(isControlScreen("https://example.test/novnc/session/control/sample")).toBe(true);
+  });
+
+  it("coalesces a drag, serializes changes, and cancels the pending resize at handback", async () => {
+    vi.useFakeTimers();
+    const disconnect = vi.fn();
+    let notify!: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe = vi.fn();
+        disconnect = disconnect;
+      },
+    );
+    try {
+      const surface = { clientWidth: 0, clientHeight: 669 };
+      let finish!: () => void;
+      const resize = vi
+        .fn(async (_width: number, _height: number) => {})
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finish = resolve;
+            }),
+        );
+      const stop = observeDesktopSize(surface as HTMLElement, resize);
+      notify();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(resize).not.toHaveBeenCalled();
+      for (const width of [760, 770, 771]) {
+        surface.clientWidth = width;
+        notify();
+      }
+      await vi.advanceTimersByTimeAsync(300);
+      surface.clientHeight = 722;
+      notify();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(resize.mock.calls).toEqual([[771, 669]]);
+      finish();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(resize.mock.calls).toEqual([
+        [771, 669],
+        [771, 722],
+      ]);
+      surface.clientHeight = 669;
+      notify();
+      stop();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(resize).toHaveBeenCalledTimes(2);
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("computer screen requests", () => {
   it("shows connection failures and lets a successful retry clear them", async () => {

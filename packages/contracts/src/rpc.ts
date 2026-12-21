@@ -109,6 +109,8 @@ import {
   CreateRoutineInput,
   CreateScratchpadItemInput,
   DeploymentSettingsSchema,
+  DesktopWindowActionSchema,
+  DesktopWindowStateSchema,
   ExportManifestSchema,
   ExternalConversationPolicySchema,
   GROUP_MEMBER_MAX,
@@ -983,6 +985,9 @@ export const appContract = {
     commands: oc
       .input(botId)
       .output(z.array(ComputerCommandSchema.extend({ createdAt: z.string() }))),
+    windows: oc
+      .input(botId.extend({ action: DesktopWindowActionSchema }))
+      .output(DesktopWindowStateSchema),
     screenUrl: oc.input(botId).output(z.object({ url: z.string().nullable() })),
     heartbeat: oc.input(botId).output(z.object({ ok: z.literal(true) })),
   },

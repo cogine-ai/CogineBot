@@ -9,6 +9,7 @@ import { getRequestListener, serve } from "@hono/node-server";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
+  DesktopWindowActionSchema,
   ManagedDiskProbeSchema,
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
@@ -62,6 +63,7 @@ import {
   screenUrlWithToken,
   xdotoolCommand,
 } from "./computer-spec.js";
+import { desktopWindows } from "./desktop-windows.js";
 import { assertComputerHomeWritable } from "./home-ownership.js";
 import { projectCommandCwd, projectContainerOptions } from "./project-execution.js";
 import { cloneBare, importGit, projectGitSchema, transferBare } from "./project-git.js";
@@ -1136,6 +1138,16 @@ app.post("/computers/:id/screen-mode", async (c) => {
               body.controlToken,
               screen.layout,
             );
+            if (!body.interactive && changesCurrentControl && slot.desktopReturnWindow) {
+              // Restoration is best-effort. A closed window must never block release.
+              const original = slot.desktopReturnWindow;
+              delete slot.desktopReturnWindow;
+              await runContainerCommand(container, ["wmctrl", "-ia", original], {
+                env: computerCommandEnv(screen.layout),
+                timeoutMs: 1000,
+                maxOutputBytes: 4096,
+              }).catch(() => undefined);
+            }
             if (body.interactive) {
               slot.controlled = true;
               slot.controlToken = body.controlToken;
@@ -1194,6 +1206,64 @@ app.post("/computers/:id/screen-mode", async (c) => {
     }
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/computers/:id/windows", async (c) => {
+  const body = z
+    .strictObject({
+      controlToken: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+      action: DesktopWindowActionSchema,
+    })
+    .parse(await c.req.json());
+  const id = c.req.param("id");
+  const botId = c.req.header("x-rakazo-bot-id");
+  const spaceId = c.req.header("x-rakazo-space-id");
+  const screenId = c.req.header("x-rakazo-screen-id");
+  if (!screenId || !botId || !spaceId) return c.json({ error: "Missing screen identity" }, 403);
+  try {
+    return await withComputerScreenLifecycle(c, async () => {
+      // Never provision, wake or reassign a screen for a desktop shortcut.
+      const { container, layout, t3, slot } = await withComputerScreenLock(id, async () => {
+        const { container, info } = await managedContainer(id, botId, spaceId);
+        const slot = computerScreens.get(id)?.get(screenId);
+        if (
+          !info.State.Running ||
+          computerScreenBoots.get(id) !== info.State.StartedAt ||
+          !slot?.controlled ||
+          slot.releasing ||
+          slot.controlToken !== body.controlToken
+        ) {
+          throw new TerminalControlReleasedError();
+        }
+        return {
+          container,
+          slot,
+          layout: screenPorts(slot.index),
+          t3: botId === screenId && info.Config.Labels?.["ai.cogine.computer.t3"] === "1",
+        };
+      });
+      c.req.raw.signal.throwIfAborted();
+      const state = await desktopWindows(
+        body.action,
+        t3,
+        async (argv) => {
+          const result = await runContainerCommand(container, argv, {
+            env: computerCommandEnv(layout),
+            timeoutMs: 4000,
+            maxOutputBytes: 65536,
+          });
+          if (result.code !== 0) throw new Error("Desktop command failed");
+          return result.stdout;
+        },
+        (id) => {
+          slot.desktopReturnWindow ??= id;
+        },
+      );
+      return c.json(state);
+    });
+  } catch {
+    return c.json({ error: "Desktop window unavailable" }, 409);
   }
 });
 

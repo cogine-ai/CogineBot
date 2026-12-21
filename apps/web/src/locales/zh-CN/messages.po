@@ -1157,7 +1157,7 @@ msgstr "浏览 MCP 服务"
 
 #: src/components/computer/ComputerWorkspace.tsx
 msgid "Browser"
-msgstr ""
+msgstr "浏览器"
 
 #: src/pages/KnowledgeSection.tsx
 msgid "Built-in"
@@ -1440,7 +1440,7 @@ msgstr "关闭"
 
 #: src/components/computer/ComputerWorkspace.tsx
 msgid "Close {title}"
-msgstr ""
+msgstr "关闭{title}"
 
 #: src/pages/shell/message-cards.tsx
 msgid "Close chart"
@@ -3104,7 +3104,7 @@ msgstr "我已在 Notion 中验证此订阅"
 
 #: src/pages/Shell.tsx
 msgid "I’m done"
-msgstr "我做完了"
+msgstr "交还控制"
 
 #: src/pages/VoiceSettingsOverlay.tsx
 msgid "If you heard that, voice is ready."
@@ -5337,7 +5337,7 @@ msgstr "租户 ID"
 
 #: src/components/computer/ComputerWorkspace.tsx
 msgid "Terminal"
-msgstr ""
+msgstr "终端"
 
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Test"
@@ -9294,3 +9294,56 @@ msgstr "我的聊天"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "核对"
+
+#: src/pages/Shell.tsx
+msgid "Show controls"
+msgstr "显示控制栏"
+
+#: src/components/computer/DesktopDock.tsx
+#: src/pages/Shell.tsx
+msgid "Show desktop"
+msgstr "显示桌面"
+
+#: src/pages/Shell.tsx
+msgid "Full screen"
+msgstr "全屏"
+
+#: src/pages/Shell.tsx
+msgid "Exit full screen"
+msgstr "退出全屏"
+
+#: src/pages/Shell.tsx
+msgid "Keyboard shortcuts"
+msgstr "快捷键"
+
+#: src/pages/Shell.tsx
+msgid "Click the remote screen first. Paste text with Ctrl+V or ⌘V. Your browser may intercept other shortcuts."
+msgstr "先点击远程画面，再按 Ctrl+V 或 ⌘V 粘贴文本。其他快捷键可能会被本地浏览器拦截。"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "View screen"
+msgstr "查看屏幕"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window"
+msgstr "窗口"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Applications"
+msgstr "应用程序"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switch windows"
+msgstr "切换窗口"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Opening T3 Code…"
+msgstr "正在打开 T3 Code…"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switching window…"
+msgstr "正在切换窗口…"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window unavailable. Try again."
+msgstr "暂时无法访问窗口，请重试。"

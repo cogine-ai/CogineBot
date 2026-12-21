@@ -449,6 +449,52 @@ export function ensureScreenCommand(
   return renderEnsureScreenCommand(index, screenId, viewToken, env);
 }
 
+// Xvfb's initial mode is also its upper bound. Keep a per-display recovery marker across
+// supervisor restarts. Never trust file contents from the desktop user for shell commands.
+const clearInactiveModes = [
+  "xrandr --query | awk '$1 ~ /^rakazo-[0-9]+x[0-9]+$/ && !/\\*/ {print $1}' | while read -r old; do",
+  '  xrandr --delmode screen "$old" && xrandr --rmmode "$old" || true',
+  "done",
+].join("\n");
+
+function restoreDesktopSize(display: string) {
+  return `if [ -d "/tmp/rakazo/resized-${display}" ]; then
+  (
+    set -eu
+    export DISPLAY="${display}"
+    xrandr --output screen --mode 1280x800 || exit 1
+    [ "$(xdotool getdisplaygeometry)" = "1280 800" ] || exit 1
+    ${clearInactiveModes}
+    rmdir "/tmp/rakazo/resized-${display}"
+  ) || exit 1
+fi`;
+}
+
+export function resizeDesktopCommand(width: number, height: number) {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 480 ||
+    width > 1280 ||
+    height < 320 ||
+    height > 800
+  ) {
+    throw new Error("Invalid desktop dimensions");
+  }
+  if (width === 1280 && height === 800) return restoreDesktopSize("$DISPLAY");
+  // Input is the server-selected geometry only. Xvfb accepts synthetic mode timings.
+  return `set -eu
+[ "$(xdotool getdisplaygeometry)" != "${width} ${height}" ] || exit 0
+mode=rakazo-${width}x${height}
+xrandr --query | grep -q '^screen connected ' || exit 1
+xrandr --newmode "$mode" 60 ${width} ${width + 8} ${width + 16} ${width + 24} ${height} ${height + 4} ${height + 8} ${height + 12} || true
+xrandr --addmode screen "$mode"
+mkdir -p "/tmp/rakazo/resized-$DISPLAY"
+xrandr --output screen --mode "$mode"
+[ "$(xdotool getdisplaygeometry)" = "${width} ${height}" ] || exit 1
+${clearInactiveModes}`;
+}
+
 function renderStopScreenTransportsCommand(index: number | undefined, env = DEFAULT_DESKTOP_ENV) {
   const layout = commandLayout(index, env);
   return [
@@ -459,6 +505,7 @@ function renderStopScreenTransportsCommand(index: number | undefined, env = DEFA
     stopVncCommand("view", layout),
     stopVncCommand("control", layout),
     stopTerminalCommand(layout),
+    restoreDesktopSize(layout.display),
     `rm -f /tmp/rakazo/control-token-${layout.displayNumber}`,
   ].join("\n");
 }
@@ -576,6 +623,7 @@ function renderEnsureScreenCommand(
     `chmod 700 ${browserLauncherPath(layout.displayNumber)}`,
     ...setupDisplay,
     `xdpyinfo -display ${layout.display} >/dev/null 2>&1 || exit 1`,
+    `if [ ! -f /tmp/rakazo/control-token-${layout.displayNumber} ]; then\n${restoreDesktopSize(layout.display)}\nfi`,
     `mkdir -p /tmp/rakazo ${shellQuote(path.posix.dirname(profile))}`,
     ...browserRunningFunction(profile, pidFile),
     `printf %s ${shellQuote(profile)} >/tmp/rakazo/browser-profile-${layout.displayNumber}`,
@@ -617,6 +665,7 @@ function renderInteractiveScreenCommand(
     stopVncCommand("control", layout),
     // The terminal belongs to the control lease and ends with it.
     stopTerminalCommand(layout),
+    restoreDesktopSize(layout.display),
     `rm -f ${tokenFile}`,
   ].join("\n");
   if (!interactive) {

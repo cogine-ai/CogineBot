@@ -8850,3 +8850,56 @@ msgstr ""
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Show controls"
+msgstr "Show controls"
+
+#: src/components/computer/DesktopDock.tsx
+#: src/pages/Shell.tsx
+msgid "Show desktop"
+msgstr "Show desktop"
+
+#: src/pages/Shell.tsx
+msgid "Full screen"
+msgstr "Full screen"
+
+#: src/pages/Shell.tsx
+msgid "Exit full screen"
+msgstr "Exit full screen"
+
+#: src/pages/Shell.tsx
+msgid "Keyboard shortcuts"
+msgstr "Keyboard shortcuts"
+
+#: src/pages/Shell.tsx
+msgid "Click the remote screen first. Paste text with Ctrl+V or ⌘V. Your browser may intercept other shortcuts."
+msgstr "Click the remote screen first. Paste text with Ctrl+V or ⌘V. Your browser may intercept other shortcuts."
+
+#: src/components/computer/DesktopDock.tsx
+msgid "View screen"
+msgstr "View screen"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window"
+msgstr "Window"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Applications"
+msgstr "Applications"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switch windows"
+msgstr "Switch windows"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Opening T3 Code…"
+msgstr "Opening T3 Code…"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switching window…"
+msgstr "Switching window…"
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window unavailable. Try again."
+msgstr "Window unavailable. Try again."

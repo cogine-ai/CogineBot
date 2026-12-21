@@ -1171,6 +1171,33 @@ export const WorkspaceSaveFailureReasonSchema = z.enum([
 ]);
 export type WorkspaceSaveFailureReason = z.infer<typeof WorkspaceSaveFailureReasonSchema>;
 
+const DesktopWindowId = z.string().regex(/^0x[0-9a-f]{8}$/i);
+export const DesktopWindowActionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({
+    kind: z.literal("resize"),
+    width: z.number().int().min(1).max(16384),
+    height: z.number().int().min(1).max(16384),
+  }),
+  z.strictObject({ kind: z.literal("browser") }),
+  z.strictObject({ kind: z.literal("t3") }),
+  z.strictObject({ kind: z.literal("focus"), id: DesktopWindowId }),
+]);
+export type DesktopWindowAction = z.infer<typeof DesktopWindowActionSchema>;
+export const DesktopWindowStateSchema = z.object({
+  activeId: DesktopWindowId.optional(),
+  t3: z.boolean(),
+  windows: z
+    .array(
+      z.object({
+        id: DesktopWindowId,
+        app: z.enum(["browser", "terminal", "t3", "other"]),
+      }),
+    )
+    .max(64),
+});
+export type DesktopWindowState = z.infer<typeof DesktopWindowStateSchema>;
+
 export const ComputerStatusSchema = z.object({
   botId: Id,
   mode: ComputerModeSchema,

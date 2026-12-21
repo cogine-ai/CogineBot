@@ -3058,6 +3058,7 @@ describe("computer terminal and file transfer", () => {
         yield { type: "exit" as const, code: 0 };
       }),
       listFiles: vi.fn().mockResolvedValue([]),
+      desktopWindows: vi.fn().mockResolvedValue({ t3: true, windows: [] }),
       connectTerminal: vi.fn().mockResolvedValue({
         url: "https://screen.example/vnc.html?path=websockify%3Ftoken%3Dterminal-1",
       }),
@@ -3214,6 +3215,64 @@ describe("computer terminal and file transfer", () => {
     });
     await expect(call("boot", {})).resolves.toMatchObject({ status: 500 });
     expect(prisma.computer.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("scopes desktop windows to a live control lease and a matching owner", async () => {
+    for (const computer of [
+      {},
+      { ...controlled, controlBotId: "bot-2" },
+      { ...controlled, userId: "user-2" },
+      { ...controlled, spaceId: "other" },
+      { ...controlled, controlLeaseExpiresAt: new Date(0) },
+      { ...controlled, restorePending: true },
+      { ...controlled, maintenanceId: "busy" },
+    ]) {
+      const { sandbox, call } = setup(computer);
+      await expect(call("windows", { action: { kind: "list" } })).resolves.toMatchObject({
+        status: 403,
+      });
+      await expect(
+        call("windows", { action: { kind: "resize", width: 800, height: 700 } }),
+      ).resolves.toMatchObject({
+        status: 403,
+      });
+      expect(sandbox.desktopWindows).not.toHaveBeenCalled();
+    }
+  });
+
+  it("only launches T3 on this bot's dedicated computer", async () => {
+    const team = setup(controlled);
+    await expect(team.call("windows", { action: { kind: "t3" } })).resolves.toMatchObject({
+      status: 403,
+    });
+    expect(team.sandbox.desktopWindows).not.toHaveBeenCalled();
+    await expect(team.call("windows", { action: { kind: "list" } })).resolves.toMatchObject({
+      status: 200,
+      body: { json: { t3: false } },
+    });
+    const { sandbox, call } = setup({ ...controlled, scope: "dedicated", homeKey: "bot-1" });
+    await expect(call("windows", { action: { kind: "t3" } })).resolves.toMatchObject({
+      status: 200,
+      body: { json: { t3: true } },
+    });
+    expect(sandbox.desktopWindows).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "sandbox-ref-1" }),
+      { controlToken: "lease-1", action: { kind: "t3" } },
+      expect.objectContaining({ botId: "bot-1" }),
+    );
+  });
+
+  it("uses the current lease for viewport changes and preserves teaching coordinates", async () => {
+    const { call, sandbox, prisma } = setup(controlled);
+    const action = { kind: "resize", width: 771, height: 669 };
+    await expect(call("windows", { action })).resolves.toMatchObject({ status: 200 });
+    expect(sandbox.desktopWindows.mock.calls[0]?.[1]).toEqual({ action, controlToken: "lease-1" });
+    vi.mocked(prisma.taughtSkill.findFirst).mockResolvedValueOnce({ id: "demo" } as never);
+    await expect(call("windows", { action })).resolves.toMatchObject({ status: 200 });
+    expect(sandbox.desktopWindows.mock.calls[1]?.[1]).toEqual({
+      action: { kind: "resize", width: 1280, height: 800 },
+      controlToken: "lease-1",
+    });
   });
 
   it("opens a terminal only for the user holding this bot's control lease", async () => {

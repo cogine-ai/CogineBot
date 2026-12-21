@@ -430,6 +430,7 @@ test("a group computer window observes saving before its next attendance poll", 
 
     await page.getByRole("button", { name: "Close Files", exact: true }).click();
     const viewport = page.getByTestId("computer-viewport");
+    await viewport.getByRole("button", { name: "Show desktop", exact: true }).click();
     await viewport.getByRole("button", { name: "Files", exact: true }).click();
     await expect(viewport.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
   } finally {

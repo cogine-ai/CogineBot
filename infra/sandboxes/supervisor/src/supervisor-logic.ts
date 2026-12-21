@@ -309,6 +309,7 @@ export interface ScreenAssignment {
   controlled?: boolean;
   controlToken?: string;
   controlVersion?: number;
+  desktopReturnWindow?: string;
   working?: boolean;
 }
 

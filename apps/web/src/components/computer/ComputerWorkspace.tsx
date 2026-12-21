@@ -1,35 +1,46 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ComputerStatus } from "@rakazo/contracts";
+import { DEFAULT_COMPUTER_SCREEN } from "@rakazo/core";
 import { Button, cn } from "@rakazo/ui-web";
-import { Folder, Globe, SquareTerminal, X } from "lucide-react";
-import type { PointerEvent, ReactNode, RefObject } from "react";
-import { lazy, Suspense, useCallback, useRef, useState } from "react";
+import { Maximize2, Minimize2, X } from "lucide-react";
+import type { PointerEvent, ReactNode, Ref, RefObject } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { rpc } from "../../lib/rpc";
 import { ErrorBoundary, SectionLoadFailed } from "../ErrorBoundary";
+import type { WorkspaceApp as App } from "./DesktopDock";
+import { DesktopDock, DesktopHome } from "./DesktopDock";
 import { FilesApp } from "./FilesApp";
 import { WorkspaceSaveStatus } from "./WorkspaceSaveStatus";
 
 // xterm is only needed once someone opens the terminal.
 const TerminalApp = lazy(() => import("./TerminalApp"));
 
-type App = "terminal" | "files";
+export type WorkspaceHandle = { show: (app: App | "home") => void };
 type Position = { x: number; y: number };
 
-/**
- * The computer overlay body: the live screen fills the desktop, and a dock opens the
- * terminal and file browser as movable windows on top of it. The browser button tucks the
- * windows away (keeping their sessions) to reveal the screen.
- */
 export function ComputerWorkspace({
+  ref,
   botId,
   computer,
   hasControl,
+  controlReady,
   dock,
   onTakeControl,
   children,
 }: {
+  ref?: Ref<WorkspaceHandle>;
   botId: string;
   computer: ComputerStatus | null;
   hasControl: boolean;
+  controlReady: boolean;
   /** Take control of the screen, resolving false on failure; absent while that is not possible. */
   onTakeControl?: () => Promise<boolean>;
   /** Hidden while teaching so recording captures only the screen. */
@@ -45,29 +56,42 @@ export function ComputerWorkspace({
   const running = computer?.state === "running";
   const shellAvailable = running && Boolean(computer?.terminalAvailable);
   const hasScreen = computer?.kind !== "desktop";
-  const screenVisible = collapsed || open.length === 0;
-  const apps: Array<{ id: App; label: string; icon: ReactNode }> = [
-    { id: "terminal", label: t`Terminal`, icon: <SquareTerminal /> },
-    { id: "files", label: t`Files`, icon: <Folder /> },
-  ];
-
-  const toggle = (app: App) => {
-    if (app === "files") setReadOnlyFiles(false);
-    if (collapsed) {
-      setCollapsed(false);
-      setOpen((current) => [...current.filter((item) => item !== app), app]);
-      return;
-    }
-    setOpen((current) =>
-      current.includes(app) ? current.filter((item) => item !== app) : [...current, app],
-    );
-  };
+  const [home, setHome] = useState(false);
+  const showScreen = useCallback(() => {
+    setHome(false);
+    setCollapsed(true);
+  }, []);
+  const controlled = hasControl && running && dock;
+  const interactive = hasControl && running && computer.kind === "docker" && controlReady;
+  useEffect(() => {
+    if (!interactive || dock) return;
+    // A recording can reuse a control lease that already has a custom resolution.
+    const controller = new AbortController();
+    void rpc.computer
+      .windows(
+        { botId, action: { kind: "resize", ...DEFAULT_COMPUTER_SCREEN } },
+        { signal: controller.signal },
+      )
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [botId, interactive, dock]);
+  // Hide the desktop immediately on hand-back, including on lease expiry.
+  useEffect(() => {
+    if (!controlled) showScreen();
+  }, [controlled, showScreen]);
   const focus = (app: App) =>
     setOpen((current) => [...current.filter((item) => item !== app), app]);
+  const show = (app: App | "home") => {
+    setHome(app === "home");
+    setCollapsed(app === "home");
+    if (app === "home") return;
+    if (app === "files") setReadOnlyFiles(false);
+    focus(app);
+  };
+  useImperativeHandle(ref, () => ({ show }));
   const showFiles = () => {
+    show("files");
     setReadOnlyFiles(true);
-    setCollapsed(false);
-    focus("files");
   };
   const move = useCallback(
     (app: App, position: Position) => setPositions((current) => ({ ...current, [app]: position })),
@@ -83,23 +107,24 @@ export function ComputerWorkspace({
           <WorkspaceSaveStatus computer={computer} onViewFiles={showFiles} />
         </div>
       ) : null}
-      <div ref={desktop} className="relative min-h-0 flex-1 overflow-hidden">
-        {children}
-        {apps
-          .filter((app) => open.includes(app.id))
-          .map((app) => (
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={desktop} className="relative min-h-0 flex-1 overflow-hidden">
+          <div className="h-full" inert={controlled && home}>
+            {children}
+          </div>
+          {open.map((app) => (
             <WorkspaceWindow
-              key={app.id}
-              title={app.label}
+              key={app}
+              title={app === "terminal" ? t`Terminal` : t`Files`}
               hidden={collapsed}
               bounds={desktop}
-              position={positions[app.id] ?? defaultPosition(app.id, desktop.current)}
-              zIndex={10 + open.indexOf(app.id)}
-              onMove={(position) => move(app.id, position)}
-              onFocus={() => focus(app.id)}
-              onClose={() => toggle(app.id)}
+              position={positions[app] ?? defaultPosition(app, desktop.current)}
+              zIndex={10 + open.indexOf(app)}
+              onMove={(position) => move(app, position)}
+              onFocus={() => focus(app)}
+              onClose={() => setOpen((current) => current.filter((item) => item !== app))}
             >
-              {app.id === "terminal" ? (
+              {app === "terminal" ? (
                 <ErrorBoundary fallback={<SectionLoadFailed />}>
                   <Suspense fallback={null}>
                     <TerminalApp
@@ -120,33 +145,23 @@ export function ComputerWorkspace({
               )}
             </WorkspaceWindow>
           ))}
-        <nav className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 gap-1 rounded-2xl border border-border bg-card/90 p-1.5 shadow-lg backdrop-blur">
-          {hasScreen ? (
-            <Button
-              variant="ghost"
-              size="icon-lg"
-              aria-label={t`Browser`}
-              aria-pressed={screenVisible}
-              className={cn("rounded-xl", screenVisible && "bg-accent")}
-              onClick={() => setCollapsed((current) => (open.length ? !current : false))}
-            >
-              <Globe />
-            </Button>
-          ) : null}
-          {apps.map((app) => (
-            <Button
-              key={app.id}
-              variant="ghost"
-              size="icon-lg"
-              aria-label={app.label}
-              aria-pressed={!collapsed && open.includes(app.id)}
-              className={cn("rounded-xl", !collapsed && open.includes(app.id) && "bg-accent")}
-              onClick={() => toggle(app.id)}
-            >
-              {app.icon}
-            </Button>
-          ))}
-        </nav>
+        </div>
+        {controlled && home && <DesktopHome onScreen={showScreen} />}
+        {controlled && (
+          <DesktopDock
+            botId={botId}
+            remote={computer.kind === "docker"}
+            surface={desktop}
+            controlReady={interactive}
+            hasScreen={hasScreen}
+            home={home}
+            open={open}
+            front={collapsed ? undefined : open.at(-1)}
+            onHome={() => show("home")}
+            onScreen={showScreen}
+            onApp={show}
+          />
+        )}
       </div>
     </div>
   );
@@ -184,10 +199,11 @@ function WorkspaceWindow({
   children: ReactNode;
 }) {
   const { t } = useLingui();
+  const [maximized, setMaximized] = useState(true);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if ((event.target as HTMLElement).closest("button")) return;
+    if (maximized || (event.target as HTMLElement).closest("button")) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { dx: event.clientX - position.x, dy: event.clientY - position.y };
   }
@@ -209,14 +225,20 @@ function WorkspaceWindow({
       aria-label={title}
       hidden={hidden}
       className={cn(
-        "absolute h-[min(420px,70%)] w-[min(560px,calc(100%-32px))] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl",
+        "absolute flex-col overflow-hidden bg-card",
+        maximized
+          ? "inset-0"
+          : "h-[min(420px,70%)] w-[min(560px,calc(100%-32px))] rounded-xl border border-border shadow-2xl",
         hidden ? "hidden" : "flex",
       )}
-      style={{ left: position.x, top: position.y, zIndex }}
+      style={maximized ? { zIndex } : { left: position.x, top: position.y, zIndex }}
       onPointerDownCapture={onFocus}
     >
       <div
-        className="flex cursor-grab touch-none items-center gap-2 border-b border-border py-1 pr-1 pl-3 select-none active:cursor-grabbing"
+        className={cn(
+          "flex touch-none items-center gap-2 border-b border-border py-1 pr-1 pl-3 select-none",
+          !maximized && "cursor-grab active:cursor-grabbing",
+        )}
         onPointerDown={startDrag}
         onPointerMove={dragTo}
         onPointerUp={() => {
@@ -224,6 +246,14 @@ function WorkspaceWindow({
         }}
       >
         <span className="flex-1 truncate text-[13px] font-medium text-foreground">{title}</span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={maximized ? t`Restore` : t`Maximize`}
+          onClick={() => setMaximized((value) => !value)}
+        >
+          {maximized ? <Minimize2 /> : <Maximize2 />}
+        </Button>
         <Button
           variant="ghost"
           size="icon-xs"

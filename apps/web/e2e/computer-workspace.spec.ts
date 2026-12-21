@@ -54,7 +54,11 @@ test("the computer workspace browses, uploads, and downloads files over the scre
     contentBase64: Buffer.from("Q3 draft\n").toString("base64"),
   });
   await openComputer(page);
-
+  const viewport = page.getByTestId("computer-viewport");
+  const desktop = viewport.getByRole("button", { name: "Show desktop", exact: true });
+  await desktop.click();
+  await expect(viewport.getByRole("button", { name: "View screen" })).toBeVisible();
+  await captureScreenshot(page, testInfo, "computer-desktop");
   await page
     .getByTestId("computer-viewport")
     .getByRole("button", { name: "Files", exact: true })
@@ -88,6 +92,7 @@ test("the computer workspace browses, uploads, and downloads files over the scre
   expect(saved.suggestedFilename()).toBe("notes.txt");
   expect(await readFile((await saved.path())!, "utf8")).toBe("Quarterly numbers checked.\n");
 
+  await desktop.click();
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   const terminalWindow = page.getByRole("region", { name: "Terminal" });
   await expect(page.getByTestId("computer-terminal")).toBeVisible();
@@ -130,7 +135,13 @@ test("the computer workspace browses, uploads, and downloads files over the scre
 
   // The browser button tucks the windows away without closing their sessions.
   const browser = page.getByRole("button", { name: "Browser", exact: true });
+  await desktop.click();
   await browser.click();
+  const dock = viewport.getByRole("navigation", { name: "Applications" });
+  await expect(dock).toBeVisible();
+  const screen = await viewport.getByTitle("Bot screen").boundingBox();
+  const bar = await dock.boundingBox();
+  expect(screen!.y + screen!.height).toBeLessThanOrEqual(bar!.y + 1);
   await expect(browser).toHaveAttribute("aria-pressed", "true");
   await expect(files).toBeHidden();
   await expect(page.getByRole("region", { name: "Terminal" })).toBeHidden();
@@ -147,6 +158,9 @@ test("the computer workspace browses, uploads, and downloads files over the scre
   // maintenance). The terminal’s explicit Take control action goes straight to the shell.
   await rpc(page, "computer/release", { botId });
   await expect(page.getByText("You have control")).toBeHidden();
+  await expect(terminalWindow).toBeHidden();
+  await expect(dock).toHaveCount(0);
+  await viewport.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(terminalWindow.getByRole("tab", { name: "Shell" })).toHaveCount(0);
   await terminalWindow.getByRole("button", { name: "Take control" }).click();
   await expect(page.getByText("You have control")).toBeVisible();
