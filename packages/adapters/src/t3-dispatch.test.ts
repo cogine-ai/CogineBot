@@ -139,6 +139,29 @@ describe("T3 lossless envelope prompt", () => {
     ).toBe(prompt);
   });
 
+  it("includes bot MEMORY.md durable preferences even without project hint matches", () => {
+    const memory = selectRelevantT3Memory(
+      [
+        { scope: "bot", path: "MEMORY.md", content: "默认中文回复；端口优先使用 8080。" },
+        { scope: "bot", path: "notes/MEMORY.md", content: "提交前先跑单测。" },
+        { scope: "bot", path: "projects/unrelated-app.md", content: "不相关项目笔记" },
+      ],
+      [],
+    );
+    expect(memory.map((m) => m.path)).toEqual(["MEMORY.md", "notes/MEMORY.md"]);
+
+    const prompt = buildT3LosslessEnvelopePrompt({
+      agentPrompt: "修复健康检查接口",
+      ownerVerbatim: "帮我修一下 /api/health",
+      memoryDocs: memory,
+    });
+    expect(prompt).toContain("<durable_preferences_and_project_memory>");
+    expect(prompt).toContain("[bot:MEMORY.md]");
+    expect(prompt).toContain("端口优先使用 8080");
+    expect(prompt).toContain("[bot:notes/MEMORY.md]");
+    expect(prompt).not.toContain("unrelated-app");
+  });
+
   it("includes recent verbatim owner context for short follow-up commands and caps total bytes", () => {
     const prompt = buildT3LosslessEnvelopePrompt({
       agentPrompt: "按方案 B 落地",

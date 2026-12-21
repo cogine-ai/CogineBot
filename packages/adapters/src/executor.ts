@@ -313,6 +313,7 @@ import {
   browserActFromTool,
   browserNavigateFromTool,
   browserResultForModel,
+  browserScreenshotPath,
   browserSnapshotFromTool,
   redactBrowserResult,
 } from "./browser-tools.js";
@@ -2983,6 +2984,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const desktop = bot.computer;
         let cachedProvisionKind: string | undefined;
         let dedicatedT3: string | undefined;
+        let coldWokeDesktop = false;
         if (
           deps.connector &&
           deps.sandbox &&
@@ -3022,6 +3024,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     const computer = await provisionComputer(deps, desktop.id, context, "bot");
                     screenRelease = { computer, context };
                     scheduleComputerSleep(deps.jobs, desktop.id);
+                    coldWokeDesktop = true;
                   }
                   dedicatedT3 = serverId;
                   Object.assign(context, { [cloudComputer]: desktop.id });
@@ -3287,6 +3290,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 serverId: dedicatedT3,
                 computerId: desktop.id,
                 context,
+                forceRefresh: coldWokeDesktop,
+                timeoutMs: coldWokeDesktop ? 12_000 : undefined,
+                retryOnEmpty: coldWokeDesktop,
               }).catch(() => undefined)
             : undefined;
         let whileYouWaited: string | undefined;
@@ -3807,6 +3813,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             "browser_snapshot",
             "browser_act",
             "browser_navigate",
+            "browser_screenshot",
             "save_page",
             "list_files",
             "read_file",
@@ -4124,7 +4131,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           : dedicatedT3 && cloudMode === "inspect"
             ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
             : dedicatedT3 && cloudMode
-              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is a different checkout. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task, launch/send immediately: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never poll, sleep, use desktop GUI (computer_act / computer_observe), or start a file server for T3. `
+              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. "}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the PNG in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
               : "";
         const workspaceInstruction =
           computerKind === "docker"
@@ -7792,21 +7799,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 error: "Read-only Cloud T3 project inspection is unavailable in this run.",
               });
             }
-            const requestedProjectId =
-              typeof args.projectId === "string" ? args.projectId.trim() : "";
-            const missingRequestedProject =
-              Boolean(requestedProjectId) &&
-              !cloudT3Env?.projects.some((project) => project.id === requestedProjectId);
-            if ((!cloudT3Env?.projects.length || missingRequestedProject) && deps.connector) {
-              cloudT3Env = await readCloudT3EnvSnapshot({
-                connector: deps.connector,
-                discoveredTools: discovered,
-                serverId: dedicatedT3,
-                computerId: desktop.id,
-                context,
-                forceRefresh: true,
-              }).catch(() => cloudT3Env);
-            }
             const inspectResult = await inspectCloudT3Project({
               prisma: deps.prisma,
               config: {
@@ -7818,6 +7810,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
               },
               context,
               projects: cloudT3Env?.projects ?? [],
+              refreshProjects: deps.connector
+                ? async () => {
+                    const refreshed = await readCloudT3EnvSnapshot({
+                      connector: deps.connector!,
+                      discoveredTools: discovered,
+                      serverId: dedicatedT3,
+                      computerId: desktop.id,
+                      context,
+                      forceRefresh: true,
+                      timeoutMs: 12_000,
+                    }).catch(() => undefined);
+                    if (refreshed) cloudT3Env = refreshed;
+                    return cloudT3Env?.projects ?? [];
+                  }
+                : undefined,
               args,
               redact: (value) => redactSecrets(value, runSecrets),
             });
@@ -8734,6 +8741,79 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
             }
             return completed;
+          }
+          if (name === "browser_screenshot") {
+            if (heldForTakeover) {
+              return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
+            }
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+              return finish({
+                error: "Teaching is in progress. Stop teaching before using the computer.",
+              });
+            }
+            const outPathResult = browserScreenshotPath(args.path);
+            if ("error" in outPathResult) {
+              return finish({ error: outPathResult.error });
+            }
+            const outPath = outPathResult.path;
+            return computerScreenToolResult(async () => {
+              const computer = await runComputer.get();
+              const observation = await deps.sandbox.observe(computer, context);
+              workspaceCheckpoint.markDirty();
+              await deps.sandbox.writeFile(
+                computer,
+                {
+                  path: resolveBotWorkspacePath(computerMode, bot.id, outPath),
+                  content: observation.image,
+                },
+                context,
+              );
+              let attached:
+                | { artifactId: string; block: Extract<MessageBlock, { kind: "image" | "file" }> }
+                | undefined;
+              if (args.attach !== false && deps.artifacts) {
+                attached = await attachWorkspaceFileToThread(
+                  { prisma: deps.prisma, artifacts: deps.artifacts },
+                  {
+                    spaceId: run.spaceId,
+                    userId: run.userId,
+                    botId: bot.id,
+                    groupId: thread.groupId ?? undefined,
+                    runId: run.id,
+                    filePath: outPath,
+                    mimeType: observation.mimeType,
+                    bytes: observation.image,
+                    operationId: executionId,
+                    name: typeof args.name === "string" ? args.name : undefined,
+                    description:
+                      typeof args.description === "string" ? args.description : undefined,
+                  },
+                );
+                await publishMessage(deps, run, "bot", [attached.block]);
+              }
+              await recordComputerAction(attached ? "attach_file" : "write_file", outPath, {
+                bytes: observation.image.byteLength,
+              });
+              return {
+                ok: true,
+                path: outPath,
+                attached: Boolean(attached),
+                ...(attached ? { artifactId: attached.artifactId } : {}),
+                width: observation.width,
+                height: observation.height,
+                bytes: observation.image.byteLength,
+                ...(observation.activeWindow
+                  ? {
+                      activeWindow: {
+                        id: observation.activeWindow.id,
+                        ...(observation.activeWindow.title
+                          ? { title: redactSecrets(observation.activeWindow.title, runSecrets) }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              };
+            }, finish);
           }
           if (PAGE_BROWSER_TOOL_NAMES.has(name)) {
             if (heldForTakeover) {
@@ -11037,6 +11117,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           "browser_snapshot",
           "browser_act",
           "browser_navigate",
+          "browser_screenshot",
           "save_page",
         ]);
         const repeatedBusyErrorResult = () => ({

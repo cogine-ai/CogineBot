@@ -4,6 +4,7 @@ import {
   browserActFromTool,
   browserNavigateFromTool,
   browserResultForModel,
+  browserScreenshotPath,
   browserSnapshotFromTool,
   parseBrowserActions,
   redactBrowserResult,
@@ -1206,10 +1207,24 @@ describe("browser tools", () => {
 
   it("hides page browser tools when the computer is not graphical", () => {
     const tools = [...PAGE_BROWSER_TOOL_NAMES].map((name) => ({ name }));
-    expect(filterPageBrowserTools(tools, true)).toHaveLength(3);
+    expect(filterPageBrowserTools(tools, true)).toHaveLength(4);
     expect(filterPageBrowserTools(tools, false)).toEqual([]);
     expect(filterPageBrowserTools([{ name: "computer_act" }, ...tools], false)).toEqual([
       { name: "computer_act" },
     ]);
+  });
+
+  it("validates browser_screenshot output paths strictly", () => {
+    expect(browserScreenshotPath(undefined, 1700000000000)).toEqual({
+      path: "screenshots/browser-1700000000000.png",
+    });
+    expect(browserScreenshotPath("screenshots/pomodoro-ui.png")).toEqual({
+      path: "screenshots/pomodoro-ui.png",
+    });
+    expect("error" in browserScreenshotPath("../escape.png")).toBe(true);
+    expect("error" in browserScreenshotPath("/tmp/abs.png")).toBe(true);
+    expect("error" in browserScreenshotPath("project://ui.png")).toBe(true);
+    expect("error" in browserScreenshotPath(".ssh/key.png")).toBe(true);
+    expect("error" in browserScreenshotPath("screenshots/page.jpg")).toBe(true);
   });
 });

@@ -472,6 +472,42 @@ export function browserResultForModel<T>(result: T): T | AgentToolExecutionResul
   return { kind: "agent_tool_result", content: [{ type: "text", text }], details: result };
 }
 
+export function browserScreenshotPath(
+  rawPath: unknown,
+  now = Date.now(),
+): { path: string } | { error: string } {
+  if (rawPath === undefined || rawPath === null || rawPath === "") {
+    return { path: `screenshots/browser-${now}.png` };
+  }
+  if (typeof rawPath !== "string") {
+    return { error: "path must be a relative .png file path inside this bot's home." };
+  }
+  const trimmed = rawPath.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 200 ||
+    trimmed.includes("\0") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("~") ||
+    trimmed.startsWith("project://")
+  ) {
+    return { error: "path must be a relative .png file path inside this bot's home." };
+  }
+  const normalized = trimmed.replaceAll("\\", "/");
+  const segments = normalized.split("/").filter(Boolean);
+  if (
+    segments.length === 0 ||
+    segments.some((segment) => segment === "." || segment === ".." || segment.startsWith("."))
+  ) {
+    return { error: "path cannot contain parent traversal or hidden segments." };
+  }
+  const joined = segments.join("/");
+  if (!/\.png$/i.test(joined)) {
+    return { error: "browser_screenshot path must end with .png." };
+  }
+  return { path: joined };
+}
+
 function formatBrowserResult<T extends { fallback?: "computer_act"; error?: string }>(result: T) {
   if (result.fallback === "computer_act") {
     return {

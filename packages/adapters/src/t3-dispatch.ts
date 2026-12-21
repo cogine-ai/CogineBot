@@ -111,8 +111,15 @@ export function selectRelevantT3Memory(
   return documents.filter((doc) => {
     if (!doc.content.trim()) return false;
     if (doc.scope === "user") return true;
-    const normalized = doc.path.toLowerCase();
-    if (normalized.includes("preference") || normalized.includes("convention")) return true;
+    const normalized = doc.path.trim().replaceAll("\\", "/").toLowerCase();
+    if (
+      normalized === "memory.md" ||
+      normalized.endsWith("/memory.md") ||
+      normalized.includes("preference") ||
+      normalized.includes("convention")
+    ) {
+      return true;
+    }
     return hints.some((hint) => normalized.includes(hint));
   });
 }

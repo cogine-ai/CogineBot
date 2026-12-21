@@ -339,6 +339,34 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "browser_screenshot",
+    description:
+      "Capture a PNG screenshot of the live browser view on this bot's computer, save it into this bot's home, and attach it directly to the chat (default attach: true). Use after browser_navigate or browser_act when the user asks to see a screenshot of a page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Optional relative .png path in this bot's home (default screenshots/browser-<timestamp>.png).",
+        },
+        attach: {
+          type: "boolean",
+          description: "Attach the captured PNG to the current chat (default true).",
+        },
+        name: {
+          type: "string",
+          description: "Optional display name for the attached screenshot.",
+        },
+        description: {
+          type: "string",
+          description: "Optional one-line description for the attached screenshot.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "list_files",
     description:
       "List files and directories in this bot's home. On a Team Computer, relative paths use the bot folder; use shared/... for shared work or bots/... to inspect the Team root.",
@@ -1571,7 +1599,8 @@ export const builtinAgentTools: ConnectorTool[] = [
       properties: {
         projectId: {
           type: "string",
-          description: "The Cloud T3 projectId from the known projects list.",
+          description:
+            "The Cloud T3 projectId from the known projects list (or an unambiguous project title or directory basename).",
         },
         action: {
           type: "string",

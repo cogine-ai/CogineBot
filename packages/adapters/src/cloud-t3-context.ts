@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AdapterContext,
   ConnectorCall,
@@ -15,6 +16,7 @@ import { truncateUtf8 } from "./utf8.js";
 const CLOUD_T3_ENV_CACHE_TTL_MS = 60_000;
 const CLOUD_T3_ENV_CACHE_MAX_ENTRIES = 64;
 const CLOUD_T3_ENV_FETCH_TIMEOUT_MS = 5_000;
+const CLOUD_T3_ENV_RETRY_DELAY_MS = 1_000;
 const INSPECT_TIMEOUT_MS = 8_000;
 const INSPECT_MAX_OUTPUT_BYTES = 16 * 1024;
 
@@ -128,6 +130,9 @@ export async function readCloudT3EnvSnapshot(deps: {
   context: AdapterContext;
   defaultEffort?: string;
   forceRefresh?: boolean;
+  timeoutMs?: number;
+  retryOnEmpty?: boolean;
+  retryDelayMs?: number;
 }): Promise<CloudT3EnvSnapshot | undefined> {
   const key = envCacheKey(deps.serverId, deps.computerId, deps.context);
   const nowMs = performance.now();
@@ -137,6 +142,7 @@ export async function readCloudT3EnvSnapshot(deps: {
       return cached;
     }
   }
+  const fetchTimeoutMs = deps.timeoutMs ?? CLOUD_T3_ENV_FETCH_TIMEOUT_MS;
   const findServerTool = (tools: readonly ConnectorTool[], toolName: string) =>
     tools.find(
       (tool) =>
@@ -144,47 +150,61 @@ export async function readCloudT3EnvSnapshot(deps: {
         tool.route.resourceId === deps.serverId &&
         tool.route.toolName === toolName,
     );
-  let projectListTool = findServerTool(deps.discoveredTools, "t3_project_list");
-  let capabilitiesTool = findServerTool(deps.discoveredTools, T3_CAPABILITIES_TOOL);
-  if ((!projectListTool || !capabilitiesTool) && deps.connector.discoverCatalogTools) {
-    const catalogTools = await deps.connector
-      .discoverCatalogTools(deps.context)
-      .catch(() => [] as ConnectorTool[]);
-    projectListTool ??= findServerTool(catalogTools, "t3_project_list");
-    capabilitiesTool ??= findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
+
+  const attemptRead = async (refreshCatalog: boolean) => {
+    let projectListTool = findServerTool(deps.discoveredTools, "t3_project_list");
+    let capabilitiesTool = findServerTool(deps.discoveredTools, T3_CAPABILITIES_TOOL);
+    if (
+      (refreshCatalog || !projectListTool || !capabilitiesTool) &&
+      deps.connector.discoverCatalogTools
+    ) {
+      const catalogTools = await deps.connector
+        .discoverCatalogTools(deps.context)
+        .catch(() => [] as ConnectorTool[]);
+      projectListTool ??= findServerTool(catalogTools, "t3_project_list");
+      capabilitiesTool ??= findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
+    }
+    if (!projectListTool && !capabilitiesTool) {
+      return {
+        projects: [] as CloudT3ProjectInfo[],
+        modelContext: undefined as string | undefined,
+      };
+    }
+    const [projectsOutcome, capabilitiesOutcome] = await Promise.allSettled([
+      projectListTool
+        ? runConnectorRead(deps.connector, projectListTool, deps.context, fetchTimeoutMs)
+        : Promise.resolve(undefined),
+      capabilitiesTool
+        ? runConnectorRead(deps.connector, capabilitiesTool, deps.context, fetchTimeoutMs)
+        : Promise.resolve(undefined),
+    ]);
+    const projectsPayload =
+      projectsOutcome.status === "fulfilled" ? t3ToolPayload(projectsOutcome.value) : undefined;
+    const capabilitiesPayload =
+      capabilitiesOutcome.status === "fulfilled"
+        ? t3ToolPayload(capabilitiesOutcome.value)
+        : undefined;
+    return {
+      projects: parseCloudT3Projects(projectsPayload),
+      modelContext: capabilitiesPayload
+        ? formatT3ModelContext(capabilitiesPayload, deps.defaultEffort)
+        : undefined,
+    };
+  };
+
+  let { projects, modelContext } = await attemptRead(false);
+  if (projects.length === 0 && deps.retryOnEmpty && !deps.context.signal.aborted) {
+    try {
+      await delay(deps.retryDelayMs ?? CLOUD_T3_ENV_RETRY_DELAY_MS, undefined, {
+        signal: deps.context.signal,
+      });
+    } catch {
+      return undefined;
+    }
+    const retry = await attemptRead(true);
+    if (retry.projects.length > 0) projects = retry.projects;
+    if (retry.modelContext) modelContext = retry.modelContext;
   }
-  if (!projectListTool && !capabilitiesTool) return undefined;
-
-  const [projectsOutcome, capabilitiesOutcome] = await Promise.allSettled([
-    projectListTool
-      ? runConnectorRead(
-          deps.connector,
-          projectListTool,
-          deps.context,
-          CLOUD_T3_ENV_FETCH_TIMEOUT_MS,
-        )
-      : Promise.resolve(undefined),
-    capabilitiesTool
-      ? runConnectorRead(
-          deps.connector,
-          capabilitiesTool,
-          deps.context,
-          CLOUD_T3_ENV_FETCH_TIMEOUT_MS,
-        )
-      : Promise.resolve(undefined),
-  ]);
-
-  const projectsPayload =
-    projectsOutcome.status === "fulfilled" ? t3ToolPayload(projectsOutcome.value) : undefined;
-  const capabilitiesPayload =
-    capabilitiesOutcome.status === "fulfilled"
-      ? t3ToolPayload(capabilitiesOutcome.value)
-      : undefined;
-
-  const projects = parseCloudT3Projects(projectsPayload);
-  const modelContext = capabilitiesPayload
-    ? formatT3ModelContext(capabilitiesPayload, deps.defaultEffort)
-    : undefined;
   if (projects.length === 0 && !modelContext) return undefined;
 
   const snapshot: CloudT3EnvSnapshot = {
@@ -464,11 +484,32 @@ finally:
     os.close(root_fd)
 `;
 
+export function resolveCloudT3Project(
+  projects: readonly CloudT3ProjectInfo[],
+  requested: string,
+): { project?: CloudT3ProjectInfo; ambiguous?: CloudT3ProjectInfo[] } {
+  const query = requested.trim();
+  if (!query) return {};
+  const exactId = projects.find((item) => item.id === query);
+  if (exactId) return { project: exactId };
+  const lower = query.toLowerCase();
+  const matches = projects.filter((item) => {
+    const title = item.title.trim().toLowerCase();
+    const root = item.workspaceRoot.toLowerCase();
+    const basename = item.workspaceRoot.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
+    return title === lower || basename === lower || root === lower;
+  });
+  if (matches.length === 1) return { project: matches[0] };
+  if (matches.length > 1) return { ambiguous: matches };
+  return {};
+}
+
 export async function inspectCloudT3Project(deps: {
   prisma: PrismaClient;
   config: CloudRegistration;
   context: AdapterContext;
   projects: readonly CloudT3ProjectInfo[];
+  refreshProjects?: () => Promise<readonly CloudT3ProjectInfo[]>;
   args: Record<string, unknown>;
   redact?: (value: string) => string;
 }): Promise<Record<string, unknown>> {
@@ -480,10 +521,21 @@ export async function inspectCloudT3Project(deps: {
     };
   }
   const input = parsed.data;
-  const project = deps.projects.find((item) => item.id === input.projectId);
+  let projects = deps.projects;
+  let resolved = resolveCloudT3Project(projects, input.projectId);
+  if ((!projects.length || (!resolved.project && !resolved.ambiguous)) && deps.refreshProjects) {
+    projects = await deps.refreshProjects().catch(() => projects);
+    resolved = resolveCloudT3Project(projects, input.projectId);
+  }
+  if (resolved.ambiguous?.length) {
+    return {
+      error: `Ambiguous T3 project "${input.projectId}". Matching projects: ${resolved.ambiguous.map((p) => `${p.id} (${p.title})`).join(", ")}.`,
+    };
+  }
+  const project = resolved.project;
   if (!project) {
     return {
-      error: `Unknown T3 projectId "${input.projectId}". Known projectIds: ${deps.projects.map((p) => p.id).join(", ") || "none"}.`,
+      error: `Unknown T3 projectId "${input.projectId}". Known projects: ${projects.map((p) => `${p.id} (${p.title})`).join(", ") || "none"}.`,
     };
   }
   if (!deps.config.botId || !deps.config.computerId) {
