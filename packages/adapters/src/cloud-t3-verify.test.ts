@@ -262,7 +262,10 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(r1?.retried).toBe(true);
     expect(r1?.updatedBindingAt).toBeInstanceOf(Date);
     expect(sendSpy).toHaveBeenCalledTimes(1);
-    expect(sendSpy.mock.calls[0]![3]).toEqual({ recordOwnerSteering: false });
+    expect(sendSpy.mock.calls[0]![3]).toEqual({
+      recordOwnerSteering: false,
+      enforceApprovalPolicy: true,
+    });
     expect(sendSpy.mock.calls[0]![1]).toContain("[Automated Verification Retry 1/2]");
 
     const r2 = await verifier(binding, observation, lyingReadPayload);
@@ -360,7 +363,12 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     } as unknown as PrismaClient;
 
     const appendSpy = vi.fn().mockResolvedValue({ id: "ev-1" });
-    const sendSpy = vi.fn().mockResolvedValue({ ok: false, code: "UNAVAILABLE", message: "503" });
+    const sendSpy = vi.fn().mockResolvedValue({
+      ok: false,
+      code: "FORBIDDEN",
+      message: "requires approval",
+      preDispatch: true,
+    });
     const failingPayload = {
       thread: { threadId: "mcp:t1", status: "completed", latestRunId: "run-1" },
       items: [
@@ -416,12 +424,60 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(res?.retried).toBe(false);
     expect(res?.updatedBindingAt).toBeInstanceOf(Date);
     expect(res?.evidenceSummary).toContain("1 unrecovered failure(s)");
-    // Durable reservation is appended BEFORE send, and a matching release event is appended on definite rejection.
+    // Durable reservation is appended BEFORE send, and released ONLY on definite pre-dispatch rejection.
     expect(appendSpy).toHaveBeenCalledTimes(2);
     expect(appendSpy.mock.calls[0]?.[0]?.payload).toMatchObject({ t3AutoRetryBindingId: "bind-2" });
     expect(appendSpy.mock.calls[1]?.[0]?.payload).toMatchObject({
       t3AutoRetryReleasedBindingId: "bind-2",
     });
+
+    // On an ambiguous transport/connector failure (no preDispatch flag), keep reservation consumed.
+    appendSpy.mockClear();
+    const transportFailVerifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: failingPayload }),
+      controller: {
+        send: vi.fn().mockResolvedValue({
+          ok: false,
+          code: "SERVICE_UNAVAILABLE",
+          message: "timeout after send",
+        }),
+        interrupt: vi.fn(),
+      },
+      events: { append: appendSpy },
+      maxAutoRetries: 2,
+    });
+    const transportRes = await transportFailVerifier(
+      {
+        id: "bind-2",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t1",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m1"],
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done" },
+      },
+      failingPayload,
+    );
+    expect(transportRes?.retried).toBe(false);
+    expect(transportRes?.updatedBindingAt).toBeInstanceOf(Date);
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    expect(appendSpy.mock.calls[0]?.[0]?.payload).toMatchObject({ t3AutoRetryBindingId: "bind-2" });
 
     // On an ambiguous throw from controller.send, keep reservation consumed (fail-closed) and preserve updatedBindingAt.
     appendSpy.mockClear();

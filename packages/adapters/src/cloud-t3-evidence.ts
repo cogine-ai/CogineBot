@@ -407,8 +407,34 @@ try:
             p = subprocess.run(base_cmd + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, text=True, env=git_env)
             return p.returncode, p.stdout
         rc_s, status = run_git(["status", "--short"])
-        rc_st, stat_out = run_git(["diff", "--no-ext-diff", "--no-textconv", "--stat"])
-        rc_d, diff_out = run_git(["diff", "--no-ext-diff", "--no-textconv", "--no-color"])
+        _, unstaged_stat = run_git(["diff", "--no-ext-diff", "--no-textconv", "--stat"])
+        _, unstaged_diff = run_git(["diff", "--no-ext-diff", "--no-textconv", "--no-color"])
+        _, staged_stat = run_git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--stat"])
+        _, staged_diff = run_git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color"])
+        stat_parts = []
+        diff_parts = []
+        if unstaged_stat.strip():
+            stat_parts.append(unstaged_stat.strip())
+        if staged_stat.strip():
+            stat_parts.append("[staged]\n" + staged_stat.strip())
+        if unstaged_diff.strip():
+            diff_parts.append(unstaged_diff.strip())
+        if staged_diff.strip():
+            diff_parts.append("# Staged diff\n" + staged_diff.strip())
+        if not diff_parts:
+            rc_ts, head_ts = run_git(["log", "-1", "--format=%ct"])
+            try:
+                if rc_ts == 0 and head_ts.strip() and int(head_ts.strip()) >= int(time.time() - window_secs):
+                    _, head_stat = run_git(["show", "--no-ext-diff", "--no-textconv", "--stat", "--format=oneline", "HEAD"])
+                    _, head_diff = run_git(["show", "--no-ext-diff", "--no-textconv", "--no-color", "--format=", "HEAD"])
+                    if head_stat.strip():
+                        stat_parts.append("[latest commit]\n" + head_stat.strip())
+                    if head_diff.strip():
+                        diff_parts.append("# Latest commit diff\n" + head_diff.strip())
+            except ValueError:
+                pass
+        stat_out = "\n".join(stat_parts)
+        diff_out = "\n\n".join(diff_parts)
         if len(diff_out) > MAX_DIFF:
             diff_out = diff_out[:MAX_DIFF] + "\n... [diff truncated]"
         print(json.dumps({

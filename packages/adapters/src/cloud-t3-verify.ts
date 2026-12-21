@@ -421,10 +421,11 @@ export function createCloudT3Verifier(deps: {
         }
         if (reserved) {
           const fixPrompt = buildStructuredRetryPrompt(verdict, claimed.attempt, maxRetries);
-          let sent: { ok: boolean } | undefined;
+          let sent: { ok: boolean; preDispatch?: boolean } | undefined;
           try {
             sent = await deps.controller.send(controlBinding, fixPrompt, signal, {
               recordOwnerSteering: false,
+              enforceApprovalPolicy: true,
             });
           } catch (error) {
             getLogger().warn("Cloud T3 auto-retry send threw; falling back to user wake", {
@@ -442,9 +443,10 @@ export function createCloudT3Verifier(deps: {
             });
             return { retried: true, updatedBindingAt };
           }
-          // Release the reserved slot ONLY on a definite dispatch rejection (`sent.ok === false`).
-          // Keep it consumed on an ambiguous throw where T3 may already have accepted the turn.
-          if (sent && !sent.ok) {
+          // Release the reserved slot ONLY on a definite pre-dispatch rejection (`preDispatch === true`).
+          // Keep it consumed on ambiguous transport/connector failures or throws where T3 may already
+          // have accepted the turn.
+          if (sent && !sent.ok && sent.preDispatch === true) {
             try {
               await deps.events.append({
                 spaceId: binding.spaceId,
