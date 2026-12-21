@@ -1,5 +1,6 @@
 import type { AgentRunRequest, ConnectorTool } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
+import { renderAgentMemoryContext } from "./memory-context.js";
 import { compileMemoryPacket, selectMemoryPacketDocuments } from "./memory-packet.js";
 import { SUBAGENT_MEMORY_MAX_BYTES } from "./pi-agent-tools.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
@@ -416,6 +417,58 @@ describe("compileMemoryPacket adversarial security, isolation, and priority pack
         maxBytes: Number.POSITIVE_INFINITY,
       }),
     ).toBe("");
+  });
+
+  it("preserves canonical slugs ending in .md and filters expired project facts in parent renderAgentMemoryContext", () => {
+    const mdRepoSlug = resolveCanonicalProjectSlug({
+      workspaceRoot: "/home/rakazo/t3-projects/guide.md",
+    });
+    expect(mdRepoSlug).toBe("guide.md");
+
+    const mdPacket = compileMemoryPacket({
+      documents: [
+        { scope: "bot", path: "projects/guide.md", content: "WRONG_GUIDE_REPO" },
+        { scope: "bot", path: "projects/guide.md.md", content: "RIGHT_GUIDE_MD_REPO" },
+      ],
+      target: "t3",
+      projectSlugs: [mdRepoSlug!],
+      maxBytes: 4096,
+    });
+    expect(mdPacket).toContain("RIGHT_GUIDE_MD_REPO");
+    expect(mdPacket).not.toContain("WRONG_GUIDE_REPO");
+
+    const now = new Date("2026-12-21T00:00:00Z");
+    const parentContext = renderAgentMemoryContext(
+      [
+        {
+          id: "doc-foo",
+          scope: "bot",
+          path: "projects/foo.md",
+          revision: 1,
+          updatedAt: "2026-12-01T00:00:00Z",
+          content: [
+            "- [key:test_cmd:stale] old-runner <!-- verified:2026-10-01T00:00:00Z ttl:30d -->",
+            "- [key:test_cmd:fresh] pytest -q <!-- verified:2026-12-10T00:00:00Z ttl:30d -->",
+          ].join("\n"),
+        },
+        {
+          id: "doc-expired-only",
+          scope: "bot",
+          path: "projects/expired-only.md",
+          revision: 1,
+          updatedAt: "2026-10-01T00:00:00Z",
+          content:
+            "- [key:test_cmd:dead] dead-runner <!-- verified:2026-10-01T00:00:00Z ttl:30d -->",
+        },
+      ],
+      [],
+      32 * 1024,
+      now,
+    );
+    expect(parentContext).toContain("pytest -q");
+    expect(parentContext).not.toContain("old-runner");
+    expect(parentContext).not.toContain("dead-runner");
+    expect(parentContext).not.toContain("projects/expired-only.md");
   });
 
   it("sorts within each tier by newest updatedAt/revision and continues past oversized headers", () => {

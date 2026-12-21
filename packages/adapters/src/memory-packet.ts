@@ -65,8 +65,9 @@ function normalizeProjectSlugSet(projectSlugs?: readonly string[]): Set<string> 
       if (resolved) set.add(resolved);
       continue;
     }
-    const stem = trimmed.toLowerCase().endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
-    const clean = normalizeProjectSlugCandidate(stem);
+    // Preserve bare canonical slugs verbatim (including repos named e.g. `guide.md`);
+    // `projects/<slug>.md` document paths are already handled in the slash branch above.
+    const clean = normalizeProjectSlugCandidate(trimmed);
     if (clean) set.add(clean);
   }
   return set;
