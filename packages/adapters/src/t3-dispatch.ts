@@ -79,6 +79,7 @@ function supportsRootWorkspace(schema: unknown): boolean {
 const LOSSLESS_ENVELOPE_MARKER = "<owner_verbatim_request>";
 const MAX_T3_ENVELOPE_BYTES = 28 * 1024;
 const MAX_MEMORY_EXCERPT_BYTES = 4 * 1024;
+const MAX_ROOT_BOT_MEMORY_BYTES = 1536;
 const MAX_PRIOR_OWNER_BYTES = 4 * 1024;
 
 export type T3EnvelopeMemoryDoc = {
@@ -97,9 +98,14 @@ function redactSecretStrings(text: string, secrets: readonly string[]): string {
   return out;
 }
 
+function isRootBotMemoryPath(doc: Pick<T3EnvelopeMemoryDoc, "scope" | "path">): boolean {
+  return doc.scope === "bot" && doc.path.trim().replaceAll("\\", "/").toLowerCase() === "memory.md";
+}
+
 /**
- * Select durable user preferences and project-scoped bot memory relevant to a T3 launch.
- * Never includes arbitrary unrelated bot notes.
+ * Select durable user preferences, project-scoped bot memory, and root bot MEMORY.md relevant to
+ * a T3 launch, ordered by priority so user/project docs are never starved by general bot memory.
+ * Never includes arbitrary unrelated or nested project MEMORY.md notes.
  */
 export function selectRelevantT3Memory(
   documents: readonly T3EnvelopeMemoryDoc[],
@@ -108,20 +114,31 @@ export function selectRelevantT3Memory(
   const hints = projectHints
     .map((hint) => hint.trim().toLowerCase())
     .filter((hint) => hint.length >= 2);
-  return documents.filter((doc) => {
-    if (!doc.content.trim()) return false;
-    if (doc.scope === "user") return true;
-    const normalized = doc.path.trim().replaceAll("\\", "/").toLowerCase();
-    if (
-      normalized === "memory.md" ||
-      normalized.endsWith("/memory.md") ||
-      normalized.includes("preference") ||
-      normalized.includes("convention")
-    ) {
-      return true;
+  const userDocs: T3EnvelopeMemoryDoc[] = [];
+  const projectDocs: T3EnvelopeMemoryDoc[] = [];
+  const preferenceDocs: T3EnvelopeMemoryDoc[] = [];
+  const rootBotMemoryDocs: T3EnvelopeMemoryDoc[] = [];
+
+  for (const doc of documents) {
+    if (!doc.content.trim()) continue;
+    if (doc.scope === "user") {
+      userDocs.push(doc);
+      continue;
     }
-    return hints.some((hint) => normalized.includes(hint));
-  });
+    const normalized = doc.path.trim().replaceAll("\\", "/").toLowerCase();
+    if (normalized === "memory.md") {
+      rootBotMemoryDocs.push(doc);
+      continue;
+    }
+    if (hints.some((hint) => normalized.includes(hint))) {
+      projectDocs.push(doc);
+      continue;
+    }
+    if (normalized.includes("preference") || normalized.includes("convention")) {
+      preferenceDocs.push(doc);
+    }
+  }
+  return [...userDocs, ...projectDocs, ...preferenceDocs, ...rootBotMemoryDocs];
 }
 
 /**
@@ -155,15 +172,26 @@ export function buildT3LosslessEnvelopePrompt(input: {
     for (const doc of input.memoryDocs) {
       const header = `[${doc.scope}:${doc.path}]\n`;
       const body = redactSecretStrings(doc.content.trim(), secrets);
+      const isRootBotMemory = isRootBotMemoryPath(doc);
+      const docBudget = isRootBotMemory
+        ? Math.min(remainingMem, MAX_ROOT_BOT_MEMORY_BYTES)
+        : remainingMem;
       const entry = `${header}${body}`;
       const size = byteLength(entry);
-      if (size <= remainingMem) {
+      if (size <= docBudget) {
         pieces.push(entry);
         remainingMem -= size + 2;
-      } else if (remainingMem > byteLength(header) + 64) {
-        pieces.push(`${header}${truncateUtf8(body, remainingMem - byteLength(header))}`);
-        break;
-      } else {
+      } else if (docBudget > byteLength(header) + 64) {
+        const truncatedBody = truncateUtf8(
+          body,
+          docBudget - byteLength(header),
+          isRootBotMemory ? "end" : "start",
+        );
+        const truncatedEntry = `${header}${truncatedBody}`;
+        pieces.push(truncatedEntry);
+        remainingMem -= byteLength(truncatedEntry) + 2;
+        if (!isRootBotMemory) break;
+      } else if (!isRootBotMemory) {
         break;
       }
     }

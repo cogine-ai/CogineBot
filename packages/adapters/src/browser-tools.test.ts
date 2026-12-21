@@ -1215,16 +1215,46 @@ describe("browser tools", () => {
   });
 
   it("validates browser_screenshot output paths strictly", () => {
-    expect(browserScreenshotPath(undefined, 1700000000000)).toEqual({
-      path: "screenshots/browser-1700000000000.png",
+    expect(browserScreenshotPath(undefined, { now: 1700000000000, mimeType: "image/png" })).toEqual(
+      {
+        path: "screenshots/browser-1700000000000.png",
+      },
+    );
+    expect(
+      browserScreenshotPath(undefined, { now: 1700000000000, mimeType: "image/jpeg" }),
+    ).toEqual({
+      path: "screenshots/browser-1700000000000.jpg",
     });
-    expect(browserScreenshotPath("screenshots/pomodoro-ui.png")).toEqual({
-      path: "screenshots/pomodoro-ui.png",
+    expect(browserScreenshotPath("screenshots/pomodoro-ui.png", { mimeType: "image/png" })).toEqual(
+      {
+        path: "screenshots/pomodoro-ui.png",
+      },
+    );
+    expect(
+      browserScreenshotPath("screenshots/pomodoro-ui.jpeg", { mimeType: "image/jpeg" }),
+    ).toEqual({
+      path: "screenshots/pomodoro-ui.jpeg",
     });
     expect("error" in browserScreenshotPath("../escape.png")).toBe(true);
     expect("error" in browserScreenshotPath("/tmp/abs.png")).toBe(true);
+    expect("error" in browserScreenshotPath("\\\\unc\\share.png")).toBe(true);
+    expect("error" in browserScreenshotPath("\\leading-backslash.png")).toBe(true);
+    expect("error" in browserScreenshotPath("screenshots/bad\nname.png")).toBe(true);
     expect("error" in browserScreenshotPath("project://ui.png")).toBe(true);
     expect("error" in browserScreenshotPath(".ssh/key.png")).toBe(true);
-    expect("error" in browserScreenshotPath("screenshots/page.jpg")).toBe(true);
+    expect(
+      "error" in browserScreenshotPath("screenshots/page.png", { mimeType: "image/jpeg" }),
+    ).toBe(true);
+    expect(
+      "error" in browserScreenshotPath("screenshots/page.jpg", { mimeType: "image/png" }),
+    ).toBe(true);
+    expect("error" in browserScreenshotPath("screenshots/page.webp")).toBe(true);
+    expect("error" in browserScreenshotPath("bots/other-bot/shot.png", { teamBotOnly: true })).toBe(
+      true,
+    );
+    expect("error" in browserScreenshotPath("shared/shot.png", { teamBotOnly: true })).toBe(true);
+    expect(browserScreenshotPath("shots/shot.png", { teamBotOnly: true })).toEqual({
+      path: "shots/shot.png",
+    });
   });
 });

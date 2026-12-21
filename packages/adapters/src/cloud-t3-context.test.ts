@@ -185,6 +185,93 @@ describe("cloud-t3-context", () => {
     clearCloudT3EnvCache();
   });
 
+  it("does not cache a modelContext-only snapshot with empty projects across calls", async () => {
+    clearCloudT3EnvCache();
+    const projectListTool: ConnectorTool = {
+      name: "mcp__ct3__t3_project_list",
+      description: "List T3 projects",
+      inputSchema: {},
+      route: { connectorId: "mcp", resourceId: "ct3-srv", toolName: "t3_project_list" },
+    };
+    const capabilitiesTool: ConnectorTool = {
+      name: "mcp__ct3__orchestrator_capabilities",
+      description: "Capabilities",
+      inputSchema: {},
+      route: { connectorId: "mcp", resourceId: "ct3-srv", toolName: "orchestrator_capabilities" },
+    };
+    let projectCalls = 0;
+    const connector = {
+      execute: async function* (call: { route?: { toolName?: string } }) {
+        if (call.route?.toolName === "orchestrator_capabilities") {
+          yield {
+            type: "result" as const,
+            data: {
+              providers: [
+                {
+                  driverKind: "opencode",
+                  providerInstanceId: "opencode:default",
+                  canRunChildTask: true,
+                  models: [{ id: "opencode/fast-model" }],
+                },
+              ],
+            },
+          };
+          return;
+        }
+        projectCalls += 1;
+        if (projectCalls === 1) {
+          yield { type: "result" as const, data: { projects: [] } };
+          return;
+        }
+        yield {
+          type: "result" as const,
+          data: {
+            projects: [
+              {
+                id: "proj-1",
+                title: "T3-Starter",
+                workspaceRoot: "/home/rakazo/T3-Starter",
+                repositoryIdentity: null,
+                deletedAt: null,
+              },
+            ],
+          },
+        };
+      },
+    };
+    const context: AdapterContext = {
+      operationId: "op-cache",
+      traceId: "tr-cache",
+      spaceId: "space-1",
+      userId: "user-1",
+      botId: "bot-1",
+      signal: new AbortController().signal,
+    };
+
+    const first = await readCloudT3EnvSnapshot({
+      connector,
+      discoveredTools: [projectListTool, capabilitiesTool],
+      serverId: "ct3-srv",
+      computerId: "comp-1",
+      context,
+    });
+    expect(first?.projects).toEqual([]);
+    expect(first?.modelContext).toContain("opencode/fast-model");
+
+    // Second call (without forceRefresh) must NOT hit cache because first had projects: [].
+    const second = await readCloudT3EnvSnapshot({
+      connector,
+      discoveredTools: [projectListTool, capabilitiesTool],
+      serverId: "ct3-srv",
+      computerId: "comp-1",
+      context,
+    });
+    expect(projectCalls).toBe(2);
+    expect(second?.projects).toHaveLength(1);
+    expect(second?.projects[0]?.id).toBe("proj-1");
+    clearCloudT3EnvCache();
+  });
+
   it("auto-refreshes stale/empty projects in inspectCloudT3Project and resolves title fallback", async () => {
     const refreshProjects = vi.fn(async () => [
       {

@@ -697,7 +697,15 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       executorFinalText: "Started server and captured pomodoro-ui.png.",
     });
     expect(nonCodePrompt).toContain("Detected code changes in this turn: no");
-    expect(nonCodePrompt).toContain("NEVER penalize missing unit tests");
+    expect(nonCodePrompt).toContain(
+      'FIRST: Return `verdict: "fail"` if the latest requirement explicitly asked for code',
+    );
+    expect(nonCodePrompt).toContain(
+      "ONLY IF the latest requirement itself was a non-code helper task",
+    );
+    expect(nonCodePrompt.indexOf("FIRST: Return")).toBeLessThan(
+      nonCodePrompt.indexOf("ONLY IF the latest requirement"),
+    );
     expect(nonCodePrompt).toContain("primarily against the latest requirement");
 
     // End-to-end verifier: non-code helper turn passes cleanly without false-alarm retry.
@@ -794,7 +802,9 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(result?.retried).toBe(false);
     expect(result?.evidenceSummary).toContain("PASS");
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(judgePrompts[0]).toContain("NEVER penalize missing unit tests");
+    expect(judgePrompts[0]).toContain(
+      "ONLY IF the latest requirement itself was a non-code helper task",
+    );
 
     // Failed command on a non-code turn STILL deterministically fails before cold review.
     const failedHelperPayload = {

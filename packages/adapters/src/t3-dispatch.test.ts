@@ -139,16 +139,26 @@ describe("T3 lossless envelope prompt", () => {
     ).toBe(prompt);
   });
 
-  it("includes bot MEMORY.md durable preferences even without project hint matches", () => {
+  it("prioritizes user/project/preference docs ahead of root bot MEMORY.md, rejects nested MEMORY.md, and tail-caps bot MEMORY.md at 1.5 KiB", () => {
+    const oldEntries = `OLD_ENTRY_START ${"x".repeat(2200)}`;
+    const newestEntry = "NEWEST_PREF: 端口优先使用 8080，默认中文回复。";
     const memory = selectRelevantT3Memory(
       [
-        { scope: "bot", path: "MEMORY.md", content: "默认中文回复；端口优先使用 8080。" },
-        { scope: "bot", path: "notes/MEMORY.md", content: "提交前先跑单测。" },
+        { scope: "bot", path: "MEMORY.md", content: `${oldEntries}\n${newestEntry}` },
+        { scope: "bot", path: "projects/other/MEMORY.md", content: "其他项目的私有笔记" },
+        { scope: "bot", path: "conventions.md", content: "统一使用 TypeScript 严格模式。" },
+        { scope: "bot", path: "projects/demo-app.md", content: "测试命令: pnpm test" },
+        { scope: "user", path: "preferences.md", content: "回复保持简洁。" },
         { scope: "bot", path: "projects/unrelated-app.md", content: "不相关项目笔记" },
       ],
-      [],
+      ["demo-app"],
     );
-    expect(memory.map((m) => m.path)).toEqual(["MEMORY.md", "notes/MEMORY.md"]);
+    expect(memory.map((m) => `${m.scope}:${m.path}`)).toEqual([
+      "user:preferences.md",
+      "bot:projects/demo-app.md",
+      "bot:conventions.md",
+      "bot:MEMORY.md",
+    ]);
 
     const prompt = buildT3LosslessEnvelopePrompt({
       agentPrompt: "修复健康检查接口",
@@ -156,10 +166,27 @@ describe("T3 lossless envelope prompt", () => {
       memoryDocs: memory,
     });
     expect(prompt).toContain("<durable_preferences_and_project_memory>");
+    expect(prompt).toContain("[user:preferences.md]");
+    expect(prompt).toContain("[bot:projects/demo-app.md]");
+    expect(prompt).toContain("[bot:conventions.md]");
     expect(prompt).toContain("[bot:MEMORY.md]");
-    expect(prompt).toContain("端口优先使用 8080");
-    expect(prompt).toContain("[bot:notes/MEMORY.md]");
+    expect(prompt).toContain(newestEntry);
+    expect(prompt).not.toContain("OLD_ENTRY_START");
+    expect(prompt).not.toContain("projects/other/MEMORY.md");
     expect(prompt).not.toContain("unrelated-app");
+
+    // Even if bot:MEMORY.md is passed first, capping it to 1536 bytes preserves trailing user/project docs.
+    const reversedPrompt = buildT3LosslessEnvelopePrompt({
+      agentPrompt: "修复健康检查接口",
+      ownerVerbatim: "帮我修一下 /api/health",
+      memoryDocs: [
+        { scope: "bot", path: "MEMORY.md", content: `${oldEntries}\n${newestEntry}` },
+        { scope: "user", path: "preferences.md", content: "USER_PREF_MUST_SURVIVE" },
+      ],
+    });
+    expect(reversedPrompt).toContain(newestEntry);
+    expect(reversedPrompt).not.toContain("OLD_ENTRY_START");
+    expect(reversedPrompt).toContain("USER_PREF_MUST_SURVIVE");
   });
 
   it("includes recent verbatim owner context for short follow-up commands and caps total bytes", () => {

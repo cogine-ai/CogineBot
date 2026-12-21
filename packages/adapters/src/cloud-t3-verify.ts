@@ -156,8 +156,8 @@ export function buildColdReviewPrompt(input: {
     "## Judgment Rules",
     ...(nonCodeTurn
       ? [
-          "- This turn made NO code changes and had ZERO failed commands (pure inspection, preview, screenshot, server-start, or ops helper turn). Evaluate ONLY against the actual requested task — NEVER penalize missing unit tests or zero code diffs on a non-code turn.",
-          '- Still return `verdict: "fail"` if the latest requirement explicitly asked for code changes that were not made, or if the requested non-code action itself failed.',
+          '- FIRST: Return `verdict: "fail"` if the latest requirement explicitly asked for code, configuration, or test changes and none were made, OR if the requested non-code action itself failed.',
+          "- ONLY IF the latest requirement itself was a non-code helper task (inspection, screenshot, preview, server-start, or ops), evaluate strictly against that actual request without requiring unit tests or code diffs.",
         ]
       : [
           '- Return `verdict: "fail"` ONLY for concrete, verified gaps: unrecovered failed tests/commands, missing explicitly requested endpoints/files/tests, or obvious logic/security bugs visible in the diff.',

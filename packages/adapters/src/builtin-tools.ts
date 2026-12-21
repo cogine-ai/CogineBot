@@ -341,18 +341,18 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "browser_screenshot",
     description:
-      "Capture a PNG screenshot of the live browser view on this bot's computer, save it into this bot's home, and attach it directly to the chat (default attach: true). Use after browser_navigate or browser_act when the user asks to see a screenshot of a page.",
+      "Capture a screenshot image of the live browser view on this bot's computer, save it into this bot's home, and attach it directly to the chat (default attach: true). Use after browser_navigate or browser_act when the user asks to see a screenshot of a page.",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
           description:
-            "Optional relative .png path in this bot's home (default screenshots/browser-<timestamp>.png).",
+            "Optional relative .png or .jpg path in this bot's home matching the capture format (default screenshots/browser-<timestamp>.png or .jpg).",
         },
         attach: {
           type: "boolean",
-          description: "Attach the captured PNG to the current chat (default true).",
+          description: "Attach the captured screenshot to the current chat (default true).",
         },
         name: {
           type: "string",

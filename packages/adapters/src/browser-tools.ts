@@ -472,28 +472,42 @@ export function browserResultForModel<T>(result: T): T | AgentToolExecutionResul
   return { kind: "agent_tool_result", content: [{ type: "text", text }], details: result };
 }
 
+function hasAsciiControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
 export function browserScreenshotPath(
   rawPath: unknown,
-  now = Date.now(),
+  options?: {
+    mimeType?: "image/png" | "image/jpeg";
+    now?: number;
+    teamBotOnly?: boolean;
+  },
 ): { path: string } | { error: string } {
+  const mimeType = options?.mimeType;
+  const defaultExt = mimeType === "image/jpeg" ? "jpg" : "png";
   if (rawPath === undefined || rawPath === null || rawPath === "") {
-    return { path: `screenshots/browser-${now}.png` };
+    return { path: `screenshots/browser-${options?.now ?? Date.now()}.${defaultExt}` };
   }
   if (typeof rawPath !== "string") {
-    return { error: "path must be a relative .png file path inside this bot's home." };
+    return { error: "path must be a relative screenshot image path inside this bot's home." };
   }
   const trimmed = rawPath.trim();
-  if (
-    !trimmed ||
-    trimmed.length > 200 ||
-    trimmed.includes("\0") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("~") ||
-    trimmed.startsWith("project://")
-  ) {
-    return { error: "path must be a relative .png file path inside this bot's home." };
-  }
   const normalized = trimmed.replaceAll("\\", "/");
+  if (
+    !normalized ||
+    normalized.length > 200 ||
+    hasAsciiControlChars(normalized) ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("~") ||
+    normalized.startsWith("project://")
+  ) {
+    return { error: "path must be a relative screenshot image path inside this bot's home." };
+  }
   const segments = normalized.split("/").filter(Boolean);
   if (
     segments.length === 0 ||
@@ -501,9 +515,20 @@ export function browserScreenshotPath(
   ) {
     return { error: "path cannot contain parent traversal or hidden segments." };
   }
+  if (options?.teamBotOnly && (segments[0] === "bots" || segments[0] === "shared")) {
+    return { error: "Screenshot path must stay inside this bot's own home folder." };
+  }
   const joined = segments.join("/");
-  if (!/\.png$/i.test(joined)) {
-    return { error: "browser_screenshot path must end with .png." };
+  if (mimeType === "image/jpeg") {
+    if (!/\.jpe?g$/i.test(joined)) {
+      return { error: "browser_screenshot path must end with .jpg or .jpeg for JPEG captures." };
+    }
+  } else if (mimeType === "image/png") {
+    if (!/\.png$/i.test(joined)) {
+      return { error: "browser_screenshot path must end with .png for PNG captures." };
+    }
+  } else if (!/\.(?:png|jpe?g)$/i.test(joined)) {
+    return { error: "browser_screenshot path must end with .png, .jpg, or .jpeg." };
   }
   return { path: joined };
 }

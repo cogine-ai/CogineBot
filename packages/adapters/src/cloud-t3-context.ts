@@ -161,8 +161,14 @@ export async function readCloudT3EnvSnapshot(deps: {
       const catalogTools = await deps.connector
         .discoverCatalogTools(deps.context)
         .catch(() => [] as ConnectorTool[]);
-      projectListTool ??= findServerTool(catalogTools, "t3_project_list");
-      capabilitiesTool ??= findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
+      const freshProjectListTool = findServerTool(catalogTools, "t3_project_list");
+      const freshCapabilitiesTool = findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
+      projectListTool = refreshCatalog
+        ? (freshProjectListTool ?? projectListTool)
+        : (projectListTool ?? freshProjectListTool);
+      capabilitiesTool = refreshCatalog
+        ? (freshCapabilitiesTool ?? capabilitiesTool)
+        : (capabilitiesTool ?? freshCapabilitiesTool);
     }
     if (!projectListTool && !capabilitiesTool) {
       return {
@@ -212,18 +218,20 @@ export async function readCloudT3EnvSnapshot(deps: {
     ...(modelContext ? { modelContext } : {}),
     cachedAtMs: performance.now(),
   };
-  if (envCache.size >= CLOUD_T3_ENV_CACHE_MAX_ENTRIES) {
-    for (const [entryKey, entry] of envCache) {
-      if (snapshot.cachedAtMs - entry.cachedAtMs >= CLOUD_T3_ENV_CACHE_TTL_MS) {
-        envCache.delete(entryKey);
+  if (projects.length > 0) {
+    if (envCache.size >= CLOUD_T3_ENV_CACHE_MAX_ENTRIES) {
+      for (const [entryKey, entry] of envCache) {
+        if (snapshot.cachedAtMs - entry.cachedAtMs >= CLOUD_T3_ENV_CACHE_TTL_MS) {
+          envCache.delete(entryKey);
+        }
+      }
+      if (envCache.size >= CLOUD_T3_ENV_CACHE_MAX_ENTRIES) {
+        const oldest = envCache.keys().next().value;
+        if (oldest) envCache.delete(oldest);
       }
     }
-    if (envCache.size >= CLOUD_T3_ENV_CACHE_MAX_ENTRIES) {
-      const oldest = envCache.keys().next().value;
-      if (oldest) envCache.delete(oldest);
-    }
+    envCache.set(key, snapshot);
   }
-  envCache.set(key, snapshot);
   return snapshot;
 }
 
