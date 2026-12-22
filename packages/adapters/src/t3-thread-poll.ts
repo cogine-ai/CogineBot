@@ -48,9 +48,23 @@ import { extractT3WatchdogSnapshot, feedT3WatchdogSignal } from "./t3-watchdog.j
 
 const t3WatchdogStates = new Map<string, T3WatchdogState>();
 const t3ProgressStates = new Map<string, T3ProgressState>();
+const t3ActivityScanCursors = new Map<string, { runId: string; cursor: number }>();
 const MAX_T3_WATCHDOG_STATES = 2_000;
-const MAX_T3_WATCHDOG_ACTIVITY_PAGES = 6;
+const MAX_T3_WATCHDOG_ACTIVITY_PAGES = 16;
 const T3_WATCHDOG_OVERLAP_ITEMS = 20;
+
+function setT3ActivityScanCursor(
+  bindingId: string,
+  entry: { runId: string; cursor: number } | null,
+): void {
+  t3ActivityScanCursors.delete(bindingId);
+  if (!entry) return;
+  if (t3ActivityScanCursors.size >= MAX_T3_WATCHDOG_STATES) {
+    const oldest = t3ActivityScanCursors.keys().next().value;
+    if (oldest !== undefined) t3ActivityScanCursors.delete(oldest);
+  }
+  t3ActivityScanCursors.set(bindingId, entry);
+}
 
 function latestUserMessagePosition(readData: unknown): number | null {
   if (!readData || typeof readData !== "object" || Array.isArray(readData)) return null;
@@ -60,11 +74,21 @@ function latestUserMessagePosition(readData: unknown): number | null {
   for (const rawItem of rawItems) {
     if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
     const item = rawItem as Record<string, unknown>;
+    const type = typeof item.type === "string" ? item.type.toLowerCase() : "";
     const kind = typeof item.kind === "string" ? item.kind.toLowerCase() : "";
     const role = typeof item.role === "string" ? item.role.toLowerCase() : "";
+    const createdBy = typeof item.createdBy === "string" ? item.createdBy.toLowerCase() : "";
     const pos =
       typeof item.position === "number" && Number.isFinite(item.position) ? item.position : null;
-    if (pos !== null && (kind === "user_message" || kind === "user" || role === "user")) {
+    if (
+      pos !== null &&
+      (type === "user_message" ||
+        type === "user" ||
+        kind === "user_message" ||
+        kind === "user" ||
+        role === "user" ||
+        createdBy === "user")
+    ) {
       if (latest === null || pos > latest) latest = pos;
     }
   }
@@ -79,12 +103,16 @@ async function readT3WatchdogActivityData(
   activeRunId: string,
 ): Promise<unknown | null> {
   const userAnchor = latestUserMessagePosition(initialReadData);
+  const savedScan = t3ActivityScanCursors.get(binding.id);
+  const scanCursor = savedScan?.runId === activeRunId ? savedScan.cursor : null;
   let cursor =
     prev?.runId === activeRunId && prev.lastPosition !== null
       ? Math.max(0, prev.lastPosition - T3_WATCHDOG_OVERLAP_ITEMS)
-      : userAnchor !== null
-        ? Math.max(0, userAnchor - 1)
-        : 0;
+      : scanCursor !== null
+        ? Math.max(0, scanCursor - T3_WATCHDOG_OVERLAP_ITEMS)
+        : userAnchor !== null
+          ? Math.max(0, userAnchor - 1)
+          : 0;
   const itemsByPosition = new Map<number, Record<string, unknown>>();
   const unpositionedItems: Record<string, unknown>[] = [];
   let hasMore = false;
@@ -116,9 +144,14 @@ async function readT3WatchdogActivityData(
     cursor = maxPos;
   }
 
-  // If activity pagination did not reach the live tail within the page bound, skip this
-  // watchdog tick rather than evaluating stale history and firing a false silent-stall alert.
-  if (hasMore) return null;
+  // If activity pagination did not reach the live tail within the page bound (e.g. a marathon
+  // 1,000+ item thread right after worker restart), persist the scan cursor so the next poll
+  // resumes forward instead of resetting to 0 forever, while skipping this tick to avoid false stalls.
+  if (hasMore) {
+    setT3ActivityScanCursor(binding.id, { runId: activeRunId, cursor });
+    return null;
+  }
+  setT3ActivityScanCursor(binding.id, null);
 
   const mergedItems = [
     ...Array.from(itemsByPosition.entries())
@@ -451,6 +484,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
       ) {
         setT3WatchdogState(bindingId, null);
         setT3ProgressState(bindingId, null);
+        setT3ActivityScanCursor(bindingId, null);
       }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
