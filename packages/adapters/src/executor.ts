@@ -6113,21 +6113,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const genericBatch = batch !== undefined && !managedBatch;
           const requiresUnattendedApproval =
-            (genericBatch &&
+            !dedicatedCloudT3Read &&
+            ((genericBatch &&
               unattendedTriggerToolRequiresApproval(
                 run.trigger,
                 wireToolName,
                 viaConnector,
                 declaredReadOnly,
               )) ||
-            approvalTools.some((tool) =>
-              unattendedTriggerToolRequiresApproval(
-                run.trigger,
-                tool.toolName,
-                viaConnector,
-                tool.readOnly,
-              ),
-            );
+              approvalTools.some((tool) =>
+                unattendedTriggerToolRequiresApproval(
+                  run.trigger,
+                  tool.toolName,
+                  viaConnector,
+                  tool.readOnly,
+                ),
+              ));
           const memoryWriteGated =
             !viaConnector && (await memoryWriteNeedsApproval(name, () => trust.isTainted()));
           const scheduleUpdateTarget =
@@ -6171,10 +6172,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             memoryWriteGated ||
             routineUpdateGated ||
             siteGate === "new" ||
-            (genericBatch && toolRequiresApproval(wireToolName, viaConnector, declaredReadOnly)) ||
-            approvalTools.some((tool) =>
-              toolRequiresApproval(tool.toolName, viaConnector, tool.readOnly),
-            );
+            (!dedicatedCloudT3Read &&
+              ((genericBatch &&
+                toolRequiresApproval(wireToolName, viaConnector, declaredReadOnly)) ||
+                approvalTools.some((tool) =>
+                  toolRequiresApproval(tool.toolName, viaConnector, tool.readOnly),
+                )));
           const gated = requiresApprovalByDefault || connectorReadGated;
           const historyActionNeedsApproval =
             historyEvidence !== undefined &&
