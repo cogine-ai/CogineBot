@@ -20,6 +20,8 @@ import {
 } from "./cloud-t3-mcp.js";
 import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
+import type { T3ProgressState } from "./t3-progress.js";
+import { extractT3ProgressSnapshot, feedT3ProgressSignal } from "./t3-progress.js";
 import {
   applyT3Observation,
   observesDifferentWorkPoolRun,
@@ -45,6 +47,7 @@ import type { T3WatchdogState } from "./t3-watchdog.js";
 import { extractT3WatchdogSnapshot, feedT3WatchdogSignal } from "./t3-watchdog.js";
 
 const t3WatchdogStates = new Map<string, T3WatchdogState>();
+const t3ProgressStates = new Map<string, T3ProgressState>();
 const MAX_T3_WATCHDOG_STATES = 2_000;
 const MAX_T3_WATCHDOG_ACTIVITY_PAGES = 6;
 const T3_WATCHDOG_OVERLAP_ITEMS = 20;
@@ -138,6 +141,16 @@ function setT3WatchdogState(bindingId: string, state: T3WatchdogState | null): v
     if (oldest !== undefined) t3WatchdogStates.delete(oldest);
   }
   t3WatchdogStates.set(bindingId, state);
+}
+
+function setT3ProgressState(bindingId: string, state: T3ProgressState | null): void {
+  t3ProgressStates.delete(bindingId);
+  if (!state) return;
+  if (t3ProgressStates.size >= MAX_T3_WATCHDOG_STATES) {
+    const oldest = t3ProgressStates.keys().next().value;
+    if (oldest !== undefined) t3ProgressStates.delete(oldest);
+  }
+  t3ProgressStates.set(bindingId, state);
 }
 
 /** Longest wait between failed reads of one thread. */
@@ -373,6 +386,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         deps.prisma.bot
       ) {
         const prev = t3WatchdogStates.get(bindingId) ?? null;
+        const prevProgress = t3ProgressStates.get(bindingId) ?? null;
         const activityData = await readT3WatchdogActivityData(
           deps.readThread,
           binding,
@@ -390,6 +404,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
               now: new Date(now),
             })
           : null;
+        let watchdogAlerted = false;
         if (snapshot) {
           const evaluated = await feedT3WatchdogSignal(
             { prisma: deps.prisma, jobs: deps.jobs },
@@ -400,7 +415,34 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
             getLogger().warn("T3 mid-flight watchdog signal failed", error);
             return null;
           });
-          if (evaluated) setT3WatchdogState(bindingId, evaluated.nextState);
+          if (evaluated) {
+            setT3WatchdogState(bindingId, evaluated.nextState);
+            watchdogAlerted = Boolean(evaluated.alert);
+          }
+        }
+        if (activityData && !binding.workPoolRunId && !watchdogAlerted) {
+          const progressSnapshot = extractT3ProgressSnapshot(activityData, {
+            t3ThreadId: binding.t3ThreadId,
+            environmentId: binding.environmentId,
+            serverId: binding.serverId,
+            runId: observation.activeRunId,
+            title: observation.title ?? binding.title,
+            status: observation.status,
+            runStartedAt: observation.runStartedAt ?? null,
+            now: new Date(now),
+          });
+          if (progressSnapshot) {
+            const evaluatedProgress = await feedT3ProgressSignal(
+              { prisma: deps.prisma, jobs: deps.jobs },
+              { spaceId: binding.spaceId, userId: binding.userId, botId: binding.botId },
+              prevProgress,
+              progressSnapshot,
+            ).catch((error) => {
+              getLogger().warn("T3 mid-flight progress signal failed", error);
+              return null;
+            });
+            if (evaluatedProgress) setT3ProgressState(bindingId, evaluatedProgress.nextState);
+          }
         }
       } else if (
         isT3TerminalStatus(observation.status) ||
@@ -408,6 +450,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         observation.pending !== null
       ) {
         setT3WatchdogState(bindingId, null);
+        setT3ProgressState(bindingId, null);
       }
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,

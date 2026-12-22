@@ -153,6 +153,69 @@ it("permits scoped t3_thread_send on holding-backed wakes with strict thread, mo
   ).toBe(true);
 });
 
+it("scopes signal_pool readTargets strictly to DB-verified bindings for t3_thread_read only", () => {
+  const signalAccess = {
+    threadId: "bound-primary",
+    environmentId: "desktop",
+    readTargets: [{ threadId: "bound-secondary", environmentId: undefined }],
+  };
+  const signalCtx = { ...base, [cloudAccess]: signalAccess };
+
+  expect(cloudWakeAllowedTools(signalAccess, "full-access")).toEqual(new Set(["t3_thread_read"]));
+  // Primary and secondary DB-verified bindings are readable with exact environmentId matching.
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-primary", environmentId: "desktop" },
+    }),
+  ).toBe(true);
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-secondary" },
+    }),
+  ).toBe(true);
+  // Unlisted threadId or mismatched environmentId are rejected.
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "injected-from-signal", environmentId: "desktop" },
+    }),
+  ).toBe(false);
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-secondary", environmentId: "desktop" },
+    }),
+  ).toBe(false);
+  // Write tools remain strictly forbidden on signal_pool read-only access (including readTargets).
+  for (const forbidden of ["t3_thread_send", "t3_thread_launch", "t3_thread_interrupt"]) {
+    expect(
+      permitsCloud(registration, server, signalCtx, {
+        name: forbidden,
+        args: { threadId: "bound-primary", environmentId: "desktop" },
+      }),
+    ).toBe(false);
+    expect(
+      permitsCloud(registration, server, signalCtx, {
+        name: forbidden,
+        args: { threadId: "bound-secondary" },
+      }),
+    ).toBe(false);
+  }
+  // Even if allowSend were enabled on primary, readTargets never allow t3_thread_send.
+  const mixedCtx = {
+    ...base,
+    [cloudAccess]: { ...signalAccess, allowSend: true, sendsUsed: 0, maxSendsInRun: 1 },
+  };
+  expect(
+    permitsCloud(registration, server, mixedCtx, {
+      name: "t3_thread_send",
+      args: { threadId: "bound-secondary", message: "sneaky send" },
+    }),
+  ).toBe(false);
+});
+
 it("enforces open non-standing holding and consecutive auto-send budget since latest owner message", async () => {
   const holdingCreatedAt = new Date("2026-12-21T10:00:00Z");
   const ownerMessageAt = new Date("2026-12-21T10:30:00Z");

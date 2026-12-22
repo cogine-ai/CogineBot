@@ -1,0 +1,494 @@
+import type { PrismaClient } from "@rakazo/db";
+import { describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_T3_PROGRESS_POLICY,
+  evaluateMidFlightT3Progress,
+  extractT3ProgressSnapshot,
+  feedT3ProgressSignal,
+  t3ProgressDedupeKey,
+} from "./t3-progress.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
+
+describe("mid-flight T3 progress signals", () => {
+  it("emits a milestone_commit signal on completed git commit, redacts secrets, and ignores failed/dry-run/prior-turn commits", () => {
+    const start = new Date("2026-12-22T10:00:00.000Z");
+    const now = new Date("2026-12-22T10:06:00.000Z");
+    const secret = ["sk", "or", "v1", "0123456789abcdef".repeat(4)].join("-");
+
+    const rawRead = {
+      thread: {
+        threadId: "t3-pulseops-1",
+        title: "PulseOps M1-M4",
+        status: "running",
+        activeRunId: "run-2",
+        latestRunId: "run-2",
+      },
+      recentRuns: [
+        {
+          runId: "run-2",
+          status: "running",
+          startedAt: start.toISOString(),
+        },
+      ],
+      items: [
+        // Prior turn commit (before latest user_message) must be ignored.
+        {
+          position: 1,
+          type: "command_execution",
+          title: 'git commit -m "old turn"',
+          status: "completed",
+          text: "[main 1111111] old turn",
+        },
+        {
+          position: 2,
+          type: "user_message",
+          createdBy: "user",
+          text: "Build M1 to M4",
+        },
+        // Dry-run and failed commits must be ignored.
+        {
+          position: 3,
+          type: "command_execution",
+          title: 'git commit --dry-run -m "preview"',
+          status: "completed",
+          text: "Changes to be committed",
+        },
+        {
+          position: 4,
+          type: "command_execution",
+          title: 'git commit -m "broken"',
+          status: "failed",
+          exitCode: 1,
+          text: "nothing to commit",
+        },
+        {
+          position: 5,
+          type: "file_change",
+          title: "src/probe.mjs",
+          updatedAt: "2026-12-22T10:03:00.000Z",
+        },
+        {
+          position: 6,
+          type: "command_execution",
+          title: "node --test test/probe.test.mjs",
+          status: "completed",
+          text: "ok 12/12",
+          updatedAt: "2026-12-22T10:04:00.000Z",
+        },
+        {
+          position: 7,
+          type: "command_execution",
+          title: `git commit -m "feat: M1 probe engine ${secret}"`,
+          status: "completed",
+          text: `[main 7e0d4b8] feat: M1 probe engine ${secret}\n 5 files changed, 420 insertions(+)`,
+          updatedAt: "2026-12-22T10:05:00.000Z",
+        },
+      ],
+    };
+
+    const snapshot = extractT3ProgressSnapshot(rawRead, {
+      t3ThreadId: "t3-pulseops-1",
+      environmentId: "env-1",
+      serverId: "ct30123456789abcdef0123456789abcd",
+      runId: "run-2",
+      status: "running",
+      now,
+    });
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.commits).toHaveLength(1);
+    expect(snapshot?.commits[0]?.position).toBe(7);
+    expect(snapshot?.commits[0]?.commitLine).toContain("[main 7e0d4b8]");
+    expect(snapshot?.commits[0]?.commitLine).not.toContain(secret);
+    expect(snapshot?.completedTestCommands).toHaveLength(1);
+
+    const evaluated = evaluateMidFlightT3Progress(null, snapshot!);
+    expect(evaluated.signal).not.toBeNull();
+    expect(evaluated.signal?.reason).toBe("milestone_commit");
+    expect(evaluated.signal?.dedupeKey).toBe(t3ProgressDedupeKey("run-2", "commit", 7));
+    expect(evaluated.signal?.summary).toContain("[main 7e0d4b8]");
+    expect(evaluated.signal?.summary).toContain("node --test test/probe.test.mjs");
+    expect(evaluated.signal?.summary).not.toContain(secret);
+    expect(evaluated.signal?.metadata).toMatchObject({
+      reason: "milestone_commit",
+      runId: "run-2",
+      t3ThreadId: "t3-pulseops-1",
+      environmentId: "env-1",
+      newCommits: 1,
+      totalReportedCommits: 1,
+    });
+  });
+
+  it("coalesces commits during cooldown across sliding windows and emits once cooldown expires", () => {
+    const t0 = new Date("2026-12-22T10:00:00.000Z");
+    const first = evaluateMidFlightT3Progress(null, {
+      runId: "run-coal",
+      t3ThreadId: "t3-coal",
+      title: "PulseOps",
+      status: "running",
+      now: t0,
+      runStartedAt: t0,
+      lastPosition: 10,
+      lastUpdatedAt: t0,
+      commits: [
+        {
+          position: 10,
+          command: "git commit -m M1",
+          commitLine: "[main a111111] M1",
+          updatedAt: t0,
+        },
+      ],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [8, 9],
+      recentFiles: ["src/a.ts"],
+      completedCommandPositions: [10],
+    });
+    expect(first.signal?.reason).toBe("milestone_commit");
+
+    // 1 minute later (inside 3m cooldown): a second commit lands at pos 15.
+    const t1 = new Date(t0.getTime() + 60_000);
+    const duringCooldown = evaluateMidFlightT3Progress(first.nextState, {
+      runId: "run-coal",
+      t3ThreadId: "t3-coal",
+      title: "PulseOps",
+      status: "running",
+      now: t1,
+      runStartedAt: t0,
+      lastPosition: 16,
+      lastUpdatedAt: t1,
+      commits: [
+        {
+          position: 10,
+          command: "git commit -m M1",
+          commitLine: "[main a111111] M1",
+          updatedAt: t0,
+        },
+        {
+          position: 15,
+          command: "git commit -m M2",
+          commitLine: "[main b222222] M2",
+          updatedAt: t1,
+        },
+      ],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [12, 13, 14],
+      recentFiles: ["src/b.ts"],
+      completedCommandPositions: [15],
+    });
+    expect(duringCooldown.signal).toBeNull();
+    expect(duringCooldown.nextState?.pendingCommits).toHaveLength(1);
+
+    // 3m05s after first report: activity window has slid past pos 15 (only pos 40..45 visible).
+    // The accumulated commit at pos 15 must NOT be lost!
+    const t2 = new Date(t0.getTime() + DEFAULT_T3_PROGRESS_POLICY.milestoneCooldownMs + 5_000);
+    const afterCooldown = evaluateMidFlightT3Progress(duringCooldown.nextState, {
+      runId: "run-coal",
+      t3ThreadId: "t3-coal",
+      title: "PulseOps",
+      status: "running",
+      now: t2,
+      runStartedAt: t0,
+      lastPosition: 45,
+      lastUpdatedAt: t2,
+      commits: [],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [41, 42],
+      recentFiles: ["src/c.ts"],
+      completedCommandPositions: [44],
+    });
+    expect(afterCooldown.signal?.reason).toBe("milestone_commit");
+    expect(afterCooldown.signal?.dedupeKey).toBe(t3ProgressDedupeKey("run-coal", "commit", 15));
+    expect(afterCooldown.signal?.summary).toContain("[main b222222] M2");
+    expect(afterCooldown.signal?.metadata.fileChangesSinceLastReport).toBe(5);
+    expect(afterCooldown.nextState?.pendingCommits).toHaveLength(0);
+  });
+
+  it("emits periodic_progress after 10m of substantial work without commits, and stays silent on trivial activity or terminal status", () => {
+    const start = new Date("2026-12-22T10:00:00.000Z");
+
+    // 5 minutes with 4 file edits -> below 10m interval, no signal yet.
+    const tick1 = evaluateMidFlightT3Progress(null, {
+      runId: "run-periodic",
+      t3ThreadId: "t3-periodic",
+      title: "Refactor engine",
+      status: "running",
+      now: new Date(start.getTime() + 5 * 60_000),
+      runStartedAt: start,
+      lastPosition: 10,
+      lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
+      commits: [],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [3, 4],
+      recentFiles: ["src/a.ts", "src/b.ts"],
+      completedCommandPositions: [],
+    });
+    expect(tick1.signal).toBeNull();
+
+    // 10m00s with only 2 total edits and 0 tests -> below threshold (3), stays silent.
+    const trivial = evaluateMidFlightT3Progress(tick1.nextState, {
+      runId: "run-periodic",
+      t3ThreadId: "t3-periodic",
+      title: "Refactor engine",
+      status: "running",
+      now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs),
+      runStartedAt: start,
+      lastPosition: 10,
+      lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
+      commits: [],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [3, 4],
+      recentFiles: ["src/a.ts", "src/b.ts"],
+      completedCommandPositions: [],
+    });
+    expect(trivial.signal).toBeNull();
+
+    // 1 more file edit + passing test at 10m30s -> emits periodic_progress.
+    const checkpoint = evaluateMidFlightT3Progress(trivial.nextState, {
+      runId: "run-periodic",
+      t3ThreadId: "t3-periodic",
+      title: "Refactor engine",
+      status: "running",
+      now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs + 30_000),
+      runStartedAt: start,
+      lastPosition: 12,
+      lastUpdatedAt: new Date(start.getTime() + 10 * 60_000 + 25_000),
+      commits: [],
+      assistantMessages: [],
+      completedTestCommands: [
+        { position: 12, command: "pnpm test", excerpt: "40 passed", updatedAt: null },
+      ],
+      fileChangePositions: [11],
+      recentFiles: ["src/c.ts"],
+      completedCommandPositions: [12],
+    });
+    expect(checkpoint.signal?.reason).toBe("periodic_progress");
+    expect(checkpoint.signal?.summary).toContain("3 file edits");
+    expect(checkpoint.signal?.summary).toContain("pnpm test");
+
+    // Terminal status clears state.
+    const done = evaluateMidFlightT3Progress(checkpoint.nextState, {
+      runId: "run-periodic",
+      t3ThreadId: "t3-periodic",
+      status: "completed",
+      now: new Date(start.getTime() + 15 * 60_000),
+      lastPosition: 13,
+      lastUpdatedAt: null,
+      commits: [],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [],
+      recentFiles: [],
+      completedCommandPositions: [],
+    });
+    expect(done).toEqual({ nextState: null, signal: null });
+  });
+
+  it("wires into pollT3Thread with zero extra MCP calls and skips work-pool bindings", async () => {
+    const enqueuedRows: Array<Record<string, unknown>> = [];
+    const seen = new Set<string>();
+    const makePrisma = (workPoolRunId: string | null) =>
+      ({
+        t3ThreadBinding: {
+          findUnique: vi.fn(async () => ({
+            id: workPoolRunId ? "binding-wp-1" : "binding-prog-1",
+            spaceId: "space-1",
+            userId: "user-1",
+            botId: "bot-1",
+            threadId: "thread-1",
+            serverId: "ct30123456789abcdef0123456789abcd",
+            t3ThreadId: workPoolRunId ? "t3-wp-1" : "t3-prog-1",
+            environmentId: null,
+            title: "PulseOps",
+            status: "running",
+            runId: "run-live-1",
+            terminalRunId: null,
+            pendingKey: null,
+            pendingRequestId: null,
+            pendingSequence: 0,
+            watching: true,
+            nextCheckAt: null,
+            errorCount: 0,
+            wakeKey: null,
+            wakeRunId: null,
+            wakeAttempts: 0,
+            workPoolRunId,
+            messagePosition: null,
+            messageId: null,
+            updatedAt: new Date("2026-12-22T10:00:00.000Z"),
+          })),
+          update: vi.fn(async () => undefined),
+          updateMany: vi.fn(async () => ({ count: 1 })),
+        },
+        bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+        thread: { updateMany: vi.fn(async () => ({ count: 1 })) },
+        spaceMember: { findUnique: vi.fn(async () => ({ id: "sm-1" })) },
+        task: { create: vi.fn(async () => ({ id: "task-1" })) },
+        run: {
+          findUnique: vi.fn(async () => null),
+          create: vi.fn(async () => ({ id: "run-1" })),
+        },
+        botSignal: {
+          createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const row of data) {
+              const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                enqueuedRows.push(row);
+                count += 1;
+              }
+            }
+            return { count };
+          }),
+        },
+        $transaction: vi.fn(async <T>(fn: (tx: unknown) => Promise<T>) =>
+          fn(makePrisma(workPoolRunId)),
+        ),
+        $queryRaw: vi.fn(async () => []),
+      }) as unknown as PrismaClient;
+
+    const jobs = { enqueue: vi.fn(async () => undefined) };
+    const events = {
+      append: vi.fn(async () => ({ seq: 1 })),
+      notify: vi.fn(async () => undefined),
+    };
+
+    const readCalls: Array<unknown> = [];
+    const readThread = vi.fn(async (_binding: unknown, page?: unknown) => {
+      readCalls.push(page ?? "summary");
+      return {
+        ok: true as const,
+        data: {
+          thread: {
+            threadId: "t3-prog-1",
+            title: "PulseOps",
+            status: "running",
+            activeRunId: "run-live-1",
+            latestRunId: "run-live-1",
+            pendingRequestCount: 0,
+          },
+          recentRuns: [
+            { runId: "run-live-1", status: "running", startedAt: new Date().toISOString() },
+          ],
+          items: [
+            { position: 1, type: "user_message", createdBy: "user", text: "Build M1" },
+            { position: 2, type: "file_change", title: "src/app.mjs" },
+            {
+              position: 3,
+              type: "command_execution",
+              title: 'git commit -m "feat: M1"',
+              status: "completed",
+              text: "[main c333333] feat: M1",
+            },
+          ],
+          hasMore: false,
+        },
+      };
+    });
+
+    // 1. Personal owner binding: emits 1 deduped progress signal using only the existing 2 reads (summary + activity).
+    await pollT3Thread(
+      {
+        prisma: makePrisma(null),
+        jobs: jobs as never,
+        events: events as never,
+        readThread,
+      },
+      "binding-prog-1",
+    );
+    expect(readCalls).toHaveLength(2);
+    expect(enqueuedRows).toHaveLength(1);
+    expect(enqueuedRows[0]).toMatchObject({
+      source: "t3",
+      trusted: false,
+      dedupeKey: t3ProgressDedupeKey("run-live-1", "commit", 3),
+    });
+
+    // 2. Work-pool binding: never emits a progress signal into the owner's signal pool.
+    enqueuedRows.length = 0;
+    await pollT3Thread(
+      {
+        prisma: makePrisma("wp-run-1"),
+        jobs: jobs as never,
+        events: events as never,
+        readThread,
+      },
+      "binding-wp-1",
+    );
+    expect(enqueuedRows).toHaveLength(0);
+  });
+
+  it("deduplicates repeated feedT3ProgressSignal calls cleanly", async () => {
+    const now = new Date("2026-12-22T10:10:00.000Z");
+    const seen = new Set<string>();
+    const prisma = {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+      botSignal: {
+        createMany: vi.fn(
+          async ({
+            data,
+          }: {
+            data: Array<{ botId: string; source: string; dedupeKey: string }>;
+          }) => {
+            let count = 0;
+            for (const row of data) {
+              const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                count += 1;
+              }
+            }
+            return { count };
+          },
+        ),
+      },
+    } as unknown as Pick<PrismaClient, "bot" | "botSignal">;
+    const jobs = { enqueue: vi.fn(async () => undefined) };
+
+    const snapshot = {
+      runId: "run-dedupe",
+      t3ThreadId: "t3-dedupe",
+      title: "Dedupe test",
+      status: "running",
+      now,
+      runStartedAt: new Date("2026-12-22T10:05:00.000Z"),
+      lastPosition: 5,
+      lastUpdatedAt: now,
+      commits: [
+        {
+          position: 5,
+          command: "git commit -m ok",
+          commitLine: "[main d444444] ok",
+          updatedAt: now,
+        },
+      ],
+      assistantMessages: [],
+      completedTestCommands: [],
+      fileChangePositions: [4],
+      recentFiles: ["src/index.ts"],
+      completedCommandPositions: [5],
+    };
+
+    const first = await feedT3ProgressSignal(
+      { prisma, jobs },
+      { spaceId: "space-1", userId: "user-1", botId: "bot-1" },
+      null,
+      snapshot,
+    );
+    // Simulate a worker restart (prev = null) seeing the exact same commit position.
+    const restartDuplicate = await feedT3ProgressSignal(
+      { prisma, jobs },
+      { spaceId: "space-1", userId: "user-1", botId: "bot-1" },
+      null,
+      snapshot,
+    );
+
+    expect(first.enqueued).toBe(true);
+    expect(restartDuplicate.enqueued).toBe(false);
+    expect(jobs.enqueue).toHaveBeenCalledTimes(1);
+  });
+});
