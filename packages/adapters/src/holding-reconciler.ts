@@ -3,6 +3,13 @@ import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import {
+  BILLING_BREAKER_WINDOW_MS,
+  BILLING_PAUSE_NOTICE_MARKER,
+  formatBillingPauseNotice,
+  hasRecentSpaceBillingExhaustion,
+  isBillingExhaustedError,
+} from "./bot-message-guardrails.js";
 import { buildHoldingWakePrompt, decideHoldingWake, holdingWakeNonce } from "./holding-promise.js";
 import {
   buildWakeRedeliveryPrompt,
@@ -181,6 +188,7 @@ export async function processHoldingWake(
             where: { id: holding.wakeRunId },
             select: {
               status: true,
+              error: true,
               completedAt: true,
               updatedAt: true,
               task: { select: { prompt: true } },
@@ -206,6 +214,37 @@ export async function processHoldingWake(
       if (!(await lockReachableWakeTarget(tx, target))) {
         await tx.scratchpadItem.update({ where: { id: holding.id }, data: NO_WAKE_DELIVERY });
         return {};
+      }
+
+      if (isBillingExhaustedError(carrier.error)) {
+        const noticeWindowStart = new Date(now.getTime() - BILLING_BREAKER_WINDOW_MS);
+        const recentBotMessages = await tx.message.findMany({
+          where: {
+            threadId: target.threadId,
+            role: "bot",
+            createdAt: { gte: noticeWindowStart },
+          },
+          orderBy: [{ createdAt: "desc" }],
+          take: 5,
+          select: { blocks: true },
+        });
+        const alreadyNoticed = recentBotMessages.some((row) =>
+          JSON.stringify(row.blocks).includes(BILLING_PAUSE_NOTICE_MARKER),
+        );
+        const noticeText = formatBillingPauseNotice(holding.title);
+        const noticeSeq = alreadyNoticed
+          ? undefined
+          : await postStallNoticeInTransaction(tx, target, noticeText);
+        await tx.scratchpadItem.update({
+          where: { id: holding.id },
+          data: { ...NO_WAKE_DELIVERY, attentionAt: now },
+        });
+        return noticeSeq
+          ? {
+              noticeSeq,
+              stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
+            }
+          : {};
       }
 
       if (holding.wakeAttempts >= WAKE_MAX_ATTEMPTS) {
@@ -275,6 +314,10 @@ export async function processHoldingWake(
     if (!(await lockReachableWakeTarget(tx, target))) return null;
 
     if (decision.action === "deliver_timer") {
+      if (await hasRecentSpaceBillingExhaustion(tx, holding.spaceId, now)) {
+        return { scheduleRetryAt: new Date(now.getTime() + BILLING_BREAKER_WINDOW_MS) };
+      }
+
       let deferredNote: string | undefined;
       if (deps.beforeTimerWake) {
         const precheck = await deps.beforeTimerWake({

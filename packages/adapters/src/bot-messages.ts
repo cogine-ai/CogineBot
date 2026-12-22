@@ -31,6 +31,7 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { checkBotMessageGuardrails } from "./bot-message-guardrails.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { isT3TerminalStatus } from "./t3-thread-wake.js";
@@ -556,10 +557,21 @@ export async function messageBot(
               ? { in: ["completed", "failed", "cancelled"] }
               : "running",
           },
-          select: { id: true },
+          select: { id: true, trigger: true },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
+
+        const guardrail = await checkBotMessageGuardrails(tx, {
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          runId: run.id,
+          trigger: run.trigger ?? senderStillRunning.trigger,
+          returnsToSender,
+        });
+        if (!guardrail.allowed) {
+          return { ok: false as const, error: guardrail.error };
+        }
 
         // Re-read the target inside the transaction: it can be archived between
         // resolving it above and committing here.
