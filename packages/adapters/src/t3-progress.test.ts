@@ -491,4 +491,103 @@ describe("mid-flight T3 progress signals", () => {
     expect(restartDuplicate.enqueued).toBe(false);
     expect(jobs.enqueue).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores echo git commit, skips terminal activity reads, and preserves out-of-order completions", () => {
+    const t0 = new Date("2026-12-22T10:00:00.000Z");
+
+    // 1. `echo 'git commit -m fake'` is not a real git commit command.
+    const echoSnap = extractT3ProgressSnapshot(
+      {
+        thread: {
+          threadId: "t3-echo",
+          status: "running",
+          activeRunId: "run-echo",
+          latestRunId: "run-echo",
+        },
+        items: [
+          {
+            position: 1,
+            type: "command_execution",
+            title: "echo 'git commit -m fake'",
+            status: "completed",
+            text: "git commit -m fake",
+          },
+        ],
+      },
+      { t3ThreadId: "t3-echo", runId: "run-echo", status: "running", now: t0 },
+    );
+    expect(echoSnap?.commits).toHaveLength(0);
+
+    // 2. Activity payload showing a terminal run returns null even if summary fallback said "running".
+    const terminalSnap = extractT3ProgressSnapshot(
+      {
+        thread: {
+          threadId: "t3-done",
+          status: "idle",
+          activeRunId: null,
+          latestRunId: "run-done",
+        },
+        recentRuns: [{ runId: "run-done", status: "completed" }],
+        items: [
+          {
+            position: 1,
+            type: "command_execution",
+            title: 'git commit -m "done"',
+            status: "completed",
+            text: "[main e555555] done",
+          },
+        ],
+      },
+      { t3ThreadId: "t3-done", runId: "run-done", status: "running", now: t0 },
+    );
+    expect(terminalSnap).toBeNull();
+
+    // 3. Running commit at pos 5 while assistant_message at pos 6 completes first:
+    // reporting pos 6 must NOT drop pos 5 when it finishes after cooldown.
+    const step1 = evaluateMidFlightT3Progress(null, {
+      runId: "run-ooo",
+      t3ThreadId: "t3-ooo",
+      title: "Out of order",
+      status: "running",
+      now: new Date(t0.getTime() + 2 * 60_000),
+      runStartedAt: t0,
+      lastPosition: 6,
+      lastUpdatedAt: new Date(t0.getTime() + 2 * 60_000),
+      commits: [],
+      assistantMessages: [{ position: 6, excerpt: "Finishing commit now", updatedAt: null }],
+      completedTestCommands: [],
+      fileChangePositions: [4],
+      recentFiles: ["src/x.ts"],
+      completedCommandPositions: [],
+    });
+    expect(step1.signal?.reason).toBe("milestone_message");
+
+    // 3m05s later, pos 5 completes (below pos 6) -> still detected and reported!
+    const step2 = evaluateMidFlightT3Progress(step1.nextState, {
+      runId: "run-ooo",
+      t3ThreadId: "t3-ooo",
+      title: "Out of order",
+      status: "running",
+      now: new Date(t0.getTime() + 6 * 60_000),
+      runStartedAt: t0,
+      lastPosition: 6,
+      lastUpdatedAt: new Date(t0.getTime() + 6 * 60_000),
+      commits: [
+        {
+          position: 5,
+          command: 'git commit -m "feat: real"',
+          commitLine: "[main f666666] feat: real",
+          updatedAt: null,
+        },
+      ],
+      assistantMessages: [{ position: 6, excerpt: "Finishing commit now", updatedAt: null }],
+      completedTestCommands: [],
+      fileChangePositions: [4],
+      recentFiles: ["src/x.ts"],
+      completedCommandPositions: [5],
+    });
+    expect(step2.signal?.reason).toBe("milestone_commit");
+    expect(step2.signal?.dedupeKey).toBe(t3ProgressDedupeKey("run-ooo", "commit", 5));
+    expect(step2.signal?.metadata.commandsSinceLastReport).toBe(1);
+  });
 });

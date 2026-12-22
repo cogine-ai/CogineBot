@@ -12,7 +12,8 @@ import type {
   SecretStore,
 } from "@rakazo/adapter-kit";
 import { SIGNAL_POOL_TRIGGER } from "@rakazo/contracts";
-import { createDb, createThreadEvents, type PrismaClient } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
+import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cloudIdentity, ensureCloudServer } from "./cloud-t3-mcp.js";
 import { createRunExecutor } from "./executor.js";

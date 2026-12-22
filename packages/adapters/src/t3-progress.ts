@@ -2,7 +2,7 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { redactSecretText } from "@rakazo/logging/redaction";
 import { enqueueBotSignal } from "./signal-pool.js";
-import { isT3TerminalStatus, T3ThreadReadResult } from "./t3-thread-wake.js";
+import { isT3TerminalStatus, T3ThreadReadResult, t3ReadRunStatus } from "./t3-thread-wake.js";
 
 /** Minimum spacing between milestone signals (commit / assistant update) on one active T3 run. */
 export const DEFAULT_T3_PROGRESS_MILESTONE_COOLDOWN_MS = 3 * 60_000;
@@ -15,7 +15,8 @@ export const DEFAULT_T3_PROGRESS_MIN_COMMANDS = 3;
 /** Debounce window when enqueuing mid-flight progress signals into bot_signals. */
 export const DEFAULT_T3_PROGRESS_DEBOUNCE_MS = 15_000;
 
-const MAX_PENDING_ITEMS = 8;
+const MAX_PENDING_HIGHLIGHTS = 8;
+const MAX_TRACKED_POSITIONS = 256;
 
 export type T3ProgressPolicy = {
   milestoneCooldownMs: number;
@@ -79,8 +80,15 @@ export type T3ProgressState = {
   lastReportedAt: Date;
   baselineAt: Date;
   reportedCommitCount: number;
+  /** Exact positions already observed/reported (handles out-of-order completion cleanly). */
+  reportedCommitPositions: number[];
+  reportedMessagePositions: number[];
+  reportedTestPositions: number[];
+  countedFilePositions: number[];
+  countedCommandPositions: number[];
   /** Unreported milestones/activity accumulated across sliding activity windows. */
   pendingCommits: T3ProgressCommit[];
+  pendingCommitCount: number;
   pendingMessages: T3ProgressMessage[];
   pendingTests: T3ProgressTestCommand[];
   pendingFileChanges: number;
@@ -104,11 +112,30 @@ export type T3ProgressEvaluation = {
   signal: T3ProgressSignal | null;
 };
 
-const GIT_COMMIT_COMMAND_RE = /\bgit\b(?:\s+-C\s+\S+|\s+--?[a-z0-9-]+(?:=\S+)?)*\s+commit\b/i;
+// Match `git ... commit` only at command-segment start (never inside `echo 'git commit ...'`).
+const GIT_COMMIT_SEGMENT_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:sudo\s+)?git\b(?:\s+-C\s+\S+|\s+--?[a-z0-9-]+(?:=\S+)?)*\s+commit\b/i;
 const GIT_COMMIT_NON_WRITE_FLAG_RE = /(?:^|\s)(?:--dry-run|--help|-h)(?:\s|$)/i;
 const GIT_COMMIT_LINE_RE = /^\[[^\]]+\s+[0-9a-f]{7,40}\].*$/m;
-const TEST_OR_BUILD_COMMAND_RE =
-  /\b(?:vitest|jest|pytest|unittest|cargo\s+(?:test|build|check)|go\s+(?:test|build)|node\s+--test|npm\s+(?:run\s+)?(?:test|build|check|typecheck|lint)|pnpm\s+(?:--filter\s+\S+\s+)?(?:exec\s+)?(?:vitest|test|build|check|typecheck|lint)|tsc\b)/i;
+const TEST_OR_BUILD_SEGMENT_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:(?:npx|bunx)\s+)?(?:vitest|jest|pytest|python3?\s+-m\s+(?:unittest|pytest)|cargo\s+(?:test|build|check)|go\s+(?:test|build)|node\s+--test|npm\s+(?:run\s+)?(?:test|build|check|typecheck|lint)|pnpm\s+(?:--filter\s+\S+\s+)?(?:exec\s+)?(?:vitest|test|build|check|typecheck|lint)|tsc)\b/i;
+
+function splitShellSegments(command: string): string[] {
+  return command
+    .split(/\s*(?:&&|\|\||;|\n)\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+function isGitCommitCommand(command: string): boolean {
+  return splitShellSegments(command).some(
+    (segment) => GIT_COMMIT_SEGMENT_RE.test(segment) && !GIT_COMMIT_NON_WRITE_FLAG_RE.test(segment),
+  );
+}
+
+function isTestOrBuildCommand(command: string): boolean {
+  return splitShellSegments(command).some((segment) => TEST_OR_BUILD_SEGMENT_RE.test(segment));
+}
 
 function parseDate(raw: unknown): Date | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -155,15 +182,26 @@ function mergeDistinctStrings(
   return [...merged].slice(-limit);
 }
 
+function mergeTrackedPositions(existing: readonly number[], incoming: readonly number[]): number[] {
+  const merged = new Set(existing);
+  for (const pos of incoming) merged.add(pos);
+  return [...merged].sort((a, b) => a - b).slice(-MAX_TRACKED_POSITIONS);
+}
+
 function mergeByPosition<T extends { position: number }>(
   existing: readonly T[],
   incoming: readonly T[],
   limit: number,
-): T[] {
+): { merged: T[]; addedCount: number } {
   const map = new Map<number, T>();
   for (const item of existing) map.set(item.position, item);
-  for (const item of incoming) map.set(item.position, item);
-  return [...map.values()].sort((a, b) => a.position - b.position).slice(-limit);
+  let addedCount = 0;
+  for (const item of incoming) {
+    if (!map.has(item.position)) addedCount += 1;
+    map.set(item.position, item);
+  }
+  const sorted = [...map.values()].sort((a, b) => a.position - b.position);
+  return { merged: sorted.slice(-limit), addedCount };
 }
 
 export function t3ProgressDedupeKey(
@@ -195,6 +233,16 @@ export function extractT3ProgressSnapshot(
   const parsed = T3ThreadReadResult.safeParse(rawRead);
   if (!parsed.success) return null;
   const { thread, items = [], recentRuns = [] } = parsed.data;
+
+  // Validate against the activity payload itself so a run that finished between the summary
+  // read and the activity read never emits a stale mid-flight progress signal.
+  const effectiveStatus = t3ReadRunStatus(thread, recentRuns);
+  if (isT3TerminalStatus(effectiveStatus) || isT3TerminalStatus(thread.status)) {
+    return null;
+  }
+  if (thread.activeRunId === null && fallback.runId !== null && thread.latestRunId !== null) {
+    return null;
+  }
   const runId = thread.activeRunId ?? fallback.runId;
   if (!runId) return null;
 
@@ -292,14 +340,14 @@ export function extractT3ProgressSnapshot(
       completedCommandPositions.push(pos);
       const safeCommand = compactSingleLine(command, 180);
 
-      if (GIT_COMMIT_COMMAND_RE.test(command) && !GIT_COMMIT_NON_WRITE_FLAG_RE.test(command)) {
+      if (isGitCommitCommand(command)) {
         commits.push({
           position: pos,
           command: safeCommand,
           commitLine: extractCommitLine(item.text),
           updatedAt: itemUpdated,
         });
-      } else if (TEST_OR_BUILD_COMMAND_RE.test(command)) {
+      } else if (isTestOrBuildCommand(command)) {
         const excerpt =
           typeof item.text === "string" && item.text.trim()
             ? compactSingleLine(item.text, 200)
@@ -320,7 +368,7 @@ export function extractT3ProgressSnapshot(
     environmentId: fallback.environmentId ?? null,
     serverId: fallback.serverId ?? null,
     title: thread.title ?? fallback.title,
-    status: fallback.status,
+    status: effectiveStatus,
     now: fallback.now ?? new Date(),
     runStartedAt,
     lastPosition,
@@ -329,15 +377,16 @@ export function extractT3ProgressSnapshot(
     assistantMessages,
     completedTestCommands,
     fileChangePositions,
-    recentFiles: [...recentFilesSet].slice(-MAX_PENDING_ITEMS),
+    recentFiles: [...recentFilesSet].slice(-MAX_PENDING_HIGHLIGHTS),
     completedCommandPositions,
   };
 }
 
 /**
  * Pure zero-token mid-flight T3 progress evaluator.
- * Accumulates incremental items across sliding activity windows (never drops milestones during
- * cooldowns or double-counts overlapped positions) and emits objective signals into `bot_signals`:
+ * Accumulates incremental items across sliding activity windows using exact position sets
+ * (never drops out-of-order completions or commits during cooldowns, never double-counts overlaps)
+ * and emits objective signals into `bot_signals`:
  * 1. Completed `git commit` milestones (subject to milestone cooldown after the first commit).
  * 2. Substantive completed mid-flight `assistant_message` updates (after initial activity).
  * 3. Periodic substantial progress checkpoints (e.g. >= 10m with real edits/commands/tests).
@@ -378,44 +427,64 @@ export function evaluateMidFlightT3Progress(
   const lastReportedPos = sameRun ? prev.lastReportedPosition : null;
   const reportedCommitCount = sameRun ? prev.reportedCommitCount : 0;
 
-  // Deduplicate overlapped activity items using the highest previously observed position,
-  // while still accepting items whose status just transitioned from running -> completed
-  // at positions > lastReportedPos (e.g. a long `git commit` or `pnpm test` finishing).
-  const observedCutoff = sameRun && prev.lastPosition !== null ? prev.lastPosition : -1;
-  const reportCutoff = lastReportedPos ?? -1;
+  const reportedCommitSet = new Set(sameRun ? prev.reportedCommitPositions : []);
+  const reportedMessageSet = new Set(sameRun ? prev.reportedMessagePositions : []);
+  const reportedTestSet = new Set(sameRun ? prev.reportedTestPositions : []);
+  const countedFileSet = new Set(sameRun ? prev.countedFilePositions : []);
+  const countedCommandSet = new Set(sameRun ? prev.countedCommandPositions : []);
 
-  const incomingCommits = snapshot.commits.filter((commit) => commit.position > reportCutoff);
-  const incomingMessages = snapshot.assistantMessages.filter((msg) => msg.position > reportCutoff);
-  const incomingTests = snapshot.completedTestCommands.filter((cmd) => cmd.position > reportCutoff);
+  const incomingCommits = snapshot.commits.filter(
+    (commit) => !reportedCommitSet.has(commit.position),
+  );
+  const incomingMessages = snapshot.assistantMessages.filter(
+    (msg) => !reportedMessageSet.has(msg.position),
+  );
+  const incomingTests = snapshot.completedTestCommands.filter(
+    (cmd) => !reportedTestSet.has(cmd.position),
+  );
 
-  const pendingCommits = mergeByPosition(
+  const commitMerge = mergeByPosition(
     sameRun ? prev.pendingCommits : [],
     incomingCommits,
-    MAX_PENDING_ITEMS,
+    MAX_PENDING_HIGHLIGHTS,
   );
+  const pendingCommits = commitMerge.merged;
+  const pendingCommitCount = (sameRun ? prev.pendingCommitCount : 0) + commitMerge.addedCount;
+
   const pendingMessages = mergeByPosition(
     sameRun ? prev.pendingMessages : [],
     incomingMessages,
-    MAX_PENDING_ITEMS,
-  );
+    MAX_PENDING_HIGHLIGHTS,
+  ).merged;
   const pendingTests = mergeByPosition(
     sameRun ? prev.pendingTests : [],
     incomingTests,
-    MAX_PENDING_ITEMS,
-  );
-  const deltaFileChanges = snapshot.fileChangePositions.filter(
-    (pos) => pos > Math.max(observedCutoff, reportCutoff),
-  ).length;
-  const deltaCommands = snapshot.completedCommandPositions.filter(
-    (pos) => pos > Math.max(observedCutoff, reportCutoff),
-  ).length;
+    MAX_PENDING_HIGHLIGHTS,
+  ).merged;
 
-  const pendingFileChanges = (sameRun ? prev.pendingFileChanges : 0) + deltaFileChanges;
-  const pendingCompletedCommands = (sameRun ? prev.pendingCompletedCommands : 0) + deltaCommands;
+  const newFilePositions = [...new Set(snapshot.fileChangePositions)].filter(
+    (pos) => !countedFileSet.has(pos),
+  );
+  const newCommandPositions = [...new Set(snapshot.completedCommandPositions)].filter(
+    (pos) => !countedCommandSet.has(pos),
+  );
+
+  const countedFilePositions = mergeTrackedPositions(
+    sameRun ? prev.countedFilePositions : [],
+    newFilePositions,
+  );
+  const countedCommandPositions = mergeTrackedPositions(
+    sameRun ? prev.countedCommandPositions : [],
+    newCommandPositions,
+  );
+
+  const pendingFileChanges = (sameRun ? prev.pendingFileChanges : 0) + newFilePositions.length;
+  const pendingCompletedCommands =
+    (sameRun ? prev.pendingCompletedCommands : 0) + newCommandPositions.length;
   const pendingRecentFiles = mergeDistinctStrings(
     sameRun ? prev.pendingRecentFiles : [],
     snapshot.recentFiles,
-    MAX_PENDING_ITEMS,
+    MAX_PENDING_HIGHLIGHTS,
   );
 
   const nextLastPosition =
@@ -438,7 +507,13 @@ export function evaluateMidFlightT3Progress(
     lastReportedAt,
     baselineAt,
     reportedCommitCount,
+    reportedCommitPositions: sameRun ? prev.reportedCommitPositions : [],
+    reportedMessagePositions: sameRun ? prev.reportedMessagePositions : [],
+    reportedTestPositions: sameRun ? prev.reportedTestPositions : [],
+    countedFilePositions,
+    countedCommandPositions,
     pendingCommits,
+    pendingCommitCount,
     pendingMessages,
     pendingTests,
     pendingFileChanges,
@@ -456,7 +531,22 @@ export function evaluateMidFlightT3Progress(
     lastReportedAt: snapshot.now,
     baselineAt,
     reportedCommitCount: reportedCommitCount + addedCommits,
+    reportedCommitPositions: mergeTrackedPositions(
+      sameRun ? prev.reportedCommitPositions : [],
+      pendingCommits.map((commit) => commit.position),
+    ),
+    reportedMessagePositions: mergeTrackedPositions(
+      sameRun ? prev.reportedMessagePositions : [],
+      pendingMessages.map((msg) => msg.position),
+    ),
+    reportedTestPositions: mergeTrackedPositions(
+      sameRun ? prev.reportedTestPositions : [],
+      pendingTests.map((cmd) => cmd.position),
+    ),
+    countedFilePositions,
+    countedCommandPositions,
     pendingCommits: [],
+    pendingCommitCount: 0,
     pendingMessages: [],
     pendingTests: [],
     pendingFileChanges: 0,
@@ -470,13 +560,14 @@ export function evaluateMidFlightT3Progress(
     (lastReportedPos === null || elapsedSinceReportMs >= milestoneCooldownMs)
   ) {
     const latestCommit = pendingCommits[pendingCommits.length - 1]!;
+    const commitTotal = Math.max(pendingCommitCount, pendingCommits.length);
     const commitHighlights = pendingCommits
       .slice(-3)
       .map((entry) => entry.commitLine || entry.command)
       .join("; ");
     const latestTest = pendingTests[pendingTests.length - 1];
     const parts = [
-      `T3 run ${snapshot.runId} on thread ${snapshot.t3ThreadId} is still running (${elapsedMinutes}m elapsed) and landed ${pendingCommits.length} new git commit${pendingCommits.length === 1 ? "" : "s"}: ${commitHighlights}.`,
+      `T3 run ${snapshot.runId} on thread ${snapshot.t3ThreadId} is still running (${elapsedMinutes}m elapsed) and landed ${commitTotal} new git commit${commitTotal === 1 ? "" : "s"}: ${commitHighlights}.`,
     ];
     if (latestTest) {
       parts.push(`Recent passing check: ${latestTest.command}.`);
@@ -486,9 +577,9 @@ export function evaluateMidFlightT3Progress(
         `${pendingFileChanges} file edit${pendingFileChanges === 1 ? "" : "s"} observed since the last progress update.`,
       );
     }
-    const anchorPos = Math.max(nextLastPosition ?? latestCommit.position, latestCommit.position);
+    const anchorPos = latestCommit.position;
     return {
-      nextState: makeReportedState(anchorPos, pendingCommits.length),
+      nextState: makeReportedState(anchorPos, commitTotal),
       signal: {
         reason: "milestone_commit",
         dedupeKey: t3ProgressDedupeKey(snapshot.runId, "commit", latestCommit.position),
@@ -502,8 +593,8 @@ export function evaluateMidFlightT3Progress(
           environmentId: snapshot.environmentId ?? null,
           serverId: snapshot.serverId ?? null,
           lastPosition: anchorPos,
-          newCommits: pendingCommits.length,
-          totalReportedCommits: reportedCommitCount + pendingCommits.length,
+          newCommits: commitTotal,
+          totalReportedCommits: reportedCommitCount + commitTotal,
           fileChangesSinceLastReport: pendingFileChanges,
           commandsSinceLastReport: pendingCompletedCommands,
           elapsedMinutes,
@@ -521,7 +612,7 @@ export function evaluateMidFlightT3Progress(
     (lastReportedPos === null || elapsedSinceReportMs >= milestoneCooldownMs)
   ) {
     const latestMsg = pendingMessages[pendingMessages.length - 1]!;
-    const anchorPos = Math.max(nextLastPosition ?? latestMsg.position, latestMsg.position);
+    const anchorPos = latestMsg.position;
     const parts = [
       `T3 run ${snapshot.runId} on thread ${snapshot.t3ThreadId} posted a mid-flight update (${elapsedMinutes}m elapsed): "${latestMsg.excerpt}".`,
     ];
