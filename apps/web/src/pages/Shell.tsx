@@ -2478,6 +2478,8 @@ export function ShellPage() {
         const selectedBotId = bootstrap.thread?.botId ?? bootstrap.bots[0]?.id;
         if (selectedBotId && selectedBotId !== requestedBotId) {
           navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+        } else if (requestedBotId && !selectedBotId) {
+          navigate(firstThreadRoute(bootstrap.bots, groupList) + pageSearch, { replace: true });
         }
       } catch (error) {
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;

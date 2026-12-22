@@ -50,6 +50,7 @@ import {
   type createRepos,
   expireComputerExecutionLeases,
   IsolationError,
+  type Prisma,
   type PrismaClient,
   type ThreadEvents,
 } from "@rakazo/db";
@@ -117,25 +118,22 @@ export async function assertTeachingSendAllowed(
 }
 
 async function cancelActiveRuns(
-  deps: TaughtSkillsDeps,
+  tx: Prisma.TransactionClient,
   actor: Actor,
   botId: string,
 ): Promise<void> {
-  const cancelled = await deps.prisma.$transaction(async (tx) => {
-    const runs = await tx.run.updateManyAndReturn({
-      where: { botId, spaceId: actor.spaceId, status: { in: [...ACTIVE_RUN_STATUSES] } },
-      data: { status: "cancelled", completedAt: new Date() },
-      select: { id: true, userId: true, spaceId: true },
-    });
-    await clearEndedRunState(tx, runs);
-    return runs;
+  const cancelled = await tx.run.updateManyAndReturn({
+    where: { botId, spaceId: actor.spaceId, status: { in: [...ACTIVE_RUN_STATUSES] } },
+    data: { status: "cancelled", completedAt: new Date() },
+    select: { id: true, userId: true, spaceId: true },
   });
-  await expireComputerExecutionLeases(deps.prisma, { botId });
-  await deps.prisma.computer.updateMany({
+  await clearEndedRunState(tx, cancelled);
+  await expireComputerExecutionLeases(tx, { botId });
+  await tx.computer.updateMany({
     where: { executionBotId: botId },
     data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
   });
-  await deps.prisma.event.deleteMany({
+  await tx.event.deleteMany({
     where: { type: "thread.progress", runId: { in: cancelled.map((run) => run.id) } },
   });
 }
@@ -364,7 +362,6 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (alreadyRecording) {
         throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
       }
-      await cancelActiveRuns(deps, actor, botId);
       bot = await ensureGraphicalComputer(deps, actor, bot);
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
@@ -411,6 +408,9 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
+          // Keep Run → Computer lock order. A lost lease or failed insert must
+          // roll back cancellation, progress removal and execution lease expiry.
+          await cancelActiveRuns(tx, actor, botId);
           if (computer.kind === "docker" && !(await touchInteractiveComputer(tx, botId, control)))
             throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
           return tx.taughtSkill.create({

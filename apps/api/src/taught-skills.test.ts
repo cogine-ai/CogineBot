@@ -34,7 +34,7 @@ function fixture() {
     },
     taughtSkill: { findFirst: findRecording, create },
     computer: { updateMany },
-    run: { updateManyAndReturn: async () => [] },
+    run: { updateManyAndReturn: vi.fn().mockResolvedValue([]) },
     event: { deleteMany: vi.fn() },
     computerExecutionLease: { updateMany: vi.fn() },
     $executeRaw: vi.fn(),
@@ -53,6 +53,9 @@ function fixture() {
     setScreenControl,
     finalizeComputerControlRelease,
     findRecording,
+    cancelRuns: db.run.updateManyAndReturn,
+    expireLeases: db.computerExecutionLease.updateMany,
+    clearProgress: db.event.deleteMany,
     start: () => service.start(actor, "bot", "Demo"),
   };
 }
@@ -76,8 +79,10 @@ it("verifies the current control screen before recording any coordinates", async
     ),
   );
   expect(f.create).not.toHaveBeenCalled();
+  expect(f.cancelRuns).not.toHaveBeenCalled();
   ready();
   await expect(start).rejects.toThrow("recording insert");
+  expect(f.cancelRuns).toHaveBeenCalledOnce();
   expect(f.create).toHaveBeenCalledOnce();
 });
 
@@ -86,6 +91,9 @@ it("does not start teaching when geometry verification fails", async () => {
   f.connectScreen.mockResolvedValue({ url: null, close: async () => {} });
   await expect(f.start()).rejects.toMatchObject({ code: "CONFLICT" });
   expect(f.create).not.toHaveBeenCalled();
+  expect(f.cancelRuns).not.toHaveBeenCalled();
+  expect(f.expireLeases).not.toHaveBeenCalled();
+  expect(f.clearProgress).not.toHaveBeenCalled();
   expect(f.finalizeComputerControlRelease).toHaveBeenCalledWith(
     expect.objectContaining({ leaseId: "lease" }),
   );
@@ -116,5 +124,6 @@ it("keeps control when a competing start already created the recording", async (
   });
   await expect(f.start()).rejects.toMatchObject({ code: "CONFLICT" });
   expect(f.create).not.toHaveBeenCalled();
+  expect(f.cancelRuns).not.toHaveBeenCalled();
   expect(f.setScreenControl).not.toHaveBeenCalled();
 });

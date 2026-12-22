@@ -349,6 +349,7 @@ async function render(entry = "/app/chief") {
     root.render(
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
+          <Route path="/app" element={<div data-testid="empty-route" />} />
           <Route path="/app/:botId" element={<RoutedShell />} />
           <Route path="/app/g/:groupId" element={<RoutedShell />} />
         </Routes>
@@ -367,6 +368,47 @@ function button(name: string, scope: ParentNode = document) {
 async function click(target: HTMLElement) {
   await act(async () => target.click());
 }
+it("leaves an archived route on bootstrap without waiting for a roster poll", async () => {
+  const initial = bootstrap();
+  boundary.bootstrap.mockResolvedValue({
+    ...initial,
+    bots: [],
+    groups: [],
+    archivedBots: [{ ...initial.bots[0]!, archivedAt: new Date().toISOString() }],
+    thread: null,
+  });
+  await render("/app/chief");
+  expect(container.querySelector('[data-testid="empty-route"]')).not.toBeNull();
+});
+
+it("keeps the roster on a failed refresh and shows a new bot on refocus before polling", async () => {
+  vi.useFakeTimers();
+  await render();
+  const fallback = boundary.call.getMockImplementation()!;
+  let refreshes = 0;
+  boundary.call.mockImplementation(async (path, input, options) => {
+    if (path !== "spaces.list") return fallback(path, input, options);
+    if (++refreshes === 1) throw new Error("Offline");
+    const roster = await fallback(path, input, options);
+    const replacement = { ...chief, id: "replacement", name: "New Bot", threadId: "thread-new" };
+    return {
+      ...roster,
+      current: { ...roster.current, bots: [...roster.current.bots, replacement] },
+    };
+  });
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+  await focus();
+  expect(refreshes).toBe(1);
+  expect(container.querySelector('[data-roster-bot-id="chief"]')).not.toBeNull();
+  expect(container.querySelector('[data-roster-bot-id="replacement"]')).toBeNull();
+  await focus();
+  expect(container.querySelector('[data-roster-bot-id="replacement"]')).not.toBeNull();
+});
+
 async function openPanelAndStartComputer() {
   await click(button("Agent computer"));
   if (currentComputer.state !== "running") {

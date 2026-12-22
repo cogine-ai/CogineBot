@@ -16,6 +16,8 @@ const transcriptText = "从附件ledger-lite.zip解压，export_csv()会按日�
 test("single Bot chat aligns grouped messages and follows the avatar accent", async ({
   page,
 }, testInfo) => {
+  // The full light/dark avatar matrix renders 21 screenshots across repeated navigations.
+  test.setTimeout(180_000);
   const databaseUrl = process.env.DATABASE_URL;
   const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
   test.skip(
