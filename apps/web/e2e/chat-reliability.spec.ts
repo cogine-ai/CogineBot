@@ -3524,7 +3524,7 @@ for (const refreshFails of [false, true]) {
       // Polling is a distinct read and must preserve the receipt too, whether
       // the server answers or the request fails.
       const pollOutcome = nextReadOutcome();
-      await page.clock.runFor(3000);
+      await page.clock.runFor(30_100);
       await pollOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(2);

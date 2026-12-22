@@ -279,6 +279,12 @@ import { useComposerDraft } from "../lib/use-composer-draft";
 import { useReplyAnnouncements } from "../lib/use-reply-announcements";
 import { useSidebarAnnouncements } from "../lib/use-sidebar-announcements";
 import { errorText } from "../lib/user-error";
+import {
+  BOOTSTRAP_RETRY_MS,
+  PANEL_POLL_ACTIVE_MS,
+  ROSTER_POLL_ACTIVE_MS,
+  scheduleAdaptivePoll,
+} from "../lib/visibility-poll";
 import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
@@ -1319,12 +1325,14 @@ export function ShellPage() {
       pending = false;
     }
     void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 15_000);
+    const poll = scheduleAdaptivePoll({
+      activeMs: PANEL_POLL_ACTIVE_MS,
+      onTick: () => void load(),
+      refreshOnWakeIfStale: true,
+    });
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      poll.dispose();
     };
   }, [panelStorageKey, onHandBotId, onHandRevision]);
   function updateOnHand(item: ScratchpadItem | null, id: string) {
@@ -2395,6 +2403,7 @@ export function ShellPage() {
     let bootstrapReady = false;
     let bootstrapBlocked = false;
     let fallbackRequested = false;
+    let poll: ReturnType<typeof scheduleAdaptivePoll> | undefined;
     const initialize = async () => {
       if (cancelled || bootstrapInFlight || bootstrapReady) return;
       bootstrapInFlight = true;
@@ -2411,6 +2420,7 @@ export function ShellPage() {
         if (bootstrap.me.userId !== userId) throw new Error(t`Could not load this chat.`);
         bootstrapReady = true;
         bootstrapBlocked = false;
+        poll?.reschedule();
         if (requestedSpaceId === null)
           rememberImplicitRpcSpace(
             bootstrap.me.spaceId,
@@ -2429,6 +2439,7 @@ export function ShellPage() {
         setGroups(groupList);
         setSpaces(bootstrap.spaces);
         setInitialBotsLoaded(true);
+        void refreshHoldingSummaries();
         // A user can navigate while initialization is pending; never restore the old target.
         if (
           routeBotId.current !== requestedBotId ||
@@ -2494,21 +2505,23 @@ export function ShellPage() {
         }
       }, 50);
     };
-    window.addEventListener("focus", refreshVisibleBots);
-    document.addEventListener("visibilitychange", refreshVisibleBots);
     // Poll skips while a refresh is in flight; focus/visibility and event-driven
     // callers still bump botsRefreshEpoch so only the latest response applies.
-    const poll = window.setInterval(() => {
-      if (bootstrapInFlight || (bootstrapReady && botsRefreshInFlight.current > 0)) return;
-      refreshVisibleBots();
-    }, 3_000);
+    // Steady-state polling runs every 30s while active and backs off to 5m when
+    // unfocused or idle (paused completely while hidden) to prevent quota burn.
+    poll = scheduleAdaptivePoll({
+      activeMs: () => (bootstrapReady ? ROSTER_POLL_ACTIVE_MS : BOOTSTRAP_RETRY_MS),
+      onWake: refreshVisibleBots,
+      onTick: () => {
+        if (bootstrapInFlight || (bootstrapReady && botsRefreshInFlight.current > 0)) return;
+        refreshVisibleBots();
+      },
+    });
     return () => {
       cancelled = true;
       retryBootstrap.current = () => {};
       window.clearTimeout(refreshTimer);
-      window.clearInterval(poll);
-      window.removeEventListener("focus", refreshVisibleBots);
-      document.removeEventListener("visibilitychange", refreshVisibleBots);
+      poll?.dispose();
     };
   }, []);
 
@@ -4144,14 +4157,16 @@ export function ShellPage() {
       queued = true;
       void load();
     };
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 15_000);
+    const poll = scheduleAdaptivePoll({
+      activeMs: PANEL_POLL_ACTIVE_MS,
+      onTick: () => void load(),
+      refreshOnWakeIfStale: true,
+    });
     return () => {
       refreshHoldingTimelinePage.current = null;
       controller.abort();
       cancelOlderHoldingRuns(scope);
-      window.clearInterval(timer);
+      poll.dispose();
     };
   }, [
     inGroup,

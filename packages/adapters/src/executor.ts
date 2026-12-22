@@ -337,6 +337,8 @@ import {
   readCloudT3EnvSnapshot,
 } from "./cloud-t3-context.js";
 import {
+  CLOUD_WAKE_MAX_AUTO_SENDS,
+  type CloudWakeAccess,
   cloudAccess,
   cloudComputer,
   cloudDeliveryReader,
@@ -345,6 +347,7 @@ import {
   cloudProjectFile,
   eligibleCloudComputer,
   ensureCloudServer,
+  resolveCloudWakeAutoSendBudget,
 } from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { connectorBatchActionNames, isComposioCodeTool } from "./composio-batch.js";
@@ -3047,11 +3050,45 @@ export function createRunExecutor(deps: ExecutorDeps) {
           run.trigger === "cloud_agent" &&
           continuation?.serverId === dedicatedT3 &&
           continuation.t3ThreadId;
+        const privateOwnerWake = Boolean(
+          cloudWake &&
+            modeSetting === "full-access" &&
+            thread.userId === run.userId &&
+            thread.botId === bot.id &&
+            !thread.groupId &&
+            !thread.externalConversationId &&
+            !channelId &&
+            !messagingChannelRun,
+        );
+        const cloudWakeAutoSend =
+          privateOwnerWake && !isT3PendingWake(run.clientNonce) && taskHoldingId
+            ? await resolveCloudWakeAutoSendBudget(deps.prisma, {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                botId: bot.id,
+                threadId: thread.id,
+                runId: run.id,
+                holdingId: taskHoldingId,
+              })
+            : {
+                allowSend: false,
+                budgetExhausted: false,
+                usedInChain: 0,
+                usedInRun: 0,
+                remaining: 0,
+                limit: CLOUD_WAKE_MAX_AUTO_SENDS,
+              };
         if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
-        else if (cloudWake)
-          Object.assign(context, {
-            [cloudAccess]: { threadId: cloudWake, environmentId: continuation?.environmentId },
-          });
+        else if (cloudWake) {
+          const wakeAccess: CloudWakeAccess = {
+            threadId: cloudWake,
+            environmentId: continuation?.environmentId,
+            ...(cloudWakeAutoSend.allowSend
+              ? { allowSend: true, sendsUsed: cloudWakeAutoSend.usedInRun, maxSendsInRun: 1 }
+              : {}),
+          };
+          Object.assign(context, { [cloudAccess]: wakeAccess });
+        }
         const cloudDelivery =
           dedicatedT3 &&
           modeSetting === "full-access" &&
@@ -4133,11 +4170,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           held: heldForTakeover,
         });
         const cloudInstruction = cloudWake
-          ? `The dedicated T3 task has returned. This wake has read-only access to the bound T3 thread (\`t3_thread_read\`) only — you cannot launch, send, or retry T3 tasks in this wake. Verify the latest status and assistant reply with \`t3_thread_read\` for the bound thread once, then immediately report the exact outcome (or exact failure, provider, or credential error) to the user and end your turn.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
+          ? cloudWakeAutoSend.allowSend
+            ? `The dedicated T3 task has returned under an open holding. This wake has scoped access to the bound T3 thread (\`t3_thread_read\` and at most one \`t3_thread_send\` to the same bound thread; auto-continuation budget remaining: ${cloudWakeAutoSend.remaining}/${cloudWakeAutoSend.limit} since the last owner message). Verify the latest status and assistant reply with \`t3_thread_read\` first, then update your holding and project memory with verified facts. If the previous step succeeded and more milestones remain under the open holding, post a concise progress update and dispatch at most ONE \`t3_thread_send\` to the same bound thread for the next milestone, then end your turn immediately. If the task failed on a credential/provider/environment error, requires owner input or approval, or all milestones are complete, do NOT call \`t3_thread_send\` — report the exact outcome to the user and close the holding when complete.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
+            : `The dedicated T3 task has returned. This wake has read-only access to the bound T3 thread (\`t3_thread_read\`) only — you cannot launch, send, or retry T3 tasks in this wake.${cloudWakeAutoSend.budgetExhausted ? ` The automatic continuation limit (${cloudWakeAutoSend.limit} consecutive milestones without an owner reply) has been reached; report the verified status and wait for the owner to reply before continuing.` : ""} Verify the latest status and assistant reply with \`t3_thread_read\` for the bound thread once, then immediately report the exact outcome (or exact failure, provider, or credential error) to the user and end your turn.${cloudDelivery ? " If the owner explicitly requested a PR and the task succeeded, follow the GitHub draft PR instructions below." : ""} Never use task_catalog, message_bot, or holdings to debug T3 internals, inspect credentials/logs, or retry through another channel. `
           : dedicatedT3 && cloudMode === "inspect"
             ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
             : dedicatedT3 && cloudMode
-              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}${!cloudT3Env?.projects.length ? "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. " : ""}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the image in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
+              ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}${!cloudT3Env?.projects.length ? "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. " : ""}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; if an existing T3 thread is stuck in repeated provider retries or fails with a stale-session / upstream endpoint unavailable error (for example after sleeping overnight or re-authorizing a provider), stop it with t3_thread_interrupt and launch a fresh thread via t3_thread_launch on the same project/worktree instead of retrying the dead thread; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the image in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
               : "";
         const workspaceInstruction =
           computerKind === "docker"
@@ -10898,7 +10937,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               cloudWake &&
               connectorCall.route?.connectorId === "mcp" &&
               connectorCall.route.resourceId === dedicatedT3 &&
-              connectorCall.route.toolName === "t3_thread_read" &&
+              (connectorCall.route.toolName === "t3_thread_read" ||
+                (cloudWakeAutoSend.allowSend &&
+                  connectorCall.route.toolName === "t3_thread_send")) &&
               continuation?.environmentId
             ) {
               const cleaned = withoutEmptyOptionalArgs(

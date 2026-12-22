@@ -463,6 +463,20 @@ function pendingText(pending: T3PendingRequest): string {
   return `It is waiting for an approval (${pending.kind.replaceAll("_", " ")}). An approval can only be given in T3, not through your tools.`;
 }
 
+/** Detect upstream stale-session / unavailable-endpoint failures where retrying the same T3 thread loops. */
+export function isStaleT3SessionError(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("endpoint is unavailable") ||
+    lower.includes("upstream request failed") ||
+    lower.includes("retrying provider") ||
+    lower.includes("session not found") ||
+    lower.includes("session expired") ||
+    lower.includes("invalid session")
+  );
+}
+
 /**
  * Short facts for the Bot. Executor text is untrusted data and stays quoted. `delivered` lists the
  * executor messages the Bot has not been given yet; without it the latest message stands in.
@@ -492,6 +506,11 @@ export function buildT3WakePrompt(
           earlier: observation.source === "push",
         }
       : { messages: [], earlier: observation.source === "push" && wake.reason === "pending" });
+  const staleSessionDetected =
+    wake.reason === "terminal" &&
+    (observation.status === "failed" || observation.status === "interrupted") &&
+    (isStaleT3SessionError(observation.latestMessage?.text) ||
+      messages.messages.some((message) => isStaleT3SessionError(message.text)));
   const lines = [
     `Task "${title}" (T3 thread ${binding.t3ThreadId}) needs a look.`,
     wake.reason === "terminal"
@@ -500,6 +519,12 @@ export function buildT3WakePrompt(
           observation.pending ? pendingText(observation.pending) : ""
         }`.trim(),
     ...messageLines(messages, observation.messagesIncomplete),
+    ...(staleSessionDetected
+      ? [
+          "",
+          "Recovery hint: this looks like a stale T3/provider session error rather than a repository bug. Do not retry the dead T3 thread with t3_thread_send; report it cleanly or start a fresh T3 thread via t3_thread_launch targeting the same project/worktree on the next active turn.",
+        ]
+      : []),
     ...(observation.verificationSummary ? ["", observation.verificationSummary] : []),
   ];
   return lines.join("\n");
