@@ -402,5 +402,110 @@ describePostgres(
       expect(ensured.notes).toBe("");
       expect(ensured.nextWakeAt?.getTime()).toBe(farWake.getTime());
     });
+
+    it("stops retrying holding wakes immediately on 402 insufficient balance, deduplicates notices, and defers other due timers until recovery", async () => {
+      const t = await setup();
+      const t0 = new Date("2026-12-22T00:00:00.000Z");
+
+      const h1 = await addHoldingFromTool(
+        { prisma, now: () => t0 },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          title: "TaskForge M4",
+          next: { afterMinutes: 1, note: "check M4" },
+        },
+      );
+      const h2 = await addHoldingFromTool(
+        { prisma, now: () => t0 },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          title: "TaskForge M5",
+          next: { afterMinutes: 1, note: "check M5" },
+        },
+      );
+      const h3 = await addHoldingFromTool(
+        { prisma, now: () => t0 },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          title: "TaskForge M6",
+          next: { afterMinutes: 1, note: "check M6" },
+        },
+      );
+      if (!("item" in h1) || !("item" in h2) || !("item" in h3)) throw new Error("expected items");
+
+      const tDue = new Date("2026-12-22T00:02:00.000Z");
+      expect(await processHoldingWake(t.deps, h1.item.id, tDue)).toBe("acted");
+      expect(await processHoldingWake(t.deps, h2.item.id, tDue)).toBe("acted");
+
+      const row1 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: h1.item.id } });
+      const row2 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: h2.item.id } });
+      expect(row1.wakeRunId).toBeTruthy();
+      expect(row2.wakeRunId).toBeTruthy();
+
+      const failedAt = new Date("2026-12-22T00:02:30.000Z");
+      const billingError =
+        '402: {"message":"Insufficient Balance (request_id: abc)","type":"insufficient_balance_error","code":"insufficient_balance_error"}';
+      await prisma.run.updateMany({
+        where: { id: { in: [row1.wakeRunId!, row2.wakeRunId!] } },
+        data: { status: "failed", error: billingError, completedAt: failedAt, updatedAt: failedAt },
+      });
+
+      const tSettle = new Date("2026-12-22T00:03:00.000Z");
+      const enqueuedBefore = t.enqueued.length;
+      expect(await processHoldingWake(t.deps, h1.item.id, tSettle)).toBe("acted");
+      expect(await processHoldingWake(t.deps, h2.item.id, tSettle)).toBe("acted");
+
+      // Must NOT enqueue retry runs for h1 or h2, and must post only 1 deduplicated billing notice.
+      const runContinues = t.enqueued
+        .slice(enqueuedBefore)
+        .filter((job) => job.name === "run.continue");
+      expect(runContinues).toHaveLength(0);
+
+      const botMessages = await prisma.message.findMany({
+        where: { threadId: t.threadId, role: "bot" },
+      });
+      expect(botMessages).toHaveLength(1);
+      expect(JSON.stringify(botMessages[0]!.blocks)).toContain("insufficient balance");
+
+      // 3rd due timer holding in the same Space must defer instead of creating a new wake run.
+      const runsBeforeH3 = await prisma.run.count({ where: { spaceId: t.spaceId } });
+      expect(await processHoldingWake(t.deps, h3.item.id, tSettle)).toBe("acted");
+      expect(await prisma.run.count({ where: { spaceId: t.spaceId } })).toBe(runsBeforeH3);
+
+      // Once a subsequent run completes in the Space, h3 wakes normally.
+      const recoveryTask = await prisma.task.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          threadId: t.threadId,
+          status: "completed",
+          prompt: "top up verified",
+        },
+      });
+      await prisma.run.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          threadId: t.threadId,
+          taskId: recoveryTask.id,
+          status: "completed",
+          trigger: "user",
+          origin: "human",
+          updatedAt: new Date("2026-12-22T00:03:30.000Z"),
+        },
+      });
+      expect(
+        await processHoldingWake(t.deps, h3.item.id, new Date("2026-12-22T00:04:00.000Z")),
+      ).toBe("acted");
+      expect(await prisma.run.count({ where: { spaceId: t.spaceId } })).toBe(runsBeforeH3 + 2);
+    });
   },
 );

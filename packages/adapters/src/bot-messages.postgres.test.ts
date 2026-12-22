@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createDb } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadWhileYouWaitedSummary } from "./bot-messages.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { BOT_MESSAGE_SPACE_UNATTENDED_BUDGET } from "./bot-message-guardrails.js";
+import { loadWhileYouWaitedSummary, messageBot } from "./bot-messages.js";
 import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NotifyOwnerDeduper,
@@ -211,5 +212,189 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
     });
     expect(second).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
     expect(await db.prisma.message.count({ where: { threadId: s.threadX.id } })).toBe(2);
+  });
+
+  it("enforces autonomous fan-out cap, unattended Space budget, and 402 billing circuit breaker in PostgreSQL", async () => {
+    const s = await seed();
+    const peers = await Promise.all(
+      ["Peer One", "Peer Two", "Peer Three"].map(async (name) => {
+        const bot = await db.prisma.bot.create({
+          data: { spaceId: s.spaceId, userId: s.userId, name, color: "green" },
+        });
+        const thread = await db.prisma.thread.create({
+          data: { spaceId: s.spaceId, userId: s.userId, botId: bot.id },
+        });
+        return { bot, thread };
+      }),
+    );
+
+    const peerDeps = {
+      prisma: db.prisma,
+      events: { notify: vi.fn(async () => undefined) },
+      jobs: { enqueue: vi.fn(async () => undefined) },
+    };
+
+    const createActiveRun = async (trigger: string) => {
+      const task = await db.prisma.task.create({
+        data: {
+          spaceId: s.spaceId,
+          userId: s.userId,
+          botId: s.botId,
+          threadId: s.threadX.id,
+          status: "running",
+          prompt: `trigger:${trigger}`,
+        },
+      });
+      return db.prisma.run.create({
+        data: {
+          spaceId: s.spaceId,
+          userId: s.userId,
+          botId: s.botId,
+          threadId: s.threadX.id,
+          taskId: task.id,
+          status: "running",
+          trigger,
+          origin: trigger === "user" ? "human" : "bot_peer",
+        },
+      });
+    };
+
+    // 1. Autonomous run fan-out cap: 2 sends succeed, 3rd send in same autonomous run is blocked.
+    const autoRun = await createActiveRun("bot_message");
+    const firstSend = await messageBot(
+      peerDeps,
+      autoRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[0]!.bot.id, message: "Sync item 1", intent: "fyi" },
+    );
+    expect(firstSend.ok).toBe(true);
+
+    const secondSend = await messageBot(
+      peerDeps,
+      autoRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[1]!.bot.id, message: "Sync item 2", intent: "fyi" },
+    );
+    expect(secondSend.ok).toBe(true);
+
+    const thirdSend = await messageBot(
+      peerDeps,
+      autoRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[2]!.bot.id, message: "Sync item 3", intent: "fyi" },
+    );
+    expect(thirdSend.ok).toBe(false);
+    if (!thirdSend.ok) expect(thirdSend.error).toContain("autonomous turn limit reached");
+
+    // 2. Space unattended budget: fill up to 30 bot_message runs since latest user run -> next send blocked.
+    const latestUserTask = await db.prisma.task.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: s.botId,
+        threadId: s.threadX.id,
+        status: "completed",
+        prompt: "human start",
+      },
+    });
+    const baseTime = new Date(Date.now() - 10_000);
+    await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: s.botId,
+        threadId: s.threadX.id,
+        taskId: latestUserTask.id,
+        status: "completed",
+        trigger: "user",
+        origin: "human",
+        createdAt: baseTime,
+      },
+    });
+    for (let i = 0; i < BOT_MESSAGE_SPACE_UNATTENDED_BUDGET; i++) {
+      await db.prisma.run.create({
+        data: {
+          spaceId: s.spaceId,
+          userId: s.userId,
+          botId: peers[0]!.bot.id,
+          threadId: peers[0]!.thread.id,
+          taskId: latestUserTask.id,
+          status: "completed",
+          trigger: "bot_message",
+          origin: "bot_peer",
+          createdAt: new Date(baseTime.getTime() + 1_000 + i),
+        },
+      });
+    }
+    const freshAutoRun = await createActiveRun("holding");
+    const budgetBlocked = await messageBot(
+      peerDeps,
+      freshAutoRun,
+      { id: s.botId, name: "Bot A" },
+      {
+        bot_id: peers[0]!.bot.id,
+        message: "Should be blocked by unattended budget",
+        intent: "fyi",
+      },
+    );
+    expect(budgetBlocked.ok).toBe(false);
+    if (!budgetBlocked.ok) expect(budgetBlocked.error).toContain("unattended bot-to-bot budget");
+
+    // A fresh user run resets the unattended budget.
+    const newUserRun = await createActiveRun("user");
+    const allowedAfterUser = await messageBot(
+      peerDeps,
+      newUserRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[0]!.bot.id, message: "Allowed after user message", intent: "fyi" },
+    );
+    expect(allowedAfterUser.ok).toBe(true);
+
+    // 3. 402 Insufficient Balance circuit breaker blocks message_bot until a subsequent run completes.
+    const billingFailAt = new Date(Date.now() + 100);
+    await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: peers[1]!.bot.id,
+        threadId: peers[1]!.thread.id,
+        taskId: latestUserTask.id,
+        status: "failed",
+        trigger: "bot_message",
+        origin: "bot_peer",
+        error:
+          '402: {"message":"Insufficient Balance (request_id: test)","type":"insufficient_balance_error","code":"insufficient_balance_error"}',
+        updatedAt: billingFailAt,
+      },
+    });
+    const billingBlocked = await messageBot(
+      peerDeps,
+      newUserRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[1]!.bot.id, message: "Blocked during 402 outage", intent: "fyi" },
+    );
+    expect(billingBlocked.ok).toBe(false);
+    if (!billingBlocked.ok) expect(billingBlocked.error).toContain("insufficient balance");
+
+    await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: s.botId,
+        threadId: s.threadX.id,
+        taskId: latestUserTask.id,
+        status: "completed",
+        trigger: "user",
+        origin: "human",
+        updatedAt: new Date(billingFailAt.getTime() + 1_000),
+      },
+    });
+    const recovered = await messageBot(
+      peerDeps,
+      newUserRun,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: peers[2]!.bot.id, message: "Allowed after recovery", intent: "fyi" },
+    );
+    expect(recovered.ok).toBe(true);
   });
 });
