@@ -27,6 +27,7 @@ import {
   quiesceBrowserProfilesCommand,
   releaseDesktopCommand,
   resetDesktopRuntimeCommand,
+  resizeDesktopCommand,
   screenPorts,
   shellQuote,
   stopExtraScreenCommand,
@@ -113,6 +114,49 @@ function fixture() {
 }
 
 describe("shared Linux desktop lifecycle", () => {
+  it("restores only the matching display before releasing the lease and retries failed restores", () => {
+    const { root, run } = fixture();
+    writeFileSync(path.join(root, "control-token-2"), "active");
+    const stub = `
+      export DISPLAY=:2
+      pkill() { :; }
+      pgrep() { return 1; }
+      sleep() { :; }
+      xdotool() { cat "${root}/geometry"; }
+      xrandr() {
+        if [ "$1" = --query ]; then echo 'screen connected 1280x800'; fi
+        if [ "$1" = --output ]; then
+          echo "$DISPLAY $4" >>"${root}/changes"
+          case "$4" in
+            1280x800) [ -z "$fail" ] && echo '1280 800' >"${root}/geometry" ;;
+            rakazo-922x800) echo '922 800' >"${root}/geometry" ;;
+          esac
+        fi
+      }
+    `;
+    writeFileSync(path.join(root, "geometry"), "1280 800");
+    const resize = run(stub + resizeDesktopCommand(922, 800));
+    expect(resize.status, resize.stderr).toBe(0);
+    const release = (token: string, fail = false) =>
+      run(
+        stub +
+          `fail=${fail ? "yes" : ""}\n` +
+          interactiveScreenCommand(false, token, screenPorts(1)),
+      );
+    expect(release("stale").stdout).toBe("");
+    expect(readFileSync(path.join(root, "geometry"), "utf8").trim()).toBe("922 800");
+    const failed = release("active", true);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout).not.toContain("RAKAZO_CONTROL_RELEASED");
+    expect(release("active").stdout).toContain("RAKAZO_CONTROL_RELEASED");
+    expect(readFileSync(path.join(root, "geometry"), "utf8").trim()).toBe("1280 800");
+    expect(readFileSync(path.join(root, "changes"), "utf8").trim().split("\n")).toEqual([
+      ":2 rakazo-922x800",
+      ":2 1280x800",
+      ":2 1280x800",
+    ]);
+  });
+
   it("preserves a lease-less preview from a deferred release for an old Run", () => {
     const f = fixture();
     expect(f.run(managedDesktopCommand("a", undefined, env, "view-a")).status).toBe(0);

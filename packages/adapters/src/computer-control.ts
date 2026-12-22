@@ -46,7 +46,7 @@ export type InteractiveComputerSnapshot = {
 
 /** Refresh activity only while the provider and the user's control are still current. */
 export async function touchInteractiveComputer(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, "computer">,
   botId: string,
   computer: InteractiveComputerSnapshot,
 ): Promise<boolean> {

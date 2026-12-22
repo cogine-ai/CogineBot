@@ -116,6 +116,8 @@ import {
   ChevronsUpDown,
   Folder,
   Gauge,
+  House,
+  Keyboard,
   Layers,
   LayoutGrid,
   LogOut,
@@ -130,6 +132,7 @@ import {
   Search,
   Settings,
   SquareKanban,
+  SquareTerminal,
   Trash2,
   TriangleAlert,
   UserRound,
@@ -159,6 +162,7 @@ import { ComputerUpdateProgress } from "../components/ComputerUpdateProgress";
 import { CallCard } from "../components/call/CallCard";
 import { ComputerActiveLimit } from "../components/computer/ComputerActiveLimit";
 import { ComputerStorageButton } from "../components/computer/ComputerStorage";
+import type { WorkspaceHandle } from "../components/computer/ComputerWorkspace";
 import { ComputerWorkspace } from "../components/computer/ComputerWorkspace";
 import { FilesApp } from "../components/computer/FilesApp";
 import { WorkspaceSaveStatus } from "../components/computer/WorkspaceSaveStatus";
@@ -202,6 +206,7 @@ import {
 import { composerSendAttempts, composerSendSignature } from "../lib/composer-send-attempt";
 import {
   embeddableScreenUrl,
+  isControlScreen,
   loadComputerScreen,
   screenIframeSandbox,
 } from "../lib/computer-screen";
@@ -1007,6 +1012,8 @@ export function ShellPage() {
     spaceId: string | null;
     selection: number;
   } | null>(null);
+  const workspace = useRef<WorkspaceHandle>(null);
+  const [immersive, setImmersive] = useState(false);
   const [computerOpen, setComputerOpen] = useState(false);
   const [takingComputerControl, setTakingComputerControl] = useState(false);
   const computerControlPending = useRef(false);
@@ -2471,6 +2478,8 @@ export function ShellPage() {
         const selectedBotId = bootstrap.thread?.botId ?? bootstrap.bots[0]?.id;
         if (selectedBotId && selectedBotId !== requestedBotId) {
           navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+        } else if (requestedBotId && !selectedBotId) {
+          navigate(firstThreadRoute(bootstrap.bots, groupList) + pageSearch, { replace: true });
         }
       } catch (error) {
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
@@ -5551,15 +5560,6 @@ export function ShellPage() {
   }, [draftScopeKey]);
 
   useEffect(() => {
-    if (!computerOpen) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setComputerOpen(false);
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [computerOpen]);
-
-  useEffect(() => {
     const heartbeatBotId = computerBot?.id ?? active?.id;
     if (!watchingComputer || !heartbeatBotId || !userId) return;
     const actor = groupSettingsActor.current;
@@ -5835,6 +5835,20 @@ export function ShellPage() {
     visibleComputerScreen?.selection === currentSpaceSelectionGeneration();
   const embeddedScreenUrl = embeddableScreenUrl(screenUrl);
   const hasControl = userHoldsComputerControl(computer, computerBot?.id);
+  const desktopMode =
+    computerOpen && hasControl && !recordingSkill && computer?.state === "running";
+  const fullDesktop = desktopMode && immersive;
+  useEffect(() => {
+    if (!desktopMode) setImmersive(false);
+    if (!computerOpen) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (fullDesktop) setImmersive(false);
+      else setComputerOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [computerOpen, fullDesktop, desktopMode]);
   const hideScreenLoadError = computerErrorFromScreen && Boolean(embeddedScreenUrl);
   const computerScreenError =
     computerError && !hideScreenLoadError ? (
@@ -9004,11 +9018,25 @@ export function ShellPage() {
               top: computerViewport ? `${computerViewport.offsetTop}px` : undefined,
             }}
           >
+            {fullDesktop ? (
+              <button
+                type="button"
+                className="peer absolute top-0 left-1/2 z-40 grid h-3 w-36 -translate-x-1/2 place-items-center rounded-b-xl bg-black/20"
+                aria-label={t`Show controls`}
+                onClick={() => setImmersive(false)}
+              >
+                <span className="h-1 w-16 rounded-full bg-white/90" />
+              </button>
+            ) : null}
             <div
               data-testid="computer-chrome"
-              className="flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5"
+              className={cn(
+                "flex items-center justify-between gap-1 border-b border-sidebar-border bg-background/95 px-2 py-2 backdrop-blur-xl sm:gap-3 sm:px-4 sm:py-2.5",
+                fullDesktop &&
+                  "absolute inset-x-0 top-0 z-50 -translate-y-full shadow-xl transition-transform hover:translate-y-0 peer-hover:translate-y-0 has-[:focus-visible]:translate-y-0 has-[[aria-expanded=true]]:translate-y-0 motion-reduce:transition-none",
+              )}
             >
-              <div className="flex min-w-0 flex-1 items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
                 <BotAvatar
                   color={computerBot.color}
                   identity={computerBot.id}
@@ -9024,17 +9052,20 @@ export function ShellPage() {
                     variant="overlay"
                   />
                 ) : (
-                  <span className="truncate text-[15.5px] font-medium text-foreground" dir="auto">
+                  <span
+                    className="hidden truncate text-[15.5px] font-medium text-foreground sm:block"
+                    dir="auto"
+                  >
                     {computerLabel(computer?.mode, computerBot.name)}
                   </span>
                 )}
                 {!recordingSkill && hasControl ? (
                   computer?.takeoverRequested ? (
-                    <span className="rounded-full bg-warning/15 px-[11px] py-1 text-[13px] text-warning">
+                    <span className="truncate rounded-full bg-warning/15 px-2 py-1 text-[13px] text-warning">
                       <Trans context="computer takeover">Needs you</Trans>
                     </span>
                   ) : (
-                    <span className="rounded-full bg-success/15 px-[11px] py-1 text-[13px] text-success">
+                    <span className="truncate rounded-full bg-success/15 px-2 py-1 text-[13px] text-success">
                       <Trans>You have control</Trans>
                     </span>
                   )
@@ -9044,7 +9075,56 @@ export function ShellPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-0.5 sm:gap-2">
+                {desktopMode ? (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t`Show desktop`}
+                      title={t`Show desktop`}
+                      onClick={() => workspace.current?.show("home")}
+                    >
+                      <House />
+                    </Button>
+                    <Popover>
+                      <PopoverTrigger
+                        className="hidden size-8 place-items-center rounded-lg hover:bg-accent sm:grid"
+                        aria-label={t`Keyboard shortcuts`}
+                        title={t`Keyboard shortcuts`}
+                      >
+                        <Keyboard size={17} />
+                      </PopoverTrigger>
+                      <PopoverContent align="end" className="w-64 text-sm">
+                        <Trans>
+                          Click the remote screen first. Paste text with Ctrl+V or ⌘V. Your browser
+                          may intercept other shortcuts.
+                        </Trans>
+                      </PopoverContent>
+                    </Popover>
+                  </>
+                ) : !recordingSkill && !hasControl ? (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t`Terminal`}
+                      title={t`Terminal`}
+                      onClick={() => workspace.current?.show("terminal")}
+                    >
+                      <SquareTerminal />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t`Files`}
+                      title={t`Files`}
+                      onClick={() => workspace.current?.show("files")}
+                    >
+                      <Folder />
+                    </Button>
+                  </>
+                ) : null}
                 {composerRunning ? (
                   <Button
                     type="button"
@@ -9084,17 +9164,29 @@ export function ShellPage() {
                     computer={computer}
                     busy={teachBusy}
                     onRefresh={refreshActiveTeaching}
-                  />
-                ) : null}
-                {computerBot && !recordingSkill ? (
-                  <ComputerMaintenanceActions
-                    botId={computerBot.id}
-                    computer={computer}
-                    onChanging={invalidateComputerBoot}
-                    onChanged={async () => {
-                      await refreshComputerFor(computerBot.id);
-                    }}
-                  />
+                  >
+                    {(teachItem) => (
+                      <ComputerMaintenanceActions
+                        botId={computerBot.id}
+                        computer={computer}
+                        onChanging={invalidateComputerBoot}
+                        onChanged={async () => {
+                          await refreshComputerFor(computerBot.id);
+                        }}
+                      >
+                        {desktopMode ? (
+                          <DropdownMenuItem onClick={() => setImmersive(!immersive)}>
+                            {fullDesktop ? (
+                              <Trans>Exit full screen</Trans>
+                            ) : (
+                              <Trans>Full screen</Trans>
+                            )}
+                          </DropdownMenuItem>
+                        ) : null}
+                        {teachItem}
+                      </ComputerMaintenanceActions>
+                    )}
+                  </TeachComputerOverlayControl>
                 ) : null}
                 <Button
                   variant="ghost"
@@ -9117,9 +9209,14 @@ export function ShellPage() {
             ) : null}
             <div className="relative min-h-0 flex-1 bg-background">
               <ComputerWorkspace
+                ref={workspace}
+                key={computerBot.id}
                 botId={computerBot.id}
                 computer={computer}
                 hasControl={hasControl}
+                controlReady={
+                  screenPresented && !computerScreenError && isControlScreen(embeddedScreenUrl)
+                }
                 dock={!recordingSkill}
                 onTakeControl={
                   computer?.state === "running" &&

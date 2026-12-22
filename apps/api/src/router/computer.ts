@@ -55,7 +55,7 @@ import {
   ComputerCommandSchema,
   foldComputerCommands,
 } from "@rakazo/contracts";
-import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
+import { COMPUTER_ACTIVE_RUN_STATUSES, DEFAULT_COMPUTER_SCREEN } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   bindWaitingTakeoverControl,
@@ -1108,6 +1108,68 @@ export function createComputerRoutes({
             : [];
         }),
       );
+    }),
+    windows: newWork.computer.windows.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const computer = bot.computer;
+      if (
+        !computer?.providerRef ||
+        computer.kind !== "docker" ||
+        computer.state !== "running" ||
+        computer.restorePending ||
+        computer.stopRequestedAt ||
+        computer.maintenanceId ||
+        computer.spaceId !== context.actor.spaceId ||
+        computer.userId !== context.actor.userId ||
+        !hasActiveComputerControl(computer) ||
+        computer.controlBotId !== bot.id ||
+        !computer.controlLeaseId
+      ) {
+        throw new ORPCError("FORBIDDEN", { message: "Take control first." });
+      }
+      const dedicated = computer.scope === "dedicated" && computer.homeKey === bot.id;
+      if (input.action.kind === "t3" && !dedicated) throw new ORPCError("FORBIDDEN");
+      const ref = toComputerRef(computer);
+      const provider = powerProvider(deps.sandbox, ref);
+      if (
+        !provider?.desktopWindows ||
+        !(await touchInteractiveComputer(deps.prisma, bot.id, computer))
+      ) {
+        throw new ORPCError("CONFLICT");
+      }
+      // Teaching records absolute coordinates. A second control tab must not resize the
+      // display while another tab is demonstrating a task.
+      const action =
+        input.action.kind === "resize" &&
+        (await deps.prisma.taughtSkill.findFirst({
+          where: { botId: bot.id, status: "recording" },
+          select: { id: true },
+        }))
+          ? { kind: "resize" as const, ...DEFAULT_COMPUTER_SCREEN }
+          : input.action;
+      const state = await provider
+        .desktopWindows(
+          ref,
+          { action, controlToken: computer.controlLeaseId },
+          await computerScreenContext(deps.prisma, context.actor, computer.id, bot.id, "windows"),
+        )
+        .catch(() => {
+          throw new ORPCError("CONFLICT", { message: "Desktop window unavailable." });
+        });
+      const current = (await repos.getBot(context.actor, input.botId)).computer;
+      if (
+        current?.id !== computer.id ||
+        current.providerRef !== computer.providerRef ||
+        current.controlLeaseId !== computer.controlLeaseId ||
+        current.controlBotId !== bot.id ||
+        current.state !== "running" ||
+        current.stopRequestedAt ||
+        !hasActiveComputerControl(current)
+      ) {
+        throw new ORPCError("CONFLICT");
+      }
+      scheduleComputerSleep(deps.jobs, computer.id);
+      return { ...state, t3: dedicated && state.t3 };
     }),
     terminalUrl: newWork.computer.terminalUrl.handler(async ({ context, input }) => {
       let bot = await repos.getBot(context.actor, input.botId);

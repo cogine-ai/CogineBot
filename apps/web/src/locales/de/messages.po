@@ -8453,3 +8453,56 @@ msgstr "Mein Chat"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "Prüfen"
+
+#: src/pages/Shell.tsx
+msgid "Show controls"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+#: src/pages/Shell.tsx
+msgid "Show desktop"
+msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Full screen"
+msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Exit full screen"
+msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Keyboard shortcuts"
+msgstr ""
+
+#: src/pages/Shell.tsx
+msgid "Click the remote screen first. Paste text with Ctrl+V or ⌘V. Your browser may intercept other shortcuts."
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "View screen"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Applications"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switch windows"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Opening T3 Code…"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Switching window…"
+msgstr ""
+
+#: src/components/computer/DesktopDock.tsx
+msgid "Window unavailable. Try again."
+msgstr ""

@@ -20,10 +20,16 @@ import type {
   TerminalRequest,
 } from "@rakazo/adapter-kit";
 import { ComputerStorageFullError, SandboxUnresponsiveError } from "@rakazo/adapter-kit";
-import type { ComputerDiskProbeOutcome, ManagedDiskProbe } from "@rakazo/contracts";
+import type {
+  ComputerDiskProbeOutcome,
+  DesktopWindowAction,
+  DesktopWindowState,
+  ManagedDiskProbe,
+} from "@rakazo/contracts";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
+  DesktopWindowStateSchema,
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
@@ -398,6 +404,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         interactive: request.interactive === true,
         controlToken: request.controlToken,
         revokeControl: false,
+        fixedGeometry: request.fixedGeometry,
       }),
       signal: context.signal,
     });
@@ -413,12 +420,35 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
-    const body = await readSandboxJson<{ screenUrl?: string }>(res, context.signal);
+    const body = await readSandboxJson<{ screenUrl?: string; fixedGeometry?: boolean }>(
+      res,
+      context.signal,
+    );
+    if (request.fixedGeometry && body.fixedGeometry !== true)
+      throw new Error("Teaching screen size was not confirmed");
     return {
       url: body.screenUrl ?? this.url(`/computers/${computer.id}/screen`),
       mimeType: "text/html",
       close: async () => undefined,
     };
+  }
+
+  async desktopWindows(
+    computer: ComputerRef,
+    request: { controlToken: string; action: DesktopWindowAction },
+    context: AdapterContext,
+  ): Promise<DesktopWindowState> {
+    const res = await fetch(this.url(`/computers/${computer.id}/windows`), {
+      method: "POST",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify(request),
+      signal: context.signal,
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`Desktop windows unavailable (${res.status})`);
+    }
+    return DesktopWindowStateSchema.parse(await readSandboxJson<unknown>(res, context.signal));
   }
 
   async connectTerminal(computer: ComputerRef, request: TerminalRequest, context: AdapterContext) {

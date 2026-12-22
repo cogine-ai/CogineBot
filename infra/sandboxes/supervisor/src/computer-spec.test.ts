@@ -367,6 +367,15 @@ describe("graphical computer spec", () => {
     expect(dockerfile).toMatch(/rakazo-focus-or-launch/);
   });
 
+  it("keeps the Fluxbox toolbar off the shared automation screen", () => {
+    const init = readFileSync(
+      path.resolve(import.meta.dirname, "../../computer/fluxbox.init"),
+      "utf8",
+    );
+    expect(init).toMatch(/^session\.screen0\.toolbar\.visible:\s*false$/m);
+    expect(init).toMatch(/^session\.screen0\.fullMaximization:\s*true$/m);
+  });
+
   it("ships a sha256-pinned gh CLI", () => {
     const root = path.resolve(import.meta.dirname, "../../computer");
     const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");

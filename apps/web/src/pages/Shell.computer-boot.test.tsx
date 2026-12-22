@@ -349,6 +349,7 @@ async function render(entry = "/app/chief") {
     root.render(
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
+          <Route path="/app" element={<div data-testid="empty-route" />} />
           <Route path="/app/:botId" element={<RoutedShell />} />
           <Route path="/app/g/:groupId" element={<RoutedShell />} />
         </Routes>
@@ -367,6 +368,47 @@ function button(name: string, scope: ParentNode = document) {
 async function click(target: HTMLElement) {
   await act(async () => target.click());
 }
+it("leaves an archived route on bootstrap without waiting for a roster poll", async () => {
+  const initial = bootstrap();
+  boundary.bootstrap.mockResolvedValue({
+    ...initial,
+    bots: [],
+    groups: [],
+    archivedBots: [{ ...initial.bots[0]!, archivedAt: new Date().toISOString() }],
+    thread: null,
+  });
+  await render("/app/chief");
+  expect(container.querySelector('[data-testid="empty-route"]')).not.toBeNull();
+});
+
+it("keeps the roster on a failed refresh and shows a new bot on refocus before polling", async () => {
+  vi.useFakeTimers();
+  await render();
+  const fallback = boundary.call.getMockImplementation()!;
+  let refreshes = 0;
+  boundary.call.mockImplementation(async (path, input, options) => {
+    if (path !== "spaces.list") return fallback(path, input, options);
+    if (++refreshes === 1) throw new Error("Offline");
+    const roster = await fallback(path, input, options);
+    const replacement = { ...chief, id: "replacement", name: "New Bot", threadId: "thread-new" };
+    return {
+      ...roster,
+      current: { ...roster.current, bots: [...roster.current.bots, replacement] },
+    };
+  });
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+  await focus();
+  expect(refreshes).toBe(1);
+  expect(container.querySelector('[data-roster-bot-id="chief"]')).not.toBeNull();
+  expect(container.querySelector('[data-roster-bot-id="replacement"]')).toBeNull();
+  await focus();
+  expect(container.querySelector('[data-roster-bot-id="replacement"]')).not.toBeNull();
+});
+
 async function openPanelAndStartComputer() {
   await click(button("Agent computer"));
   if (currentComputer.state !== "running") {
@@ -915,6 +957,94 @@ function installComputerStatusStream() {
   });
   return { first, second, event };
 }
+
+it("keeps teaching and full screen off the toolbar and opens teaching without recording", async () => {
+  await showRunningComputer();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  expect(chrome.querySelector('[data-testid="teach-start-button"]')).toBeNull();
+  await click(button("More computer actions", chrome));
+  expect(document.querySelector('[data-testid="computer-more-menu"]')?.textContent).not.toContain(
+    "Full screen",
+  );
+  await click(button("Teach a task"));
+  expect(document.querySelector('[data-testid="teach-goal-input"]')).toBeTruthy();
+  await click(button("Cancel"));
+  expect(callsTo("skills.start")).toHaveLength(0);
+  expect(callsTo("computer.takeover")).toHaveLength(0);
+  await click(button("Take control", chrome));
+  expect(() => button("Full screen", chrome)).toThrow("missing button");
+  expect(chrome.querySelector('[data-testid="teach-start-button"]')).toBeNull();
+});
+
+it("keeps the Dock accessible after switching apps and idling in full screen", async () => {
+  vi.useFakeTimers();
+  await showRunningComputer();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  await click(button("Take control", chrome));
+  await click(button("More computer actions", chrome));
+  await click(button("Full screen"));
+  const dock = document.querySelector('nav[aria-label="Applications"]')!;
+  await click(button("Browser", dock));
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  const liveDock = document.querySelector('nav[aria-label="Applications"]')!;
+  const files = button("Files", liveDock);
+  expect(files.isConnected).toBe(true);
+  expect(files.matches(":disabled")).toBe(false);
+  expect(files.closest("[inert], [hidden]")).toBeNull();
+});
+
+it("only shows the compact Dock under control and remembers its adjustable height", async () => {
+  await showRunningComputer();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  const dock = () => document.querySelector<HTMLElement>('nav[aria-label="Applications"]');
+  expect(dock()).toBeNull();
+  expect(button("Terminal", chrome)).toBeTruthy();
+  expect(button("Files", chrome)).toBeTruthy();
+  await click(button("Take control", chrome));
+  const handle = dock()!.querySelector("hr")!;
+  const press = (key: string) =>
+    act(async () => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  expect(dock()!.style.height).toBe("52px");
+  await press("ArrowUp");
+  expect(dock()!.style.height).toBe("56px");
+  await press("Home");
+  expect(dock()!.style.height).toBe("44px");
+  await press("End");
+  await press("ArrowUp");
+  expect(dock()!.style.height).toBe("104px");
+  await press("ArrowDown");
+  expect(dock()!.style.height).toBe("100px");
+  await act(async () => {
+    handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  expect(dock()!.style.height).toBe("52px");
+  await press("ArrowUp");
+  expect(window.localStorage.getItem("rakazo:computer-dock-height")).toBe("56");
+});
+
+it("exits full screen before closing the controlled computer on Escape", async () => {
+  await showRunningComputer();
+  await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  await click(button("Take control", chrome));
+  await click(button("More computer actions", chrome));
+  await click(button("Full screen"));
+  expect(button("Show controls")).toBeTruthy();
+  const pressEscape = () =>
+    act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+  await pressEscape();
+  expect(document.querySelector('[aria-label="Show controls"]')).toBeNull();
+  expect(button("More computer actions", chrome)).toBeTruthy();
+  await pressEscape();
+  expect(document.querySelector('[data-testid="computer-chrome"]')).toBeNull();
+});
 
 it.each([
   ["done", "I’m done", false],

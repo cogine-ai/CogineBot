@@ -309,6 +309,9 @@ export interface ScreenAssignment {
   controlled?: boolean;
   controlToken?: string;
   controlVersion?: number;
+  /** The current control lease records absolute desktop coordinates. */
+  fixedGeometry?: boolean;
+  desktopReturnWindow?: string;
   working?: boolean;
 }
 

@@ -671,6 +671,32 @@ describe("Docker sandbox stopped containers", () => {
     providerRef: "computer",
   };
 
+  it("requires an explicit fixed-size acknowledgment before teaching", async () => {
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ screenUrl: "/screen" }))
+      .mockResolvedValueOnce(Response.json({ screenUrl: "/screen", fixedGeometry: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const request = {
+      view: "stream" as const,
+      interactive: true,
+      controlToken: "lease-1",
+      fixedGeometry: true,
+    };
+    await expect(provider.connectScreen(computer, request, context)).rejects.toThrow(
+      /not confirmed/,
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
+      fixedGeometry: true,
+      controlToken: "lease-1",
+      interactive: true,
+    });
+    await expect(provider.connectScreen(computer, request, context)).resolves.toMatchObject({
+      url: "/screen",
+    });
+  });
+
   function supervisorWith(status: Response | (() => Response)) {
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);

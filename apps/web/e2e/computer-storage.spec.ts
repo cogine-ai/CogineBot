@@ -111,6 +111,8 @@ test("offers a target-bound recovery after a managed upload reports storage exha
   await page.getByTestId("computer-preview").hover();
   await page.getByTestId("computer-preview-open").click();
   const viewport = page.getByTestId("computer-viewport");
+  const desktop = viewport.getByRole("button", { name: "Show desktop", exact: true });
+  await desktop.click();
   await viewport.getByRole("button", { name: "Files", exact: true }).click();
   const files = viewport.getByTestId("computer-files");
   await files.locator('input[type="file"]').setInputFiles({
@@ -180,7 +182,10 @@ test("offers a target-bound recovery after a managed upload reports storage exha
       releaseFirst();
     }
     await expect.poll(() => uploads.slice(before)).toEqual([firstFile, second]);
-    if (label === "collapse") await browser.click();
+    if (label === "collapse") {
+      await desktop.click();
+      await viewport.getByRole("button", { name: "Files", exact: true }).click();
+    }
   }
 });
 
