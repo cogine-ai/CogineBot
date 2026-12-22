@@ -654,4 +654,150 @@ describe("mid-flight T3 progress signals", () => {
     );
     expect(evaluated.signal?.summary).toContain("npm test");
   });
+
+  it("paginates through long (>6 page) activity timelines in pollT3Thread and still emits mid-flight commit signals", async () => {
+    const enqueuedRows: Array<Record<string, unknown>> = [];
+    const seen = new Set<string>();
+    const makePrisma = () =>
+      ({
+        t3ThreadBinding: {
+          findUnique: vi.fn(async () => ({
+            id: "binding-long-1",
+            spaceId: "space-1",
+            userId: "user-1",
+            botId: "bot-1",
+            threadId: "thread-1",
+            serverId: "ct30123456789abcdef0123456789abcd",
+            t3ThreadId: "t3-long-1",
+            environmentId: null,
+            title: "PulseOps Long",
+            status: "running",
+            runId: "run-long-1",
+            terminalRunId: null,
+            pendingKey: null,
+            pendingRequestId: null,
+            pendingSequence: 0,
+            watching: true,
+            nextCheckAt: null,
+            errorCount: 0,
+            wakeKey: null,
+            wakeRunId: null,
+            wakeAttempts: 0,
+            workPoolRunId: null,
+            messagePosition: null,
+            messageId: null,
+            updatedAt: new Date("2026-12-22T10:00:00.000Z"),
+          })),
+          update: vi.fn(async () => undefined),
+          updateMany: vi.fn(async () => ({ count: 1 })),
+        },
+        bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+        thread: { updateMany: vi.fn(async () => ({ count: 1 })) },
+        spaceMember: { findUnique: vi.fn(async () => ({ id: "sm-1" })) },
+        task: { create: vi.fn(async () => ({ id: "task-1" })) },
+        run: {
+          findUnique: vi.fn(async () => null),
+          create: vi.fn(async () => ({ id: "run-1" })),
+        },
+        botSignal: {
+          createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const row of data) {
+              const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                enqueuedRows.push(row);
+                count += 1;
+              }
+            }
+            return { count };
+          }),
+        },
+        $transaction: vi.fn(async <T>(fn: (tx: unknown) => Promise<T>) => fn(makePrisma())),
+        $queryRaw: vi.fn(async () => []),
+      }) as unknown as PrismaClient;
+
+    // 220 activity items (~8 pages of 30 items each), with a git commit at position 215.
+    const allItems = Array.from({ length: 220 }, (_, i) => {
+      const pos = i + 1;
+      if (pos === 215) {
+        return {
+          position: pos,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: '$ git commit -m "feat(m5): long run commit"\n[main 999aaaa] feat(m5): long run commit\n',
+        };
+      }
+      return {
+        position: pos,
+        type: "file_change",
+        status: "completed",
+        title: null,
+        text: `src/file-${pos}.js`,
+      };
+    });
+
+    const readThread = vi.fn(async (_binding: unknown, page?: { afterPosition?: number }) => {
+      if (!page) {
+        return {
+          ok: true as const,
+          data: {
+            thread: {
+              threadId: "t3-long-1",
+              title: "PulseOps Long",
+              status: "running",
+              activeRunId: "run-long-1",
+              latestRunId: "run-long-1",
+              pendingRequestCount: 0,
+            },
+            recentRuns: [
+              { runId: "run-long-1", status: "running", startedAt: new Date().toISOString() },
+            ],
+            items: [{ position: 1, type: "user_message", createdBy: "agent", status: "completed" }],
+          },
+        };
+      }
+      const after = page.afterPosition ?? 0;
+      const slice = allItems.filter((item) => item.position > after).slice(0, 30);
+      const hasMore = slice.length > 0 && slice[slice.length - 1]!.position < 220;
+      return {
+        ok: true as const,
+        data: {
+          thread: {
+            threadId: "t3-long-1",
+            title: "PulseOps Long",
+            status: "running",
+            activeRunId: "run-long-1",
+            latestRunId: "run-long-1",
+            pendingRequestCount: 0,
+          },
+          recentRuns: [
+            { runId: "run-long-1", status: "running", startedAt: new Date().toISOString() },
+          ],
+          items: slice,
+          hasMore,
+        },
+      };
+    });
+
+    await pollT3Thread(
+      {
+        prisma: makePrisma(),
+        jobs: { enqueue: vi.fn(async () => undefined) } as never,
+        events: {
+          append: vi.fn(async () => ({ seq: 1 })),
+          notify: vi.fn(async () => undefined),
+        } as never,
+        readThread,
+      },
+      "binding-long-1",
+    );
+
+    expect(enqueuedRows).toHaveLength(1);
+    expect(enqueuedRows[0]).toMatchObject({
+      source: "t3",
+      dedupeKey: t3ProgressDedupeKey("run-long-1", "commit", 215),
+    });
+  });
 });
