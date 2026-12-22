@@ -98,6 +98,13 @@ describePostgres(
                 {
                   name: "t3_thread_read",
                   description: "Read a T3 thread",
+                  annotations: {
+                    title: "Read a T3 thread",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: true,
+                  },
                   inputSchema: {
                     type: "object",
                     properties: {
