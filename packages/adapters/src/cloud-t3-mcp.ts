@@ -13,9 +13,16 @@ export const cloudProjectFile = Symbol("dedicated T3 project file");
 /** Maximum consecutive unattended `t3_thread_send` continuations on a holding-backed Cloud T3 wake without an owner message. */
 export const CLOUD_WAKE_MAX_AUTO_SENDS = 10;
 
+export type CloudReadTarget = {
+  threadId: string;
+  environmentId?: string;
+};
+
 export type CloudWakeAccess = {
   threadId: string;
   environmentId?: string;
+  /** Optional additional DB-verified read-only targets (used for signal_pool triage). */
+  readTargets?: readonly CloudReadTarget[];
   /** Permits scoped auto-continuation via `t3_thread_send` to this exact bound thread. */
   allowSend?: boolean;
   /** Number of `t3_thread_send` calls already reserved/used in this wake run. */
@@ -304,10 +311,19 @@ export function permitsCloud(
     );
   if (!access) return false;
   if (!call) return true;
-  const targetMatches =
+  const matchesPrimaryTarget =
     call.args.threadId === access.threadId && call.args.environmentId === access.environmentId;
-  if (!targetMatches) return false;
-  if (call.name === "t3_thread_read") return true;
+  if (call.name === "t3_thread_read") {
+    if (matchesPrimaryTarget) return true;
+    return Boolean(
+      access.readTargets?.some(
+        (target) =>
+          call.args.threadId === target.threadId &&
+          call.args.environmentId === target.environmentId,
+      ),
+    );
+  }
+  if (!matchesPrimaryTarget) return false;
   if (call.name === "t3_thread_send") {
     const maxSends = access.maxSendsInRun ?? 1;
     const sendsUsed = access.sendsUsed ?? 0;
