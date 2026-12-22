@@ -92,7 +92,10 @@ async function fixture() {
       NetworkSettings: { Ports: { "6080/tcp": [{ HostPort: "16080" }] } },
     })),
     exec: vi.fn(async (options: { Cmd: string[] }) => {
-      const command = options.Cmd[2] ?? options.Cmd.join(" ");
+      const command =
+        options.Cmd[0] === "timeout"
+          ? options.Cmd.join(" ")
+          : (options.Cmd[2] ?? options.Cmd.join(" "));
       commands.push(command);
       if (workGate && !workGate.entered && workGate.matches(options.Cmd.join(" "))) {
         workGate.entered = true;
@@ -165,7 +168,11 @@ async function fixture() {
     workGate = {
       matches: (command) =>
         command.includes(
-          kind === "browser" ? "rakazo-page-browser" : kind === "observe" ? "GEOM" : "xdotool",
+          kind === "browser"
+            ? "rakazo-page-browser"
+            : kind === "observe"
+              ? "GEOM"
+              : "--clearmodifiers",
         ),
       enter,
       wait,
@@ -211,6 +218,20 @@ async function fixture() {
   const revoke = (token: string, lease = "run-a:1") =>
     request("a", lease, { interactive: false, controlToken: token });
   return {
+    teach: (controlToken: string) =>
+      request("a", "run-a:1", { interactive: true, controlToken, fixedGeometry: true }),
+    resize: (controlToken: string) =>
+      supervisorApp.request("/computers/computer/windows", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "owner",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "a",
+        },
+        body: JSON.stringify({ controlToken, action: { kind: "resize", width: 771, height: 669 } }),
+      }),
     work,
     hold,
     commands,
@@ -237,6 +258,36 @@ const grants = (commands: string[]) =>
   );
 
 describe("screen retention through supervisor routes", () => {
+  it("pins teaching coordinates across reconnects and rejects late adaptive changes until release", async () => {
+    const f = await fixture();
+    await f.grant("first");
+    expect((await f.resize("first")).status).toBe(200);
+    const changes = () => f.commands.filter((cmd) => cmd.includes("mode=rakazo-"));
+    expect(changes()).toHaveLength(1);
+    const teaching = await f.teach("first");
+    expect(await teaching.json()).toMatchObject({ fixedGeometry: true });
+    expect(
+      f.commands.some((cmd) =>
+        cmd.endsWith('[ "$(xdotool getdisplaygeometry)" = "1280 800" ] || exit 1'),
+      ),
+    ).toBe(true);
+    await f.grant("first");
+    expect((await f.resize("first")).status).toBe(200);
+    expect(changes()).toHaveLength(1);
+    await f.revoke("first");
+    await f.grant("next");
+    expect((await f.resize("next")).status).toBe(200);
+    expect(changes()).toHaveLength(2);
+  });
+
+  it("fails teaching setup when the fixed display cannot be verified", async () => {
+    const f = await fixture();
+    await f.grant("first");
+    f.fail((cmd) => cmd.endsWith('[ "$(xdotool getdisplaygeometry)" = "1280 800" ] || exit 1'));
+    expect((await f.teach("first")).ok).toBe(false);
+    expect((await f.resize("first")).ok).toBe(true);
+  });
+
   it("retains the browser on ordinary release and rotates the view capability on reuse", async () => {
     const f = await fixture();
     const before = (await (await f.watch()).json()) as { screenUrl: string };
@@ -624,7 +675,7 @@ describe("finite screen work and retained admission", () => {
     await f.watch();
     await f.watch();
     await f.watch("b", "run-b:2");
-    f.fail((command) => command.includes("xdotool"));
+    f.fail((command) => command === "xdotool");
     expect((await f.work("input", undefined)).status).toBe(500);
     f.fail(() => false);
     expect((await f.watch("c", "run-c:3")).status).toBe(200);

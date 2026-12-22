@@ -946,7 +946,11 @@ it("keeps the Dock accessible after switching apps and idling in full screen", a
   const dock = document.querySelector('nav[aria-label="Applications"]')!;
   await click(button("Browser", dock));
   await act(async () => vi.advanceTimersByTimeAsync(5000));
-  expect(button("Files", dock).closest("[inert], [hidden]")).toBeNull();
+  const liveDock = document.querySelector('nav[aria-label="Applications"]')!;
+  const files = button("Files", liveDock);
+  expect(files.isConnected).toBe(true);
+  expect(files.matches(":disabled")).toBe(false);
+  expect(files.closest("[inert], [hidden]")).toBeNull();
 });
 
 it("only shows the compact Dock under control and remembers its adjustable height", async () => {

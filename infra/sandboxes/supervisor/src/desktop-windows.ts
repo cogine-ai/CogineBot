@@ -22,7 +22,7 @@ function windowsFromListing(listing: string, t3: boolean) {
   const windows: Window[] = [];
   // Never forward titles or WM_CLASS (Chromium embeds its profile path).
   for (const row of listing.split("\n")) {
-    const match = /^(0x[0-9a-f]{8})\s+0\s+(\S+)/i.exec(row);
+    const match = /^(0x[0-9a-f]{8})\s+(?:-1|\d+)\s+(\S+)/i.exec(row);
     if (!match?.[1] || !match[2]) continue;
     const [, id, name] = match;
     const classes = name.toLowerCase().split(".");

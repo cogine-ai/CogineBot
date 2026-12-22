@@ -15,9 +15,11 @@ import {
 } from "@rakazo/contracts";
 import {
   boundedSandboxCommandTimeoutMs,
+  DEFAULT_COMPUTER_SCREEN,
   readBoundedJsonResponse,
   resolveSupervisorToken,
 } from "@rakazo/core";
+import { resizeDesktopCommand } from "@rakazo/core/node/desktop-runtime";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { getLogger, SERVICE_NAMES } from "@rakazo/logging";
 import { createRootLogger } from "@rakazo/logging/axiom";
@@ -1100,7 +1102,9 @@ app.post("/computers/:id/screen-mode", async (c) => {
         .regex(/^[A-Za-z0-9_-]{1,128}$/)
         .optional(),
       revokeControl: z.boolean().optional(),
+      fixedGeometry: z.boolean().optional(),
     })
+    .refine((value) => !value.fixedGeometry || value.interactive)
     .refine((value) => !value.interactive || value.controlToken, {
       message: "interactive screen requires a control token",
     })
@@ -1125,9 +1129,33 @@ app.post("/computers/:id/screen-mode", async (c) => {
         if (body.interactive || body.revokeControl !== false) {
           const assigned = computerScreens.get(id)!;
           const slot = assigned.get(screen.screenKey)!;
+          // Serialize the restore with /windows. A resize admitted by another tab before
+          // the recording was published must not change the screen after this point.
+          const fixedGeometry =
+            body.interactive &&
+            (body.fixedGeometry || (slot.fixedGeometry && slot.controlToken === body.controlToken));
+          if (fixedGeometry) {
+            const { width, height } = DEFAULT_COMPUTER_SCREEN;
+            const result = await runContainerCommand(
+              container,
+              [
+                "bash",
+                "-c",
+                `${resizeDesktopCommand(width, height)}
+[ "$(xdotool getdisplaygeometry)" = "${width} ${height}" ] || exit 1`,
+              ],
+              {
+                env: computerCommandEnv(screen.layout),
+                timeoutMs: 4000,
+                maxOutputBytes: 4096,
+              },
+            );
+            if (result.code !== 0) throw new Error("Cannot verify teaching screen size");
+          }
           const changesCurrentControl =
             body.interactive || !body.controlToken || body.controlToken === slot.controlToken;
           if (changesCurrentControl) {
+            delete slot.fixedGeometry;
             delete slot.controlled;
             delete slot.controlToken;
           }
@@ -1149,6 +1177,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
               }).catch(() => undefined);
             }
             if (body.interactive) {
+              if (fixedGeometry) slot.fixedGeometry = true;
               slot.controlled = true;
               slot.controlToken = body.controlToken;
               slot.controlVersion = (slot.controlVersion ?? 0) + 1;
@@ -1179,6 +1208,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
       body.interactive ? layout.controlPort : layout.viewPort,
     );
     return c.json({
+      ...(body.fixedGeometry ? { fixedGeometry: true } : {}),
       screenUrl: screenUrlWithToken(screenUrl, body.interactive ? body.controlToken! : viewToken),
     });
   } catch (error) {
@@ -1245,7 +1275,7 @@ app.post("/computers/:id/windows", async (c) => {
       });
       c.req.raw.signal.throwIfAborted();
       const state = await desktopWindows(
-        body.action,
+        slot.fixedGeometry && body.action.kind === "resize" ? { kind: "list" } : body.action,
         t3,
         async (argv) => {
           const result = await runContainerCommand(container, argv, {

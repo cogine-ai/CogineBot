@@ -71,6 +71,7 @@ export function observeDesktopSize(
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let previous = "";
+  let retries = 0;
   let updating = false;
   let disposed = false;
   async function update() {
@@ -78,10 +79,19 @@ export function observeDesktopSize(
     const { clientWidth: width, clientHeight: height } = surface;
     const size = `${width}x${height}`;
     if (!width || !height || size === previous) return;
-    previous = size;
     updating = true;
     try {
       await resize(width, height);
+      previous = size;
+      retries = 0;
+    } catch {
+      // A failed response leaves the applied size unknown, even on a drag back.
+      previous = "";
+      // An older supervisor may never support adaptive sizing.
+      if (!disposed && retries < 2) {
+        clearTimeout(timer);
+        timer = setTimeout(update, 400 * 2 ** retries++);
+      }
     } finally {
       updating = false;
       if (!disposed && (width !== surface.clientWidth || height !== surface.clientHeight))
@@ -89,6 +99,7 @@ export function observeDesktopSize(
     }
   }
   function schedule() {
+    retries = 0;
     clearTimeout(timer);
     timer = setTimeout(update, 180);
   }

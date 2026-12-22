@@ -404,6 +404,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         interactive: request.interactive === true,
         controlToken: request.controlToken,
         revokeControl: false,
+        fixedGeometry: request.fixedGeometry,
       }),
       signal: context.signal,
     });
@@ -419,7 +420,12 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
-    const body = await readSandboxJson<{ screenUrl?: string }>(res, context.signal);
+    const body = await readSandboxJson<{ screenUrl?: string; fixedGeometry?: boolean }>(
+      res,
+      context.signal,
+    );
+    if (request.fixedGeometry && body.fixedGeometry !== true)
+      throw new Error("Teaching screen size was not confirmed");
     return {
       url: body.screenUrl ?? this.url(`/computers/${computer.id}/screen`),
       mimeType: "text/html",

@@ -14,6 +14,46 @@ describe("adaptive control surface", () => {
     expect(isControlScreen("https://example.test/novnc/session/control/sample")).toBe(true);
   });
 
+  it("retries a failed size, bounds retries and cancels them on handback", async () => {
+    vi.useFakeTimers();
+    let notify!: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const surface = { clientWidth: 771, clientHeight: 669 };
+      const resize = vi.fn(async () => {}).mockRejectedValueOnce(new Error("busy"));
+      const stop = observeDesktopSize(surface as HTMLElement, resize);
+      notify();
+      await vi.advanceTimersByTimeAsync(4000);
+      notify();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(resize).toHaveBeenCalledTimes(2);
+      resize.mockRejectedValue(new Error("offline"));
+      surface.clientWidth++;
+      notify();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(resize).toHaveBeenCalledTimes(5);
+      // A failed RPC may have applied the size before losing its response.
+      surface.clientWidth--;
+      notify();
+      await vi.advanceTimersByTimeAsync(200);
+      stop();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(resize).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("coalesces a drag, serializes changes, and cancels the pending resize at handback", async () => {
     vi.useFakeTimers();
     const disconnect = vi.fn();

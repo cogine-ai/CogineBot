@@ -165,10 +165,12 @@ export function DesktopDock({
   const [failed, setFailed] = useState(false);
   const selected = state?.activeId;
   const request = useRef<AbortController | null>(null);
+  const actionVersion = useRef(0);
   const run = useCallback(
     async (action: DesktopWindowAction) => {
       request.current?.abort();
       const controller = new AbortController();
+      actionVersion.current++;
       request.current = controller;
       setFailed(false);
       setBusy(action.kind);
@@ -182,37 +184,53 @@ export function DesktopDock({
       } catch {
         if (!controller.signal.aborted) setFailed(true);
       } finally {
-        if (!controller.signal.aborted) setBusy(undefined);
+        if (request.current === controller) {
+          request.current = null;
+          setBusy(undefined);
+        }
       }
     },
     [botId, onScreen],
   );
 
   useEffect(() => {
+    setBusy(undefined);
     if (!controlReady || !surface.current || typeof ResizeObserver === "undefined") {
       if (controlReady) void run({ kind: "list" });
-      return () => request.current?.abort();
+      return () => {
+        request.current?.abort();
+        request.current = null;
+      };
     }
     const controller = new AbortController();
+    let attemptedFallback = false;
     const stop = observeDesktopSize(surface.current, async (width, height) => {
       // The resize shares the screen lifecycle lock with window actions. Never cancel
       // an application launch or steal focus when the available area changes.
-      const current = request.current;
+      const version = actionVersion.current;
+      const canApply = () =>
+        !controller.signal.aborted && !request.current && version === actionVersion.current;
+      const pending = !!request.current;
       try {
         const result = await rpc.computer.windows(
           { botId, action: { kind: "resize", width, height } },
           { signal: controller.signal },
         );
-        if (!controller.signal.aborted && current === request.current) setState(result);
-      } catch {
+        if (!pending && canApply()) setState(result);
+      } catch (error) {
         // Older supervisors can still switch windows with the original scaled canvas.
-        if (!controller.signal.aborted && !request.current) void run({ kind: "list" });
+        if (!attemptedFallback && !pending && canApply()) {
+          attemptedFallback = true;
+          void run({ kind: "list" });
+        }
+        throw error;
       }
     });
     return () => {
       stop();
       controller.abort();
       request.current?.abort();
+      request.current = null;
     };
   }, [botId, controlReady, surface, run]);
   useEffect(() => {

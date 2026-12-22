@@ -39,6 +39,15 @@ describe("controlled desktop windows", () => {
     expect(run.mock.calls).toEqual([[["wmctrl", "-lx"]], [["xdotool", "getactivewindow"]]]);
   });
 
+  it("reuses windows on another workspace and includes sticky windows", async () => {
+    const run = vi.fn(async () =>
+      listing.replace("  0 chromium", " -1 chromium").replace("  0 Navigator", "  2 Navigator"),
+    );
+    const state = await desktopWindows({ kind: "list" }, true, run);
+    expect(state.windows.map((w) => w.app)).toEqual(["browser", "t3", "terminal"]);
+    expect((await desktopWindows({ kind: "t3" }, true, run)).activeId).toBe("0x02000011");
+  });
+
   it("remembers the actual foreground window when switching away", async () => {
     const run = vi.fn(async (argv: string[]) =>
       argv[0] === "xdotool" ? String(0x01000010) : listing,

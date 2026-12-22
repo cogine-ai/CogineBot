@@ -1,6 +1,5 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ComputerStatus } from "@rakazo/contracts";
-import { DEFAULT_COMPUTER_SCREEN } from "@rakazo/core";
 import { Button, cn } from "@rakazo/ui-web";
 import { Maximize2, Minimize2, X } from "lucide-react";
 import type { PointerEvent, ReactNode, Ref, RefObject } from "react";
@@ -13,7 +12,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { rpc } from "../../lib/rpc";
 import { ErrorBoundary, SectionLoadFailed } from "../ErrorBoundary";
 import type { WorkspaceApp as App } from "./DesktopDock";
 import { DesktopDock, DesktopHome } from "./DesktopDock";
@@ -63,18 +61,6 @@ export function ComputerWorkspace({
   }, []);
   const controlled = hasControl && running && dock;
   const interactive = hasControl && running && computer.kind === "docker" && controlReady;
-  useEffect(() => {
-    if (!interactive || dock) return;
-    // A recording can reuse a control lease that already has a custom resolution.
-    const controller = new AbortController();
-    void rpc.computer
-      .windows(
-        { botId, action: { kind: "resize", ...DEFAULT_COMPUTER_SCREEN } },
-        { signal: controller.signal },
-      )
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [botId, interactive, dock]);
   // Hide the desktop immediately on hand-back, including on lease expiry.
   useEffect(() => {
     if (!controlled) showScreen();

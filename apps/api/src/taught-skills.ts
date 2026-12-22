@@ -23,14 +23,18 @@ import {
   observeStopSnapshot,
   parsePlaybook,
   parseRecording,
+  powerProvider,
   provisionComputer,
   recordTeachingInputEvent,
   releaseComputerExecutionLease,
   releaseTeachingComputerControlForBot,
+  revokeScreenControl,
   scheduleComputerControlExpiry,
   screenLeaseIdForRun,
   type TeachComputerInput,
   teachingControlLeaseExpiresAt,
+  toComputerRef,
+  touchInteractiveComputer,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
 import {
@@ -364,9 +368,41 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       bot = await ensureGraphicalComputer(deps, actor, bot);
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
+      const computer = bot.computer;
+      if (
+        !computer?.providerRef ||
+        computer.spaceId !== actor.spaceId ||
+        computer.userId !== actor.userId
+      )
+        throw new IsolationError();
       const { leaseId } = await grantTakeover(deps, actor, bot, expiresAt);
+      const control = { ...computer, controlLeaseId: leaseId };
+      const screenContext = computerContext(actor, botId, "skills.start");
       let row: TaughtSkillRow;
       try {
+        // Keep the supervisor round trip outside the transaction. The screen stays
+        // fixed for this lease, including across reconnects from other tabs.
+        if (computer.kind === "docker") {
+          if (!(await touchInteractiveComputer(deps.prisma, botId, control)))
+            throw new ORPCError("CONFLICT");
+          const ref = toComputerRef(computer);
+          const provider = powerProvider(deps.sandbox, ref);
+          const session = await provider
+            ?.connectScreen(
+              ref,
+              {
+                view: "stream",
+                interactive: true,
+                controlToken: leaseId,
+                fixedGeometry: true,
+              },
+              { ...screenContext, signal: AbortSignal.timeout(60000) },
+            )
+            .catch(() => null);
+          await session?.close();
+          if (!session?.url)
+            throw new ORPCError("CONFLICT", { message: "Could not prepare the teaching screen" });
+        }
         row = await deps.prisma.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
           const existing = await tx.taughtSkill.findFirst({
@@ -375,6 +411,8 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
+          if (computer.kind === "docker" && !(await touchInteractiveComputer(tx, botId, control)))
+            throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
           return tx.taughtSkill.create({
             data: {
               spaceId: actor.spaceId,
@@ -390,6 +428,22 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           });
         });
       } catch (error) {
+        if (
+          computer.kind === "docker" &&
+          !(await deps.prisma.taughtSkill.findFirst({
+            where: { botId, status: "recording" },
+            select: { id: true },
+          }))
+        ) {
+          // A handback can race a slow grant. Revoke only our original control token.
+          if (await touchInteractiveComputer(deps.prisma, botId, control)) {
+            await releaseTeachingComputerControlForBot(deps, actor, botId, leaseId);
+          } else {
+            await revokeScreenControl(deps, computer, screenContext, leaseId, {
+              clearGoneRef: false,
+            });
+          }
+        }
         if (error instanceof ORPCError) throw error;
         if (
           error instanceof Error &&
