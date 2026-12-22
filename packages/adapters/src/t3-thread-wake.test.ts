@@ -3,6 +3,7 @@ import {
   buildT3WakePrompt,
   decideT3Messages,
   decideT3Wake,
+  isStaleT3SessionError,
   isT3CheckRoutine,
   readT3ThreadObservation,
   T3_INTERRUPT_CONFIRM_MS,
@@ -939,5 +940,47 @@ describe("executor messages", () => {
     );
     expect(prompt).not.toContain("All done");
     expect(prompt).toContain("finished");
+  });
+
+  it("detects stale T3 provider sessions and attaches a fresh-thread recovery hint on failed wakes", () => {
+    expect(
+      isStaleT3SessionError(
+        "AI.Error.Provider: server_error: Upstream request failed: Endpoint is unavailable.",
+      ),
+    ).toBe(true);
+    expect(isStaleT3SessionError("Retrying provider (attempt 9)")).toBe(true);
+    expect(isStaleT3SessionError("session expired")).toBe(true);
+    expect(isStaleT3SessionError("TypeError: Cannot read properties of undefined")).toBe(false);
+
+    const stalePrompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-stale" },
+      { key: "terminal:run-stale", reason: "terminal", runId: "run-stale" },
+      observation({
+        status: "failed",
+        activeRunId: null,
+        latestMessage: {
+          id: "m-err",
+          role: "assistant",
+          text: "Upstream request failed: Endpoint is unavailable.",
+        },
+      }),
+    );
+    expect(stalePrompt).toContain("Recovery hint:");
+    expect(stalePrompt).toContain("t3_thread_launch");
+
+    const normalFailPrompt = buildT3WakePrompt(
+      { ...binding, t3ThreadId: "thread-normal" },
+      { key: "terminal:run-normal", reason: "terminal", runId: "run-normal" },
+      observation({
+        status: "failed",
+        activeRunId: null,
+        latestMessage: {
+          id: "m-err-2",
+          role: "assistant",
+          text: "AssertionError: expected 2 to equal 3",
+        },
+      }),
+    );
+    expect(normalFailPrompt).not.toContain("Recovery hint:");
   });
 });
