@@ -156,6 +156,29 @@ function extractCommitLine(text: string | null | undefined): string | null {
   return compactSingleLine(match[0], 180);
 }
 
+function extractCommandFromActivityItem(
+  rawRecord: Record<string, unknown>,
+  title?: string | null,
+  text?: string | null,
+): { command: string; output: string } {
+  const rawText = typeof text === "string" ? text : "";
+  if (typeof rawRecord.command === "string" && rawRecord.command.trim()) {
+    return { command: rawRecord.command.trim(), output: rawText };
+  }
+  if (typeof title === "string" && title.trim()) {
+    return { command: title.trim(), output: rawText };
+  }
+  if (rawText.trim()) {
+    const newlineIdx = rawText.indexOf("\n");
+    const firstLine = (newlineIdx >= 0 ? rawText.slice(0, newlineIdx) : rawText).trim();
+    const rest = newlineIdx >= 0 ? rawText.slice(newlineIdx + 1) : "";
+    if (firstLine.startsWith("$ ")) {
+      return { command: firstLine.slice(2).trim(), output: rest };
+    }
+  }
+  return { command: "", output: rawText };
+}
+
 function isCompletedSuccessfulCommand(item: { status?: string; exitCode?: unknown }): boolean {
   const status = (item.status ?? "").toLowerCase();
   if (
@@ -301,8 +324,13 @@ export function extractT3ProgressSnapshot(
       itemType.includes("patch")
     ) {
       if (pos !== null) fileChangePositions.push(pos);
-      if (typeof item.title === "string" && item.title.trim()) {
-        recentFilesSet.add(compactSingleLine(item.title, 120));
+      const rawFileLabel =
+        (typeof item.title === "string" && item.title.trim()) ||
+        (typeof item.text === "string" && item.text.trim() && item.text.trim() !== "edit"
+          ? (item.text.trim().split("\n")[0] ?? "").trim()
+          : "");
+      if (rawFileLabel) {
+        recentFilesSet.add(compactSingleLine(rawFileLabel, 120));
       }
       continue;
     }
@@ -321,12 +349,7 @@ export function extractT3ProgressSnapshot(
     }
 
     if (itemType === "command_execution" || itemType === "shell" || itemType === "command") {
-      const command =
-        typeof rawRecord.command === "string"
-          ? rawRecord.command.trim()
-          : typeof item.title === "string"
-            ? item.title.trim()
-            : "";
+      const { command, output } = extractCommandFromActivityItem(rawRecord, item.title, item.text);
       if (!command || pos === null) continue;
       if (
         !isCompletedSuccessfulCommand({
@@ -344,14 +367,11 @@ export function extractT3ProgressSnapshot(
         commits.push({
           position: pos,
           command: safeCommand,
-          commitLine: extractCommitLine(item.text),
+          commitLine: extractCommitLine(output),
           updatedAt: itemUpdated,
         });
       } else if (isTestOrBuildCommand(command)) {
-        const excerpt =
-          typeof item.text === "string" && item.text.trim()
-            ? compactSingleLine(item.text, 200)
-            : null;
+        const excerpt = output.trim() ? compactSingleLine(output, 200) : null;
         completedTestCommands.push({
           position: pos,
           command: safeCommand,
