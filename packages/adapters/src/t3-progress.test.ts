@@ -590,4 +590,68 @@ describe("mid-flight T3 progress signals", () => {
     expect(step2.signal?.dedupeKey).toBe(t3ProgressDedupeKey("run-ooo", "commit", 5));
     expect(step2.signal?.metadata.commandsSinceLastReport).toBe(1);
   });
+
+  it("extracts commands and file changes from real opencode activity items where title is null and text starts with '$ '", () => {
+    const now = new Date("2026-12-22T06:50:00.000Z");
+    const rawRead = {
+      thread: {
+        threadId: "mcp:bcd0ec73-6ce8-45f3-8cbd-1540b1fa8e62",
+        title: "PulseOps M5->M6",
+        status: "running",
+        activeRunId: "run:thread:mcp%3Abcd0ec73-6ce8-45f3-8cbd-1540b1fa8e62:ordinal:4",
+        latestRunId: "run:thread:mcp%3Abcd0ec73-6ce8-45f3-8cbd-1540b1fa8e62:ordinal:4",
+      },
+      items: [
+        {
+          position: 98,
+          type: "file_change",
+          status: "completed",
+          title: null,
+          text: "/home/rakazo/.rakazo-t3/scratch/pulseops/src/reports.js",
+          updatedAt: "2026-12-22T06:48:00.000Z",
+        },
+        {
+          position: 109,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: "$ npm test 2>&1 | tail -10; git status --short\n1..78\n# tests 78\n# pass 78\n# fail 0\n",
+          updatedAt: "2026-12-22T06:49:51.518Z",
+        },
+        {
+          position: 110,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          text: '$ git add src/reports.js test/reports.test.js && git commit -m "feat(m5): add SLA report API and CSV export" && git log --oneline -3\n[main e97e08d] feat(m5): add SLA report API and CSV export\n 6 files changed, 935 insertions(+), 5 deletions(-)\n',
+          updatedAt: "2026-12-22T06:49:54.046Z",
+        },
+      ],
+    };
+
+    const snapshot = extractT3ProgressSnapshot(rawRead, {
+      t3ThreadId: "mcp:bcd0ec73-6ce8-45f3-8cbd-1540b1fa8e62",
+      runId: "run:thread:mcp%3Abcd0ec73-6ce8-45f3-8cbd-1540b1fa8e62:ordinal:4",
+      status: "running",
+      now,
+    });
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.recentFiles).toEqual([
+      "/home/rakazo/.rakazo-t3/scratch/pulseops/src/reports.js",
+    ]);
+    expect(snapshot?.completedTestCommands).toHaveLength(1);
+    expect(snapshot?.completedTestCommands[0]?.command).toContain("npm test");
+    expect(snapshot?.commits).toHaveLength(1);
+    expect(snapshot?.commits[0]?.position).toBe(110);
+    expect(snapshot?.commits[0]?.commitLine).toBe(
+      "[main e97e08d] feat(m5): add SLA report API and CSV export",
+    );
+
+    const evaluated = evaluateMidFlightT3Progress(null, snapshot!);
+    expect(evaluated.signal?.reason).toBe("milestone_commit");
+    expect(evaluated.signal?.summary).toContain(
+      "[main e97e08d] feat(m5): add SLA report API and CSV export",
+    );
+    expect(evaluated.signal?.summary).toContain("npm test");
+  });
 });
