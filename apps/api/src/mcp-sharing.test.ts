@@ -78,6 +78,7 @@ function fixture() {
     markFirstTransaction = resolve;
   });
   const prisma = {
+    $executeRaw: vi.fn(async () => 0),
     mcpServer: {
       findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
         matchesServer(where) ? { ...server } : null,
@@ -229,6 +230,14 @@ describe("shared registered MCP settings", () => {
       allowedTools: [],
       revision: 2,
     });
+    expect(f.prisma.$executeRaw).toHaveBeenCalledWith(
+      expect.anything(),
+      2,
+      actor.spaceId,
+      actor.userId,
+      f.server.id,
+      1,
+    );
     const kept = await f.client.mcp.servers.setTools({
       id: f.server.id,
       revision: 2,

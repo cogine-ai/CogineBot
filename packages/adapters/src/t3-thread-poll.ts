@@ -23,12 +23,12 @@ import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import type { T3ProgressState } from "./t3-progress.js";
 import { extractT3ProgressSnapshot, feedT3ProgressSignal } from "./t3-progress.js";
+import type { T3SendVerifier } from "./t3-thread-binding.js";
 import {
   applyT3Observation,
   emptyT3Watch,
   observesDifferentWorkPoolRun,
   reconcileT3Send,
-  type T3SendVerifier,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import {

@@ -28,6 +28,7 @@ import {
 } from "@rakazo/contracts";
 import type { ConnectionRevocationRemoteOutcome, PrismaClient } from "@rakazo/db";
 import {
+  advanceT3ReadPolicy,
   IsolationError,
   Prisma,
   readPluginCleanupRefs,
@@ -695,6 +696,7 @@ export function createMcpRoutes({
                 throw new ORPCError("CONFLICT", {
                   message: "MCP server changed; reload its tool settings",
                 });
+              await advanceT3ReadPolicy(tx, existing);
               const row = await tx.mcpServer.findFirstOrThrow({
                 where: {
                   id: existing.id,

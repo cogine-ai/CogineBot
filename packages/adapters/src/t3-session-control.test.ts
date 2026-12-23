@@ -515,9 +515,29 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(deps.bindingUpdate).not.toHaveBeenCalled();
   });
 
+  it.each(["older", null])(
+    "does not discard a queued successor while the active run is %s",
+    async (activeRunId) => {
+      const deps = makeDeps({
+        nonCloudServer: true,
+        reconciliation: {
+          thread: { threadId: "mcp:t1", status: "running", activeRunId, latestRunId: "older" },
+          recentRuns: [{ runId: "run-2", status: "queued" }],
+        },
+      });
+      expect(
+        await deps.controller.verifySend(makeBinding({ serverId: "srv-remote-1" }), "run-2", 1),
+      ).toBeUndefined();
+      expect(deps.executed).toHaveLength(1);
+    },
+  );
+
   it("does not read a replacement server while reconciling an accepted send", async () => {
     const deps = makeDeps();
-    expect(await deps.controller.verifySend(makeBinding(), "run-2", 2)).toBeUndefined();
+    expect(await deps.controller.verifySend(makeBinding(), "run-2", 2)).toBe(false);
+    expect(await deps.controller.verifySend(makeBinding({ environmentId: null }), "run-2", 1)).toBe(
+      false,
+    );
     expect(deps.executed).toHaveLength(0);
   });
 

@@ -34,7 +34,8 @@ import {
 import { pauseRoutineAfterRepeatedFailures } from "./routine-failure-pause.js";
 import type { SignalPoolDrainOptions } from "./signal-pool.js";
 import { processSignalPoolDrain } from "./signal-pool.js";
-import { pollT3Thread, type T3PollDeps } from "./t3-thread-poll.js";
+import type { T3PollDeps } from "./t3-thread-poll.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
 import { expireTaughtSkillTeaching } from "./teaching-session.js";
 
 type Tenant = { spaceId: string; userId: string };

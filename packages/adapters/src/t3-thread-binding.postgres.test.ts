@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { createDb, requiresT3ControlRecovery } from "@rakazo/db";
+import { advanceT3ReadPolicy, createDb, requiresT3ControlRecovery } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
@@ -490,7 +490,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "prepared", runId: null, status: null },
         }))!;
         const binding = await t.state(id);
-        const send = async (confirmActiveRun?: (runId: string) => Promise<boolean | undefined>) => {
+        const send = async (
+          confirmActiveRun?: (runId: string) => Promise<boolean | undefined>,
+          sourceRunId?: string,
+        ) => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
           // T3 has replied. Delay the local receipt registration to exercise ordering.
@@ -511,6 +514,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
                 toolName: "t3_thread_send",
                 args: { threadId: "prepared" },
                 result: { runId, status: "running", messageId },
+                sourceRunId,
                 requestRunId,
                 dispatch,
               },
@@ -682,6 +686,160 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           expect(await t.wakes()).toHaveLength(outcome === "newer" ? 1 : 0);
         },
       );
+
+      it.each(["late", "pending"] as const)(
+        "stops the named successor after a prior stop with a %s receipt",
+        async (receipt) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          if (receipt === "late") await (await t.stop())("prior");
+          const delayed = await t.send(async () => undefined);
+          if (receipt === "pending") {
+            await (await t.stop())("prior");
+            await delayed("actual");
+            expect((await t.state(t.id)).pendingSend).toMatchObject({ runId: "actual" });
+          }
+          const stopped = await (await t.stop())("actual");
+          if (receipt === "late") await delayed("actual");
+          const current = await t.state(t.id);
+          expect(current).toMatchObject({
+            runId: "actual",
+            watching: false,
+            stoppedAt: expect.any(Date),
+            pendingSend: null,
+            nextCheckAt: null,
+            interruptedRunId: null,
+            appliedControlSequence: current.controlSequence,
+          });
+          expect(stopped).toBe(true);
+          expect(await t.wakes()).toHaveLength(0);
+          await (await t.send())("newer");
+          expect(await t.state(t.id)).toMatchObject({ runId: "newer", watching: true });
+        },
+      );
+
+      it("keeps an accepted successor pending when a repeated stop names its predecessor", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        const delayed = await t.send(async () => undefined);
+        await (await t.stop())("prior");
+        await delayed("actual");
+        const before = await t.state(t.id);
+        expect(await (await t.stop())("prior")).toBe(false);
+        expect(await t.state(t.id)).toMatchObject({
+          watching: false,
+          pendingSend: before.pendingSend,
+          nextCheckAt: before.nextCheckAt,
+        });
+      });
+
+      it("retains an overtaking interrupt even when a later control was refused", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        const stop = await t.stop();
+        const declined = await beginT3Control(prisma, await t.state(t.id), "t3_thread_send");
+        await finishT3Control(prisma, declined!, true);
+        await stop("interrupted");
+        expect(await t.state(t.id)).toMatchObject({
+          watching: true,
+          interruptedRunId: "interrupted",
+        });
+        await applyT3Observation(
+          t.deps,
+          t.id,
+          observation({
+            source: "read",
+            latestRunId: "interrupted",
+            activeRunId: null,
+            status: "interrupted",
+          }),
+        );
+        expect((await t.state(t.id)).watching).toBe(false);
+        expect(await t.wakes()).toHaveLength(0);
+      });
+
+      it("stores a late Bot send for worker verification without a foreground reader", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        const delayed = await t.send(undefined, "bot-run");
+        await (await t.stop())("prior");
+        await delayed("actual");
+        const saved = await t.state(t.id);
+        expect(saved).toMatchObject({
+          watching: false,
+          nextCheckAt: expect.any(Date),
+          pendingSend: { runId: "actual", serverRevision: 7 },
+        });
+        const server = {
+          id: saved.serverId,
+          spaceId: saved.spaceId,
+          userId: saved.userId,
+          revision: 7,
+        };
+        expect(await advanceT3ReadPolicy(prisma, { ...server, revision: 6 })).toBe(0);
+        expect(await advanceT3ReadPolicy(prisma, { ...server, userId: "another" })).toBe(0);
+        expect(await advanceT3ReadPolicy(prisma, server)).toBe(1);
+        const verifySend = vi.fn().mockResolvedValue(true);
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.id },
+          data: { nextCheckAt: new Date(0) },
+        });
+        await pollT3Thread({ ...t.deps, readThread: vi.fn(), verifySend }, t.id);
+        expect(verifySend).toHaveBeenCalledWith(expect.anything(), "actual", 8);
+        expect(await t.state(t.id)).toMatchObject({
+          runId: "actual",
+          watching: true,
+          pendingSend: null,
+        });
+      });
+
+      it.each([true, false])(
+        "keeps the verifier timestamp only for its own failed retry (other write: %s)",
+        async (concurrent) => {
+          const t = await prepare();
+          await (await t.send())("first");
+          const before = await t.state(t.id);
+          const version = new Date(Date.now() - 5000);
+          await prisma.t3ThreadBinding.update({
+            where: { id: t.id },
+            data: { updatedAt: version },
+          });
+          const retry = await beginT3Control(
+            prisma,
+            { ...before, retryUpdatedAt: version },
+            "t3_thread_send",
+          );
+          if (concurrent)
+            await prisma.t3ThreadBinding.update({
+              where: { id: t.id },
+              data: { title: "Another writer" },
+            });
+          await finishT3Control(prisma, retry!, true);
+          expect((await t.state(t.id)).controlLeaseUntil).toBeNull();
+          await applyT3Observation(
+            t.deps,
+            t.id,
+            observation({
+              source: "read",
+              latestRunId: "first",
+              activeRunId: null,
+              status: "completed",
+            }),
+            { observedBindingAt: version },
+          );
+          expect(await t.wakes()).toHaveLength(concurrent ? 0 : 1);
+        },
+      );
+
+      it("declines a retry after a different writer has changed the claim", async () => {
+        const t = await prepare();
+        await (await t.send())("first");
+        const before = await t.state(t.id);
+        await expect(
+          beginT3Control(prisma, { ...before, retryUpdatedAt: new Date(0) }, "t3_thread_send"),
+        ).rejects.toThrow("in progress");
+        expect(await t.state(t.id)).toEqual(before);
+      });
 
       it("keeps an interruption quiet until a new send is issued", async () => {
         const t = await prepare();

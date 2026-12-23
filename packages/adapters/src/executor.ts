@@ -11229,7 +11229,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               const requestRunId = (await servedRequestOnce())?.request.id;
               const registered = await withTransactionRetry(() =>
                 recordT3ThreadBinding(
-                  { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+                  {
+                    prisma: deps.prisma,
+                    jobs: deps.jobs,
+                    events: deps.events,
+                    serverRevision:
+                      typeof t3Route.resourceRevision === "number"
+                        ? t3Route.resourceRevision
+                        : undefined,
+                  },
                   {
                     spaceId: run.spaceId,
                     userId: run.userId,

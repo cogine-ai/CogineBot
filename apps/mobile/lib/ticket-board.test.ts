@@ -51,7 +51,10 @@ it("does not offer a create target to a member with only shared Bots", async () 
         chatAccess: { kind: "member", grant: null, canWithdraw: false, revision: "first" },
       },
     ]);
-  expect(await boardContext(call)).toMatchObject({ assignees: [] });
+  expect(await boardContext(call)).toEqual({
+    bots: [{ key: "shared", label: "Shared" }],
+    assignees: [],
+  });
 });
 
 it("only writes edited fields and never auto-assigns an unassigned ticket", () => {

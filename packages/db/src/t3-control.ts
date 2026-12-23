@@ -1,5 +1,6 @@
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { Prisma, type PrismaClient } from "./client.js";
+import type { PrismaClient } from "./client.js";
+import { Prisma } from "./client.js";
 import { runAsSystem } from "./row-security.js";
 import { WORK_POOL_FAILURE_NOTICE } from "./work-pool-conclusion.js";
 
@@ -14,6 +15,21 @@ export const T3_FIRST_SEND_STATE = {
   requestRunId: null,
 };
 
+/** Only the tool-policy transaction can advance a receipt without changing the server identity. */
+export async function advanceT3ReadPolicy(
+  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
+  server: { id: string; spaceId: string; userId: string; revision: number },
+) {
+  return tx.$executeRaw`
+    UPDATE t3_thread_bindings
+    SET "pendingSend" = jsonb_set("pendingSend", '{serverRevision}', to_jsonb(${server.revision + 1}::int)),
+        "updatedAt" = NOW()
+    WHERE "spaceId" = ${server.spaceId} AND "userId" = ${server.userId} AND "serverId" = ${server.id}
+      AND NOT watching AND "stoppedAt" IS NOT NULL AND "workPoolRunId" IS NULL
+      AND "pendingSend" -> 'serverRevision' = to_jsonb(${server.revision}::int)
+  `;
+}
+
 /** Older writers only start watching a prepared session after receiving a send receipt. */
 export async function requiresT3ControlRecovery(prisma: PrismaClient) {
   return runAsSystem("check T3 recovery before restoring earlier writers", async () => {
@@ -23,7 +39,7 @@ export async function requiresT3ControlRecovery(prisma: PrismaClient) {
           T3_FIRST_SEND_STATE,
           { controlLeaseUntil: { gt: new Date() } },
           { pendingSend: { not: Prisma.DbNull } },
-          { interruptedRunId: { not: null } },
+          { watching: true, interruptedRunId: { not: null } },
         ],
       },
       select: { id: true },

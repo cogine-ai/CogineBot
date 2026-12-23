@@ -149,7 +149,7 @@ export default function Board() {
             })}
             {!matches.length ? (
               <Text style={{ color: native.secondaryLabel }}>
-                {assignees?.length ? t("No tasks") : t("Create a bot first")}
+                {bots.length ? t("No tasks") : t("Create a bot first")}
               </Text>
             ) : null}
           </>

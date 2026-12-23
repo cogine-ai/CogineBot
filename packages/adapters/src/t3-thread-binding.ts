@@ -131,6 +131,7 @@ export type T3ControlDispatch = {
   runId: string | null;
   controlSequence: number;
   armed?: boolean;
+  retryUpdatedAt?: Date;
 };
 
 /** Reserve the order before crossing the connector boundary. A prepared send
@@ -140,12 +141,17 @@ export async function beginT3Control(
   scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId" | "serverId"> & {
     t3ThreadId: string;
     ownerBindingId?: string;
+    retryUpdatedAt?: Date;
   },
   toolName: "t3_thread_send" | typeof T3_STOP_TOOL,
 ): Promise<T3ControlDispatch | undefined> {
   const now = new Date();
   const controlLeaseUntil = new Date(now.getTime() + CONTROL_LEASE_MS);
+  // A cloud verifier already claimed this exact version for its completion.
+  // Its own lease writes may preserve the claim only while no other writer won.
+  const version = scope.retryUpdatedAt ? { updatedAt: scope.retryUpdatedAt } : {};
   const where = {
+    ...version,
     OR: [{ controlLeaseUntil: null }, { controlLeaseUntil: { lte: now } }],
     spaceId: scope.spaceId,
     userId: scope.userId,
@@ -178,10 +184,11 @@ export async function beginT3Control(
   const settling = { status: "unverified", runId: null, wakeKey: { not: null } };
   const [current] = await store.t3ThreadBinding.updateManyAndReturn({
     where: send ? { ...where, NOT: [preparedState, settling] } : where,
-    data: { controlSequence, controlLeaseUntil },
+    data: { controlSequence, controlLeaseUntil, ...version },
     select,
   });
-  if (current) return current;
+  if (current)
+    return scope.retryUpdatedAt ? { ...current, retryUpdatedAt: scope.retryUpdatedAt } : current;
   const { botId, serverId, t3ThreadId } = scope;
   const existing = await store.t3ThreadBinding.findUnique({
     where: { botId_serverId_t3ThreadId: { botId, serverId, t3ThreadId } },
@@ -212,6 +219,13 @@ export async function finishT3Control(
       const released = await store.t3ThreadBinding.updateMany({
         where: { ...where, ...firstSendState, watching: true },
         data: { controlLeaseUntil: null, watching: false, nextCheckAt: null, errorCount: 0 },
+      });
+      if (released.count) return;
+    }
+    if (dispatch.retryUpdatedAt) {
+      const released = await store.t3ThreadBinding.updateMany({
+        where: { ...where, updatedAt: dispatch.retryUpdatedAt },
+        data: { controlLeaseUntil: null, updatedAt: dispatch.retryUpdatedAt },
       });
       if (released.count) return;
     }
@@ -543,13 +557,13 @@ export async function recordT3ThreadBinding(
                 if (
                   !send ||
                   !runId ||
-                  !deps.verifySend ||
+                  !previous.environmentId ||
+                  (!deps.verifySend && !input.sourceRunId) ||
                   deps.serverRevision == null ||
                   previous.pendingSend ||
                   previous.runId === runId ||
                   previous.workPoolRunId ||
                   delegated ||
-                  previous.controlSequence !== previous.appliedControlSequence ||
                   (environmentId && previous.environmentId !== environmentId)
                 )
                   return;
@@ -563,11 +577,11 @@ export async function recordT3ThreadBinding(
                 const saved = await tx.t3ThreadBinding.update({
                   where: { id: previous.id },
                   data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
-                  select: { updatedAt: true },
+                  select: { updatedAt: true, nextCheckAt: true },
                 });
                 return {
-                  stopped: { ...previous, pendingSend, updatedAt: saved.updatedAt },
-                  verify: deps.verifySend,
+                  stopped: { ...previous, pendingSend, ...saved },
+                  verify: previous.controlLeaseUntil ? undefined : deps.verifySend,
                 };
               }
               if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
@@ -663,7 +677,12 @@ export async function recordT3ThreadBinding(
         })
       : { binding: await upsert(deps.prisma), notices: [] };
   if (!committed) return;
-  if (!committed.binding) return reconcileT3Send(deps, committed.stopped, committed.verify);
+  if (!committed.binding) {
+    if (committed.verify) return reconcileT3Send(deps, committed.stopped, committed.verify);
+    // Bot sends defer the authorized read to the worker, never replaying the tool.
+    await scheduleWatch(deps, committed.stopped.id, committed.stopped.nextCheckAt);
+    return;
+  }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
   await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
   return committed.binding.id;
@@ -890,15 +909,16 @@ export async function recordT3ThreadStop(
         (!input.workPoolRunId || binding.workPoolRunId !== input.workPoolRunId))
     )
       return;
+    if (stoppedRunId && binding.pendingSend) {
+      // A repeated stop for the predecessor cannot discard a different accepted send.
+      const pending = pendingSendSchema.safeParse(binding.pendingSend);
+      if (!pending.success || pending.data.runId !== stoppedRunId) return;
+    }
     if (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) {
-      // A thread-level Stop can reach T3 before the successor reaches this binding.
-      // Do not stop the unrelated local run or suppress its own terminal event.
-      if (
-        input.dispatch &&
-        binding.watching &&
-        !binding.workPoolRunId &&
-        binding.controlSequence === input.dispatch.controlSequence
-      ) {
+      if (!input.dispatch || binding.workPoolRunId) return;
+      // The remote run can advance before its send receipt is registered locally.
+      if (binding.watching) {
+        // Keep the current watch until we see which run actually ended.
         await tx.t3ThreadBinding.update({
           where: { id: binding.id },
           data: {
@@ -906,8 +926,15 @@ export async function recordT3ThreadStop(
             appliedControlSequence: input.dispatch.controlSequence,
           },
         });
+        return;
       }
-      return;
+      // With no watch to protect, a matching pending receipt or an unapplied
+      // control can account for the successor. Its late receipt must not re-arm it.
+      if (
+        !binding.pendingSend &&
+        binding.appliedControlSequence + 1 === input.dispatch.controlSequence
+      )
+        return;
     }
     const reachable =
       binding.workPoolRunId &&

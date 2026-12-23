@@ -514,6 +514,7 @@ export function createCloudT3Verifier(deps: {
           let sent: { ok: boolean; preDispatch?: boolean } | undefined;
           try {
             sent = await deps.controller.send(controlBinding, fixPrompt, signal, {
+              retryUpdatedAt: claimed.updatedAt,
               recordOwnerSteering: false,
               enforceApprovalPolicy: true,
             });

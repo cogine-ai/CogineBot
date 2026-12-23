@@ -19,6 +19,7 @@ import {
 } from "./cloud-t3-mcp.js";
 import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
+import type { T3SendVerifier } from "./t3-thread-binding.js";
 import {
   beginT3Control,
   finishT3Control,
@@ -27,7 +28,6 @@ import {
   recordT3ThreadStop,
   T3_STOP_TOOL,
   T3ControlBusyError,
-  type T3SendVerifier,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
@@ -80,6 +80,7 @@ export type T3ControlOutcome =
     };
 
 export type T3ControlSendOptions = {
+  retryUpdatedAt?: Date;
   recordOwnerSteering?: boolean;
   /** When true (automated worker retries), also block on `require_approval` (`ask`) rules. */
   enforceApprovalPolicy?: boolean;
@@ -130,9 +131,11 @@ export function createT3SessionController(deps: {
     signal?: AbortSignal,
   ) {
     const readTool = "t3_thread_read";
-    if (!binding.environmentId || signal?.aborted) return;
+    if (!binding.environmentId) return false;
+    if (signal?.aborted) return;
     const server = await enabledServer(binding);
-    if (!server || server.revision !== revision || !allowsTool(server, readTool)) return;
+    if (!server || server.revision !== revision) return false;
+    if (!allowsTool(server, readTool)) return;
     if (
       !(await deps.prisma.bot.findFirst({
         where: {
@@ -186,6 +189,9 @@ export function createT3SessionController(deps: {
         (link?.threadId !== binding.t3ThreadId || link.environmentId !== binding.environmentId))
     )
       return false;
+    const target = parsed.data.recentRuns?.find((run) => run.runId === runId);
+    // A queued turn can outlive the earlier run that was stopped.
+    if (thread.activeRunId !== runId && target && !isT3TerminalStatus(target.status)) return;
     if (thread.activeRunId)
       return (
         thread.activeRunId === runId &&
@@ -346,7 +352,7 @@ export function createT3SessionController(deps: {
 
     const dispatch = await beginT3Control(
       deps.prisma,
-      { ...binding, ownerBindingId: binding.id },
+      { ...binding, ownerBindingId: binding.id, retryUpdatedAt: options?.retryUpdatedAt },
       toolName,
     ).catch((error: unknown) => (error instanceof T3ControlBusyError ? error : undefined));
     if (dispatch instanceof T3ControlBusyError) {
