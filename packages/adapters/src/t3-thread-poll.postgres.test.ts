@@ -176,11 +176,42 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await wakes(t.id)).toHaveLength(1);
   });
 
-  it("reports an unknown outcome after exhausting first-send recovery", async () => {
+  it("does not exhaust first-send recovery on healthy idle reads before a late start", async () => {
+    let pending = true;
     const t = await setup(async () => ({
       ok: true,
-      data: readResult({ status: "idle", activeRunId: null, latestRunId: null }),
+      data: readResult(
+        pending
+          ? { status: "idle", activeRunId: null, latestRunId: null }
+          : { status: "completed", activeRunId: null },
+      ),
     }));
+    const where = { id: t.bindingId };
+    await prisma.t3ThreadBinding.update({
+      where,
+      data: { status: "idle", runId: null, controlSequence: 1, errorCount: T3_MAX_READ_ERRORS - 1 },
+    });
+    for (let i = 0; i < 2; i++) {
+      await pollT3Thread(t.deps, t.bindingId);
+      const binding = await state(t.bindingId);
+      expect(binding).toMatchObject({
+        watching: true,
+        status: "idle",
+        errorCount: 0,
+        wakeKey: null,
+      });
+      expect(binding.nextCheckAt!.getTime()).toBeGreaterThan(Date.now() + 60_000);
+      expect(await wakes(t.id)).toHaveLength(0);
+      await prisma.t3ThreadBinding.update({ where, data: { nextCheckAt: new Date(0) } });
+    }
+    pending = false;
+    await pollT3Thread(t.deps, t.bindingId);
+    expect(await state(t.bindingId)).toMatchObject({ terminalRunId: "run-1", errorCount: 0 });
+    expect(await wakes(t.id)).toHaveLength(1);
+  });
+
+  it("reports an unknown outcome after exhausting first-send recovery", async () => {
+    const t = await setup(async () => ({ ok: false, reason: "Read unavailable" }));
     const where = { id: t.bindingId };
     await prisma.t3ThreadBinding.update({
       where,
@@ -222,10 +253,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
   });
 
   it("delivers one unknown outcome for each exhausted first-send attempt", async () => {
-    const t = await setup(async () => ({
-      ok: true,
-      data: readResult({ status: "idle", activeRunId: null, latestRunId: null }),
-    }));
+    const t = await setup(async () => ({ ok: false, reason: "Read unavailable" }));
     const where = { id: t.bindingId };
     const binding = await prisma.t3ThreadBinding.update({
       where,

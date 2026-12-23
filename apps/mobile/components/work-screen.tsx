@@ -1,6 +1,17 @@
 import type { ReactNode } from "react";
 import { useRef } from "react";
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { t, useI18n } from "../lib/i18n";
 import { native, useMobileTokens } from "../lib/native";
 import { NativeActionButton } from "./native-action-button";
@@ -20,7 +31,7 @@ export function confirmAction(
 export function WorkScreen({
   state,
   children,
-  footer,
+  composer,
   followOutput = false,
 }: {
   state: {
@@ -32,73 +43,129 @@ export function WorkScreen({
     data: unknown;
   };
   children: ReactNode;
-  footer?: ReactNode;
+  composer?: {
+    placeholder: string;
+    maxLength: number;
+    value: string;
+    onChangeText: (value: string) => void;
+    onSend: () => void;
+  };
   followOutput?: boolean;
 }) {
   const tokens = useMobileTokens();
-  useI18n();
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
   const scroll = useRef<ScrollView>(null);
   const following = useRef(true);
   const viewportHeight = useRef(0);
+  const list = (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: native.groupedPage }}
+      ref={scroll}
+      onLayout={
+        followOutput
+          ? (event) => {
+              viewportHeight.current = event.nativeEvent.layout.height;
+            }
+          : undefined
+      }
+      onScroll={
+        followOutput
+          ? ({ nativeEvent: e }) => {
+              following.current =
+                e.contentSize.height - e.contentOffset.y - e.layoutMeasurement.height < 48;
+            }
+          : undefined
+      }
+      onContentSizeChange={
+        followOutput
+          ? (_, height) => {
+              // Short transcripts already fit. Scrolling to zero hides the native top inset.
+              if (
+                following.current &&
+                viewportHeight.current > 0 &&
+                height > viewportHeight.current
+              )
+                scroll.current?.scrollToEnd({ animated: false });
+            }
+          : undefined
+      }
+      contentInsetAdjustmentBehavior="automatic"
+      automaticallyAdjustKeyboardInsets={!composer}
+      // Keep the native header's negative offset when iOS adjusts for the keyboard.
+      scrollToOverflowEnabled={!composer}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ padding: 16, paddingBottom: 38, gap: 18 }}
+      refreshControl={
+        <RefreshControl
+          enabled={state.valid && !state.busy}
+          refreshing={state.loading && !!state.data}
+          onRefresh={state.refresh}
+        />
+      }
+    >
+      {state.error ? (
+        <>
+          <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
+            {state.error}
+          </Text>
+          {state.valid ? <NativeActionButton label={t("Retry")} onPress={state.refresh} /> : null}
+        </>
+      ) : !state.data ? (
+        <ActivityIndicator />
+      ) : (
+        children
+      )}
+    </ScrollView>
+  );
+  if (!composer) return list;
   return (
-    <>
-      <ScrollView
-        style={{ flex: 1, backgroundColor: native.groupedPage }}
-        ref={scroll}
-        onLayout={
-          followOutput
-            ? (event) => {
-                viewportHeight.current = event.nativeEvent.layout.height;
-              }
-            : undefined
-        }
-        onScroll={
-          followOutput
-            ? ({ nativeEvent: e }) => {
-                following.current =
-                  e.contentSize.height - e.contentOffset.y - e.layoutMeasurement.height < 48;
-              }
-            : undefined
-        }
-        onContentSizeChange={
-          followOutput
-            ? (_, height) => {
-                // Short transcripts already fit. Scrolling to zero hides the native top inset.
-                if (
-                  following.current &&
-                  viewportHeight.current > 0 &&
-                  height > viewportHeight.current
-                )
-                  scroll.current?.scrollToEnd({ animated: false });
-              }
-            : undefined
-        }
-        contentInsetAdjustmentBehavior="automatic"
-        automaticallyAdjustKeyboardInsets={!footer}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: 16, paddingBottom: 38, gap: 18 }}
-        refreshControl={
-          <RefreshControl
-            enabled={state.valid && !state.busy}
-            refreshing={state.loading && !!state.data}
-            onRefresh={state.refresh}
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      {list}
+      {state.data && !state.error ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 14,
+            gap: 12,
+            paddingTop: 10,
+            paddingBottom: Math.max(10, insets.bottom),
+            backgroundColor: native.groupedCell,
+          }}
+        >
+          <TextInput
+            editable={!state.busy}
+            multiline
+            maxLength={composer.maxLength}
+            placeholder={composer.placeholder}
+            accessibilityLabel={composer.placeholder}
+            style={{
+              flex: 1,
+              fontSize: 16,
+              padding: 10,
+              maxHeight: 120,
+              minHeight: 44,
+              color: native.label,
+              backgroundColor: native.fill,
+              borderRadius: 16,
+            }}
+            value={composer.value}
+            onChangeText={composer.onChangeText}
           />
-        }
-      >
-        {state.error ? (
-          <>
-            <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
-              {state.error}
-            </Text>
-            {state.valid ? <NativeActionButton label={t("Retry")} onPress={state.refresh} /> : null}
-          </>
-        ) : !state.data ? (
-          <ActivityIndicator />
-        ) : (
-          children
-        )}
-      </ScrollView>
-      {state.data && !state.error ? footer : null}
-    </>
+          <NativeActionButton
+            label={t("Send")}
+            prominence="plain"
+            style={{ alignSelf: "center" }}
+            disabled={!composer.value.trim()}
+            busy={state.busy}
+            onPress={composer.onSend}
+          />
+        </View>
+      ) : null}
+    </KeyboardAvoidingView>
   );
 }

@@ -101,7 +101,25 @@ function TicketView({ ticketId }: { ticketId?: string }) {
             ) : null,
         }}
       />
-      <WorkScreen state={state}>
+      <WorkScreen
+        state={state}
+        composer={
+          ticket && !editing
+            ? {
+                placeholder: t("Add comment"),
+                maxLength: TICKET_COMMENT_MAX_LENGTH,
+                value: comment,
+                onChangeText: setComment,
+                onSend: () =>
+                  void state.mutate(
+                    (call) =>
+                      call("tickets/comment", { ticketId: ticket.id, body: comment.trim() }),
+                    () => setComment(""),
+                  ),
+              }
+            : undefined
+        }
+      >
         {!bots ? (
           <Text style={{ color: native.secondaryLabel }}>{t("Board unavailable")}</Text>
         ) : editing ? (
@@ -119,7 +137,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
               <TextInput
                 accessibilityLabel={t("Description")}
                 placeholder={t("Description")}
-                style={[input, { minHeight: 100, textAlignVertical: "top" }]}
+                style={[input, { minHeight: 100, maxHeight: 160, textAlignVertical: "top" }]}
                 multiline
                 maxLength={TICKET_DESCRIPTION_MAX_LENGTH}
                 value={draft.description}
@@ -210,28 +228,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
                     .join(" · ")}
                 />
               ))}
-              <TextInput
-                accessibilityLabel={t("Add comment")}
-                placeholder={t("Add comment")}
-                style={input}
-                multiline
-                maxLength={TICKET_COMMENT_MAX_LENGTH}
-                value={comment}
-                onChangeText={setComment}
-                editable={!state.busy}
-              />
             </SettingsGroup>
-            <NativeActionButton
-              label={t("Send")}
-              disabled={!comment.trim()}
-              busy={state.busy}
-              onPress={() =>
-                void state.mutate(
-                  (call) => call("tickets/comment", { ticketId, body: comment.trim() }),
-                  () => setComment(""),
-                )
-              }
-            />
           </>
         ) : null}
       </WorkScreen>

@@ -3,8 +3,7 @@ import { offlineT3Computer, T3SessionRefSchema } from "@rakazo/contracts";
 import { createT3Timeline, isVisibleT3Entry, t3EntrySource, t3SessionPhase } from "@rakazo/core";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Platform, Text, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeDisclosure } from "../components/native-disclosure";
 import { sessionStatus } from "../components/session-rows";
@@ -129,7 +128,6 @@ export default function Session() {
 function SessionView({ threadId, environmentId }: T3SessionRef) {
   const { t } = useI18n();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const [message, setMessage] = useState("");
   const [logs, setLogs] = useState(false);
   const session = useMemo(() => ({ threadId, environmentId }), [threadId, environmentId]);
@@ -200,93 +198,52 @@ function SessionView({ threadId, environmentId }: T3SessionRef) {
     (e) => isVisibleT3Entry(e) && (!logs || (e.kind !== "bot" && e.kind !== "executor")),
   );
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    <WorkScreen
+      state={state}
+      followOutput={!logs}
+      composer={{
+        placeholder: t("Message T3"),
+        maxLength: 8000,
+        value: message,
+        onChangeText: setMessage,
+        onSend: send,
+      }}
     >
-      <WorkScreen
-        state={state}
-        followOutput={!logs}
-        footer={
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 14,
-              gap: 12,
-              paddingTop: 10,
-              paddingBottom: Math.max(10, insets.bottom),
-              backgroundColor: native.groupedCell,
-            }}
-          >
-            <TextInput
-              editable={!state.busy}
-              multiline
-              maxLength={8000}
-              placeholder={t("Message T3")}
-              accessibilityLabel={t("Message T3")}
-              style={{
-                flex: 1,
-                fontSize: 16,
-                padding: 10,
-                maxHeight: 120,
-                minHeight: 44,
-                color: native.label,
-                backgroundColor: native.fill,
-                borderRadius: 16,
-              }}
-              value={message}
-              onChangeText={setMessage}
-            />
+      {page ? (
+        <>
+          <Text style={{ color: native.label, fontSize: 22, fontWeight: "600" }}>{page.title}</Text>
+          <Text style={{ color: native.secondaryLabel }}>
+            {page.botName} ·{" "}
+            {state.data?.reconciling ? t("Running") : sessionStatus(t3SessionPhase(page))} ·{" "}
+            {new Date(page.startedAt).toLocaleString()}
+          </Text>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap" }}>
             <NativeActionButton
-              label={t("Send")}
+              label={logs ? t("T3 session") : t("Execution log")}
               prominence="plain"
-              disabled={!message.trim() || state.busy}
-              onPress={send}
+              onPress={() => setLogs(!logs)}
             />
-          </View>
-        }
-      >
-        {page ? (
-          <>
-            <Text style={{ color: native.label, fontSize: 22, fontWeight: "600" }}>
-              {page.title}
-            </Text>
-            <Text style={{ color: native.secondaryLabel }}>
-              {page.botName} ·{" "}
-              {state.data?.reconciling ? t("Running") : sessionStatus(t3SessionPhase(page))} ·{" "}
-              {new Date(page.startedAt).toLocaleString()}
-            </Text>
-            <View
-              style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap" }}
-            >
+            {live ? (
               <NativeActionButton
-                label={logs ? t("T3 session") : t("Execution log")}
-                prominence="plain"
-                onPress={() => setLogs(!logs)}
+                label={t("Stop")}
+                prominence="destructive"
+                size="compact"
+                fill={false}
+                disabled={state.busy}
+                onPress={stop}
               />
-              {live ? (
-                <NativeActionButton
-                  label={t("Stop")}
-                  prominence="destructive"
-                  size="compact"
-                  fill={false}
-                  disabled={state.busy}
-                  onPress={stop}
-                />
-              ) : null}
-            </View>
-            {entries?.map((e) => (
-              <Entry
-                key={[e.position, e.updatedAt, e.active].join(":")}
-                entry={e}
-                session={session}
-                request={state.request}
-              />
-            ))}
-          </>
-        ) : null}
-      </WorkScreen>
-    </KeyboardAvoidingView>
+            ) : null}
+          </View>
+          {entries?.map((e) => (
+            <Entry
+              key={[e.position, e.updatedAt, e.active].join(":")}
+              entry={e}
+              session={session}
+              request={state.request}
+            />
+          ))}
+        </>
+      ) : null}
+    </WorkScreen>
   );
 }

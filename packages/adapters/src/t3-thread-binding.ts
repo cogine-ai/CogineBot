@@ -297,7 +297,10 @@ export function isT3ToolError(result: unknown): boolean {
  * A send re-arms a binding that had settled.
  */
 export async function recordT3ThreadBinding(
-  deps: Pick<T3WatchDeps, "prisma" | "jobs"> & Partial<Pick<T3WatchDeps, "events">>,
+  deps: Pick<T3WatchDeps, "prisma" | "jobs"> &
+    Partial<Pick<T3WatchDeps, "events">> & {
+      confirmActiveRun?: (runId: string) => Promise<boolean>;
+    },
   input: T3BindingInput,
 ): Promise<string | undefined> {
   if (!T3_BINDING_TOOLS.has(input.toolName)) return undefined;
@@ -363,6 +366,9 @@ export async function recordT3ThreadBinding(
     errorCount: 0,
     nextCheckAt,
   };
+  const ownerMessages = input.ownerMessageIds?.length
+    ? { ownerMessageIds: { push: input.ownerMessageIds } }
+    : {};
   const upsert = (
     store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
     { newAssignment = false, keepDelivery = false } = {},
@@ -398,9 +404,7 @@ export async function recordT3ThreadBinding(
           : {
               ...(input.holdingId ? { holdingId: input.holdingId } : {}),
               ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
-              ...(input.ownerMessageIds?.length
-                ? { ownerMessageIds: { push: input.ownerMessageIds } }
-                : {}),
+              ...ownerMessages,
             }),
         ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
         ...(keepDelivery ? cursor : state),
@@ -460,11 +464,25 @@ export async function recordT3ThreadBinding(
           if (input.dispatch) {
             if (!previous || previous.id !== input.dispatch.id) return;
             if (superseded(previous, input.dispatch, runId)) {
+              if (previous.stoppedAt) {
+                // A late response cannot by itself undo a stop or prove the run is watched.
+                if (
+                  !send ||
+                  !runId ||
+                  previous.runId === runId ||
+                  previous.workPoolRunId ||
+                  delegated ||
+                  previous.controlSequence !== previous.appliedControlSequence ||
+                  (environmentId && previous.environmentId !== environmentId)
+                )
+                  return;
+                return { stopped: previous, runId };
+              }
               if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
               if (input.requestRunId && input.requestRunId !== oldId) {
                 // An owner can continue the peer's run before its receipt arrives.
                 // Adopt only the return address, never the superseded state or cursor.
-                if (!firstRequest || !previous.watching || previous.stoppedAt) return;
+                if (!firstRequest || !previous.watching) return;
                 await tx.t3ThreadBinding.update({
                   where: { id: previous.id },
                   data: { requestRunId: firstRequest },
@@ -553,6 +571,18 @@ export async function recordT3ThreadBinding(
         })
       : { binding: await upsert(deps.prisma), notices: [] };
   if (!committed) return;
+  if (!committed.binding) {
+    // Check the provider outside the row lock. Never overwrite an intervening control.
+    const { id, stoppedAt, updatedAt, controlSequence } = committed.stopped;
+    if (!(await deps.confirmActiveRun?.(committed.runId).catch(() => false))) return;
+    const resumed = await deps.prisma.t3ThreadBinding.updateMany({
+      where: { id, stoppedAt, updatedAt, controlSequence, workPoolRunId: null },
+      data: { ...state, ...ownerMessages },
+    });
+    if (!resumed.count) return;
+    await scheduleWatch(deps, id, nextCheckAt);
+    return id;
+  }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
   await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
   return committed.binding.id;
@@ -789,6 +819,7 @@ export async function recordT3ThreadStop(
       where: { id: binding.id },
       data: {
         ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
+        ...(stoppedRunId ? { runId: stoppedRunId } : {}),
         watching: false,
         nextCheckAt: null,
         stoppedAt: new Date(),

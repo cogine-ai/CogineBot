@@ -489,24 +489,27 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "prepared", runId: null, status: null },
         }))!;
         const binding = await t.state(id);
-        const send = async () => {
+        const send = async (confirmActiveRun?: (runId: string) => Promise<boolean>) => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
           // T3 has replied. Delay the local receipt registration to exercise ordering.
           await finishT3Control(prisma, dispatch!, false);
           return (runId: string, messageId = `sent-${runId}`, requestRunId?: string) =>
-            recordT3ThreadBinding(t.deps, {
-              spaceId: t.id,
-              userId: t.id,
-              botId: t.bot.id,
-              threadId: t.thread.id,
-              serverId: t.serverId,
-              toolName: "t3_thread_send",
-              args: { threadId: "prepared" },
-              result: { runId, status: "running", messageId },
-              requestRunId,
-              dispatch,
-            });
+            recordT3ThreadBinding(
+              { ...t.deps, confirmActiveRun },
+              {
+                spaceId: t.id,
+                userId: t.id,
+                botId: t.bot.id,
+                threadId: t.thread.id,
+                serverId: t.serverId,
+                toolName: "t3_thread_send",
+                args: { threadId: "prepared" },
+                result: { runId, status: "running", messageId },
+                requestRunId,
+                dispatch,
+              },
+            );
         };
         const stop = async () => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
@@ -561,11 +564,38 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         },
       );
 
+      it.each(["active", "gone", "changed"] as const)(
+        "acknowledges a send overtaken by a stop only for the confirmed successor (%s)",
+        async (outcome) => {
+          const t = await prepare();
+          await (await t.send())("previous");
+          const late = await t.send(async (runId) => {
+            expect(runId).toBe("successor");
+            if (outcome === "changed") await (await t.send())("latest");
+            return outcome !== "gone";
+          });
+          expect(await (await t.stop())("previous")).toBe(true);
+          const stopped = await t.state(t.id);
+          const registered = await late("successor");
+          expect(registered).toBe(outcome === "active" ? t.id : undefined);
+          const current = await t.state(t.id);
+          if (outcome === "gone") expect(current).toEqual(stopped);
+          else
+            expect(current).toMatchObject({
+              watching: true,
+              stoppedAt: null,
+              runId: outcome === "active" ? "successor" : "latest",
+              nextCheckAt: expect.any(Date),
+              appliedControlSequence: outcome === "active" ? 3 : 4,
+            });
+        },
+      );
+
       it("keeps an interruption quiet until a new send is issued", async () => {
         const t = await prepare();
         const first = await t.send();
         expect(await (await t.stop())()).toBe(true);
-        await first("first");
+        expect(await first("first")).toBeUndefined();
         expect(await t.state(t.id)).toMatchObject({
           watching: false,
           nextCheckAt: null,

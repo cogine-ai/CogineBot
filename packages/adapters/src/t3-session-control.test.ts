@@ -33,6 +33,8 @@ function makeDeps(
     botMcpAllowAll?: boolean;
     botMcpAllowedTools?: string[];
     executeResult?: unknown;
+    stopped?: boolean;
+    reconciliation?: unknown;
     executeError?: Extract<ConnectorEvent, { type: "error" }>;
   } = {},
 ) {
@@ -51,6 +53,7 @@ function makeDeps(
     allowAllTools: options.botMcpAllowAll ?? false,
     allowedTools: options.botMcpAllowedTools ?? ["t3_thread_read"],
   });
+  const readRules = vi.fn();
   const prisma = {
     bot: {
       findFirst: vi.fn().mockResolvedValue({
@@ -81,19 +84,17 @@ function makeDeps(
       }),
     },
     actionApprovalRule: {
-      findMany: vi
-        .fn()
-        .mockResolvedValue(
-          options.denyRule === "require_approval"
-            ? [{ effect: "require_approval", matchKind: "tool", matchValue: "t3_thread_send" }]
-            : options.denyRule === "connector-t3"
-              ? [{ effect: "deny", matchKind: "connector", matchValue: "t3" }]
-              : options.denyRule === "connector"
-                ? [{ effect: "deny", matchKind: "connector", matchValue: "mcp" }]
-                : options.denyRule
-                  ? [{ effect: "deny", matchKind: "tool", matchValue: "T3_THREAD_SEND" }]
-                  : [],
-        ),
+      findMany: readRules.mockResolvedValue(
+        options.denyRule === "require_approval"
+          ? [{ effect: "require_approval", matchKind: "tool", matchValue: "t3_thread_send" }]
+          : options.denyRule === "connector-t3"
+            ? [{ effect: "deny", matchKind: "connector", matchValue: "t3" }]
+            : options.denyRule === "connector"
+              ? [{ effect: "deny", matchKind: "connector", matchValue: "mcp" }]
+              : options.denyRule
+                ? [{ effect: "deny", matchKind: "tool", matchValue: "T3_THREAD_SEND" }]
+                : [],
+      ),
     },
     t3ThreadBinding: {
       updateManyAndReturn: reserveControl,
@@ -110,6 +111,14 @@ function makeDeps(
           findUnique: vi.fn().mockResolvedValue({
             id: "bind-1",
             watching: false,
+            ...(options.stopped && {
+              runId: "run-1",
+              controlSequence: 2,
+              appliedControlSequence: 2,
+              stoppedAt: new Date(),
+              updatedAt: new Date(),
+              environmentId: "env-1",
+            }),
             terminalRunId: null,
             wakeKey: null,
             spaceId: "space-1",
@@ -128,6 +137,11 @@ function makeDeps(
   const connector = {
     async *execute(call: ConnectorCall): AsyncIterable<ConnectorEvent> {
       executed.push(call);
+      if (call.route?.toolName === "t3_thread_read" && options.reconciliation) {
+        await call.beforeDispatch?.();
+        yield { type: "result", data: { structuredContent: options.reconciliation } };
+        return;
+      }
       if (options.executeError) {
         yield options.executeError;
         return;
@@ -160,6 +174,7 @@ function makeDeps(
     bindingUpsert,
     bindingUpdate,
     botMcpFindFirst,
+    rules: readRules,
     jobs,
   };
 }
@@ -266,6 +281,89 @@ describe("t3-session-control authorization & binding sync", () => {
       preDispatch: true,
     });
     expect(deps.executed).toHaveLength(0);
+  });
+
+  it.each([
+    { activeRunId: "run-2", accepted: true },
+    { activeRunId: "other", accepted: false },
+    { activeRunId: "run-2", status: "interrupted", accepted: false },
+    { activeRunId: "run-2", status: "idle", accepted: false },
+    { activeRunId: "run-2", environmentId: "env-2", accepted: false },
+    { activeRunId: null, accepted: false },
+    { activeRunId: "run-2", threadId: "other", accepted: false },
+    { activeRunId: "run-2", link: "https://app.t3.codes/threads/env-2/mcp%3At1", accepted: false },
+    { activeRunId: "run-2", blocked: true, accepted: false },
+  ])(
+    "checks the live run before rearming after a stop (%#)",
+    async ({ accepted, blocked, ...thread }) => {
+      const deps = makeDeps({
+        nonCloudServer: true,
+        botMcpAllowedTools: blocked ? ["t3_thread_send"] : ["t3_thread_read", "t3_thread_send"],
+        stopped: true,
+        reconciliation: { thread: { threadId: "mcp:t1", status: "running", ...thread } },
+      });
+      const result = await deps.controller.send(
+        makeBinding({ serverId: "srv-remote-1" }),
+        "Continue",
+      );
+      expect(deps.executed.map((call) => call.route?.toolName)).toEqual(
+        blocked ? ["t3_thread_send"] : ["t3_thread_send", "t3_thread_read"],
+      );
+      expect(result.ok).toBe(accepted);
+      if (!accepted)
+        expect(result).toMatchObject({
+          code: "SERVICE_UNAVAILABLE",
+          message: "T3 accepted the message. Check the session before sending again.",
+        });
+      expect(deps.jobs.enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    },
+  );
+
+  it("rechecks the read policy at the transport boundary before restoring a stopped watch", async () => {
+    const deps = makeDeps({
+      stopped: true,
+      reconciliation: { thread: { threadId: "mcp:t1", status: "running", activeRunId: "run-2" } },
+    });
+    deps.rules
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          effect: "deny",
+          matchKind: "tool",
+          matchValue: `mcp__${cloudIdentity("bot-1", "comp-1").slug}__t3_thread_read`,
+        },
+      ]);
+    expect(await deps.controller.send(makeBinding(), "Continue")).toMatchObject({
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+    });
+    expect(deps.rules).toHaveBeenCalledTimes(3);
+    expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("uses a new read deadline for a late send without ignoring caller cancellation", async () => {
+    const makeStopped = () =>
+      makeDeps({
+        stopped: true,
+        reconciliation: { thread: { threadId: "mcp:t1", status: "running", activeRunId: "run-2" } },
+      });
+    const late = makeStopped();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+    try {
+      expect(await late.controller.send(makeBinding(), "Continue")).toMatchObject({ ok: true });
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(late.jobs.enqueue).toHaveBeenCalledTimes(1);
+    const cancelled = makeStopped();
+    expect(
+      await cancelled.controller.send(makeBinding(), "Continue", AbortSignal.abort()),
+    ).toMatchObject({
+      ok: false,
+    });
+    expect(cancelled.executed).toHaveLength(1);
+    expect(cancelled.jobs.enqueue).not.toHaveBeenCalled();
   });
 
   it("dispatches t3_thread_send and re-arms binding watch with fast poll", async () => {

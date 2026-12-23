@@ -416,13 +416,9 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
           ...(binding.workPoolRunId && binding.runId && { workPoolT3RunId: binding.runId }),
         })
       : undefined;
-    // An empty read can beat the first remote acceptance. Use the same bounded
-    // backoff as an inconclusive read until a run or a definitive refusal arrives.
-    if (
-      observation &&
-      !observesDifferentWorkPoolRun(binding, observation) &&
-      emptyT3Watch(binding, observation) !== "unconfirmed"
-    ) {
+    const unconfirmed =
+      !binding.workPoolRunId && observation && emptyT3Watch(binding, observation) === "unconfirmed";
+    if (observation && !observesDifferentWorkPoolRun(binding, observation) && !unconfirmed) {
       const plannedWake = decideT3Wake(binding, observation).wake;
       let observedBindingAt = binding.updatedAt;
       if (plannedWake) {
@@ -532,12 +528,13 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
         pushHealthy: deps.pushHealthy?.() ?? false,
         observedBindingAt,
       });
-    } else if (!read.ok && read.paused) {
-      // An operator pause is not a failed read. Retain the watch and its idle hold.
-      const nextCheckAt = new Date(now + BASE_BACKOFF_MS);
+    } else if (unconfirmed || (!read.ok && read.paused)) {
+      // A healthy empty read is not a refusal. Reconcile slowly until the first run or
+      // an explicit stop, without consuming the budget for consecutive read failures.
+      const nextCheckAt = new Date(now + (unconfirmed ? MAX_BACKOFF_MS : BASE_BACKOFF_MS));
       const updated = await deps.prisma.t3ThreadBinding.updateMany({
         where: { id: bindingId, watching: true, updatedAt: binding.updatedAt },
-        data: { nextCheckAt },
+        data: { nextCheckAt, ...(unconfirmed && { errorCount: 0 }) },
       });
       if (updated.count)
         await deps.jobs
@@ -651,7 +648,7 @@ async function recordFailedRead(
           tx,
           current,
           t3WakeNonce(bindingId, wakeKey),
-          read.ok && !current.runId && current.controlSequence > current.appliedControlSequence
+          !current.runId && current.controlSequence > current.appliedControlSequence
             ? `T3 never confirmed a run on thread ${current.t3ThreadId}. The watch stopped. Its outcome is unknown.`
             : `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
         )

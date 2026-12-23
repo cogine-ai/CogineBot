@@ -6,6 +6,7 @@ import type {
   ConnectorRoute,
   JobPublisher,
 } from "@rakazo/adapter-kit";
+import { parseT3SessionLink } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import { resolveActionApprovalDetail } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -16,6 +17,7 @@ import {
   cloudIdentity,
   cloudModeSetting,
 } from "./cloud-t3-mcp.js";
+import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
 import {
   beginT3Control,
@@ -27,8 +29,31 @@ import {
   T3ControlBusyError,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
+import { isT3TerminalStatus, T3ThreadReadResult } from "./t3-thread-wake.js";
 
 const CONTROL_TIMEOUT_MS = 25_000;
+
+type ToolGrant = { allowAllTools: boolean; allowedTools: unknown };
+
+function allowsTool(grant: ToolGrant, tool: string) {
+  return (
+    grant.allowAllTools || (Array.isArray(grant.allowedTools) && grant.allowedTools.includes(tool))
+  );
+}
+
+async function assignedToolAllowed(
+  db: Pick<PrismaClient, "botMcpServer">,
+  binding: T3ControlBinding,
+  tool: string,
+) {
+  const { botId, serverId, spaceId, userId } = binding;
+  const assignment = await db.botMcpServer?.findFirst({
+    where: { botId, serverId, spaceId, userId },
+    select: { allowAllTools: true, allowedTools: true },
+  });
+  return !assignment || allowsTool(assignment, tool);
+}
 
 export type T3ControlBinding = {
   id: string;
@@ -78,6 +103,57 @@ export function createT3SessionController(deps: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
 }): T3SessionController {
+  async function confirmActiveRun(
+    binding: T3ControlBinding,
+    server: ToolGrant & { slug: string; revision: number; endpoint: string | null },
+    runId: string,
+    signal?: AbortSignal,
+  ) {
+    const readTool = "t3_thread_read";
+    if (!binding.environmentId || signal?.aborted || !allowsTool(server, readTool)) return false;
+    const check = async (db: Pick<PrismaClient, "actionApprovalRule" | "botMcpServer">) => {
+      if (server.endpoint !== cloudEndpoint && !(await assignedToolAllowed(db, binding, readTool)))
+        throw new ActionRuleDispatchError("T3 session read is not assigned.");
+      const current = (await db.actionApprovalRule.findMany({
+        where: { spaceId: binding.spaceId, createdByUserId: binding.userId },
+        select: { effect: true, matchKind: true, matchValue: true },
+      })) as ActionApprovalRule[];
+      for (const name of [readTool, `mcp__${server.slug}__${readTool}`]) {
+        if (
+          resolveActionApprovalDetail({ toolName: name, readOnly: true, rules: current })
+            .decision !== "allow"
+        )
+          throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
+      }
+    };
+    await check(deps.prisma);
+    // A late receipt can outlive the send deadline. Only the read gets a fresh budget.
+    const timeout = AbortSignal.timeout(5_000);
+    const read = await createT3ThreadReader(deps)(
+      binding,
+      { afterPosition: -1 },
+      {
+        serverRevision: server.revision,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        beforeDispatch: (_, _route, tx) => check(tx ?? deps.prisma),
+      },
+    );
+    if (!read.ok) return false;
+    const parsed = T3ThreadReadResult.safeParse(read.data);
+    if (!parsed.success) return false;
+    const { thread } = parsed.data;
+    const link = thread.link ? parseT3SessionLink(thread.link) : undefined;
+    return (
+      thread.threadId === binding.t3ThreadId &&
+      (thread.environmentId == null || thread.environmentId === binding.environmentId) &&
+      thread.activeRunId === runId &&
+      thread.status !== "idle" &&
+      !isT3TerminalStatus(thread.status) &&
+      (!thread.link ||
+        (link?.threadId === binding.t3ThreadId && link.environmentId === binding.environmentId))
+    );
+  }
+
   async function authorizeAndDispatch(
     binding: T3ControlBinding,
     toolName: typeof T3_SEND_TOOL | typeof T3_STOP_TOOL,
@@ -151,10 +227,7 @@ export function createT3SessionController(deps: {
         preDispatch: true,
       };
     }
-    const allowed =
-      server.allowAllTools ||
-      (Array.isArray(server.allowedTools) && server.allowedTools.includes(toolName));
-    if (!allowed) {
+    if (!allowsTool(server, toolName)) {
       return {
         ok: false,
         code: "FORBIDDEN",
@@ -200,28 +273,13 @@ export function createT3SessionController(deps: {
         };
       }
       computerId = bot.computerId;
-    } else if (deps.prisma.botMcpServer) {
-      const assignment = await deps.prisma.botMcpServer.findFirst({
-        where: {
-          botId: binding.botId,
-          serverId: server.id,
-          spaceId: binding.spaceId,
-          userId: binding.userId,
-        },
-        select: { allowAllTools: true, allowedTools: true },
-      });
-      if (
-        assignment &&
-        !assignment.allowAllTools &&
-        !(Array.isArray(assignment.allowedTools) && assignment.allowedTools.includes(toolName))
-      ) {
-        return {
-          ok: false,
-          code: "FORBIDDEN",
-          message: `${toolName} is not enabled for this Bot's T3 assignment.`,
-          preDispatch: true,
-        };
-      }
+    } else if (!(await assignedToolAllowed(deps.prisma, binding, toolName))) {
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        message: `${toolName} is not enabled for this Bot's T3 assignment.`,
+        preDispatch: true,
+      };
     }
 
     const rules = (await deps.prisma.actionApprovalRule.findMany({
@@ -352,7 +410,12 @@ export function createT3SessionController(deps: {
         }
       }
       const registered = await recordT3ThreadBinding(
-        { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+        {
+          prisma: deps.prisma,
+          jobs: deps.jobs,
+          events: deps.events,
+          confirmActiveRun: (runId) => confirmActiveRun(binding, server, runId, signal),
+        },
         {
           spaceId: binding.spaceId,
           userId: binding.userId,
