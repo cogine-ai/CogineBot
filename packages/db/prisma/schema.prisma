@@ -1192,6 +1192,8 @@ model T3ThreadBinding {
   toolIds          String[]  @default([])
   /// Order of local sends and interrupts admitted before connector dispatch.
   controlSequence        Int @default(0)
+  /// Exclusive dispatch until the connector replies. Expiry allows recovery after a crash.
+  controlLeaseUntil      DateTime?
   /// Last successful receipt applied. A rejected dispatch must not supersede earlier work.
   appliedControlSequence Int @default(0)
   /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.

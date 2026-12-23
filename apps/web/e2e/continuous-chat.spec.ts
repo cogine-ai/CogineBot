@@ -384,6 +384,7 @@ test("composer grows to six rows, retains drafts and raw line breaks, and safely
     description: "",
     notifyOnFinish: true,
   });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(
     page.getByTestId("bots-sidebar").locator(`[data-roster-bot-id="${partner.id}"]`),
   ).toBeVisible();

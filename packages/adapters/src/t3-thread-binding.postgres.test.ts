@@ -7,10 +7,10 @@ import {
   applyT3Observation,
   applyT3PushObservation,
   beginT3Control,
+  finishT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
-  releaseRejectedT3Send,
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import {
@@ -203,6 +203,31 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       },
     );
 
+    it("serializes requests through the connector and releases a refused first send", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const attempts = await Promise.allSettled([
+        beginT3Control(prisma, binding, "t3_thread_send"),
+        beginT3Control(prisma, binding, "t3_thread_send"),
+      ]);
+      const accepted = attempts.filter((a) => a.status === "fulfilled");
+      expect(accepted).toHaveLength(1);
+      await expect(beginT3Control(prisma, binding, "t3_thread_interrupt")).rejects.toThrow(
+        "in progress",
+      );
+      await finishT3Control(prisma, accepted[0]!.value!, true);
+      const retry = await beginT3Control(prisma, binding, "t3_thread_send");
+      await finishT3Control(prisma, retry!, true);
+      expect(await t.state(id)).toMatchObject({
+        watching: false,
+        nextCheckAt: null,
+        controlSequence: 2,
+      });
+    });
+
     it("retires a rejected first send without disarming a later attempt", async () => {
       const t = await setup();
       const id = (await t.bind("prepared", {
@@ -210,11 +235,17 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       }))!;
       const binding = await t.state(id);
       const start = () => beginT3Control(prisma, binding, "t3_thread_send");
-      await releaseRejectedT3Send(prisma, await start());
+      await finishT3Control(prisma, (await start())!, true);
       expect(await t.state(id)).toMatchObject({ watching: false, nextCheckAt: null });
-      const refused = await start();
-      await start();
-      await releaseRejectedT3Send(prisma, refused);
+      const refused = (await start())!;
+      await prisma.t3ThreadBinding.update({
+        where: { id },
+        data: { controlLeaseUntil: new Date(0) },
+      });
+      const retry = (await start())!;
+      await finishT3Control(prisma, refused, true);
+      await expect(start()).rejects.toThrow("in progress");
+      await finishT3Control(prisma, retry, false);
       expect(await t.state(id)).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
     });
 
@@ -318,6 +349,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const send = async () => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
+          // T3 has replied. Delay the local receipt registration to exercise ordering.
+          await finishT3Control(prisma, dispatch!, false);
           return (runId: string, messageId = `sent-${runId}`, requestRunId?: string) =>
             recordT3ThreadBinding(t.deps, {
               spaceId: t.id,
@@ -335,6 +368,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const stop = async () => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
           expect(dispatch).toBeDefined();
+          // T3 has replied. Delay the local receipt registration to exercise ordering.
+          await finishT3Control(prisma, dispatch!, false);
           return (runId?: string) =>
             recordT3ThreadStop(t.deps, {
               botId: t.bot.id,
@@ -441,6 +476,23 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const current = await t.finish();
         expect(await peer("first", "older", "earlier-request")).toBeUndefined();
         expect(await t.state(t.id)).toEqual(current);
+      });
+
+      it("declines a late peer handoff after the result was already delivered", async () => {
+        const t = await prepare();
+        const peer = await t.send();
+        const owner = await t.send();
+        await owner("second");
+        const carrier = await t.finish();
+        await t.deliverWakes(t.id);
+        const settled = await t.state(t.id);
+        expect(settled).toMatchObject({
+          watching: true,
+          terminalRunId: carrier.terminalRunId,
+          wakeRunId: null,
+        });
+        expect(await peer("second", "older", "request")).toBeUndefined();
+        expect(await t.state(t.id)).toEqual(settled);
       });
 
       it("accepts an earlier success when the later send failed", async () => {

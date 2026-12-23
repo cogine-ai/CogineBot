@@ -19,11 +19,12 @@ import {
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
 import {
   beginT3Control,
+  finishT3Control,
   isT3ToolError,
   recordT3ThreadBinding,
   recordT3ThreadStop,
-  releaseRejectedT3Send,
   T3_STOP_TOOL,
+  T3ControlBusyError,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 
@@ -258,7 +259,10 @@ export function createT3SessionController(deps: {
       deps.prisma,
       { ...binding, ownerBindingId: binding.id },
       toolName,
-    ).catch(() => undefined);
+    ).catch((error: unknown) => (error instanceof T3ControlBusyError ? error : undefined));
+    if (dispatch instanceof T3ControlBusyError) {
+      return { ok: false, code: "CONFLICT", message: dispatch.message, preDispatch: true };
+    }
     if (!dispatch) {
       return {
         ok: false,
@@ -306,7 +310,7 @@ export function createT3SessionController(deps: {
     }
 
     const refused = isT3ToolError(result);
-    if (refused) await releaseRejectedT3Send(deps.prisma, dispatch);
+    if (result) await finishT3Control(deps.prisma, dispatch, refused);
     if (errorMessage || !result || refused) {
       return {
         ok: false,
@@ -340,7 +344,7 @@ export function createT3SessionController(deps: {
           // Non-fatal: binding re-arm still proceeds even if steering note could not be recorded.
         }
       }
-      await recordT3ThreadBinding(
+      const registered = await recordT3ThreadBinding(
         { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
         {
           spaceId: binding.spaceId,
@@ -356,6 +360,13 @@ export function createT3SessionController(deps: {
           ...(steerOwnerMessageId ? { ownerMessageIds: [steerOwnerMessageId] } : {}),
         },
       );
+      if (!registered) {
+        return {
+          ok: false,
+          code: "SERVICE_UNAVAILABLE",
+          message: "T3 accepted the message. Check the session before sending again.",
+        };
+      }
       const payload = t3ToolPayload(result) as { status?: string } | undefined;
       return { ok: true, status: typeof payload?.status === "string" ? payload.status : "running" };
     }

@@ -34,6 +34,7 @@ import { EncryptedSecretStore } from "./secrets.js";
 import {
   applyT3Observation,
   beginT3Control,
+  finishT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
 } from "./t3-thread-binding.js";
@@ -617,6 +618,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       const binding = await f.binding(f.tester, { status: "idle", watching: false });
       const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() } };
       const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
+      await finishT3Control(prisma, dispatch!, false);
       const send = {
         spaceId: f.spaceId,
         userId: f.spaceId,
@@ -627,6 +629,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         args: { threadId: binding.t3ThreadId },
       };
       const owner = overlap ? await beginT3Control(prisma, binding, "t3_thread_send") : undefined;
+      if (owner) await finishT3Control(prisma, owner, false);
       await applyT3Observation(deps, binding.id, {
         source: "push",
         status: "completed",

@@ -263,28 +263,85 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await state(t.bindingId)).toMatchObject({ watching: false, wakeKey: null });
   });
 
-  it("does not accept an unstarted thread as a Work Pool delivery", async () => {
-    const t = await setup(async () => ({ ok: true, data: readResult() }));
-    const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
-    const current = await dispatch(t.bindingId, 1, "running");
-    const id = await recordT3ThreadBinding(t.deps, {
-      spaceId,
-      userId,
-      botId,
-      threadId,
-      serverId,
-      workPoolRunId: current.id,
-      sourceRunId: current.id,
-      toolName: "t3_thread_launch",
-      args: { title: "Prepare" },
-      result: { structuredContent: { threadId: "prepared", runId: null, status: null } },
-    });
-    expect(id).toBeUndefined();
-    expect(
-      await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
-    ).toBe(0);
-    expect(t.enqueued).toHaveLength(0);
-  });
+  it.each([
+    { status: null, retry: false },
+    { status: "idle", retry: false },
+    { status: undefined, retry: false },
+    { status: null, retry: true },
+  ])(
+    "counts only started Work Pool deliveries (status $status, retry $retry)",
+    async ({ status, retry }) => {
+      const t = await setup(async () => ({ ok: true, data: readResult() }));
+      const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
+      const current = await dispatch(t.bindingId, 1, "running");
+      const prepared = {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        serverId,
+        workPoolRunId: current.id,
+        sourceRunId: current.id,
+        toolName: "t3_thread_launch",
+        args: { title: "Prepare" },
+        result: { structuredContent: { threadId: "prepared", runId: null, status } },
+      };
+      expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
+      expect(
+        await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
+      ).toBe(0);
+      expect(t.enqueued).toHaveLength(0);
+      const retryId = retry
+        ? await recordT3ThreadBinding(t.deps, {
+            ...prepared,
+            toolName: "t3_thread_send",
+            args: { threadId: "prepared" },
+            result: { structuredContent: { threadId: "prepared", runId: "real" } },
+          })
+        : undefined;
+      const attempt = await prisma.attempt.create({
+        data: { runId: current.id, fence: 1, status: "running" },
+      });
+      await finalizeRun(prisma, {
+        spaceId,
+        botId,
+        threadId,
+        runId: current.id,
+        taskId: current.taskId,
+        attemptId: attempt.id,
+        leaseOwner: "worker",
+        leaseFence: 1,
+        outcome: "completed",
+        blocks: [],
+        workPoolFinalText: "Finished.",
+      });
+      if (retry) {
+        expect(retryId).toBeTruthy();
+        expect(
+          (await prisma.run.findUniqueOrThrow({ where: { id: current.id } }))
+            .workPoolConclusionMessageId,
+        ).toBeNull();
+        await applyT3Observation(t.deps, retryId!, terminal("real", "completed"));
+        const { wakeRunId } = await state(retryId!);
+        await prisma.run.update({
+          where: { id: wakeRunId! },
+          data: { status: "completed", workPoolFinalText: "Delivered." },
+        });
+        await settleT3WakeDelivery(t.deps, retryId!);
+      }
+      const root = await prisma.run.findUniqueOrThrow({ where: { id: current.id } });
+      expect(root.workPoolDeliveryOutcome).toBe(retry ? "completed" : "failed");
+      const notice = await prisma.message.findUniqueOrThrow({
+        where: { id: root.workPoolConclusionMessageId! },
+      });
+      expect(notice.blocks).toEqual([
+        {
+          kind: "text",
+          text: `${retry ? "Delivered." : "Board task failed."}\n${current.workPoolItemUrl}`,
+        },
+      ]);
+    },
+  );
 
   it("rebinds a reused executor to the new assignment and ignores the old terminal observation", async () => {
     const t = await setup(async () => ({ ok: true, data: readResult() }));

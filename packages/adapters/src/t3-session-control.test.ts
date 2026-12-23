@@ -37,6 +37,7 @@ function makeDeps(
 ) {
   const identity = cloudIdentity("bot-1", "comp-1");
   const executed: ConnectorCall[] = [];
+  const lookup = vi.fn().mockResolvedValue(null);
   const reserveControl = vi
     .fn()
     .mockResolvedValue([{ id: "bind-1", runId: null, controlSequence: 1 }]);
@@ -97,17 +98,7 @@ function makeDeps(
       updateManyAndReturn: reserveControl,
       updateMany: releaseWatch,
       upsert: bindingUpsert,
-      findUnique: vi.fn().mockResolvedValue({
-        id: "bind-1",
-        watching: true,
-        terminalRunId: null,
-        wakeKey: null,
-        spaceId: "space-1",
-        threadId: "chat-1",
-        botId: "bot-1",
-        userId: "user-1",
-        workPoolRunId: null,
-      }),
+      findUnique: lookup,
       update: bindingUpdate,
     },
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -158,6 +149,7 @@ function makeDeps(
       cloudMode: options.cloudMode ?? "full-access",
     }),
     executed,
+    lookup,
     reserveControl,
     releaseWatch,
     bindingUpsert,
@@ -308,9 +300,37 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(deps.bindingUpsert).not.toHaveBeenCalled();
   });
 
-  it("does not dispatch when the owner binding is missing or reassigned", async () => {
+  it("returns a conflict without sending a second control to T3", async () => {
     const deps = makeDeps();
     deps.reserveControl.mockResolvedValue([]);
+    deps.lookup.mockResolvedValue({ id: "bind-1", threadId: "chat-1", workPoolRunId: null });
+    expect(await deps.controller.interrupt(makeBinding())).toMatchObject({
+      ok: false,
+      code: "CONFLICT",
+      preDispatch: true,
+    });
+    expect(deps.executed).toHaveLength(0);
+  });
+
+  it("does not report a send as tracked if T3 returns a different thread", async () => {
+    const deps = makeDeps({
+      executeResult: { structuredContent: { threadId: "other", runId: "other-run" } },
+    });
+    const result = await deps.controller.send(makeBinding(), "Start");
+    expect(result).toMatchObject({ ok: false, code: "SERVICE_UNAVAILABLE" });
+    expect(result).not.toHaveProperty("preDispatch");
+    expect(deps.executed).toHaveLength(1);
+    expect(deps.bindingUpsert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    { id: "replacement", threadId: "chat-1", workPoolRunId: null },
+    { id: "bind-1", threadId: "chat-1", workPoolRunId: "dispatch" },
+  ])("does not dispatch when the owner binding is missing or reassigned (%#)", async (existing) => {
+    const deps = makeDeps();
+    deps.reserveControl.mockResolvedValue([]);
+    deps.lookup.mockResolvedValue(existing);
     expect(await deps.controller.interrupt(makeBinding())).toMatchObject({
       ok: false,
       preDispatch: true,
@@ -331,7 +351,7 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(deps.executed[0]!.route?.toolName).toBe("t3_thread_interrupt");
     expect(deps.reserveControl).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { controlSequence: { increment: 1 } },
+        data: { controlSequence: { increment: 1 }, controlLeaseUntil: expect.any(Date) },
       }),
     );
     expect(deps.bindingUpdate).toHaveBeenCalledWith(

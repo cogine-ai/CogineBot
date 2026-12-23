@@ -12348,11 +12348,13 @@ describe("watching T3 threads after a launch or send", () => {
     const send = vi.fn();
     f.execute.mockImplementationOnce(async function* (call) {
       await call.beforeDispatch!();
+      await call.beforeDispatch!();
       send();
       yield { type: "error" as const, message: "receipt lost", uncertain: true };
     });
     f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
     await f.run();
+    expect(arm).toHaveBeenCalledOnce();
     expect(arm).toHaveBeenCalledBefore(send);
     expect(arm).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -12365,6 +12367,37 @@ describe("watching T3 threads after a launch or send", () => {
     );
     expect(send).toHaveBeenCalledOnce();
   });
+
+  it.each([true, false])(
+    "retains recovery only for an uncertain T3 dispatch when the next check blocks (uncertain %s)",
+    async (uncertain) => {
+      const name = "mcp__t3__t3_thread_send";
+      const rules: ActionApprovalRule[] = [];
+      const f = fixture({ name, rules });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: arm, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        rules.push({ effect: "deny", matchKind: "tool", matchValue: name });
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "Blocked before completion", uncertain };
+        }
+      });
+      f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+      await f.run();
+      expect(arm).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledTimes(uncertain ? 0 : 1);
+      expect(f.results.at(-1)).toMatchObject(
+        uncertain ? { uncertain: true } : { code: "action_rule_blocked" },
+      );
+    },
+  );
 
   it("carries the verified owner correction claimed before the launch", async () => {
     const { calls } = await call("t3_thread_launch", "result", "ok", [
@@ -12560,7 +12593,10 @@ describe("stopping a T3 thread the Bot started", () => {
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
     const dispatch = { id: "binding", runId: "run-1", controlSequence: 7 };
     Object.assign(f.prisma, {
-      t3ThreadBinding: { updateManyAndReturn: vi.fn().mockResolvedValue([dispatch]) },
+      t3ThreadBinding: {
+        updateManyAndReturn: vi.fn().mockResolvedValue([dispatch]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
     });
     f.execute.mockImplementation(async function* (call) {
       await call.beforeDispatch!();

@@ -765,11 +765,11 @@ import {
 import type { T3ControlDispatch } from "./t3-thread-binding.js";
 import {
   beginT3Control,
+  finishT3Control,
   isT3ToolError,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
-  releaseRejectedT3Send,
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
@@ -11079,7 +11079,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 (t3Tool === T3_SEND_TOOL || t3Tool === T3_STOP_TOOL) &&
                 typeof dispatchCall.args.threadId === "string"
               ) {
-                t3Dispatch = await beginT3Control(
+                // Managed MCP checks policy both at admission and at the transport.
+                // The same tool call reserves the session only once.
+                t3Dispatch ??= await beginT3Control(
                   tx ?? deps.prisma,
                   {
                     spaceId: run.spaceId,
@@ -11148,9 +11150,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   "uncertain" in result &&
                   result.uncertain === true
                 )
-              )
+              ) {
+                if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, true);
                 return finishPolicyBlock();
-            } else if (viaConnector && (!batch || batchAccounts?.complete === true)) {
+              }
+            } else if (t3Dispatch && connectorOutcome === "result") {
+              await finishT3Control(deps.prisma, t3Dispatch, isT3ToolError(result));
+            }
+            if (
+              !blockedAtDispatch &&
+              viaConnector &&
+              (!batch || batchAccounts?.complete === true)
+            ) {
               const trusted = await trust.loadTrustedConnectors();
               for (const key of connectorTrusts) trusted.add(key);
             }
@@ -11185,9 +11196,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               t3Route?.connectorId === "mcp" &&
               T3_BINDING_TOOLS.has(t3Route.toolName) &&
               isT3ToolError(result);
-            if (refused && t3Dispatch?.armed) {
-              await releaseRejectedT3Send(deps.prisma, t3Dispatch);
-            }
             if (
               connectorOutcome === "result" &&
               !refused &&

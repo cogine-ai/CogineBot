@@ -51,6 +51,9 @@ export function workPoolItemLink(value: string): string | null {
   return null;
 }
 
+/** A prepared launch cannot count as delivery. A later executor result takes precedence. */
+export const WORK_POOL_UNSTARTED = "unstarted";
+
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
@@ -143,9 +146,10 @@ export async function writeWorkPoolConclusionInTransaction(
     });
     if (outstanding) return;
   }
+  const unstarted = !deliveryOutcome && run.workPoolDeliveryOutcome === WORK_POOL_UNSTARTED;
   const outcome =
     run.status === "completed"
-      ? run.error
+      ? run.error || unstarted
         ? "failed"
         : (deliveryOutcome ??
           (run.workPoolFinalText === WORK_POOL_NO_WORK ? "no_work" : "completed"))
@@ -177,7 +181,10 @@ export async function writeWorkPoolConclusionInTransaction(
   });
   await tx.run.update({
     where: { id: input.runId },
-    data: { workPoolConclusionMessageId: message.id },
+    data: {
+      workPoolConclusionMessageId: message.id,
+      ...(unstarted ? { workPoolDeliveryOutcome: "failed" } : {}),
+    },
   });
   const event = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,
