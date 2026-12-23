@@ -28,7 +28,8 @@ import {
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { McpToolAccess } from "../components/integrations/McpToolAccess";
-import { MCP_SERVER_PRESETS, type McpServerPreset } from "../components/integrations/mcp-presets";
+import type { McpServerPreset } from "../components/integrations/mcp-presets";
+import { MCP_SERVER_PRESETS } from "../components/integrations/mcp-presets";
 import { connectMcpOauth, MCP_OAUTH_CHANNEL } from "../lib/mcp-connect";
 import { useSpaceRpc } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";

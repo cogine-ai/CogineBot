@@ -299,6 +299,8 @@ export class McpConnector implements ConnectorProvider {
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
   private readonly probes = new Map<string, Promise<McpServerToolCatalog>>();
   private readonly backgroundRefreshes = new Map<string, Promise<void>>();
+  private readonly backgroundRefreshQueue: Array<() => void> = [];
+  private activeBackgroundRefreshes = 0;
   private readonly shutdown = new AbortController();
   private readonly retired = new Set<SessionEntry>();
   private reaper?: ReturnType<typeof setInterval>;
@@ -1121,6 +1123,7 @@ export class McpConnector implements ConnectorProvider {
     this.shutdown.abort();
     clearInterval(this.reaper);
     await this.stdioReaper;
+    for (const release of this.backgroundRefreshQueue.splice(0)) release();
     await Promise.allSettled([...this.probes.values(), ...this.backgroundRefreshes.values()]);
     await Promise.allSettled([...this.connecting.values()].map(({ promise }) => promise));
     await Promise.allSettled(
@@ -1191,14 +1194,31 @@ export class McpConnector implements ConnectorProvider {
       runId: undefined,
       signal: this.shutdown.signal,
     };
-    const refresh = this.discoverServer(server, bgContext, true, false)
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.backgroundRefreshes.get(refreshKey) === refresh) {
-          this.backgroundRefreshes.delete(refreshKey);
-        }
-      });
+    const maxConcurrency = Math.max(
+      1,
+      Math.floor(this.options.maxConcurrentDiscoveries ?? MAX_CONCURRENT_MCP_DISCOVERIES),
+    );
+    const refresh = (async () => {
+      while (this.activeBackgroundRefreshes >= maxConcurrency && !this.shutdown.signal.aborted) {
+        await new Promise<void>((resolve) => {
+          this.backgroundRefreshQueue.push(resolve);
+        });
+      }
+      if (this.shutdown.signal.aborted) return;
+      this.activeBackgroundRefreshes += 1;
+      try {
+        await this.discoverServer(server, bgContext, true, false);
+      } catch {
+        // Detached SWR refreshes keep failures out of the triggering run.
+      } finally {
+        this.activeBackgroundRefreshes -= 1;
+        this.backgroundRefreshQueue.shift()?.();
+      }
+    })().finally(() => {
+      if (this.backgroundRefreshes.get(refreshKey) === refresh) {
+        this.backgroundRefreshes.delete(refreshKey);
+      }
+    });
     this.backgroundRefreshes.set(refreshKey, refresh);
   }
 
