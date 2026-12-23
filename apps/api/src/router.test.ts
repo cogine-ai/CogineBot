@@ -218,6 +218,116 @@ describe("account preferences", () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it("atomically replaces or clears non-deny tool rules and refuses to overwrite deny rules", async () => {
+    const { deps, actor } = preferencesDeps("robot");
+    const createdAt = new Date("2026-12-23T00:00:00Z");
+    let rows = [
+      {
+        id: "rule-req",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "require_approval",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+      {
+        id: "rule-allow",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "always_allow",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+    ];
+    const deleteMany = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
+      rows = rows.filter((row) => !where.id.in.includes(row.id));
+      return { count: where.id.in.length };
+    });
+    const createManyAndReturn = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const match = rows.find(
+        (row) => row.effect === data.effect && row.matchValue === data.matchValue,
+      );
+      if (match) return [];
+      const next = { id: "rule-new", ...data, createdAt } as (typeof rows)[number];
+      rows.push(next);
+      return [next];
+    });
+    const findUniqueOrThrow = vi.fn(
+      async ({
+        where,
+      }: {
+        where: {
+          spaceId_createdByUserId_effect_matchKind_matchValue: {
+            effect: string;
+            matchValue: string;
+          };
+        };
+      }) =>
+        rows.find(
+          (row) =>
+            row.effect === where.spaceId_createdByUserId_effect_matchKind_matchValue.effect &&
+            row.matchValue === where.spaceId_createdByUserId_effect_matchKind_matchValue.matchValue,
+        )!,
+    );
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      actionApprovalRule: {
+        findMany: vi.fn(async () => [...rows]),
+        deleteMany,
+        createManyAndReturn,
+        findUniqueOrThrow,
+      },
+      space: { findUniqueOrThrow: vi.fn(async () => ({ organizationId: "organization-1" })) },
+      auditEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+    };
+    Object.assign(deps.prisma, {
+      $transaction: vi.fn(async (work: (client: typeof tx) => Promise<unknown>) => work(tx)),
+      space: tx.space,
+      auditEvent: tx.auditEvent,
+    });
+    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+
+    // Replacing both conflicting rules with default clears both in one transaction.
+    const cleared = await client.approvalRules.replace({
+      effect: "default",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(cleared).toEqual({ rule: null, removedIds: ["rule-req", "rule-allow"] });
+    expect(rows).toEqual([]);
+
+    // Setting always_allow creates one rule.
+    const allowed = await client.approvalRules.replace({
+      effect: "always_allow",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(allowed).toMatchObject({
+      rule: { id: "rule-new", effect: "always_allow", matchValue: "mcp__feishu__send" },
+      removedIds: [],
+    });
+
+    // Refuses to touch a tool that has a deny rule.
+    rows.push({
+      id: "rule-deny",
+      spaceId: actor.spaceId,
+      createdByUserId: actor.userId,
+      effect: "deny",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+      createdAt,
+    });
+    await expect(
+      client.approvalRules.replace({
+        effect: "default",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("reports model credential store outages as service unavailable", async () => {
     const { deps, actor } = preferencesDeps("robot");
     Object.assign(deps.prisma, {

@@ -1,6 +1,17 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ActionApprovalRule, McpDiscoveredTool, McpServer } from "@rakazo/contracts";
-import { Button, Field, FieldGroup, FieldLabel, Input, Switch, Textarea } from "@rakazo/ui-web";
+import {
+  Button,
+  Checkbox,
+  Field,
+  FieldGroup,
+  FieldLabel,
+  Input,
+  NativeSelect,
+  NativeSelectOption,
+  Switch,
+  Textarea,
+} from "@rakazo/ui-web";
 import { RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../../lib/space-rpc";
@@ -113,8 +124,7 @@ function ToolAccessEditor({
   const hasApprovalRules =
     Boolean(server.slug) &&
     typeof rpc.approvalRules?.list === "function" &&
-    typeof rpc.approvalRules?.set === "function" &&
-    typeof rpc.approvalRules?.remove === "function";
+    typeof rpc.approvalRules?.replace === "function";
 
   const loadCatalog = useCallback(async () => {
     if (!hasListTools || !server.enabled) return;
@@ -234,61 +244,20 @@ function ToolAccessEditor({
     setRuleError(null);
     rulesGen.current += 1;
     const matchValue = mcpRuleMatchValue(server.slug, toolName);
-    const removable = existingRules.filter((rule) => rule.effect !== "deny");
     try {
-      if (choice === "default") {
-        const removedIds = new Set<string>();
-        try {
-          for (const rule of removable) {
-            await rpcRef.current.approvalRules.remove({ id: rule.id });
-            removedIds.add(rule.id);
-          }
-        } finally {
-          if (scopeCurrentRef.current() && removedIds.size > 0) {
-            setRules((current) => current.filter((rule) => !removedIds.has(rule.id)));
-          }
-        }
-        return;
-      }
-      // Create/upsert the target rule BEFORE deleting prior rules so a transient
-      // failure fails closed rather than silently dropping require_approval.
-      const saved = await rpcRef.current.approvalRules.set({
+      const { rule, removedIds } = await rpcRef.current.approvalRules.replace({
         effect: choice,
         matchKind: "tool",
         matchValue,
       });
-      const toRemove = removable.filter((rule) => rule.id !== saved.id);
-      const removedIds = new Set<string>();
-      let cleanupError: unknown = null;
-      for (const rule of toRemove) {
-        try {
-          await rpcRef.current.approvalRules.remove({ id: rule.id });
-          removedIds.add(rule.id);
-        } catch (reason) {
-          cleanupError = reason;
-          break;
-        }
-      }
       if (scopeCurrentRef.current()) {
-        if (cleanupError) {
-          const refreshed = await rpcRef.current.approvalRules.list().catch(() => null);
-          if (scopeCurrentRef.current()) {
-            if (refreshed) {
-              setRules(refreshed);
-            } else {
-              setRules((current) => [
-                ...current.filter((rule) => rule.id !== saved.id && !removedIds.has(rule.id)),
-                saved,
-              ]);
-            }
-            setRuleError(errorText(cleanupError, t`Could not update approval rule`));
-          }
-        } else {
-          setRules((current) => [
-            ...current.filter((rule) => rule.id !== saved.id && !removedIds.has(rule.id)),
-            saved,
-          ]);
-        }
+        const removedSet = new Set(removedIds);
+        setRules((current) => {
+          const kept = current.filter(
+            (item) => !removedSet.has(item.id) && (!rule || item.id !== rule.id),
+          );
+          return rule ? [...kept, rule] : kept;
+        });
       }
     } catch (reason) {
       if (scopeCurrentRef.current()) {
@@ -302,9 +271,10 @@ function ToolAccessEditor({
   const revisionChanged =
     revision !== server.revision ||
     (discoveredRevision !== null && discoveredRevision !== revision);
+  const selectedExceedsLimit = !all && selectedList.length > MAX_EXPLICIT_ALLOWED_TOOLS;
 
   async function save() {
-    if (busy || revisionChanged) return;
+    if (busy || revisionChanged || selectedExceedsLimit) return;
     setBusy(true);
     setError(null);
     try {
@@ -324,7 +294,13 @@ function ToolAccessEditor({
   }
 
   const showChecklist = (all || !manualMode) && discovered.length > 0;
+  const readOnlyTools = useMemo(
+    () => discovered.filter((tool) => !tool.requiresApproval),
+    [discovered],
+  );
   const exceedsExplicitLimit = discovered.length > MAX_EXPLICIT_ALLOWED_TOOLS;
+  const readOnlyExceedsLimit = readOnlyTools.length > MAX_EXPLICIT_ALLOWED_TOOLS;
+  const atSelectionCap = selectedList.length >= MAX_EXPLICIT_ALLOWED_TOOLS;
   const selectedOfferedCount = discovered.filter((tool) => selectedSet.has(tool.name)).length;
 
   return (
@@ -425,12 +401,8 @@ function ToolAccessEditor({
                     variant="outline"
                     size="sm"
                     className="h-7 px-2 text-xs"
-                    disabled={busy}
-                    onClick={() =>
-                      setSelected(
-                        discovered.filter((tool) => !tool.requiresApproval).map((t) => t.name),
-                      )
-                    }
+                    disabled={busy || readOnlyExceedsLimit}
+                    onClick={() => setSelected(readOnlyTools.map((tool) => tool.name))}
                   >
                     <Trans>Read-only only</Trans>
                   </Button>
@@ -522,16 +494,21 @@ function ToolAccessEditor({
                       className="flex items-start justify-between gap-3 px-3 py-2"
                     >
                       {!all ? (
-                        <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                          <input
-                            type="checkbox"
-                            className="mt-0.5 size-3.5 shrink-0 accent-primary"
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <Checkbox
+                            id={`mcp-tool-${server.id}-${tool.name}`}
+                            className="mt-0.5"
                             checked={checked}
-                            disabled={busy}
-                            onChange={(event) => toggleTool(tool.name, event.target.checked)}
+                            disabled={busy || (!checked && atSelectionCap)}
+                            onCheckedChange={(value) => toggleTool(tool.name, Boolean(value))}
                           />
-                          {toolInfo}
-                        </label>
+                          <label
+                            htmlFor={`mcp-tool-${server.id}-${tool.name}`}
+                            className="min-w-0 flex-1 cursor-pointer"
+                          >
+                            {toolInfo}
+                          </label>
+                        </div>
                       ) : (
                         <div className="flex min-w-0 flex-1 items-start gap-2.5">{toolInfo}</div>
                       )}
@@ -541,9 +518,10 @@ function ToolAccessEditor({
                             <Trans>Blocked</Trans>
                           </span>
                         ) : (
-                          <select
+                          <NativeSelect
+                            size="sm"
                             aria-label={t`Approval rule for ${tool.name}`}
-                            className="h-7 shrink-0 rounded-md border border-border bg-background px-1.5 text-[11px] text-foreground disabled:opacity-50"
+                            className="shrink-0 [&_select]:text-xs"
                             value={ruleValue}
                             disabled={busy || loadingTools || ruleBusyTool !== null}
                             onChange={(event) =>
@@ -553,10 +531,14 @@ function ToolAccessEditor({
                               )
                             }
                           >
-                            <option value="default">{t`Default`}</option>
-                            <option value="require_approval">{t`Always ask`}</option>
-                            <option value="always_allow">{t`Always allow`}</option>
-                          </select>
+                            <NativeSelectOption value="default">{t`Default`}</NativeSelectOption>
+                            <NativeSelectOption value="require_approval">
+                              {t`Always ask`}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="always_allow">
+                              {t`Always allow`}
+                            </NativeSelectOption>
+                          </NativeSelect>
                         )
                       ) : null}
                     </li>
@@ -569,21 +551,25 @@ function ToolAccessEditor({
                       key={`stale:${staleName}`}
                       className="flex items-center justify-between gap-3 bg-muted/30 px-3 py-2"
                     >
-                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          className="size-3.5 shrink-0 accent-primary"
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <Checkbox
+                          id={`mcp-stale-${server.id}-${staleName}`}
                           checked
                           disabled={busy}
-                          onChange={() => toggleTool(staleName, false)}
+                          onCheckedChange={() => toggleTool(staleName, false)}
                         />
-                        <span className="truncate font-mono text-xs text-muted-foreground">
-                          {staleName}
-                        </span>
-                        <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          <Trans>Not currently offered</Trans>
-                        </span>
-                      </label>
+                        <label
+                          htmlFor={`mcp-stale-${server.id}-${staleName}`}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5"
+                        >
+                          <span className="truncate font-mono text-xs text-muted-foreground">
+                            {staleName}
+                          </span>
+                          <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            <Trans>Not currently offered</Trans>
+                          </span>
+                        </label>
+                      </div>
                     </li>
                   ))
                 : null}
@@ -603,6 +589,14 @@ function ToolAccessEditor({
           </Field>
         ) : null}
       </FieldGroup>
+      {selectedExceedsLimit ? (
+        <p role="alert" className="text-sm text-destructive">
+          <Trans>
+            Select at most {MAX_EXPLICIT_ALLOWED_TOOLS} individual tools, or turn on “Share all
+            tools with this space”.
+          </Trans>
+        </p>
+      ) : null}
       {revisionChanged ? (
         <p role="alert" className="text-sm text-destructive">
           <Trans>Server changed. Close and reopen tool access to review it.</Trans>
@@ -613,7 +607,10 @@ function ToolAccessEditor({
           {error}
         </p>
       ) : null}
-      <Button disabled={busy || revisionChanged} onClick={() => void save()}>
+      <Button
+        disabled={busy || revisionChanged || selectedExceedsLimit}
+        onClick={() => void save()}
+      >
         <Trans>Save tool access</Trans>
       </Button>
     </div>

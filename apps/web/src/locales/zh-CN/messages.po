@@ -9520,6 +9520,10 @@ msgid "This server offers more than 500 tools. Turn on “Share all tools with t
 msgstr "该工具源提供超过 500 个工具，如需全部开放请打开「向此空间共享全部工具」。"
 
 #: src/components/integrations/McpToolAccess.tsx
+msgid "Select at most {MAX_EXPLICIT_ALLOWED_TOOLS} individual tools, or turn on “Share all tools with this space”."
+msgstr "最多单独勾选 {MAX_EXPLICIT_ALLOWED_TOOLS} 个工具，如需更多请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
 msgid "Could not update approval rule"
 msgstr "无法更新审批规则"
 

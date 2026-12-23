@@ -1581,6 +1581,21 @@ export const appContract = {
         }),
       )
       .output(ActionApprovalRuleSchema),
+    /** Atomically replace or clear all non-deny rules for a single target. */
+    replace: oc
+      .input(
+        z.object({
+          effect: z.enum(["default", "always_allow", "require_approval"]),
+          matchKind: z.enum(["tool", "connector", "category", "site"]),
+          matchValue: z.string().min(1),
+        }),
+      )
+      .output(
+        z.object({
+          rule: ActionApprovalRuleSchema.nullable(),
+          removedIds: z.array(Id),
+        }),
+      ),
     remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
   },
   autoReview: {
