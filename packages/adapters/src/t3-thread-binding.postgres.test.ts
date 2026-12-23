@@ -159,6 +159,35 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(t.enqueued.map((job) => job.name)).toContain("t3.thread.watch");
     });
 
+    it("keeps a launch receipt before the first message starts a run", async () => {
+      const t = await setup();
+      const bindingId = await t.bind("idle-thread", {
+        structuredContent: { threadId: "idle-thread", runId: null, status: null },
+      });
+      expect(bindingId).toBeDefined();
+      expect(await t.state(bindingId!)).toMatchObject({
+        t3ThreadId: "idle-thread",
+        runId: null,
+        status: "idle",
+        watching: false,
+        nextCheckAt: null,
+      });
+      expect(t.enqueued).toHaveLength(0);
+      const started = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "idle-thread" },
+        result: { runId: "first", status: "running" },
+      });
+      expect(started).toBe(bindingId);
+      expect(await t.state(bindingId!)).toMatchObject({ watching: true, runId: "first" });
+      expect(t.enqueued).toHaveLength(1);
+    });
+
     it("reads a result delivered as JSON text", async () => {
       const t = await setup();
       const bindingId = await t.bind("t3-thread-2", {

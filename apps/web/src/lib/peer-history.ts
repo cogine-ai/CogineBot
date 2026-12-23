@@ -1,4 +1,7 @@
 import type { ThreadMessage } from "@rakazo/contracts";
+import { mergePeerHistory } from "@rakazo/core";
+
+export { mergePeerHistory };
 
 const PEER_HISTORY_PAGE_TIMEOUT_MS = 15_000;
 const PEER_HISTORY_TOTAL_TIMEOUT_MS = 60_000;
@@ -7,25 +10,6 @@ type PeerHistoryPage = {
   messages: ThreadMessage[];
   olderCursor: number | null;
 };
-
-/** A live update wins a slower historical copy; history and SSE can cover the same row. */
-export function mergePeerHistory(
-  history: readonly ThreadMessage[],
-  incoming: readonly ThreadMessage[],
-): ThreadMessage[] {
-  const messages = new Map<string, ThreadMessage>();
-  for (const message of [...history, ...incoming]) {
-    const key = `${message.threadId}:${message.id}`;
-    const previous = messages.get(key);
-    if (!previous || message.seq >= previous.seq) messages.set(key, message);
-  }
-  return [...messages.values()].sort(
-    (a, b) =>
-      (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
-      a.seq - b.seq ||
-      a.id.localeCompare(b.id),
-  );
-}
 
 function abortablePage(
   loadPage: () => Promise<PeerHistoryPage>,

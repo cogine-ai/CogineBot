@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { Alert } from "react-native";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { WorkRequest } from "./use-work-resource";
+import { useWorkResource } from "./use-work-resource";
+
+const scope = vi.hoisted(() => ({ version: 1, spaceId: "one" as string | null, rpc: vi.fn() }));
+vi.mock("expo-router", () => ({ useIsFocused: () => true }));
+vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("./api", () => ({
+  rpc: scope.rpc,
+  captureApiRequestContext: async () => ({ apiBase: "test", sessionGeneration: 1, headers: {} }),
+}));
+vi.mock("./app-active", () => ({ useAppActive: () => true }));
+vi.mock("./mobile-scope", () => ({
+  captureMobileScope: () => ({
+    apiBase: "test",
+    sessionGeneration: 1,
+    version: scope.version,
+    spaceId: scope.spaceId,
+  }),
+  mobileScopeKey: () => String(scope.version),
+  isMobileScopeCurrent: (owner: { version: number }) => owner.version === scope.version,
+  subscribeMobileScope: () => () => {},
+}));
+vi.mock("./user-error", () => ({ errorText: () => "error" }));
+
+const read = (call: WorkRequest) => call<string>("holdings/list");
+let resource: ReturnType<typeof useWorkResource<string>>;
+let root: ReturnType<typeof createRoot>;
+function Screen() {
+  resource = useWorkResource(read);
+  return <div>{resource.data}</div>;
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  vi.mocked(Alert.alert).mockClear();
+  scope.version = 1;
+  scope.spaceId = "one";
+  scope.rpc.mockReset().mockResolvedValue("original");
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+it("drops an in-flight read and a delayed confirmation after changing Spaces", async () => {
+  let resolve!: (text: string) => void;
+  scope.rpc.mockReturnValueOnce(
+    new Promise<string>((done) => {
+      resolve = done;
+    }),
+  );
+  await act(async () => root.render(<Screen />));
+  const confirm = resource.mutate;
+  const options = scope.rpc.mock.calls[0]![2];
+  expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("one");
+  scope.version++;
+  await act(async () => {
+    root.render(<Screen />);
+    resolve("old");
+    await confirm((call) => call("approvalRules/remove", { id: "one" }));
+  });
+  expect(resource.valid).toBe(false);
+  expect(resource.data).toBeUndefined();
+  expect(options.requestContext.isCurrent()).toBe(false);
+  expect(scope.rpc).toHaveBeenCalledTimes(1);
+});
+it("serializes repeated presses and ignores completion after a session change", async () => {
+  await act(async () => root.render(<Screen />));
+  expect(resource.data).toBe("original");
+  let finish!: () => void;
+  const write = vi.fn(
+    () =>
+      new Promise<void>((done) => {
+        finish = done;
+      }),
+  );
+  const onSuccess = vi.fn();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = resource.mutate(write, onSuccess);
+    await resource.mutate(write, onSuccess);
+  });
+  expect(write).toHaveBeenCalledTimes(1);
+  scope.version++;
+  await act(async () => {
+    finish();
+    await pending;
+  });
+  expect(onSuccess).not.toHaveBeenCalled();
+  expect(resource.data).toBeUndefined();
+});
+
+it("shows a single offline error and retries the read without replaying the write", async () => {
+  await act(async () => root.render(<Screen />));
+  const write = vi.fn().mockRejectedValue(new Error("Network request failed"));
+  await act(async () => resource.mutate(write));
+  expect(resource.error).toBe("error");
+  expect(Alert.alert).not.toHaveBeenCalled();
+  expect(scope.rpc).toHaveBeenCalledTimes(1);
+  scope.rpc.mockResolvedValue("restored");
+  await act(async () => resource.refresh());
+  expect(resource.data).toBe("restored");
+  expect(resource.error).toBe("");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a rejected edit on screen with the server error", async () => {
+  await act(async () => root.render(<Screen />));
+  await act(async () =>
+    resource.mutate(async () => {
+      throw new Error("Invalid change");
+    }),
+  );
+  expect(Alert.alert).toHaveBeenCalledTimes(1);
+  expect(resource.error).toBe("");
+  expect(resource.data).toBe("original");
+});
+
+it("keeps a write in the Space loaded before the first local selection", async () => {
+  scope.spaceId = null;
+  let current = "first";
+  scope.rpc.mockImplementation(async (route) => (route === "me" ? { spaceId: current } : "ok"));
+  await act(async () => root.render(<Screen />));
+  current = "second";
+  await act(async () => resource.mutate((call) => call("autoReview/set", { enabled: true })));
+  const write = scope.rpc.mock.calls.find(([route]) => route === "autoReview/set");
+  expect(write?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("first");
+});

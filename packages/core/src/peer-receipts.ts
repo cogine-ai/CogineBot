@@ -153,3 +153,22 @@ export function peerConversations(
   }
   return [...byPeer.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
 }
+
+/** A live update wins a slower historical copy; history and SSE can cover the same row. */
+export function mergePeerHistory(
+  history: readonly ThreadMessage[],
+  incoming: readonly ThreadMessage[],
+): ThreadMessage[] {
+  const messages = new Map<string, ThreadMessage>();
+  for (const message of [...history, ...incoming]) {
+    const key = `${message.threadId}:${message.id}`;
+    const previous = messages.get(key);
+    if (!previous || message.seq >= previous.seq) messages.set(key, message);
+  }
+  return [...messages.values()].sort(
+    (a, b) =>
+      (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+      a.seq - b.seq ||
+      a.id.localeCompare(b.id),
+  );
+}

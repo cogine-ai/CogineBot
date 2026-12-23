@@ -184,6 +184,8 @@ function MessageBubbleContent({
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const { t } = useI18n();
+  const router = useRouter();
+  const readOnly = useThreadReadOnly();
   const [peerExpanded, setPeerExpanded] = useState(false);
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
@@ -285,15 +287,26 @@ function MessageBubbleContent({
       bots.find((bot) => bot.id === peerBotId)?.color ??
       members?.find((member) => member.botId === peerBotId)?.color ??
       tokens.mutedForeground;
-    // Compact receipt only: peer bodies stay out of the human thread.
-    // Full view-only peer chat is web-first; mobile keeps the chip without expand.
+    // Group receipts must use the actual sender, never the first group member.
+    const sender = groupId ? message.botId : botId;
+    const open =
+      !readOnly && sender && peerBotId
+        ? () =>
+            router.push({
+              pathname: "/peer-chat",
+              params: { botId: sender, peerBotId, ...(groupId ? { groupId } : {}) },
+            })
+        : undefined;
     collaborationReceipt = (
       <Pressable
         {...actionProps}
         accessible
         accessibilityLabel={label}
+        onPress={open}
+        accessibilityRole={open ? "button" : undefined}
         style={{
           width: "100%",
+          minHeight: open ? 44 : undefined,
           paddingVertical: 4,
           alignItems: "center",
           justifyContent: "flex-start",
@@ -308,6 +321,7 @@ function MessageBubbleContent({
         >
           {label}
         </Text>
+        {open ? <Text style={{ color: tokens.mutedForeground }}>›</Text> : null}
       </Pressable>
     );
     if (!hasAttachments) return collaborationReceipt;
@@ -549,6 +563,7 @@ function MessageBubbleContent({
       <View style={{ gap: 8, width: "100%" }}>
         <ChoiceAskCard
           ask={askBlock}
+          onManage={readOnly ? undefined : () => router.push("/approvals")}
           canAnswer={canAnswer}
           onAnswer={(answer) => onAnswer(message, answer)}
           actionProps={actionProps}

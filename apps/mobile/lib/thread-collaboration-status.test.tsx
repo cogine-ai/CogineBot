@@ -692,6 +692,44 @@ for (const { block, origin } of receipts) {
   );
 }
 
+it("opens a separate peer conversation without passing private text or changing the chat", async () => {
+  state.params.readOnly = "0";
+  await act(async () => root.render(<ThreadRoute />));
+  const chip = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Messaged Research · Automatic collaboration stopped"]',
+  );
+  expect(chip).not.toBeNull();
+  await act(async () => chip?.click());
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/peer-chat",
+    params: { botId: "bot-a", peerBotId: "bot-b" },
+  });
+  expect(container.textContent).not.toContain("Private peer body");
+});
+
+it("opens the Space rules from a persistent approval receipt", async () => {
+  state.params.readOnly = "0";
+  state.block = {
+    kind: "ask",
+    text: "Check the site",
+    approvalEffectId: "r1",
+    status: "answered",
+    answer: "always",
+    actions: [
+      { id: "allow", label: "Allow once" },
+      { id: "always", label: "Always allow" },
+      { id: "deny", label: "Deny" },
+    ],
+  };
+  await act(async () => root.render(<ThreadRoute />));
+  const button = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Manage permissions",
+  );
+  expect(button).toBeDefined();
+  await act(async () => button?.click());
+  expect(state.router.push).toHaveBeenCalledWith("/approvals");
+});
+
 it("keeps the stopped sender chip non-expanding and its accessible status explicit", async () => {
   await act(async () => root.render(<ThreadRoute />));
   const chip = container.querySelector<HTMLButtonElement>(

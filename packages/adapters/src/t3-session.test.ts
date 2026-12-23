@@ -150,15 +150,26 @@ describe("T3 session reads", () => {
     });
   });
 
+  it("distinguishes an empty thread from an active turn", async () => {
+    const empty = { ...thread, status: "idle", activeRunId: null, latestRunId: null };
+    const reader = vi.fn<T3ThreadReader>().mockResolvedValue({ ok: true, data: { thread: empty } });
+    expect(await readT3SessionPage(reader, binding, "Developer", input)).toMatchObject({
+      notStarted: true,
+    });
+  });
+
   it.each([
     [{ pendingRequestCount: 1 }, "running", "blocked"],
     [{ activeRunId: null, status: "idle" }, "completed", "completed"],
     [{ activeRunId: null, status: "idle" }, "interrupted", "failed"],
+    [{ activeRunId: null, status: "idle" }, "failed", "failed"],
   ])("maps the thread and latest run to the panel status", async (patch, runStatus, status) => {
     const reader = vi.fn<T3ThreadReader>().mockResolvedValue({
       ok: true,
       data: { thread: { ...thread, ...patch }, recentRuns: [{ runId: "run", status: runStatus }] },
     });
-    expect(await readT3SessionPage(reader, binding, "Developer", input)).toMatchObject({ status });
+    const page = await readT3SessionPage(reader, binding, "Developer", input);
+    expect(page).toMatchObject({ status });
+    if (typeof page !== "string") expect(Boolean(page.stopped)).toBe(runStatus === "interrupted");
   });
 });

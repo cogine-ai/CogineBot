@@ -162,6 +162,7 @@ function formatApprovalAnswer(
 }
 
 export function ChoiceAskCard({
+  onManage,
   ask,
   canAnswer,
   onAnswer,
@@ -171,6 +172,7 @@ export function ChoiceAskCard({
   canAnswer: boolean;
   onAnswer: (answer: string) => Promise<void>;
   actionProps?: MessageActionProps;
+  onManage?: () => void;
 }) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
@@ -222,17 +224,26 @@ export function ChoiceAskCard({
       ) : null}
       {approval && ask.approvalDetails ? <ApprovalDetails detail={ask.approvalDetails} /> : null}
       {ask.status === "answered" ? (
-        <Text
-          {...actionProps}
-          style={{
-            color: tokens.success,
-            marginTop: 12,
-            fontSize: 13.5,
-            fontWeight: "600",
-          }}
-        >
-          {formatApprovalAnswer(ask.answer, ask.actions, approval)}
-        </Text>
+        <>
+          <Text
+            {...actionProps}
+            style={{
+              color: tokens.success,
+              marginTop: 12,
+              fontSize: 13.5,
+              fontWeight: "600",
+            }}
+          >
+            {formatApprovalAnswer(ask.answer, ask.actions, approval)}
+          </Text>
+          {approval && ask.answer === "always" && onManage ? (
+            <NativeActionButton
+              label={t("Manage permissions")}
+              prominence="plain"
+              onPress={onManage}
+            />
+          ) : null}
+        </>
       ) : canAnswer ? (
         choiceMode ? (
           <ChoiceAnswerControls

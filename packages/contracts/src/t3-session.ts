@@ -71,6 +71,8 @@ export const BotT3SessionSchema = z.object({
   id: z.string(),
   title: z.string(),
   status: T3SessionStatusSchema,
+  stopped: z.boolean().optional(),
+  notStarted: z.boolean().optional(),
   startedAt: z.iso.datetime(),
   durationMs: z.number().int().nonnegative(),
   session: T3SessionRefSchema.nullable(),
@@ -80,6 +82,8 @@ export type BotT3Session = z.infer<typeof BotT3SessionSchema>;
 export const T3SessionPageSchema = z.object({
   title: z.string(),
   status: T3SessionStatusSchema,
+  stopped: z.boolean().optional(),
+  notStarted: z.boolean().optional(),
   botName: z.string(),
   startedAt: z.iso.datetime(),
   nextPosition: z.number().int().nonnegative().nullable(),

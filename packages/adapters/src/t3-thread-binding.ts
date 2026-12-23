@@ -63,7 +63,7 @@ const receiptSchema = z
     environmentId: z.string().min(1).max(200).optional(),
     link: z.string().max(1024).optional(),
     runId: z.string().min(1).max(512).nullish(),
-    status: z.string().max(64).optional(),
+    status: z.string().max(64).nullish(),
     messageId: z.string().min(1).max(512).optional(),
   })
   .passthrough();
@@ -200,7 +200,9 @@ export async function recordT3ThreadBinding(
       ? input.args.title.slice(0, 200)
       : undefined;
   const initialPollMs = isCloudT3ServerId(input.serverId) ? adaptiveCloudT3PollMs(0) : T3_POLL_MS;
-  const nextCheckAt = new Date(Date.now() + initialPollMs);
+  // T3 returns explicit nulls when a launch has no initial message. The first send arms the watch.
+  const idle = input.toolName === "t3_thread_launch" && status === null && runId === null;
+  const nextCheckAt = idle ? null : new Date(Date.now() + initialPollMs);
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
@@ -208,8 +210,8 @@ export async function recordT3ThreadBinding(
       ? { workPoolRunId: input.workPoolRunId ?? null }
       : {}),
     runId: runId ?? null,
-    status: status ?? "running",
-    watching: true,
+    status: idle ? "idle" : (status ?? "running"),
+    watching: !idle,
     // A send re-arms a thread the Bot had stopped.
     stoppedAt: null,
     terminalRunId: null,

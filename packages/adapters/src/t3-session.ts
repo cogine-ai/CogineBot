@@ -115,6 +115,14 @@ export async function readT3SessionPage(
     botName,
     startedAt: thread.createdAt ?? binding.createdAt.toISOString(),
     status,
+    ...(status === "running" &&
+    thread.status === "idle" &&
+    !thread.activeRunId &&
+    !thread.latestRunId &&
+    !recentRuns.length
+      ? { notStarted: true }
+      : {}),
+    ...(status === "failed" && runStatus === "interrupted" ? { stopped: true } : {}),
     nextPosition: !input.item && hasMore ? (nextPosition ?? null) : null,
     entries,
   };
