@@ -41,6 +41,7 @@ function makeDeps(
     .fn()
     .mockResolvedValue([{ id: "bind-1", runId: null, controlSequence: 1 }]);
   const bindingUpsert = vi.fn().mockResolvedValue({ id: "bind-1" });
+  const releaseWatch = vi.fn().mockResolvedValue({ count: 1 });
   const bindingUpdate = vi.fn().mockResolvedValue({ id: "bind-1" });
   const serverId = options.nonCloudServer ? "srv-remote-1" : identity.id;
   const serverSlug = options.nonCloudServer ? "remote-t3" : identity.slug;
@@ -94,6 +95,7 @@ function makeDeps(
     },
     t3ThreadBinding: {
       updateManyAndReturn: reserveControl,
+      updateMany: releaseWatch,
       upsert: bindingUpsert,
       findUnique: vi.fn().mockResolvedValue({
         id: "bind-1",
@@ -157,6 +159,7 @@ function makeDeps(
     }),
     executed,
     reserveControl,
+    releaseWatch,
     bindingUpsert,
     bindingUpdate,
     botMcpFindFirst,
@@ -284,6 +287,25 @@ describe("t3-session-control authorization & binding sync", () => {
         update: expect.objectContaining({ appliedControlSequence: 1, watching: true }),
       }),
     );
+  });
+
+  it.each([
+    { isError: true },
+    { structuredContent: { error: "Rejected" } },
+    { content: [{ type: "text", text: '{"error":"Rejected"}' }] },
+  ])("releases a newly armed watch on a definitive tool refusal (%#)", async (executeResult) => {
+    const deps = makeDeps({ executeResult });
+    expect(await deps.controller.send(makeBinding(), "Start")).toMatchObject({ ok: false });
+    expect(deps.releaseWatch).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: "bind-1",
+        controlSequence: 1,
+        status: "idle",
+        runId: null,
+      }),
+      data: expect.objectContaining({ watching: false, nextCheckAt: null }),
+    });
+    expect(deps.bindingUpsert).not.toHaveBeenCalled();
   });
 
   it("does not dispatch when the owner binding is missing or reassigned", async () => {

@@ -10,6 +10,7 @@ import {
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
+  releaseRejectedT3Send,
   runIsT3Check,
 } from "./t3-thread-binding.js";
 import {
@@ -189,13 +190,40 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(t.enqueued).toHaveLength(1);
     });
 
-    it("retires an unaccepted send on an authoritative read and recovers a lost receipt", async () => {
+    it.each(["t3_thread_send", "t3_thread_interrupt"] as const)(
+      "rejects %s from a different chat before sending a control",
+      async (tool) => {
+        const t = await setup();
+        const id = (await t.bind())!;
+        const binding = await t.state(id);
+        await expect(
+          beginT3Control(prisma, { ...binding, threadId: "different-chat" }, tool),
+        ).rejects.toThrow("original chat");
+        expect(await t.state(id)).toEqual(binding);
+      },
+    );
+
+    it("retires a rejected first send without disarming a later attempt", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const start = () => beginT3Control(prisma, binding, "t3_thread_send");
+      await releaseRejectedT3Send(prisma, await start());
+      expect(await t.state(id)).toMatchObject({ watching: false, nextCheckAt: null });
+      const refused = await start();
+      await start();
+      await releaseRejectedT3Send(prisma, refused);
+      expect(await t.state(id)).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
+    });
+
+    it("keeps recovery through an early empty read and recovers a lost receipt", async () => {
       const t = await setup();
       const id = await t.bind("prepared", {
         structuredContent: { threadId: "prepared", runId: null, status: null },
       });
       const binding = await t.state(id!);
-      await beginT3Control(prisma, { ...binding, threadId: "different-chat" }, "t3_thread_send");
       expect((await t.state(id!)).watching).toBe(false);
       await beginT3Control(prisma, binding, "t3_thread_send");
       const armed = await t.state(id!);
@@ -203,13 +231,12 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const idle = observation({ status: "idle", latestRunId: null, activeRunId: null });
       await applyT3Observation(t.deps, id!, idle);
       expect(await t.state(id!)).toMatchObject({ watching: true, nextCheckAt: armed.nextCheckAt });
-      expect(await applyT3Observation(t.deps, id!, { ...idle, source: "read" })).toMatchObject({
-        woke: false,
-        watching: false,
-        nextCheckAt: null,
+      await applyT3Observation(t.deps, id!, { ...idle, source: "read" });
+      expect(await t.state(id!)).toMatchObject({
+        watching: true,
+        stoppedAt: null,
+        nextCheckAt: expect.any(Date),
       });
-      expect((await t.state(id!)).stoppedAt).toBeNull();
-      await beginT3Control(prisma, binding, "t3_thread_send");
       const completion = observation({ status: "completed", activeRunId: null });
       expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(1);
       expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(0);
@@ -291,7 +318,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const send = async () => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
-          return (runId: string, messageId = `sent-${runId}`) =>
+          return (runId: string, messageId = `sent-${runId}`, requestRunId?: string) =>
             recordT3ThreadBinding(t.deps, {
               spaceId: t.id,
               userId: t.id,
@@ -301,6 +328,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
               toolName: "t3_thread_send",
               args: { threadId: "prepared" },
               result: { runId, status: "running", messageId },
+              requestRunId,
               dispatch,
             });
         };
@@ -402,6 +430,16 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         await second("second");
         const current = await t.state(t.id);
         await first("second", "older");
+        expect(await t.state(t.id)).toEqual(current);
+      });
+
+      it("reports failed registration instead of attaching a stale peer to different work", async () => {
+        const t = await prepare();
+        const peer = await t.send();
+        const owner = await t.send();
+        await owner("second");
+        const current = await t.finish();
+        expect(await peer("first", "older", "earlier-request")).toBeUndefined();
         expect(await t.state(t.id)).toEqual(current);
       });
 

@@ -762,15 +762,17 @@ import {
   t3ServerOf,
   withoutEmptyOptionalArgs,
 } from "./t3-dispatch.js";
+import type { T3ControlDispatch } from "./t3-thread-binding.js";
 import {
   beginT3Control,
+  isT3ToolError,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
+  releaseRejectedT3Send,
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
-  type T3ControlDispatch,
 } from "./t3-thread-binding.js";
 import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
@@ -11178,14 +11180,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
             const t3Route = dispatchCall.route;
-            // T3 answers a refused call as a tool result flagged isError, not as a failed call.
-            const t3Outcome =
+            const refused =
               connectorOutcome === "result" &&
-              !(result && typeof result === "object" && "isError" in result && result.isError)
-                ? "result"
-                : "error";
+              t3Route?.connectorId === "mcp" &&
+              T3_BINDING_TOOLS.has(t3Route.toolName) &&
+              isT3ToolError(result);
+            if (refused && t3Dispatch?.armed) {
+              await releaseRejectedT3Send(deps.prisma, t3Dispatch);
+            }
             if (
-              t3Outcome === "result" &&
+              connectorOutcome === "result" &&
+              !refused &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
@@ -11238,7 +11243,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
-              t3Route.toolName === T3_STOP_TOOL
+              t3Route.toolName === T3_STOP_TOOL &&
+              t3Dispatch
             ) {
               // A thread the Bot stopped itself must not wake it; losing this only costs a wake.
               await recordT3ThreadStop(

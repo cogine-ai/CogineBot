@@ -19,8 +19,10 @@ import {
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
 import {
   beginT3Control,
+  isT3ToolError,
   recordT3ThreadBinding,
   recordT3ThreadStop,
+  releaseRejectedT3Send,
   T3_STOP_TOOL,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
@@ -303,13 +305,9 @@ export function createT3SessionController(deps: {
       errorMessage = error instanceof Error ? error.message : String(error);
     }
 
-    const isError =
-      Boolean(errorMessage) ||
-      !result ||
-      (typeof result === "object" &&
-        "isError" in result &&
-        (result as { isError?: unknown }).isError === true);
-    if (isError) {
+    const refused = isT3ToolError(result);
+    if (refused) await releaseRejectedT3Send(deps.prisma, dispatch);
+    if (errorMessage || !result || refused) {
       return {
         ok: false,
         code: "SERVICE_UNAVAILABLE",

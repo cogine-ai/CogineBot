@@ -24,6 +24,7 @@ import type { T3ProgressState } from "./t3-progress.js";
 import { extractT3ProgressSnapshot, feedT3ProgressSignal } from "./t3-progress.js";
 import {
   applyT3Observation,
+  emptyT3Watch,
   observesDifferentWorkPoolRun,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
@@ -380,7 +381,13 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
           ...(binding.workPoolRunId && binding.runId && { workPoolT3RunId: binding.runId }),
         })
       : undefined;
-    if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
+    // An empty read can beat the first remote acceptance. Use the same bounded
+    // backoff as an inconclusive read until a run or a definitive refusal arrives.
+    if (
+      observation &&
+      !observesDifferentWorkPoolRun(binding, observation) &&
+      emptyT3Watch(binding, observation) !== "unconfirmed"
+    ) {
       const plannedWake = decideT3Wake(binding, observation).wake;
       let observedBindingAt = binding.updatedAt;
       if (plannedWake) {
@@ -608,7 +615,9 @@ async function recordFailedRead(
           tx,
           current,
           t3WakeNonce(bindingId, wakeKey),
-          `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
+          read.ok && current.status === "idle" && !current.runId
+            ? `T3 never confirmed a run on thread ${current.t3ThreadId}. The watch stopped. Its outcome is unknown.`
+            : `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
         )
       : undefined;
     const nextCheckAt = !giveUp

@@ -609,54 +609,74 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     },
   );
 
-  it("receives an early T3 result on the peer request attached by the first send", async () => {
-    const f = await fixture();
-    const request = await f.start((await f.request()).id);
-    const binding = await f.binding(f.tester, { status: "idle", watching: false });
-    const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() } };
-    const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
-    await applyT3Observation(deps, binding.id, {
-      source: "push",
-      status: "completed",
-      latestRunId: "first",
-      activeRunId: null,
-      pending: null,
-      latestMessage: null,
-    });
-    const where = { id: binding.id };
-    const { wakeRunId } = await prisma.t3ThreadBinding.findUniqueOrThrow({ where });
-    expect(wakeRunId).toBeTruthy();
-    await recordT3ThreadBinding(deps, {
-      spaceId: f.spaceId,
-      userId: f.spaceId,
-      botId: binding.botId,
-      threadId: binding.threadId,
-      serverId: binding.serverId,
-      toolName: "t3_thread_send",
-      args: { threadId: binding.t3ThreadId },
-      result: { runId: "first", status: "queued" },
-      dispatch,
-      requestRunId: request.id,
-    });
-    expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where })).toMatchObject({
-      requestRunId: request.id,
-      wakeRunId,
-      terminalRunId: "first",
-    });
-    const wake = await prisma.run.findUniqueOrThrow({ where: { id: wakeRunId! } });
-    expect(wake.peerRequestRunId).toBe(request.id);
-    expect(await loadT3ContinuationContext(prisma, wake)).toMatchObject({ bindingId: binding.id });
-    await f.finish(request.id);
-    await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.");
-    await f.finish(wake.id);
-    await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
-      continuationBindingId: binding.id,
-      outcome: { text: "Early result", intent: "result" },
-    });
-    const inbox = await f.coderInbox();
-    expect(inbox).toHaveLength(1);
-    expect(inbox[0]?.received?.text).toContain("Early result");
-  });
+  it.each([false, true])(
+    "receives an early T3 result on the first peer send (owner replied first: %s)",
+    async (overlap) => {
+      const f = await fixture();
+      const request = await f.start((await f.request()).id);
+      const binding = await f.binding(f.tester, { status: "idle", watching: false });
+      const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() } };
+      const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
+      const send = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: binding.botId,
+        threadId: binding.threadId,
+        serverId: binding.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: binding.t3ThreadId },
+      };
+      const owner = overlap ? await beginT3Control(prisma, binding, "t3_thread_send") : undefined;
+      await applyT3Observation(deps, binding.id, {
+        source: "push",
+        status: "completed",
+        latestRunId: "first",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      });
+      const where = { id: binding.id };
+      const { wakeRunId } = await prisma.t3ThreadBinding.findUniqueOrThrow({ where });
+      expect(wakeRunId).toBeTruthy();
+      if (owner) {
+        await recordT3ThreadBinding(deps, {
+          ...send,
+          dispatch: owner,
+          result: { runId: "first", status: "running", messageId: "newer" },
+        });
+      }
+      expect(
+        await recordT3ThreadBinding(deps, {
+          ...send,
+          result: { runId: "first", status: "queued", messageId: "older" },
+          dispatch,
+          requestRunId: request.id,
+        }),
+      ).toBe(binding.id);
+      expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where })).toMatchObject({
+        requestRunId: request.id,
+        wakeRunId,
+        messageId: overlap ? "newer" : "older",
+        appliedControlSequence: overlap ? 2 : 1,
+        terminalRunId: "first",
+      });
+      const wake = await prisma.run.findUniqueOrThrow({ where: { id: wakeRunId! } });
+      expect(wake.peerRequestRunId).toBe(request.id);
+      expect(await loadT3ContinuationContext(prisma, wake)).toMatchObject({
+        bindingId: binding.id,
+      });
+      await f.finish(request.id);
+      await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.");
+      await f.finish(wake.id);
+      await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Early result", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toContain("Early result");
+    },
+  );
 
   async function reusePeerThread(otherWork?: "another-thread" | "queued-wake" | "running-wake") {
     const f = await fixture();

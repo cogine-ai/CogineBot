@@ -114,6 +114,7 @@ export type T3ControlDispatch = {
   id: string;
   runId: string | null;
   controlSequence: number;
+  armed?: boolean;
 };
 
 /** Reserve the order before crossing the connector boundary. A prepared send
@@ -142,6 +143,7 @@ export async function beginT3Control(
       where: {
         ...where,
         status: "idle",
+        watching: false,
         runId: null,
         pendingKey: null,
         wakeKey: null,
@@ -157,14 +159,49 @@ export async function beginT3Control(
       },
       select,
     });
-    if (prepared) return prepared;
+    if (prepared) return { ...prepared, armed: true };
   }
   const [current] = await store.t3ThreadBinding.updateManyAndReturn({
     where,
     data: { controlSequence },
     select,
   });
+  if (!current && !scope.ownerBindingId) {
+    // A Bot can start watching an unbound thread, but it cannot redirect another chat's results.
+    const { botId, serverId, t3ThreadId } = scope;
+    const existing = await store.t3ThreadBinding.findUnique({
+      where: { botId_serverId_t3ThreadId: { botId, serverId, t3ThreadId } },
+      select: { id: true },
+    });
+    if (existing) throw new Error("Use the original chat to control this T3 session.");
+  }
   return current;
+}
+
+// Only an explicit tool refusal rules out acceptance. A transport failure or
+// an empty read can still be followed by a run, including after a restart.
+export async function releaseRejectedT3Send(
+  store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
+  dispatch: T3ControlDispatch | undefined,
+) {
+  if (!dispatch?.armed) return;
+  await store.t3ThreadBinding
+    .updateMany({
+      where: {
+        id: dispatch.id,
+        controlSequence: dispatch.controlSequence,
+        status: "idle",
+        runId: null,
+        pendingKey: null,
+        wakeKey: null,
+        watching: true,
+        stoppedAt: null,
+      },
+      data: { watching: false, nextCheckAt: null, errorCount: 0 },
+    })
+    .catch(() => {
+      getLogger().warn("T3 send rejection cleanup deferred to reconciliation");
+    });
 }
 
 // A push can reveal a successor before its receipt arrives. A later dispatch
@@ -230,9 +267,13 @@ export async function reconcileDisplacedWake(
   await notifyCollaborationNotices(deps.events, notices);
 }
 
-function isT3ToolError(result: unknown): boolean {
+/** T3 can refuse a call using the MCP error flag or an error in the payload. */
+export function isT3ToolError(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  if ("isError" in result && result.isError === true) return true;
+  const payload = t3ToolPayload(result);
   return Boolean(
-    result && typeof result === "object" && (result as { isError?: unknown }).isError === true,
+    payload && typeof payload === "object" && "error" in payload && payload.error != null,
   );
 }
 
@@ -380,20 +421,43 @@ export async function recordT3ThreadBinding(
               (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId))
           )
             return;
+          const oldId = previous?.requestRunId;
+          const firstRequest =
+            !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
+              ? input.requestRunId
+              : undefined;
+          const linkEarlyWake = async () => {
+            if (!firstRequest || !previous?.wakeRunId) return;
+            await tx.run.updateMany({
+              where: {
+                ...scope,
+                id: previous.wakeRunId,
+                trigger: "cloud_agent",
+                peerRequestRunId: null,
+              },
+              data: { peerRequestRunId: firstRequest },
+            });
+          };
           if (input.dispatch) {
             if (!previous || previous.id !== input.dispatch.id) return;
             if (superseded(previous, input.dispatch, runId)) {
+              if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
+              if (input.requestRunId && input.requestRunId !== oldId) {
+                // An owner can continue the peer's run before its receipt arrives.
+                // Adopt only the return address, never the superseded state or cursor.
+                if (!firstRequest || !previous.watching || previous.stoppedAt) return;
+                await tx.t3ThreadBinding.update({
+                  where: { id: previous.id },
+                  data: { requestRunId: firstRequest },
+                });
+                await linkEarlyWake();
+              }
               return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
             }
           }
           const bind = async (newAssignment = false) => {
             // A push may have queued a wake before the send receipt arrived. Only a
             // different run or assignment can supersede that outstanding delivery.
-            const oldId = previous?.requestRunId;
-            const firstRequest =
-              !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
-                ? input.requestRunId
-                : undefined;
             const keepDelivery = Boolean(
               send &&
                 !newAssignment &&
@@ -402,18 +466,7 @@ export async function recordT3ThreadBinding(
                 (!runId || !previous.runId || previous.runId === runId),
             );
             const binding = await upsert(tx, { newAssignment, keepDelivery });
-            if (keepDelivery && firstRequest && previous?.wakeRunId) {
-              // The early wake was created before this peer request was linked to the thread.
-              await tx.run.updateMany({
-                where: {
-                  ...scope,
-                  id: previous.wakeRunId,
-                  trigger: "cloud_agent",
-                  peerRequestRunId: null,
-                },
-                data: { peerRequestRunId: firstRequest },
-              });
-            }
+            if (keepDelivery) await linkEarlyWake();
             if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
 
             const notices = await settleDisplacedRequest(tx, scope, oldId);
@@ -645,17 +698,6 @@ export async function loadT3ContinuationContext(
   }
 }
 
-/**
- * Whether a T3 tool call that returned a result also succeeded. A server reports a refused call
- * as an error result or as an error field, so both are checked.
- */
-function t3CallSucceeded(result: unknown): boolean {
-  if (!result || typeof result !== "object") return false;
-  if ((result as { isError?: boolean }).isError) return false;
-  const payload = t3ToolPayload(result);
-  return !(payload && typeof payload === "object" && "error" in payload);
-}
-
 export type T3StopInput = {
   dispatch?: T3ControlDispatch;
   botId: string;
@@ -675,7 +717,13 @@ export async function recordT3ThreadStop(
   deps: Pick<T3WatchDeps, "prisma"> & Partial<Pick<T3WatchDeps, "events">>,
   input: T3StopInput,
 ): Promise<boolean> {
-  if (input.toolName !== T3_STOP_TOOL || !t3CallSucceeded(input.result)) return false;
+  if (
+    input.toolName !== T3_STOP_TOOL ||
+    !input.result ||
+    typeof input.result !== "object" ||
+    isT3ToolError(input.result)
+  )
+    return false;
   const receipt = receiptSchema.safeParse(t3ToolPayload(input.result) ?? {});
   const argThread =
     typeof input.args.threadId === "string" && input.args.threadId.length <= 512
@@ -748,6 +796,32 @@ export function observesDifferentWorkPoolRun(
   );
 }
 
+/** An idle read during dispatch says nothing about whether T3 will accept the send. */
+export function emptyT3Watch(
+  binding: {
+    status: string;
+    runId: string | null;
+    pendingKey: string | null;
+    wakeKey: string | null;
+    controlSequence: number;
+    appliedControlSequence: number;
+  },
+  observation: T3Observation,
+) {
+  if (
+    binding.status !== "idle" ||
+    binding.runId ||
+    binding.pendingKey ||
+    binding.wakeKey ||
+    observation.status !== "idle" ||
+    observation.activeRunId ||
+    observation.latestRunId ||
+    observation.pending?.blocking
+  )
+    return;
+  return binding.controlSequence > binding.appliedControlSequence ? "unconfirmed" : "idle";
+}
+
 /**
  * Apply one observation to a binding: decide, advance its state and, when the observation is a
  * wake, queue the Bot's run. The wake run is keyed by the event, so a push repeat, a poll and a
@@ -771,16 +845,11 @@ export async function applyT3Observation(
       observesDifferentWorkPoolRun(binding, observation)
     )
       return undefined;
-    const decision = decideT3Wake(binding, observation);
-    const stillEmpty =
-      binding.status === "idle" &&
-      !binding.pendingKey &&
-      !binding.wakeKey &&
-      decision.patch.status === "idle" &&
-      !decision.patch.runId &&
-      !decision.patch.pendingKey;
+    const stillEmpty = emptyT3Watch(binding, observation);
     // Empty pushes cannot confirm a failed send or postpone its recovery read.
-    if (stillEmpty && observation.source === "push") return undefined;
+    if (stillEmpty === "unconfirmed" || (stillEmpty && observation.source === "push"))
+      return undefined;
+    const decision = decideT3Wake(binding, observation);
     // An idle shell update carries no outcome. Keep the known terminal status for this run.
     const keepTerminalStatus =
       binding.workPoolRunId &&
