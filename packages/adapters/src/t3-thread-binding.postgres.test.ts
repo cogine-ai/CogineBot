@@ -169,10 +169,10 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         t3ThreadId: "idle-thread",
         runId: null,
         status: "idle",
-        watching: false,
-        nextCheckAt: null,
+        watching: true,
+        nextCheckAt: expect.any(Date),
       });
-      expect(t.enqueued).toHaveLength(0);
+      expect(t.enqueued).toHaveLength(1);
       const started = await recordT3ThreadBinding(t.deps, {
         spaceId: t.id,
         userId: t.id,
@@ -185,7 +185,29 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       });
       expect(started).toBe(bindingId);
       expect(await t.state(bindingId!)).toMatchObject({ watching: true, runId: "first" });
-      expect(t.enqueued).toHaveLength(1);
+      expect(t.enqueued).toHaveLength(2);
+    });
+
+    it("recovers the first completion when the send receipt was lost", async () => {
+      const t = await setup();
+      const id = await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      });
+      const idle = await applyT3Observation(
+        t.deps,
+        id!,
+        observation({
+          source: "read",
+          status: "idle",
+          latestRunId: null,
+          activeRunId: null,
+        }),
+      );
+      expect(idle).toMatchObject({ woke: false, watching: true, nextCheckAt: expect.any(Date) });
+      const completion = observation({ status: "completed", activeRunId: null });
+      expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(1);
+      expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(0);
+      expect(await t.wakes()).toHaveLength(1);
     });
 
     it("reads a result delivered as JSON text", async () => {

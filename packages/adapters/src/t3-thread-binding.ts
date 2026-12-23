@@ -200,9 +200,11 @@ export async function recordT3ThreadBinding(
       ? input.args.title.slice(0, 200)
       : undefined;
   const initialPollMs = isCloudT3ServerId(input.serverId) ? adaptiveCloudT3PollMs(0) : T3_POLL_MS;
-  // T3 returns explicit nulls when a launch has no initial message. The first send arms the watch.
+  // A prepared thread is steerable, but cannot satisfy a delegated delivery without a run.
   const idle = input.toolName === "t3_thread_launch" && status === null && runId === null;
-  const nextCheckAt = idle ? null : new Date(Date.now() + initialPollMs);
+  if (idle && (input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId)) return;
+  // Recover a first send whose receipt was lost without actively polling an empty session.
+  const nextCheckAt = new Date(Date.now() + (idle ? T3_PUSH_RECONCILE_MS : initialPollMs));
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
@@ -211,7 +213,7 @@ export async function recordT3ThreadBinding(
       : {}),
     runId: runId ?? null,
     status: idle ? "idle" : (status ?? "running"),
-    watching: !idle,
+    watching: true,
     // A send re-arms a thread the Bot had stopped.
     stoppedAt: null,
     terminalRunId: null,
@@ -693,8 +695,10 @@ export async function applyT3Observation(
     // The thread's own watch may end, but not while a wake is still on its way to the Bot.
     const watching = reachable && (decision.patch.watching || delivery.wakeKey !== null);
     // A healthy push stream delivers changes; reads then only reconcile what it missed.
+    const idle =
+      decision.patch.status === "idle" && !decision.patch.runId && !decision.patch.pendingKey;
     let interval =
-      options.pushHealthy && decision.checkInMs === T3_POLL_MS
+      (idle || options.pushHealthy) && decision.checkInMs === T3_POLL_MS
         ? T3_PUSH_RECONCILE_MS
         : decision.checkInMs === T3_POLL_MS && isCloudT3ServerId(binding.serverId)
           ? adaptiveCloudT3PollMs(

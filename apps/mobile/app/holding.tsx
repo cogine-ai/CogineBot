@@ -25,7 +25,7 @@ import { activityTitle, closedTitle } from "../lib/holding-activity";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
-import { useWorkResource } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
 type Timeline = {
   events: HoldingActivity[];
@@ -56,6 +56,7 @@ export default function Holding() {
       },
       [botId, itemId],
     ),
+    workRefreshDelay,
   );
   const { item, bots = [], timeline, question } = state.data ?? {};
   const active = item && item.status !== "done";

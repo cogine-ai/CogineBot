@@ -9,7 +9,7 @@ import { WorkScreen } from "../components/work-screen";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
-import { useWorkResource } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
 function group(item: HoldingListItem) {
   if (item.status === "done") return "done";
@@ -36,6 +36,7 @@ export default function OnHand() {
       },
       [botId],
     ),
+    workRefreshDelay,
   );
   const labels = {
     attention: t("Needs you"),

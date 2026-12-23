@@ -208,6 +208,29 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await state(t.bindingId)).toMatchObject({ watching: false, wakeKey: null });
   });
 
+  it("does not accept an unstarted thread as a Work Pool delivery", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
+    const current = await dispatch(t.bindingId, 1, "running");
+    const id = await recordT3ThreadBinding(t.deps, {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      serverId,
+      workPoolRunId: current.id,
+      sourceRunId: current.id,
+      toolName: "t3_thread_launch",
+      args: { title: "Prepare" },
+      result: { structuredContent: { threadId: "prepared", runId: null, status: null } },
+    });
+    expect(id).toBeUndefined();
+    expect(
+      await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
+    ).toBe(0);
+    expect(t.enqueued).toHaveLength(0);
+  });
+
   it("rebinds a reused executor to the new assignment and ignores the old terminal observation", async () => {
     const t = await setup(async () => ({ ok: true, data: readResult() }));
     const binding = await state(t.bindingId);

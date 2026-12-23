@@ -1,4 +1,3 @@
-import type { ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
 import { mergePeerHistory, peerConversations } from "@rakazo/core";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
@@ -9,56 +8,11 @@ import { WorkScreen } from "../components/work-screen";
 import type { MobileBot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
+import type { Cursor, History } from "../lib/peer-history";
+import { history } from "../lib/peer-history";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource } from "../lib/use-work-resource";
 
-type Cursor = { target: { botId: string } | { groupId: string }; before?: number };
-type History = { rows: ThreadMessage[]; cursors: Cursor[] };
-
-// The originating group holds the sent receipt. Replies can live in the direct thread.
-// Bound sparse history scans so a long-running bot never blocks opening the viewer.
-async function history(
-  call: WorkRequest,
-  botId: string,
-  peerBotId: string,
-  initial: Cursor[],
-): Promise<History> {
-  let cursors = initial;
-  let rows: ThreadMessage[] = [];
-  for (let i = 0; i < 5 && cursors.length; i++) {
-    const pages = await Promise.all(
-      cursors.map(async ({ target, before }) => {
-        const page = await call<ThreadMessagePage>("threads/messages", {
-          ...target,
-          before,
-          includePeerRuns: true,
-        });
-        if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before)
-          throw new Error("Invalid history cursor");
-        const receipts = page.messages.filter(
-          (m) =>
-            (!m.botId || m.botId === botId) &&
-            m.blocks.some(
-              (b) =>
-                (b.kind === "bot_message_sent" && b.toBotId === peerBotId) ||
-                (b.kind === "bot_message_received" && b.fromBotId === peerBotId),
-            ),
-        );
-        return {
-          receipts,
-          next: page.olderCursor === null ? [] : [{ target, before: page.olderCursor }],
-        };
-      }),
-    );
-    rows = mergePeerHistory(
-      rows,
-      pages.flatMap((p) => p.receipts),
-    );
-    cursors = pages.flatMap((p) => p.next);
-    if (rows.length) break;
-  }
-  return { rows, cursors };
-}
 export default function PeerChat() {
   const { botId, peerBotId, groupId } = useLocalSearchParams<{
     botId: string;

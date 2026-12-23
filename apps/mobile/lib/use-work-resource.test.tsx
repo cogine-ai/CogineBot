@@ -5,10 +5,15 @@ import { createRoot } from "react-dom/client";
 import { Alert } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkRequest } from "./use-work-resource";
-import { useWorkResource } from "./use-work-resource";
+import { useWorkResource, workRefreshDelay } from "./use-work-resource";
 
-const scope = vi.hoisted(() => ({ version: 1, spaceId: "one" as string | null, rpc: vi.fn() }));
-vi.mock("expo-router", () => ({ useIsFocused: () => true }));
+const scope = vi.hoisted(() => ({
+  focused: true,
+  version: 1,
+  spaceId: "one" as string | null,
+  rpc: vi.fn(),
+}));
+vi.mock("expo-router", () => ({ useIsFocused: () => scope.focused }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("./api", () => ({
   rpc: scope.rpc,
@@ -39,12 +44,14 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   root = createRoot(document.createElement("div"));
   vi.mocked(Alert.alert).mockClear();
+  scope.focused = true;
   scope.version = 1;
   scope.spaceId = "one";
   scope.rpc.mockReset().mockResolvedValue("original");
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -131,4 +138,24 @@ it("keeps a write in the Space loaded before the first local selection", async (
   await act(async () => resource.mutate((call) => call("autoReview/set", { enabled: true })));
   const write = scope.rpc.mock.calls.find(([route]) => route === "autoReview/set");
   expect(write?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("first");
+});
+
+it("refreshes visible work and cancels polling when navigation hides it", async () => {
+  vi.useFakeTimers();
+  function Work() {
+    resource = useWorkResource(read, workRefreshDelay);
+    return null;
+  }
+  await act(async () => root.render(<Work />));
+  scope.rpc.mockResolvedValue("updated");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(workRefreshDelay());
+  });
+  expect(resource.data).toBe("updated");
+  scope.focused = false;
+  await act(async () => root.render(<Work />));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(workRefreshDelay() * 2);
+  });
+  expect(scope.rpc).toHaveBeenCalledTimes(2);
 });

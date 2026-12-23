@@ -1,6 +1,6 @@
 import type { T3SessionPage } from "@rakazo/contracts";
 import { expect, it } from "vitest";
-import { createT3Timeline, t3SessionPhase } from "./t3-session-timeline.js";
+import { createT3Timeline, t3EntrySource, t3SessionPhase } from "./t3-session-timeline.js";
 
 const first: T3SessionPage = {
   title: "Test",
@@ -58,4 +58,14 @@ it("polls blocked sessions, stops at the terminal page even if a command is stal
   const end: T3SessionPage = { ...first, status: "failed", nextPosition: null };
   expect(timeline.accept(end).delay).toBe(0);
   expect(timeline.accept(end).delay).toBeUndefined();
+});
+
+it("invalidates continuations when an undated item changes", () => {
+  const entry = first.entries[0]!;
+  const truncated = { ...entry, more: { id: "cmd", offset: 5 } };
+  expect(t3EntrySource(truncated)).not.toBe(t3EntrySource(entry));
+  expect(t3EntrySource(truncated)).not.toBe(t3EntrySource({ ...truncated, text: "edited" }));
+  expect(t3EntrySource(truncated)).not.toBe(
+    t3EntrySource({ ...truncated, more: { id: "cmd", offset: 8 } }),
+  );
 });

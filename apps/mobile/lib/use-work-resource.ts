@@ -14,6 +14,9 @@ import {
 import { spaceRequestContext } from "./space-request-context";
 import { errorText } from "./user-error";
 
+// Keep work lists and the chat summary current only while the screen is visible.
+export const workRefreshDelay = () => 15000;
+
 export type WorkRequest = <T>(proc: string, body?: unknown) => Promise<T>;
 
 /** A pushed screen belongs to the session and Space that opened it. Never replay a

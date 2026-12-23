@@ -1,5 +1,10 @@
 import type { T3SessionEntry, T3SessionPage } from "@rakazo/contracts";
 
+/** Providers may omit timestamps or revise output without changing its position. */
+export function t3EntrySource(entry: T3SessionEntry) {
+  return JSON.stringify([entry.updatedAt, entry.active, entry.text, entry.more]);
+}
+
 export function isVisibleT3Entry(entry: T3SessionEntry) {
   if (entry.kind !== "event" || entry.active || entry.failed || entry.more) return true;
   return (

@@ -1,6 +1,6 @@
 import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
-import { createT3Timeline, isVisibleT3Entry, t3SessionPhase } from "@rakazo/core";
+import { createT3Timeline, isVisibleT3Entry, t3EntrySource, t3SessionPhase } from "@rakazo/core";
 import { useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
@@ -26,10 +26,16 @@ function Entry({
   const { t } = useI18n();
   const tokens = useMobileTokens();
   const [expanded, setExpanded] = useState(entry.active || entry.failed);
-  const [extra, setExtra] = useState("");
-  const [more, setMore] = useState(entry.more);
+  const source = t3EntrySource(entry);
+  const [loaded, setLoaded] = useState<{
+    source: string;
+    text: string;
+    more: T3SessionEntry["more"];
+  }>();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const extra = loaded?.source === source ? loaded : undefined;
+  const more = extra ? extra.more : entry.more;
   async function readMore() {
     if (!more || busy) return;
     setBusy(true);
@@ -48,11 +54,10 @@ function Entry({
         part.active !== entry.active
       )
         throw new Error("Stale entry");
-      setExtra((old) => old + part.text);
-      setMore(part.more);
-      setFailed(false);
+      setLoaded({ source, text: (extra?.text ?? "") + part.text, more: part.more });
+      setFailure(undefined);
     } catch {
-      setFailed(true);
+      setFailure(source);
     } finally {
       setBusy(false);
     }
@@ -80,11 +85,11 @@ function Entry({
           lineHeight: 22,
         }}
       >
-        {entry.text + extra}
+        {entry.text + (extra?.text ?? "")}
       </Text>
       {more ? (
         <NativeActionButton
-          label={failed ? t("Retry") : t("Load more")}
+          label={failure === source ? t("Retry") : t("Load more")}
           prominence="plain"
           busy={busy}
           onPress={() => void readMore()}
