@@ -27,10 +27,11 @@ import {
   recordT3ThreadStop,
   T3_STOP_TOOL,
   T3ControlBusyError,
+  type T3SendVerifier,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
-import { isT3TerminalStatus, T3ThreadReadResult } from "./t3-thread-wake.js";
+import { isT3TerminalStatus, T3ThreadReadResult, t3ReadRunStatus } from "./t3-thread-wake.js";
 
 const CONTROL_TIMEOUT_MS = 25_000;
 
@@ -102,15 +103,50 @@ export function createT3SessionController(deps: {
   connector: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
-}): T3SessionController {
-  async function confirmActiveRun(
+}): T3SessionController & { verifySend: T3SendVerifier } {
+  function enabledServer(binding: T3ControlBinding) {
+    return deps.prisma.mcpServer.findFirst({
+      where: {
+        id: binding.serverId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        enabled: true,
+      },
+      select: {
+        id: true,
+        slug: true,
+        revision: true,
+        endpoint: true,
+        allowAllTools: true,
+        allowedTools: true,
+      },
+    });
+  }
+
+  async function verifySend(
     binding: T3ControlBinding,
-    server: ToolGrant & { slug: string; revision: number; endpoint: string | null },
     runId: string,
+    revision: number,
     signal?: AbortSignal,
   ) {
     const readTool = "t3_thread_read";
-    if (!binding.environmentId || signal?.aborted || !allowsTool(server, readTool)) return false;
+    if (!binding.environmentId || signal?.aborted) return;
+    const server = await enabledServer(binding);
+    if (!server || server.revision !== revision || !allowsTool(server, readTool)) return;
+    if (
+      !(await deps.prisma.bot.findFirst({
+        where: {
+          id: binding.botId,
+          spaceId: binding.spaceId,
+          userId: binding.userId,
+          archivedAt: null,
+          computerSwitching: false,
+          deletionPending: false,
+        },
+        select: { id: true },
+      }))
+    )
+      return;
     const check = async (db: Pick<PrismaClient, "actionApprovalRule" | "botMcpServer">) => {
       if (server.endpoint !== cloudEndpoint && !(await assignedToolAllowed(db, binding, readTool)))
         throw new ActionRuleDispatchError("T3 session read is not assigned.");
@@ -138,20 +174,30 @@ export function createT3SessionController(deps: {
         beforeDispatch: (_, _route, tx) => check(tx ?? deps.prisma),
       },
     );
-    if (!read.ok) return false;
+    if (!read.ok) return;
     const parsed = T3ThreadReadResult.safeParse(read.data);
-    if (!parsed.success) return false;
+    if (!parsed.success) return;
     const { thread } = parsed.data;
     const link = thread.link ? parseT3SessionLink(thread.link) : undefined;
-    return (
-      thread.threadId === binding.t3ThreadId &&
-      (thread.environmentId == null || thread.environmentId === binding.environmentId) &&
-      thread.activeRunId === runId &&
-      thread.status !== "idle" &&
-      !isT3TerminalStatus(thread.status) &&
-      (!thread.link ||
-        (link?.threadId === binding.t3ThreadId && link.environmentId === binding.environmentId))
-    );
+    if (
+      thread.threadId !== binding.t3ThreadId ||
+      (thread.environmentId != null && thread.environmentId !== binding.environmentId) ||
+      (thread.link &&
+        (link?.threadId !== binding.t3ThreadId || link.environmentId !== binding.environmentId))
+    )
+      return false;
+    if (thread.activeRunId)
+      return (
+        thread.activeRunId === runId &&
+        thread.status !== "idle" &&
+        !isT3TerminalStatus(thread.status)
+      );
+    if (!thread.latestRunId) return;
+    if (thread.latestRunId !== runId) return false;
+    const status = t3ReadRunStatus(thread, parsed.data.recentRuns ?? []);
+    if (!isT3TerminalStatus(status)) return;
+    // A short successor can finish before the first authorized read.
+    return status === "completed" || status === "failed";
   }
 
   async function authorizeAndDispatch(
@@ -203,22 +249,7 @@ export function createT3SessionController(deps: {
       };
     }
 
-    const server = await deps.prisma.mcpServer.findFirst({
-      where: {
-        id: binding.serverId,
-        spaceId: binding.spaceId,
-        userId: binding.userId,
-        enabled: true,
-      },
-      select: {
-        id: true,
-        slug: true,
-        revision: true,
-        endpoint: true,
-        allowAllTools: true,
-        allowedTools: true,
-      },
-    });
+    const server = await enabledServer(binding);
     if (!server) {
       return {
         ok: false,
@@ -414,7 +445,8 @@ export function createT3SessionController(deps: {
           prisma: deps.prisma,
           jobs: deps.jobs,
           events: deps.events,
-          confirmActiveRun: (runId) => confirmActiveRun(binding, server, runId, signal),
+          serverRevision: server.revision,
+          verifySend: (_, runId, revision) => verifySend(binding, runId, revision, signal),
         },
         {
           spaceId: binding.spaceId,
@@ -441,7 +473,7 @@ export function createT3SessionController(deps: {
       return { ok: true, status: typeof payload?.status === "string" ? payload.status : "running" };
     }
 
-    await recordT3ThreadStop(
+    const stopped = await recordT3ThreadStop(
       { prisma: deps.prisma, events: deps.events },
       {
         botId: binding.botId,
@@ -452,10 +484,17 @@ export function createT3SessionController(deps: {
         result,
       },
     );
+    if (!stopped)
+      return {
+        ok: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "T3 accepted the stop. Check the session before trying again.",
+      };
     return { ok: true, status: "interrupted" };
   }
 
   return {
+    verifySend,
     send(binding, message, signal, options) {
       return authorizeAndDispatch(
         binding,

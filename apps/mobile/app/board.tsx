@@ -14,9 +14,9 @@ import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource } from "../lib/use-work-resource";
 
 async function readBoard(call: WorkRequest) {
-  const bots = await boardContext(call);
-  const tickets = bots ? (await call<ListTicketsOutput>("tickets/list")).tickets : [];
-  return { bots, tickets };
+  const context = await boardContext(call);
+  const tickets = context ? (await call<ListTicketsOutput>("tickets/list")).tickets : [];
+  return { ...context, tickets };
 }
 
 export default function Board() {
@@ -24,7 +24,7 @@ export default function Board() {
   const router = useRouter();
   const { t } = useI18n();
   const { labels, statuses, priorities } = boardOptions();
-  const { bots, tickets = [] } = state.data ?? {};
+  const { bots, assignees, tickets = [] } = state.data ?? {};
   const [query, setQuery] = useState("");
   const [owner, setOwner] = useState("");
   const [status, setStatus] = useState("");
@@ -48,7 +48,7 @@ export default function Board() {
       <Stack.Screen
         options={{
           headerRight: () =>
-            bots?.length ? (
+            assignees?.length ? (
               <NativeActionButton
                 accessibilityLabel={t("New ticket")}
                 icon={{ ios: "plus", android: "add" }}
@@ -149,7 +149,7 @@ export default function Board() {
             })}
             {!matches.length ? (
               <Text style={{ color: native.secondaryLabel }}>
-                {bots.length ? t("No tasks") : t("Create a bot first")}
+                {assignees?.length ? t("No tasks") : t("Create a bot first")}
               </Text>
             ) : null}
           </>

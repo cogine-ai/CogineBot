@@ -1,19 +1,20 @@
+import { useHeaderHeight } from "expo-router/react-navigation";
 import type { ReactNode } from "react";
 import { useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   RefreshControl,
   ScrollView,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { t, useI18n } from "../lib/i18n";
 import { native, useMobileTokens } from "../lib/native";
+import { iosAtLeast } from "../lib/native-controls";
 import { NativeActionButton } from "./native-action-button";
 
 export function confirmAction(
@@ -55,6 +56,7 @@ export function WorkScreen({
   const tokens = useMobileTokens();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
   const scroll = useRef<ScrollView>(null);
   const following = useRef(true);
   const viewportHeight = useRef(0);
@@ -122,7 +124,9 @@ export function WorkScreen({
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      // Only the transparent iOS header lets content start at the top of the screen.
+      keyboardVerticalOffset={iosAtLeast(26) ? 0 : headerHeight}
     >
       {list}
       {state.data && !state.error ? (

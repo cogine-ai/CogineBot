@@ -29,18 +29,18 @@ function TicketView({ ticketId }: { ticketId?: string }) {
   const state = useWorkResource(
     useCallback(
       async (call: WorkRequest) => {
-        const bots = await boardContext(call);
-        if (!bots || !ticketId) return { bots, ticket: null, comments: [] };
+        const context = await boardContext(call);
+        if (!context || !ticketId) return { ...context, ticket: null, comments: [] };
         const [ticket, comments] = await Promise.all([
           call<Ticket>("tickets/get", { id: ticketId }),
           call<TicketComment[]>("tickets/comments", { ticketId }),
         ]);
-        return { bots, ticket, comments };
+        return { ...context, ticket, comments };
       },
       [ticketId],
     ),
   );
-  const { bots, ticket, comments = [] } = state.data ?? {};
+  const { bots, assignees = [], ticket, comments = [] } = state.data ?? {};
   // Diff against the snapshot the user edited, even after a background refresh.
   const [edit, setEdit] = useState<{ original: Ticket | null; draft: TicketDraft }>();
   const [comment, setComment] = useState("");
@@ -49,9 +49,12 @@ function TicketView({ ticketId }: { ticketId?: string }) {
     description: "",
     priority: "normal",
     status: "todo",
-    assigneeBotId: bots?.[0]?.key ?? "",
+    assigneeBotId: assignees[0]?.key ?? "",
   };
   const editing = !ticketId || !!edit;
+  const assigning =
+    !ticketId || (!!draft.assigneeBotId && draft.assigneeBotId !== edit?.original?.assigneeBotId);
+  const invalidAssignee = assigning && !assignees.some((bot) => bot.key === draft.assigneeBotId);
   function patch(change: Partial<TicketDraft>) {
     setEdit({ original: edit?.original ?? ticket ?? null, draft: { ...draft, ...change } });
   }
@@ -148,13 +151,13 @@ function TicketView({ ticketId }: { ticketId?: string }) {
             <SettingsGroup>
               <MenuPicker
                 label={t("Assignee")}
-                choices={bots}
+                choices={assignees}
                 displayValue={
                   bots.find((b) => b.key === draft.assigneeBotId)?.label ?? t("Unassigned")
                 }
                 value={draft.assigneeBotId}
                 onChange={(assigneeBotId) => patch({ assigneeBotId })}
-                disabled={state.busy}
+                disabled={state.busy || assignees.length === 0}
               />
               <MenuPicker
                 label={t("Priority")}
@@ -181,7 +184,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
               label={ticketId ? t("Save") : t("Create")}
               disabled={
                 !draft.title.trim() ||
-                (!ticketId && !draft.assigneeBotId) ||
+                invalidAssignee ||
                 !!(edit?.original && Object.keys(ticketChanges(edit.original, draft)).length === 1)
               }
               busy={state.busy}

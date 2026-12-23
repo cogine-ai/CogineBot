@@ -304,8 +304,9 @@ Before manual recovery, stop writers and run
 If it prints `rollback-writers=t3-control`, verify **both** cached API and worker
 images with `pnpm db:row-security verify --t3-control-rollback`. This includes
 the shared chat checks. The requirement covers prepared sessions, unexpired
-control reservations and pending empty Work Pool launches. Keep the additive
-columns in place. If either image rejects the option, use a compatible pair.
+control reservations, unresolved send or stop receipts and pending empty Work
+Pool launches. Keep all five additive columns in place. If either image rejects
+the option, use a compatible pair.
 An earlier controller can lose the first message's recovery watch if the
 executor accepts it but the receipt is lost. Updaters that do not recognize
 the plan refuse to restore the cached writers.

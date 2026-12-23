@@ -7,10 +7,26 @@ import { afterEach, expect, it, vi } from "vitest";
 import { WorkScreen } from "../components/work-screen";
 import type { NativeActionButtonProps } from "./native-controls";
 
+const platform = vi.hoisted(() => ({ OS: "ios", Version: 26 }));
+vi.mock("expo-router/react-navigation", () => ({ useHeaderHeight: () => 91 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: ({
+    children,
+    behavior,
+    keyboardVerticalOffset,
+  }: {
+    children: ReactNode;
+    behavior: string;
+    keyboardVerticalOffset: number;
+  }) => (
+    <main data-behavior={behavior} data-offset={keyboardVerticalOffset}>
+      {children}
+    </main>
+  ),
+}));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: platform,
   ScrollView: ({ children }: { children: ReactNode }) => <section>{children}</section>,
-  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <main>{children}</main>,
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   TextInput: ({ editable, value }: { editable: boolean; value: string }) => (
@@ -32,9 +48,15 @@ vi.mock("../components/native-action-button", () => ({
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  Object.assign(platform, { OS: "ios", Version: 26 });
 });
 
-it("keeps the composer outside scrolling content and prevents sending without a ready target", () => {
+it.each([
+  { OS: "ios", Version: 26, offset: 0 },
+  { OS: "ios", Version: 18, offset: 91 },
+  { OS: "android", Version: 36, offset: 91 },
+])("keeps the composer visible and gates submission on $OS $Version", ({ OS, Version, offset }) => {
+  Object.assign(platform, { OS, Version });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -69,6 +91,8 @@ it("keeps the composer outside scrolling content and prevents sending without a 
     expect(host.querySelector("textarea")?.disabled).toBe(true);
     expect(host.querySelector("button")?.disabled).toBe(true);
     render("draft");
+    expect(host.querySelector("main")?.dataset.behavior).toBe("padding");
+    expect(host.querySelector("main")?.dataset.offset).toBe(String(offset));
     expect(host.querySelector("main section p")?.textContent).toBe("History");
     expect(host.querySelector("section textarea, section button")).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>("main textarea")?.value).toBe("draft");

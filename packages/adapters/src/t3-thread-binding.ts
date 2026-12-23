@@ -2,9 +2,10 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { parseT3SessionLink, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   lockSpaceLifecycle,
+  Prisma,
   runAsSystem,
   runAsTenant,
   settleCollaborationReturnInTransaction,
@@ -18,6 +19,7 @@ import { notifyCollaborationNotices } from "./collaboration-policy.js";
 import type { ContinuationTask } from "./continuation-context.js";
 import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import { DEFERRED_PEER_REQUEST } from "./peer-delegations.js";
+import type { T3ControlBinding } from "./t3-session-control.js";
 import {
   adaptiveCloudT3PollMs,
   buildT3WakePrompt,
@@ -292,6 +294,74 @@ export function isT3ToolError(result: unknown): boolean {
   );
 }
 
+const pendingSendSchema = z.object({
+  runId: z.string().min(1).max(512),
+  serverRevision: z.number().int(),
+  messageId: z.string().optional(),
+  ownerMessageIds: z.array(z.string()),
+});
+
+/** Undefined means the provider could not be consulted. Never infer permission to read from a send. */
+export type T3SendVerifier = (
+  binding: T3ControlBinding,
+  runId: string,
+  revision: number,
+) => Promise<boolean | undefined>;
+
+/** A stop stays in force while an accepted send waits for an authorized read. */
+export async function reconcileT3Send(
+  deps: Pick<T3WatchDeps, "prisma" | "jobs">,
+  binding: T3ControlBinding & {
+    pendingSend: unknown;
+    stoppedAt: Date | null;
+    updatedAt: Date;
+    controlSequence: number;
+  },
+  verify: T3SendVerifier,
+): Promise<string | undefined> {
+  const pending = pendingSendSchema.safeParse(binding.pendingSend);
+  if (!pending.success || !binding.stoppedAt || binding.workPoolRunId) return;
+  const { id, stoppedAt, updatedAt, controlSequence } = binding;
+  const { runId, serverRevision, messageId, ownerMessageIds } = pending.data;
+  // No database lock is held over the provider call. A later control always wins.
+  const confirmed = await verify(binding, runId, serverRevision).catch(() => undefined);
+  const nextCheckAt =
+    confirmed === false
+      ? null
+      : new Date(Date.now() + (confirmed ? T3_POLL_MS : T3_PUSH_RECONCILE_MS));
+  const updated = await deps.prisma.t3ThreadBinding.updateMany({
+    where: {
+      id,
+      stoppedAt,
+      updatedAt,
+      controlSequence,
+      watching: false,
+      workPoolRunId: null,
+      pendingSend: { equals: pending.data },
+    },
+    data: {
+      nextCheckAt,
+      ...(confirmed !== undefined && { pendingSend: Prisma.DbNull }),
+      ...(confirmed && {
+        watching: true,
+        stoppedAt: null,
+        runId,
+        status: "running",
+        terminalRunId: null,
+        pendingKey: null,
+        pendingRequestId: null,
+        errorCount: 0,
+        ...NO_DELIVERY,
+        ...(messageId && { messageId, messagePosition: null }),
+        ...(ownerMessageIds.length && { ownerMessageIds: { push: ownerMessageIds } }),
+      }),
+    },
+  });
+  if (!updated.count) return;
+  await scheduleWatch(deps, id, nextCheckAt);
+  return confirmed ? id : undefined;
+}
+
 /**
  * Bind the T3 thread a successful launch or send names to the Bot and chat that made the call.
  * A send re-arms a binding that had settled.
@@ -299,7 +369,8 @@ export function isT3ToolError(result: unknown): boolean {
 export async function recordT3ThreadBinding(
   deps: Pick<T3WatchDeps, "prisma" | "jobs"> &
     Partial<Pick<T3WatchDeps, "events">> & {
-      confirmActiveRun?: (runId: string) => Promise<boolean>;
+      verifySend?: T3SendVerifier;
+      serverRevision?: number;
     },
   input: T3BindingInput,
 ): Promise<string | undefined> {
@@ -407,6 +478,8 @@ export async function recordT3ThreadBinding(
               ...ownerMessages,
             }),
         ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
+        pendingSend: Prisma.DbNull,
+        interruptedRunId: null,
         ...(keepDelivery ? cursor : state),
       },
       select: { id: true, requestRunId: true, nextCheckAt: true },
@@ -464,11 +537,15 @@ export async function recordT3ThreadBinding(
           if (input.dispatch) {
             if (!previous || previous.id !== input.dispatch.id) return;
             if (superseded(previous, input.dispatch, runId)) {
+              if (runId && previous.interruptedRunId === runId) return;
               if (previous.stoppedAt) {
                 // A late response cannot by itself undo a stop or prove the run is watched.
                 if (
                   !send ||
                   !runId ||
+                  !deps.verifySend ||
+                  deps.serverRevision == null ||
+                  previous.pendingSend ||
                   previous.runId === runId ||
                   previous.workPoolRunId ||
                   delegated ||
@@ -476,7 +553,22 @@ export async function recordT3ThreadBinding(
                   (environmentId && previous.environmentId !== environmentId)
                 )
                   return;
-                return { stopped: previous, runId };
+                const pendingSend = {
+                  runId,
+                  serverRevision: deps.serverRevision,
+                  ...(messageId ? { messageId } : {}),
+                  ownerMessageIds: input.ownerMessageIds ?? [],
+                };
+                // Save first so the worker can finish if the caller disconnects.
+                const saved = await tx.t3ThreadBinding.update({
+                  where: { id: previous.id },
+                  data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
+                  select: { updatedAt: true },
+                });
+                return {
+                  stopped: { ...previous, pendingSend, updatedAt: saved.updatedAt },
+                  verify: deps.verifySend,
+                };
               }
               if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
               if (input.requestRunId && input.requestRunId !== oldId) {
@@ -571,18 +663,7 @@ export async function recordT3ThreadBinding(
         })
       : { binding: await upsert(deps.prisma), notices: [] };
   if (!committed) return;
-  if (!committed.binding) {
-    // Check the provider outside the row lock. Never overwrite an intervening control.
-    const { id, stoppedAt, updatedAt, controlSequence } = committed.stopped;
-    if (!(await deps.confirmActiveRun?.(committed.runId).catch(() => false))) return;
-    const resumed = await deps.prisma.t3ThreadBinding.updateMany({
-      where: { id, stoppedAt, updatedAt, controlSequence, workPoolRunId: null },
-      data: { ...state, ...ownerMessages },
-    });
-    if (!resumed.count) return;
-    await scheduleWatch(deps, id, nextCheckAt);
-    return id;
-  }
+  if (!committed.binding) return reconcileT3Send(deps, committed.stopped, committed.verify);
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
   await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
   return committed.binding.id;
@@ -803,13 +884,31 @@ export async function recordT3ThreadStop(
     });
     if (
       !binding ||
-      (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) ||
       (input.dispatch &&
         (input.dispatch.id !== binding.id || superseded(binding, input.dispatch, stoppedRunId))) ||
       (input.workPoolWake &&
         (!input.workPoolRunId || binding.workPoolRunId !== input.workPoolRunId))
     )
       return;
+    if (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) {
+      // A thread-level Stop can reach T3 before the successor reaches this binding.
+      // Do not stop the unrelated local run or suppress its own terminal event.
+      if (
+        input.dispatch &&
+        binding.watching &&
+        !binding.workPoolRunId &&
+        binding.controlSequence === input.dispatch.controlSequence
+      ) {
+        await tx.t3ThreadBinding.update({
+          where: { id: binding.id },
+          data: {
+            interruptedRunId: stoppedRunId,
+            appliedControlSequence: input.dispatch.controlSequence,
+          },
+        });
+      }
+      return;
+    }
     const reachable =
       binding.workPoolRunId &&
       binding.watching &&
@@ -820,6 +919,8 @@ export async function recordT3ThreadStop(
       data: {
         ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
         ...(stoppedRunId ? { runId: stoppedRunId } : {}),
+        pendingSend: Prisma.DbNull,
+        interruptedRunId: null,
         watching: false,
         nextCheckAt: null,
         stoppedAt: new Date(),
@@ -906,6 +1007,26 @@ export async function applyT3Observation(
       observesDifferentWorkPoolRun(binding, observation)
     )
       return undefined;
+    if (
+      binding.interruptedRunId &&
+      observation.latestRunId === binding.interruptedRunId &&
+      !observation.activeRunId &&
+      ["interrupted", "cancelled"].includes(observation.status)
+    ) {
+      await tx.t3ThreadBinding.update({
+        where: { id: bindingId },
+        data: {
+          runId: binding.interruptedRunId,
+          interruptedRunId: null,
+          status: observation.status,
+          watching: false,
+          nextCheckAt: null,
+          stoppedAt: new Date(),
+          ...NO_DELIVERY,
+        },
+      });
+      return;
+    }
     const stillEmpty = emptyT3Watch(binding, observation);
     // Empty pushes cannot confirm a failed send or postpone its recovery read.
     if (stillEmpty === "unconfirmed" || (stillEmpty && observation.source === "push"))
@@ -972,6 +1093,11 @@ export async function applyT3Observation(
       where: { id: binding.id },
       data: {
         runId: decision.patch.runId,
+        ...((!watching ||
+          (binding.interruptedRunId &&
+            decision.patch.runId &&
+            decision.patch.runId !== binding.runId &&
+            decision.patch.runId !== binding.interruptedRunId)) && { interruptedRunId: null }),
         status: keepTerminalStatus ? binding.status : decision.patch.status,
         ...(decision.patch.title ? { title: decision.patch.title.slice(0, 200) } : {}),
         terminalRunId: decision.patch.terminalRunId,

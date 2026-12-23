@@ -1,5 +1,5 @@
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import type { PrismaClient } from "./client.js";
+import { Prisma, type PrismaClient } from "./client.js";
 import { runAsSystem } from "./row-security.js";
 import { WORK_POOL_FAILURE_NOTICE } from "./work-pool-conclusion.js";
 
@@ -18,7 +18,14 @@ export const T3_FIRST_SEND_STATE = {
 export async function requiresT3ControlRecovery(prisma: PrismaClient) {
   return runAsSystem("check T3 recovery before restoring earlier writers", async () => {
     const binding = await prisma.t3ThreadBinding.findFirst({
-      where: { OR: [T3_FIRST_SEND_STATE, { controlLeaseUntil: { gt: new Date() } }] },
+      where: {
+        OR: [
+          T3_FIRST_SEND_STATE,
+          { controlLeaseUntil: { gt: new Date() } },
+          { pendingSend: { not: Prisma.DbNull } },
+          { interruptedRunId: { not: null } },
+        ],
+      },
       select: { id: true },
     });
     if (binding) return true;

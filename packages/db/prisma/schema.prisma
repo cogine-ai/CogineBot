@@ -1196,6 +1196,10 @@ model T3ThreadBinding {
   controlLeaseUntil      DateTime?
   /// Last successful receipt applied. A rejected dispatch must not supersede earlier work.
   appliedControlSequence Int @default(0)
+  /// Receipt identifiers awaiting an authorized read after a stop. The message is never replayed.
+  pendingSend      Json?
+  /// A thread interrupt named a different run. Only that run's interruption is acknowledged.
+  interruptedRunId String?
   /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.
   stoppedAt        DateTime?
   /// Event whose delivery to the Bot is not yet confirmed (`terminal:<run>`, `pending:<request>` or `check:<run>`). Cleared once the run carrying it completes.

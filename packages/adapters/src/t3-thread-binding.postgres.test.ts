@@ -15,6 +15,7 @@ import {
   recordT3ThreadStop,
   runIsT3Check,
 } from "./t3-thread-binding.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
 import {
   T3_POLL_MS,
   type T3Observation,
@@ -489,14 +490,18 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "prepared", runId: null, status: null },
         }))!;
         const binding = await t.state(id);
-        const send = async (confirmActiveRun?: (runId: string) => Promise<boolean>) => {
+        const send = async (confirmActiveRun?: (runId: string) => Promise<boolean | undefined>) => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
           // T3 has replied. Delay the local receipt registration to exercise ordering.
           await finishT3Control(prisma, dispatch!, false);
           return (runId: string, messageId = `sent-${runId}`, requestRunId?: string) =>
             recordT3ThreadBinding(
-              { ...t.deps, confirmActiveRun },
+              {
+                ...t.deps,
+                verifySend: confirmActiveRun ? (_, runId) => confirmActiveRun(runId) : undefined,
+                serverRevision: 7,
+              },
               {
                 spaceId: t.id,
                 userId: t.id,
@@ -579,7 +584,8 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           const registered = await late("successor");
           expect(registered).toBe(outcome === "active" ? t.id : undefined);
           const current = await t.state(t.id);
-          if (outcome === "gone") expect(current).toEqual(stopped);
+          if (outcome === "gone")
+            expect(current).toEqual({ ...stopped, updatedAt: current.updatedAt });
           else
             expect(current).toMatchObject({
               watching: true,
@@ -588,6 +594,92 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
               nextCheckAt: expect.any(Date),
               appliedControlSequence: outcome === "active" ? 3 : 4,
             });
+        },
+      );
+
+      it.each([true, false])(
+        "retries a delayed owner receipt without replaying it (newer send: %s)",
+        async (replaced) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const late = await t.send(async () => undefined);
+          await (await t.stop())("prior");
+          expect(await late("accepted")).toBeUndefined();
+          const pending = await t.state(t.id);
+          expect(pending).toMatchObject({
+            watching: false,
+            stoppedAt: expect.any(Date),
+            runId: "prior",
+            nextCheckAt: expect.any(Date),
+            pendingSend: { runId: "accepted", serverRevision: 7, messageId: "sent-accepted" },
+          });
+          expect(await requiresT3ControlRecovery(prisma)).toBe(true);
+          if (replaced) await (await t.send())("replacement");
+          const readThread = vi.fn();
+          const verifySend = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(true);
+          for (let i = 0; !replaced && i < 2; i++) {
+            await prisma.t3ThreadBinding.update({
+              where: { id: t.id },
+              data: { nextCheckAt: new Date(0) },
+            });
+            await pollT3Thread({ ...t.deps, readThread, verifySend }, t.id);
+            if (i === 0)
+              expect(await t.state(t.id)).toMatchObject({
+                watching: false,
+                nextCheckAt: expect.any(Date),
+              });
+          }
+          if (replaced) await pollT3Thread({ ...t.deps, readThread, verifySend }, t.id);
+          expect(readThread).not.toHaveBeenCalled();
+          expect(verifySend).toHaveBeenCalledTimes(replaced ? 0 : 2);
+          expect(await t.state(t.id)).toMatchObject({
+            pendingSend: null,
+            watching: true,
+            stoppedAt: null,
+            runId: replaced ? "replacement" : "accepted",
+            messageId: replaced ? "sent-replacement" : "sent-accepted",
+          });
+          expect(await t.wakes()).toHaveLength(0);
+        },
+      );
+
+      it.each(["interrupted", "newer"] as const)(
+        "only suppresses the named interrupt when the local run is behind (%s)",
+        async (outcome) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const delayed = await t.send();
+          expect(await (await t.stop())("actual")).toBe(false);
+          expect(await t.state(t.id)).toMatchObject({
+            watching: true,
+            runId: "prior",
+            interruptedRunId: "actual",
+          });
+          expect(await requiresT3ControlRecovery(prisma)).toBe(true);
+          expect(await delayed("actual")).toBeUndefined();
+          if (outcome === "newer") await (await t.send())("newer");
+          await applyT3Observation(
+            t.deps,
+            t.id,
+            observation({
+              source: "read",
+              status: outcome === "newer" ? "completed" : "interrupted",
+              latestRunId: outcome === "newer" ? "newer" : "actual",
+              activeRunId: null,
+            }),
+          );
+          expect(await t.state(t.id)).toMatchObject(
+            outcome === "newer"
+              ? { runId: "newer", terminalRunId: "newer", interruptedRunId: null }
+              : {
+                  runId: "actual",
+                  watching: false,
+                  nextCheckAt: null,
+                  stoppedAt: expect.any(Date),
+                  interruptedRunId: null,
+                },
+          );
+          expect(await t.wakes()).toHaveLength(outcome === "newer" ? 1 : 0);
         },
       );
 

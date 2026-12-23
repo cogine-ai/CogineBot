@@ -7,8 +7,8 @@ import type {
 } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { T3SessionInput } from "@rakazo/contracts";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
 import {
@@ -27,6 +27,8 @@ import {
   applyT3Observation,
   emptyT3Watch,
   observesDifferentWorkPoolRun,
+  reconcileT3Send,
+  type T3SendVerifier,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import {
@@ -384,6 +386,7 @@ export type T3PollDeps = {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "append" | "notify">;
   readThread: T3ThreadReader;
+  verifySend?: T3SendVerifier;
   /** True while the push stream is delivering changes, so reads only reconcile. */
   pushHealthy?: () => boolean;
   /** Optional post-completion deterministic verification & bounded auto-retry hook for Cloud T3. */
@@ -398,8 +401,21 @@ export type T3PollDeps = {
  */
 export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise<void> {
   const binding = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } });
-  if (!binding?.watching) return;
+  if (!binding) return;
   const now = Date.now();
+  if (!binding.watching) {
+    if (
+      binding.pendingSend &&
+      deps.verifySend &&
+      binding.stoppedAt &&
+      binding.nextCheckAt &&
+      binding.nextCheckAt.getTime() <= now + 1000 &&
+      (!binding.controlLeaseUntil || binding.controlLeaseUntil.getTime() <= now)
+    ) {
+      await reconcileT3Send(deps, binding, deps.verifySend);
+    }
+    return;
+  }
   if (binding.nextCheckAt && binding.nextCheckAt.getTime() > now + 1000) {
     // Woken early, for instance by a replaced job; the row says when the next look is due.
     await deps.jobs
@@ -721,7 +737,10 @@ export async function reconcileT3ThreadWatches(
 ): Promise<void> {
   const due = await runAsSystem("find T3 thread watches that are due", () =>
     deps.prisma.t3ThreadBinding.findMany({
-      where: { watching: true, nextCheckAt: { lte: new Date(Date.now() - 30_000) } },
+      where: {
+        OR: [{ watching: true }, { pendingSend: { not: Prisma.DbNull }, stoppedAt: { not: null } }],
+        nextCheckAt: { lte: new Date(Date.now() - 30_000) },
+      },
       orderBy: { nextCheckAt: "asc" },
       take: 100,
       select: { id: true },

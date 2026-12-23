@@ -7,8 +7,15 @@ import type { WorkRequest } from "./use-work-resource";
 export async function boardContext(call: WorkRequest) {
   const me = await call<MobileMe>("me");
   if (me.ticketBoardEnabled !== true) return null;
-  const bots = await call<MobileBot[]>("bots/list");
-  return bots.map((b) => ({ key: b.id, label: b.name }));
+  const bots = (await call<MobileBot[]>("bots/list")).filter(
+    (bot) => !bot.archivedAt && (!bot.spaceId || bot.spaceId === me.spaceId),
+  );
+  const choice = (bot: MobileBot) => ({ key: bot.id, label: bot.name });
+  // Shared Bots can already own tickets, but only their owner can assign new work.
+  return {
+    bots: bots.map(choice),
+    assignees: bots.filter((bot) => bot.chatAccess?.kind !== "member").map(choice),
+  };
 }
 
 export function boardOptions() {

@@ -179,6 +179,21 @@ function makeDeps(
   };
 }
 
+function expectDeferredCheck(deps: ReturnType<typeof makeDeps>) {
+  expect(deps.jobs.enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "t3.thread.watch",
+      availableAt: expect.any(Date),
+    }),
+  );
+  expect(deps.releaseWatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      where: expect.objectContaining({ watching: false, stoppedAt: expect.any(Date) }),
+      data: { nextCheckAt: expect.any(Date) },
+    }),
+  );
+}
+
 describe("adaptive Cloud T3 polling schedule", () => {
   it("recognizes synthetic Cloud T3 server ids and ramps interval smoothly", () => {
     const id = cloudIdentity("bot-1", "comp-1").id;
@@ -289,13 +304,15 @@ describe("t3-session-control authorization & binding sync", () => {
     { activeRunId: "run-2", status: "interrupted", accepted: false },
     { activeRunId: "run-2", status: "idle", accepted: false },
     { activeRunId: "run-2", environmentId: "env-2", accepted: false },
-    { activeRunId: null, accepted: false },
+    { activeRunId: null, accepted: false, pending: true },
+    { activeRunId: null, latestRunId: "run-2", status: "completed", accepted: true },
+    { activeRunId: null, latestRunId: "run-2", status: "interrupted", accepted: false },
     { activeRunId: "run-2", threadId: "other", accepted: false },
     { activeRunId: "run-2", link: "https://app.t3.codes/threads/env-2/mcp%3At1", accepted: false },
-    { activeRunId: "run-2", blocked: true, accepted: false },
+    { activeRunId: "run-2", blocked: true, accepted: false, pending: true },
   ])(
     "checks the live run before rearming after a stop (%#)",
-    async ({ accepted, blocked, ...thread }) => {
+    async ({ accepted, blocked, pending, ...thread }) => {
       const deps = makeDeps({
         nonCloudServer: true,
         botMcpAllowedTools: blocked ? ["t3_thread_send"] : ["t3_thread_read", "t3_thread_send"],
@@ -315,7 +332,8 @@ describe("t3-session-control authorization & binding sync", () => {
           code: "SERVICE_UNAVAILABLE",
           message: "T3 accepted the message. Check the session before sending again.",
         });
-      expect(deps.jobs.enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(deps.jobs.enqueue).toHaveBeenCalledTimes(accepted || pending ? 1 : 0);
+      if (pending) expectDeferredCheck(deps);
     },
   );
 
@@ -339,7 +357,7 @@ describe("t3-session-control authorization & binding sync", () => {
       code: "SERVICE_UNAVAILABLE",
     });
     expect(deps.rules).toHaveBeenCalledTimes(3);
-    expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+    expectDeferredCheck(deps);
   });
 
   it("uses a new read deadline for a late send without ignoring caller cancellation", async () => {
@@ -363,7 +381,7 @@ describe("t3-session-control authorization & binding sync", () => {
       ok: false,
     });
     expect(cancelled.executed).toHaveLength(1);
-    expect(cancelled.jobs.enqueue).not.toHaveBeenCalled();
+    expectDeferredCheck(cancelled);
   });
 
   it("dispatches t3_thread_send and re-arms binding watch with fast poll", async () => {
@@ -480,6 +498,26 @@ describe("t3-session-control authorization & binding sync", () => {
         where: expect.objectContaining({ id: "bind-1", workPoolRunId: null }),
       }),
     );
+    expect(deps.executed).toHaveLength(0);
+  });
+
+  it("does not report an unrecorded interruption as complete", async () => {
+    const deps = makeDeps({
+      executeResult: {
+        structuredContent: { threadId: "other", runId: "run-1", status: "interrupted" },
+      },
+    });
+    expect(await deps.controller.interrupt(makeBinding())).toMatchObject({
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: "T3 accepted the stop. Check the session before trying again.",
+    });
+    expect(deps.bindingUpdate).not.toHaveBeenCalled();
+  });
+
+  it("does not read a replacement server while reconciling an accepted send", async () => {
+    const deps = makeDeps();
+    expect(await deps.controller.verifySend(makeBinding(), "run-2", 2)).toBeUndefined();
     expect(deps.executed).toHaveLength(0);
   });
 

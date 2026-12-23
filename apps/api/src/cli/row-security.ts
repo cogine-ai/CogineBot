@@ -82,9 +82,10 @@ async function main(): Promise<void> {
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.bots'::pg_catalog.regclass
               AND attname = 'teamRestricted' AND NOT attisdropped
           ) AS teams, (
-            SELECT count(*) = 3 FROM pg_catalog.pg_attribute
+            SELECT count(*) = 5 FROM pg_catalog.pg_attribute
             WHERE attrelid = pg_catalog.to_regclass('public.t3_thread_bindings')
-              AND attname IN ('controlSequence', 'appliedControlSequence', 'controlLeaseUntil')
+              AND attname IN ('controlSequence', 'appliedControlSequence', 'controlLeaseUntil',
+                              'pendingSend', 'interruptedRunId')
               AND NOT attisdropped
           ) AS controls`;
         if (t3Target && !schema?.controls) throw new Error("T3 control migrations are missing");

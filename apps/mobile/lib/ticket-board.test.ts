@@ -10,6 +10,50 @@ it.each([false, undefined])(
     expect(call.mock.calls).toEqual([["me"]]);
   },
 );
+it("keeps shared names for existing tickets but only offers active owned assignees in this space", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ticketBoardEnabled: true, spaceId: "a" })
+    .mockResolvedValueOnce([
+      {
+        id: "shared",
+        name: "Shared",
+        spaceId: "a",
+        chatAccess: { kind: "member", grant: null, canWithdraw: false, revision: "first" },
+      },
+      {
+        id: "own",
+        name: "Owner",
+        spaceId: "a",
+        chatAccess: { kind: "creator", shared: false, revision: "first" },
+      },
+      { id: "legacy", name: "Legacy" },
+      { id: "archived", name: "Former", archivedAt: "yesterday" },
+      { id: "foreign", name: "Elsewhere", spaceId: "b" },
+    ]);
+  const assignable = [
+    { key: "own", label: "Owner" },
+    { key: "legacy", label: "Legacy" },
+  ];
+  expect(await boardContext(call)).toEqual({
+    bots: [{ key: "shared", label: "Shared" }, ...assignable],
+    assignees: assignable,
+  });
+});
+it("does not offer a create target to a member with only shared Bots", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ticketBoardEnabled: true })
+    .mockResolvedValueOnce([
+      {
+        id: "shared",
+        name: "Shared",
+        chatAccess: { kind: "member", grant: null, canWithdraw: false, revision: "first" },
+      },
+    ]);
+  expect(await boardContext(call)).toMatchObject({ assignees: [] });
+});
+
 it("only writes edited fields and never auto-assigns an unassigned ticket", () => {
   const original: Ticket = {
     id: "one",
