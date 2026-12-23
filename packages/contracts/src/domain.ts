@@ -10,6 +10,7 @@ import {
 } from "./cloudflare-ai-gateway.js";
 import { ThreadMessageSchema } from "./events.js";
 import { Id, IsoDate, MemoryScope, RunStatus, SandboxKind } from "./ids.js";
+import { ImageGenerationProtocolSchema } from "./image-generation.js";
 import {
   McpHeadersSchema,
   McpRemoteEndpointSchema,
@@ -1437,6 +1438,7 @@ export const ModelSettingsSchema = z
     images: z.boolean().optional(),
     maxImagesPerPrompt: z.number().int().min(1).max(1000).optional(),
     reasoning: z.boolean().optional(),
+    imageGeneration: ImageGenerationProtocolSchema.optional(),
   })
   .refine((value) => modelOutputLeavesInputRoom(value.maxTokens, value.contextWindow), {
     message: "Maximum output tokens must leave room for input",
@@ -1510,7 +1512,7 @@ export const ModelCredentialSchema = z.object({
 export type ModelCredential = z.infer<typeof ModelCredentialSchema>;
 
 export const ModelCredentialReferenceSchema = z.object({
-  kind: z.enum(["bot", "routine", "backup", "space-default", "run", "steering"]),
+  kind: z.enum(["bot", "routine", "backup", "space-default", "image-default", "run", "steering"]),
   id: z.string(),
   name: z.string(),
   spaceId: Id,

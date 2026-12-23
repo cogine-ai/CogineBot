@@ -8397,3 +8397,31 @@ msgstr "Ma conversation"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "Vérifier"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "Génération d’images"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "Utiliser la connexion actuelle"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "La connexion d’image sélectionnée n’est pas disponible."
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "Impossible d’enregistrer le modèle d’image"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "Pas un modèle d’image"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "Chat multimodal (/v1/chat/completions)"

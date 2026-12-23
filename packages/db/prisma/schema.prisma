@@ -319,6 +319,9 @@ model SpaceMember {
   approvalModelRevision Int              @default(0)
   approvalModelOverride Boolean?
   approvalModelScopeHistory Json @default("[]")
+  imageModelProvider String?
+  imageModelId String?
+  imageModelCredentialId String?
   aiDataConsents AiDataConsent[]
   backupModels SpaceBackupModel[]
 

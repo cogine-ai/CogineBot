@@ -54,7 +54,10 @@ function fixture(options: { webOrigin?: string; billed?: boolean; provider?: str
     routine: { findMany: vi.fn(async () => []) },
     run: { findMany: vi.fn(async () => []) },
     steeringMessage: { findMany: vi.fn(async () => []) },
-    spaceMember: { findMany: vi.fn(async () => [{ spaceId: actor.spaceId }]) },
+    spaceMember: {
+      findMany: vi.fn(async () => [{ spaceId: actor.spaceId }]),
+      updateMany: vi.fn(async () => ({ count: 0 })),
+    },
     spaceBackupModel: {
       findMany: vi.fn(async () => []),
       deleteMany: vi.fn(async () => {

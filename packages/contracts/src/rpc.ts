@@ -195,6 +195,10 @@ import {
 import { HistorySourceReferencesSchema, HistorySourceSchema } from "./history.js";
 import { Id, IsoDate } from "./ids.js";
 import {
+  SetSpaceImageModelInputSchema,
+  SpaceImageModelSettingsSchema,
+} from "./image-generation.js";
+import {
   IntegrationProviderConfigSchema,
   IntegrationSetupStateSchema,
 } from "./integration-settings.js";
@@ -578,6 +582,10 @@ export const appContract = {
       .output(ModelConnectResultSchema)
       .errors({ BAD_REQUEST: { data: ModelConnectInferenceRejectionSchema.optional() } }),
     saveModelSettings: oc.input(ModelSettingsSaveSchema).output(z.object({ ok: z.literal(true) })),
+    imageModelSettings: oc.output(SpaceImageModelSettingsSchema),
+    setImageModel: oc
+      .input(SetSpaceImageModelInputSchema)
+      .output(z.object({ ok: z.literal(true) })),
     probeOpenAiCompatible: oc
       .input(
         z.object({

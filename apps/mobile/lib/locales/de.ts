@@ -938,6 +938,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Submit: "Absenden",
   "Supports images": "Unterstützt Bilder",
   "Supports thinking": "Unterstützt Denkmodus",
+  "Supports image generation": "Unterstützt Bilderzeugung",
   "Switching…": "Wird gewechselt…",
   "The final page may not load. Paste its URL or code here.":
     "Die letzte Seite lädt womöglich nicht. Füge ihre URL oder ihren Code hier ein.",
@@ -1783,4 +1784,12 @@ export const DE_MESSAGES: Record<string, string> = {
     "Ich brauche T3 Code, um an deinem Code zu arbeiten. Verbinde es hier, dann mache ich weiter.",
   "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
     "Ich bin Chief. Ich kann Bots dazuholen, die mit dir Entwicklungsaufgaben übernehmen:\n\n**Produkt** macht aus deiner Idee eine Spezifikation.\n\n**Entwicklung** schreibt den Code mit T3 Code auf diesem Computer.\n\n**Tests** prüft, ob alles funktioniert, und meldet Fehler.\n\nSag mir, was du vorhast, und ich richte sie ein.",
+  "Image generation": "Bildgenerierung",
+  "Use current connection": "Aktuelle Verbindung verwenden",
+  "Not an image model": "Kein Bildmodell",
+  "Images API (/v1/images)": "Images API (/v1/images)",
+  "Chat multimodal (/v1/chat/completions)": "Chat multimodal (/v1/chat/completions)",
+  "Selected image connection is unavailable.":
+    "Die ausgewählte Bildverbindung ist nicht verfügbar.",
+  "Could not save image model": "Bildmodell konnte nicht gespeichert werden",
 };

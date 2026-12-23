@@ -106,6 +106,7 @@ export * from "./holding-reconciler.js";
 export * from "./holding-tools.js";
 export * from "./home.js";
 export * from "./host-aware-sandbox.js";
+export * from "./image-generation/index.js";
 export * from "./infisical-secret-store.js";
 export * from "./installed-connectors.js";
 export * from "./integration-provider-settings.js";

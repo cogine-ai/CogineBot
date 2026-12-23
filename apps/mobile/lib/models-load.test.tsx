@@ -392,6 +392,7 @@ beforeEach(() => {
     if (procedure === "models/credentials") return [credential];
     if (procedure === "models/references") return { references: [] };
     if (procedure === "models/backups") return [];
+    if (procedure === "models/imageModelSettings") return { choice: null, options: [] };
     if (procedure === "autoReview/modelDefaults")
       return approvalDefaults({ model: null, revision: 0 });
     if (procedure === "autoReview/modelOptions") return [];
@@ -3442,3 +3443,115 @@ it.each([
     expect(calls()).toHaveLength(2);
   },
 );
+
+it("configures Space image generation model and per-model compatible image protocol on mobile", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  let currentChoice: {
+    provider: string;
+    modelId: string;
+    modelCredentialId: string;
+  } | null = null;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+    if (procedure === "models/imageModelSettings") {
+      return {
+        choice: currentChoice,
+        options: [
+          {
+            provider: "openai",
+            providerName: "OpenAI",
+            modelId: "gpt-image-2",
+            modelLabel: "GPT Image 2",
+            credentialId: "cred-openai-img",
+            connectionLabel: "Studio Key",
+            revision: 4,
+          },
+        ],
+      };
+    }
+    if (procedure === "models/setImageModel") {
+      const payload = input as {
+        choice: {
+          provider: string;
+          modelId: string;
+          modelCredentialId: string;
+          expectedRevision: number;
+        } | null;
+      };
+      currentChoice = payload.choice
+        ? {
+            provider: payload.choice.provider,
+            modelId: payload.choice.modelId,
+            modelCredentialId: payload.choice.modelCredentialId,
+          }
+        : null;
+      return { ok: true };
+    }
+    if (procedure === "models/saveModelSettings") {
+      return { ...credential, connectionRevision: 8 };
+    }
+    return normal(procedure, input, options);
+  });
+
+  await act(async () => root.render(<Models />));
+
+  // 1. Space-level Image generation picker
+  const spaceImagePicker = container.querySelector<HTMLSelectElement>(
+    '[data-testid="image-model-settings-rows"] select[aria-label="Image generation"]',
+  );
+  expect(spaceImagePicker).not.toBeNull();
+  const gptImageOption = [...spaceImagePicker!.options].find(
+    (opt) => opt.text === "OpenAI · GPT Image 2",
+  );
+  expect(gptImageOption).toBeDefined();
+  await act(async () => {
+    spaceImagePicker!.value = gptImageOption!.value;
+    spaceImagePicker!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(state.rpc).toHaveBeenCalledWith("models/setImageModel", {
+    choice: {
+      provider: "openai",
+      modelId: "gpt-image-2",
+      modelCredentialId: "cred-openai-img",
+      expectedRevision: 4,
+    },
+  });
+
+  // 2. Per-model OpenAI-compatible protocol picker ("", "images-api", "chat-completions")
+  const panelToggle = [
+    ...container.querySelectorAll<HTMLButtonElement>('[data-testid="model-settings-panel"] button'),
+  ].find((btn) => btn.getAttribute("aria-label") === "Advanced");
+  expect(panelToggle).toBeDefined();
+  await act(async () => panelToggle!.click());
+
+  const protocolPicker = container.querySelector<HTMLSelectElement>(
+    '[data-testid="model-settings-panel"] select[aria-label="Image generation"]',
+  );
+  expect(protocolPicker).not.toBeNull();
+  expect([...protocolPicker!.options].map((o) => o.text)).toEqual([
+    "Not an image model",
+    "Images API (/v1/images)",
+    "Chat multimodal (/v1/chat/completions)",
+  ]);
+  await act(async () => {
+    protocolPicker!.value = "chat-completions";
+    protocolPicker!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const panelSaveBtn = [
+    ...container.querySelectorAll<HTMLButtonElement>('[data-testid="model-settings-panel"] button'),
+  ].find((btn) => btn.textContent === "Save");
+  expect(panelSaveBtn).toBeDefined();
+  await act(async () => panelSaveBtn!.click());
+  expect(state.rpc).toHaveBeenCalledWith(
+    "models/saveModelSettings",
+    expect.objectContaining({
+      credentialId: credential.id,
+      modelId: "model-a",
+      settings: expect.objectContaining({
+        imageGeneration: "chat-completions",
+      }),
+    }),
+    expect.objectContaining({
+      requestContext: expect.any(Object),
+    }),
+  );
+});

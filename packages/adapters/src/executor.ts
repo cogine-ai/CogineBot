@@ -500,6 +500,11 @@ import {
   updateHoldingFromTool,
 } from "./holding-tools.js";
 import {
+  recoverCommittedGeneratedImage,
+  resolveRunImageTarget,
+  runGenerateImageTool,
+} from "./image-generation/index.js";
+import {
   assertConnectorToolArgs,
   CATALOG_EXECUTE,
   CATALOG_LOAD,
@@ -3953,6 +3958,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             (await deps.workPool?.canReportMessage(workPoolRun).catch(() => false)),
         );
         let reportStatus = run.workPoolReportStatus;
+        const imageTarget = await resolveRunImageTarget({
+          prisma: deps.prisma,
+          secretStore: deps.secretStore,
+          userId: run.userId,
+          spaceId: run.spaceId,
+          activeProvider: runModelProvider,
+          activeModelId: runModelId,
+          activeCredentialId: resolved.modelCredentialId,
+          activeStoredSecret: resolved.storedSecret,
+          activeApiKey: resolved.apiKey,
+          activeBaseUrl: resolved.baseUrl,
+          activeHeaders: resolved.headers,
+          activeAuthorize: resolved.authorize,
+          registerSecrets: (values) => runSecrets.push(...values),
+        });
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
@@ -3978,6 +3998,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             t3ProjectInspectEnabled: Boolean(
               dedicatedT3 && directOwnedChat && !cloudWake && desktop,
             ),
+            imageGenerationEnabled: Boolean(imageTarget),
             disabledBuiltinTools: [...disabledBuiltinTools],
           }),
           // Cross-owner agent connections only exist for chat-linked bots.
@@ -6193,8 +6214,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ));
           const generationNeedsApproval =
             generation?.success === true && (await credentialGenerationNeedsApproval());
+          const taintedCustomImageNeedsApproval =
+            name === "generate_image" &&
+            imageTarget?.driver === "openai-compatible" &&
+            (await trust.isTainted());
           const requiresMandatoryApproval =
             requiresUnattendedApproval ||
+            taintedCustomImageNeedsApproval ||
             generationNeedsApproval ||
             Boolean(ownSettings) ||
             routineUpdateGated ||
@@ -7230,6 +7256,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? result
               : ((await completedPageWrite()) ?? uncertainEffectResult(name));
           };
+          const recoverGeneratedImageWrite = async (effect: { id: string; status: string }) => {
+            if (name !== "generate_image" || effect.status !== "executing") return undefined;
+            const result = await recoverCommittedGeneratedImage(
+              deps.prisma,
+              { spaceId: run.spaceId, userId: run.userId, trigger: run.trigger },
+              effect.id,
+              args,
+            );
+            if (!result) return undefined;
+            return (await completeEffect(deps, effect.id, "executing", result))
+              ? result
+              : uncertainEffectResult(name);
+          };
           const loadTaskLogin = (loginName: string) =>
             findRunLogin(deps.prisma, deps.secretStore, run, runId, loginName);
           const recoverSubmittedLogin = async (effect: { id: string; result?: unknown }) => {
@@ -7345,6 +7384,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 const recovered =
                   (await recoverSubmittedLogin(current)) ??
                   (await recoverPageWrite(current)) ??
+                  (await recoverGeneratedImageWrite(current)) ??
                   (await recoverMemoryWrite(current));
                 if (recovered !== undefined) return recovered;
                 return settleUncertainEffect(
@@ -7655,6 +7695,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               const recovered =
                 (await recoverSubmittedLogin(applied.effect)) ??
                 (await recoverPageWrite(applied.effect)) ??
+                (await recoverGeneratedImageWrite(applied.effect)) ??
                 (await recoverMemoryWrite(applied.effect));
               if (recovered !== undefined) return recovered;
               const recovery = await interruptedEffectRecovery(applied.effect.result);
@@ -7673,7 +7714,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           } else if (needsApproval && applied) {
             return requestApproval();
-          } else if (bypassApproval && applied && usesIntendedClaim) {
+          } else if (
+            (bypassApproval || name === "generate_image") &&
+            applied &&
+            usesIntendedClaim
+          ) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
@@ -8057,6 +8102,64 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (completed !== undefined) return completed;
               throw error;
             }
+          }
+          if (name === "generate_image") {
+            const sourceBlocks = Array.isArray(sourceMessage?.blocks)
+              ? (sourceMessage.blocks as MessageBlock[])
+              : undefined;
+            const result = await runGenerateImageTool(
+              {
+                deps: {
+                  prisma: deps.prisma,
+                  artifacts: deps.artifacts,
+                  notify: (targetThreadId, eventSeq, firstResponseRunId) =>
+                    deps.events.notify(targetThreadId, eventSeq, firstResponseRunId),
+                },
+                run: {
+                  id: run.id,
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  threadId: run.threadId,
+                  trigger: run.trigger,
+                  parentRunId: run.parentRunId,
+                },
+                bot: { id: bot.id },
+                thread: { groupId: thread.groupId },
+                sourceMessageBlocks: sourceBlocks,
+                target: imageTarget,
+                secrets: runSecrets,
+                isTainted: () => trust.isTainted(),
+                claimedApproval,
+                effectId: applied?.effect.id,
+                executionId,
+                lease: { owner: workerId, fence },
+                context,
+                shouldMirrorToWorkspace: runComputer.ready !== undefined,
+                readWorkspaceBytes: async (relativePath) => {
+                  const read = await readWorkspaceFile(deps, {
+                    context,
+                    computer: () => runComputer.get(),
+                    computerMode,
+                    botId: bot.id,
+                    filePath: relativePath,
+                  });
+                  return "error" in read ? { error: read.error } : { bytes: read.bytes };
+                },
+                writeWorkspaceBytes: async (relativePath, bytes) => {
+                  workspaceCheckpoint.markDirty();
+                  await deps.sandbox.writeFile(
+                    await runComputer.get(),
+                    {
+                      path: resolveBotWorkspacePath(computerMode, bot.id, relativePath),
+                      content: bytes,
+                    },
+                    context,
+                  );
+                },
+              },
+              args,
+            );
+            return finish(result, "error" in result ? "error" : "result");
           }
           if (name === "render_plot") {
             if (args.charts !== undefined) {
@@ -11342,6 +11445,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           trace.markFirst("first_tool_call_ms");
           let toolStatus: "ok" | "error" | "paused" = "ok";
           let toolResultChars = 0;
+          let toolOutcome: unknown;
           let finishFailure:
             | ((result: { error: string }, outcome: "error") => Promise<unknown>)
             | undefined;
@@ -11353,12 +11457,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               toolStatus = "error";
               reportedComputerBusy = true;
               const result = repeatedBusyErrorResult();
+              toolOutcome = result;
               if (trace.enabled) toolResultChars = JSON.stringify(result).length;
               return result;
             }
             const res = await dispatchTool(name, args, executionId, route, observer, (finish) => {
               finishFailure = finish;
             });
+            toolOutcome = res;
             if (COMPUTER_BUSY_GUARD_TOOLS.has(name) && toolResultError(res) === undefined) {
               consecutiveComputerBusyErrors = 0;
               lastComputerBusyError = undefined;
@@ -11412,7 +11518,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (args.bot_id === undefined ||
                 args.bot_id === null ||
                 String(args.bot_id).trim() === "");
-            if (toolResultTaintsRun(name) && !ownProfile) trust.state.tainted = true;
+            if (toolResultTaintsRun(name, toolOutcome) && !ownProfile) trust.state.tainted = true;
             if (trace.enabled) {
               trace.recordTool({
                 name,

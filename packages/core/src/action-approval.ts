@@ -194,8 +194,18 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "write_file",
 ]);
 
-export function toolResultTaintsRun(toolName: string): boolean {
-  return !OWN_STATE_RESULT_TOOLS.has(toolName);
+export function toolResultTaintsRun(toolName: string, result?: unknown): boolean {
+  if (OWN_STATE_RESULT_TOOLS.has(toolName)) return false;
+  if (
+    toolName === "generate_image" &&
+    result !== null &&
+    typeof result === "object" &&
+    (result as { ok?: unknown }).ok === true &&
+    !("error" in result)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const MEMORY_WRITE_TOOLS = new Set(["remember", "save_memory", "save_shared_memory"]);

@@ -1126,6 +1126,7 @@ export const RU_MESSAGES: Record<string, string> = {
     "Добавьте провайдера голосовой связи в настройках голоса.",
   Advanced: "Расширенные",
   "Supports thinking": "Поддерживает рассуждения",
+  "Supports image generation": "Поддерживает генерацию изображений",
   "Reasoning effort": "Уровень рассуждений",
   Default: "По умолчанию",
   "Maximum output tokens": "Максимум выходных токенов",
@@ -1770,4 +1771,12 @@ export const RU_MESSAGES: Record<string, string> = {
     "Для работы с вашим кодом мне нужен T3 Code. Подключите его здесь, и я продолжу.",
   "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
     "Я Chief. Я могу подключить ботов, которые помогут вам с разработкой:\n\n**Продукт** превратит вашу идею в спецификацию.\n\n**Разработка** напишет код через T3 Code на этом компьютере.\n\n**Тестирование** запустит код и сообщит об ошибках.\n\nРасскажите, что вы создаёте, и я настрою этих ботов.",
+  "Image generation": "Генерация изображений",
+  "Use current connection": "Использовать текущее подключение",
+  "Not an image model": "Не модель изображений",
+  "Images API (/v1/images)": "Images API (/v1/images)",
+  "Chat multimodal (/v1/chat/completions)": "Мультимодальный чат (/v1/chat/completions)",
+  "Selected image connection is unavailable.":
+    "Выбранное подключение для генерации изображений недоступно.",
+  "Could not save image model": "Не удалось сохранить модель изображений",
 };

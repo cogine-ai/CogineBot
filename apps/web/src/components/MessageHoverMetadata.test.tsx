@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { MessageHoverMetadata } from "./MessageHoverMetadata";
 
 describe("MessageHoverMetadata", () => {
-  it("places bot actions flush to the right of the bubble", () => {
+  it("places bot actions flush to the bottom-right of the bubble", () => {
     const html = renderToStaticMarkup(
       <MessageHoverMetadata side="end">
         <div data-testid="message-actions" />
@@ -13,10 +13,10 @@ describe("MessageHoverMetadata", () => {
     expect(html).toContain('data-testid="message-hover-rail"');
     expect(html).toContain("start-full");
     expect(html).toContain("ms-1");
-    expect(html).toContain("top-1/2");
-    expect(html).toContain("-translate-y-1/2");
+    expect(html).toContain("bottom-0");
+    expect(html).not.toContain("top-1/2");
+    expect(html).not.toContain("-translate-y-1/2");
     expect(html).not.toContain("ms-1.5");
-    expect(html).not.toContain("bottom-0");
     expect(html).not.toContain("<time");
     expect(html).toContain("opacity-0");
     expect(html).toContain("@media(hover:hover)_and_(pointer:fine)");
@@ -52,7 +52,6 @@ describe("MessageHoverMetadata", () => {
     for (const html of [bot, user]) {
       expect(html).toContain("[@media(hover:none)]:static");
       expect(html).toContain("[@media(hover:none)]:w-full");
-      expect(html).toContain("[@media(hover:none)]:translate-y-0");
     }
     expect(bot).toContain("[@media(hover:none)]:justify-start");
     expect(user).toContain("[@media(hover:none)]:justify-end");
@@ -67,5 +66,17 @@ describe("MessageHoverMetadata", () => {
 
     expect(html).toContain("pointer-events-auto opacity-100");
     expect(html).not.toContain("group-hover/message:opacity-100");
+  });
+
+  it("keeps desktop actions beside the message without in-flow hover height jumps", () => {
+    const html = renderToStaticMarkup(
+      <MessageHoverMetadata compact side="end">
+        <div data-testid="message-actions" />
+      </MessageHoverMetadata>,
+    );
+
+    expect(html).toContain("start-full ms-1");
+    expect(html).not.toContain("@max-[800px]/chat");
+    expect(html).not.toContain("group-hover/message:h-auto");
   });
 });
