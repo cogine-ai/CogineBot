@@ -8,24 +8,35 @@ import type {
   MessagingStatus,
 } from "@rakazo/contracts";
 import {
+  BotAvatar,
   Button,
+  DEFAULT_GROK_BOT_COLOR,
   Dialog,
   DialogClose,
   DialogContent,
   DialogTitle,
-  NativeSelect,
-  NativeSelectOption,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@rakazo/ui-web";
-import { XIcon } from "lucide-react";
+import { Check, ChevronRight, Copy, Hash, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { providerLabel } from "../lib/messaging";
 import { createSpaceRpc, currentSpaceSelectionGeneration, selectedSpaceId } from "../lib/rpc";
 import { ExternalConversationSettings } from "./ExternalConversationSettings";
+import { LarkMessagingSettings } from "./LarkMessagingSettings";
 import { SlackWorkspaceSettings } from "./SlackWorkspaceSettings";
 
 function hasRequestVersion({ requestVersion }: MessagingAgentConnection): boolean {
   return Number.isInteger(requestVersion) && requestVersion >= 1 && requestVersion <= 2_147_483_647;
+}
+
+function shortenAddress(address: string): string {
+  if (address.length <= 16) return address;
+  return `${address.slice(0, 8)}…${address.slice(-4)}`;
 }
 
 export function MessagingSettingsOverlay({
@@ -61,6 +72,11 @@ export function MessagingSettingsOverlay({
   } | null>(null);
   const [pollError, setPollError] = useState(false);
   const [pollRevision, setPollRevision] = useState(0);
+  const [larkBotName, setLarkBotName] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  const [secondaryOpen, setSecondaryOpen] = useState(false);
+  const autoOpenedSecondary = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const selection = selectedSpaceId();
   const generation = currentSpaceSelectionGeneration();
@@ -103,6 +119,10 @@ export function MessagingSettingsOverlay({
   const installationApi = useMemo(() => {
     const { list, attempt, start, pause, cancel, remove } = rpc.messaging.installations;
     return { list, attempt, start, pause, cancel, remove };
+  }, [rpc]);
+  const larkApi = useMemo(() => {
+    const { get, save, remove } = rpc.messaging.lark;
+    return { get, save, remove };
   }, [rpc]);
   useLayoutEffect(() => {
     committed.current = binding;
@@ -225,8 +245,6 @@ export function MessagingSettingsOverlay({
     pollController.current?.abort();
     setActionBusy(true);
     setError(null);
-    // A displayed code must always match the current selection and link
-    // state; the link action re-sets it after issuing.
     setLinkCode(null);
     let mutationCompleted = false;
     try {
@@ -242,7 +260,6 @@ export function MessagingSettingsOverlay({
           failure instanceof ORPCError &&
           failure.code === "NOT_FOUND"
         ) {
-          // A new request version requires a new decision after refreshing.
           await refresh(controller.signal).catch(() => undefined);
         }
       }
@@ -255,89 +272,177 @@ export function MessagingSettingsOverlay({
     }
   }
 
+  const botById = new Map(bots.map((bot) => [bot.id, bot]));
   const agentByIdentity = new Map(status?.identities.map((i) => [i.id, i.botName]) ?? []);
+  const selectedLinkBot = bots.find((bot) => bot.id === linkBotId) ?? null;
+
+  function localizedProvider(provider: string): string {
+    if (provider === "lark") return t`Feishu`;
+    return providerLabel(provider);
+  }
+
   function channelMeta(channel: MessagingChannelMembership): string {
+    const statusLabel =
+      channel.status === "invited"
+        ? t`Pending`
+        : channel.status === "declined"
+          ? t`Declined`
+          : channel.status === "left"
+            ? t`Left`
+            : undefined;
     return [
-      providerLabel(channel.provider),
-      // Only meaningful once a second chat app is linked: the same group can
-      // then hold two of the caller's memberships, one per agent.
+      localizedProvider(channel.provider),
       agentByIdentity.size > 1 ? agentByIdentity.get(channel.identityId) : undefined,
-      channel.status,
-      String(channel.memberCount),
+      statusLabel,
+      t`${channel.memberCount} members`,
     ]
       .filter(Boolean)
       .join(" · ");
   }
 
-  const content = (
-    <div data-testid={embedded ? "messaging-settings" : undefined}>
-      {error ? <p className="mt-4 text-[13px] text-destructive">{error}</p> : null}
-      <SlackWorkspaceSettings
-        key={`${ownerKey}:${spaceId}:${generation}`}
-        api={installationApi}
-        bots={bots}
-        current={isCurrent}
-        outcome={slackOutcome}
-      />
+  const hasSecondaryActivity = connections.length > 0 || externalConversations.length > 0;
 
-      <section className="mt-6 min-w-0">
-        <h3 className="text-sm font-semibold text-foreground">
-          <Trans>Chat apps</Trans>
-        </h3>
-        {status ? (
-          <p className="mt-3 text-[13px] text-muted-foreground/70">
-            {status.providers.map(providerLabel).join(" · ")}
-          </p>
-        ) : null}
+  useEffect(() => {
+    if (hasSecondaryActivity && !autoOpenedSecondary.current) {
+      autoOpenedSecondary.current = true;
+      setSecondaryOpen(true);
+    }
+  }, [hasSecondaryActivity]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const content = (
+    <div
+      className={embedded ? "w-full min-w-0 space-y-7 pb-6" : "min-w-0 max-w-2xl space-y-7 pb-6"}
+      data-testid={embedded ? "messaging-settings" : undefined}
+    >
+      {error ? (
+        <div
+          role="alert"
+          className="rounded-xl bg-destructive/8 px-4 py-2.5 text-[13px] text-destructive"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {/* Level 1 (Hero): Primary messaging platform connection */}
+      <div className="space-y-3">
+        <LarkMessagingSettings
+          key={`lark:${ownerKey}:${spaceId}:${generation}`}
+          api={larkApi}
+          current={isCurrent}
+          onSummaryChange={(next) =>
+            setLarkBotName(next?.configured ? (next.botName?.replace(/\s+/g, " ") ?? null) : null)
+          }
+          onChanged={async () => {
+            await refresh();
+          }}
+        />
+        <SlackWorkspaceSettings
+          key={`${ownerKey}:${spaceId}:${generation}`}
+          api={installationApi}
+          bots={bots}
+          current={isCurrent}
+          outcome={slackOutcome}
+        />
+      </div>
+
+      {/* Level 2 (Core flat rows matching General / Approvals settings) */}
+      <section className="min-w-0">
+        <div className="flex items-center justify-between border-b border-border/80 pb-2.5">
+          <h3 className="text-[13.5px] font-semibold text-foreground">
+            <Trans>Chat apps</Trans>
+          </h3>
+          {status?.providers.length ? (
+            <span className="text-[12px] font-medium text-foreground/60">
+              {status.providers.map(localizedProvider).join(" · ")}
+            </span>
+          ) : null}
+        </div>
+
         {status?.identities.length ? (
-          <ul className="mt-3 space-y-3">
-            {status.identities.map((identity) => (
-              <li
-                key={identity.id}
-                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
-              >
-                <span>
-                  {providerLabel(identity.provider)} · {identity.address}{" "}
-                  <span className="text-[12px] text-muted-foreground/70">→ {identity.botName}</span>
-                </span>
-                <Button
-                  variant="secondary"
-                  className="rounded-full"
-                  onClick={() =>
-                    void act(() => rpc.messaging.identities.unlink({ identityId: identity.id }))
-                  }
+          <ul className="divide-y divide-border/60">
+            {status.identities.map((identity) => {
+              const bot = botById.get(identity.botId);
+              return (
+                <li
+                  key={identity.id}
+                  className="flex min-h-[58px] items-center justify-between gap-3 py-2.5"
                 >
-                  <Trans>Unlink</Trans>
-                </Button>
-              </li>
-            ))}
+                  <div className="flex min-w-0 items-center gap-3">
+                    <BotAvatar
+                      identity={identity.botId}
+                      color={bot?.color ?? DEFAULT_GROK_BOT_COLOR}
+                      size={34}
+                      className="shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-[14px] font-medium text-foreground">
+                        {identity.botName}
+                      </p>
+                      <p className="truncate text-[12px] text-foreground/60">
+                        {localizedProvider(identity.provider)} ·{" "}
+                        <span className="font-mono text-foreground/70" title={identity.address}>
+                          {shortenAddress(identity.address)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 shrink-0 rounded-lg px-2.5 text-xs text-foreground/70 hover:text-destructive"
+                    onClick={() =>
+                      void act(() => rpc.messaging.identities.unlink({ identityId: identity.id }))
+                    }
+                  >
+                    <Trans>Unlink</Trans>
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         ) : (
-          <p className="mt-3 text-[14px] text-foreground/75">
+          <p className="py-3 text-[13px] text-foreground/60">
             <Trans>No chat apps linked yet.</Trans>
           </p>
         )}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <NativeSelect
-            aria-label={t`Bot to link`}
-            value={linkBotId}
-            onChange={(event) => {
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+          <Select
+            value={linkBotId || null}
+            onValueChange={(value) => {
               linkVersion.current += 1;
               linkActionController.current?.abort();
               pollController.current?.abort();
-              setLinkBotId(event.target.value);
+              setLinkBotId(value ?? "");
               setLinkCode(null);
             }}
           >
-            <NativeSelectOption value="">{t`Choose a bot…`}</NativeSelectOption>
-            {bots.map((bot) => (
-              <NativeSelectOption key={bot.id} value={bot.id}>
-                {bot.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            <SelectTrigger
+              aria-label={t`Bot to link`}
+              className="h-8 min-w-[168px] rounded-lg border-border bg-background px-2.5 text-[13px] text-foreground"
+            >
+              <SelectValue placeholder={t`Choose a bot…`}>
+                {selectedLinkBot ? selectedLinkBot.name : t`Choose a bot…`}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              {bots.map((bot) => (
+                <SelectItem key={bot.id} value={bot.id}>
+                  {bot.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button
-            className="rounded-full"
+            variant="outline"
+            size="sm"
+            className="h-8 rounded-lg px-3.5 text-xs font-medium text-foreground disabled:opacity-45"
             disabled={!linkBotId || !status?.providers.length || actionBusy}
             onClick={() =>
               void act(async () => {
@@ -368,16 +473,76 @@ export function MessagingSettingsOverlay({
             <Trans>Link a chat app</Trans>
           </Button>
         </div>
-        {linkCode ? (
-          <p className="mt-3 text-[14px] text-foreground/75" data-testid="messaging-link-code">
-            <Trans>
-              Send <span className="font-mono text-foreground">{linkCode.code}</span> to the line
-              from your chat app within 10 minutes. You'll get a confirmation reply once linked.
-            </Trans>
+
+        {status?.identities.length ? (
+          <p className="mt-2 text-[12px] text-foreground/55">
+            <Trans>Pairing another bot with the same chat account replaces its current link.</Trans>
           </p>
         ) : null}
+
+        {linkCode ? (
+          <div className="mt-3 rounded-xl bg-success/8 px-4 py-3">
+            <p
+              className="text-[12.5px] leading-relaxed text-foreground/85"
+              data-testid="messaging-link-code"
+            >
+              {larkBotName && status?.providers.length === 1 && status.providers[0] === "lark" ? (
+                <Trans>
+                  Send this code in a direct message to the bot{" "}
+                  <span className="font-semibold text-foreground">{larkBotName}</span> within 10
+                  minutes. You'll get a confirmation reply once linked.
+                </Trans>
+              ) : (
+                <Trans>
+                  Send <span className="font-mono text-foreground">{linkCode.code}</span> to the
+                  line from your chat app within 10 minutes. You'll get a confirmation reply once
+                  linked.
+                </Trans>
+              )}
+            </p>
+            <div className="mt-2.5 flex items-center gap-2">
+              <code className="rounded-lg bg-background px-3 py-1 font-mono text-[15px] font-semibold tracking-wider text-foreground ring-1 ring-border/70">
+                {linkCode.code}
+              </code>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 gap-1.5 rounded-lg bg-background px-3 text-xs"
+                onClick={() => {
+                  const clipboard = navigator.clipboard;
+                  if (!clipboard?.writeText) return;
+                  void clipboard
+                    .writeText(linkCode.code)
+                    .then(() => {
+                      if (!isCurrent()) return;
+                      setCodeCopied(true);
+                      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+                      copyTimer.current = window.setTimeout(() => {
+                        copyTimer.current = null;
+                        setCodeCopied(false);
+                      }, 2_000);
+                    })
+                    .catch(() => undefined);
+                }}
+              >
+                {codeCopied ? (
+                  <>
+                    <Check className="size-3.5" />
+                    <Trans>Copied</Trans>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" />
+                    <Trans>Copy</Trans>
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {linkCode && pollError ? (
-          <div role="status" className="mt-2 text-[13px] text-muted-foreground">
+          <div role="status" className="mt-2 text-[12px] text-muted-foreground">
             <Trans>Could not check the connection.</Trans>{" "}
             <Button variant="ghost" size="xs" onClick={() => setPollRevision((value) => value + 1)}>
               <Trans>Retry</Trans>
@@ -386,32 +551,49 @@ export function MessagingSettingsOverlay({
         ) : null}
       </section>
 
-      <section className="mt-5 rounded-xl border border-border px-4 py-4">
-        <h3 className="text-sm font-semibold text-foreground">
-          <Trans>Channels</Trans>
-        </h3>
+      <section className="min-w-0">
+        <div className="flex items-center gap-2 border-b border-border/80 pb-2.5">
+          <h3 className="text-[13.5px] font-semibold text-foreground">
+            <Trans>Channels</Trans>
+          </h3>
+          {channels.length > 0 ? (
+            <span className="text-[12px] font-medium text-foreground/55">{channels.length}</span>
+          ) : null}
+        </div>
+
         {channels.length === 0 ? (
-          <p className="mt-3 text-[13px] text-muted-foreground/70">
+          <p className="py-3 text-[13px] text-foreground/60">
             <Trans>No group chats yet.</Trans>
           </p>
         ) : (
-          <ul className="mt-3 space-y-3">
+          <ul className="divide-y divide-border/60">
             {channels.map((channel) => (
               <li
                 key={channel.id}
-                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
+                className="flex min-h-[54px] items-center justify-between gap-3 py-2"
               >
-                <span>
-                  {channel.name ?? t`Group`}{" "}
-                  <span className="text-[12px] text-muted-foreground/70">
-                    {channelMeta(channel)}
+                <div className="flex min-w-0 items-center gap-3">
+                  <span
+                    aria-hidden="true"
+                    className="grid size-8 shrink-0 place-items-center rounded-lg border border-border/80 bg-background text-foreground/75"
+                  >
+                    <Hash className="size-4" />
                   </span>
-                </span>
-                <span className="flex gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-[14px] font-medium text-foreground">
+                      {channel.name ?? t`Group`}
+                    </p>
+                    <p className="truncate text-[12px] text-foreground/60">
+                      {channelMeta(channel)}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
                   {channel.status === "invited" ? (
                     <>
                       <Button
-                        className="rounded-full"
+                        size="sm"
+                        className="h-7 rounded-lg px-2.5 text-xs"
                         onClick={() =>
                           void act(() =>
                             rpc.messaging.channels.respond({
@@ -424,8 +606,9 @@ export function MessagingSettingsOverlay({
                         <Trans>Approve</Trans>
                       </Button>
                       <Button
-                        variant="secondary"
-                        className="rounded-full"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 rounded-lg px-2.5 text-xs"
                         onClick={() =>
                           void act(() =>
                             rpc.messaging.channels.respond({
@@ -441,8 +624,9 @@ export function MessagingSettingsOverlay({
                   ) : null}
                   {channel.status === "approved" ? (
                     <Button
-                      variant="secondary"
-                      className="rounded-full"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 rounded-lg px-2.5 text-xs text-foreground/70 hover:text-destructive"
                       onClick={() =>
                         void act(() => rpc.messaging.channels.leave({ membershipId: channel.id }))
                       }
@@ -450,151 +634,177 @@ export function MessagingSettingsOverlay({
                       <Trans>Leave</Trans>
                     </Button>
                   ) : null}
-                </span>
+                </div>
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      <section className="mt-5 rounded-xl border border-border px-4 py-4">
-        <h3 className="text-sm font-semibold text-foreground">
-          <Trans>Agent connections</Trans>
-        </h3>
-        {connections.length === 0 ? (
-          <p className="mt-3 text-[13px] text-muted-foreground/70">
-            <Trans>No agent connections yet.</Trans>
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-3">
-            {connections.map((connection) => (
-              <li
-                key={connection.id}
-                className="flex items-center justify-between gap-3 text-[14px] text-foreground/75"
-              >
-                <span>
-                  {connection.peerOwnerLabel}
-                  {"'s "}
-                  {connection.peerBotName}{" "}
-                  <span className="text-[12px] text-muted-foreground/70">{connection.status}</span>
-                </span>
-                <span className="flex gap-2">
-                  {connection.status === "pending" && connection.incoming ? (
-                    <>
-                      <Button
-                        className="rounded-full"
-                        disabled={!hasRequestVersion(connection)}
-                        onClick={() =>
-                          void act(
-                            () =>
-                              rpc.messaging.connections.respond({
-                                connectionId: connection.id,
-                                requestVersion: connection.requestVersion,
-                                accept: true,
-                              }),
-                            "connection",
-                          )
-                        }
-                      >
-                        <Trans>Approve</Trans>
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        className="rounded-full"
-                        disabled={!hasRequestVersion(connection)}
-                        onClick={() =>
-                          void act(
-                            () =>
-                              rpc.messaging.connections.respond({
-                                connectionId: connection.id,
-                                requestVersion: connection.requestVersion,
-                                accept: false,
-                              }),
-                            "connection",
-                          )
-                        }
-                      >
-                        <Trans>Decline</Trans>
-                      </Button>
-                    </>
-                  ) : null}
-                  {connection.status === "approved" ? (
-                    <Button
-                      variant="secondary"
-                      className="rounded-full"
-                      disabled={!hasRequestVersion(connection)}
-                      onClick={() =>
-                        void act(
-                          () =>
-                            rpc.messaging.connections.revoke({
-                              connectionId: connection.id,
-                              requestVersion: connection.requestVersion,
-                            }),
-                          "connection",
-                        )
-                      }
-                    >
-                      <Trans>Revoke</Trans>
-                    </Button>
-                  ) : null}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {/* Level 3 (Quiet collapsible disclosure when empty, matching General -> Advanced) */}
+      <details
+        open={secondaryOpen}
+        onToggle={(event) => setSecondaryOpen(event.currentTarget.open)}
+        className="group border-t border-border/80 pt-1"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-2.5 text-[13.5px] font-medium text-foreground/85 transition-colors hover:text-foreground">
+          <span>
+            <Trans>More collaboration</Trans>
+            <span className="ml-2 text-[12px] font-normal text-foreground/55">
+              {t`Agent connections`} · {t`Team conversations`}
+            </span>
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 shrink-0 text-foreground/55 transition-transform group-open:rotate-90"
+          />
+        </summary>
 
-      <section className="mt-5 rounded-xl border border-border px-4 py-4">
-        <h3 className="text-sm font-semibold text-foreground">
-          <Trans>Team conversations</Trans>
-        </h3>
-        {externalConversations.length === 0 ? (
-          <p className="mt-3 text-[13px] text-muted-foreground/70">
-            <Trans>No team conversations yet.</Trans>
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-3">
-            {externalConversations.map((conversation) => {
-              const bot = bots.find((candidate) => candidate.id === conversation.botId);
-              const open = settingsConversationId === conversation.id;
-              return (
-                <li key={conversation.id} className="text-[14px] text-foreground/75">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate">
-                      {conversation.displayName || t`External conversation`}
-                      <span className="ml-2 text-[12px] text-muted-foreground/70">
-                        {providerLabel(conversation.provider)}
-                      </span>
+        <div className="space-y-5 pt-2">
+          <section className="min-w-0">
+            <h3 className="text-[12px] font-medium text-muted-foreground">
+              <Trans>Agent connections</Trans>
+            </h3>
+            {connections.length === 0 ? (
+              <p className="mt-1.5 text-[13px] text-muted-foreground/80">
+                <Trans>No agent connections yet.</Trans>
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-border/60">
+                {connections.map((connection) => (
+                  <li
+                    key={connection.id}
+                    className="flex min-h-[48px] items-center justify-between gap-3 py-2 text-[13.5px]"
+                  >
+                    <span className="min-w-0 truncate text-foreground">
+                      {connection.peerOwnerLabel}
+                      {"'s "}
+                      {connection.peerBotName}{" "}
+                      <span className="text-[12px] text-muted-foreground">{connection.status}</span>
                     </span>
-                    <Button
-                      variant="secondary"
-                      className="rounded-full"
-                      onClick={() => setSettingsConversationId(open ? null : conversation.id)}
-                    >
-                      {open ? <Trans>Close</Trans> : <Trans>Settings</Trans>}
-                    </Button>
-                  </div>
-                  {open && bot ? (
-                    <div className="mt-4 rounded-lg border border-border px-3 py-3">
-                      <ExternalConversationSettings
-                        conversation={conversation}
-                        bot={bot}
-                        onSave={async (policy) => {
-                          await rpc.externalConversations.updatePolicy({
-                            externalConversationId: conversation.id,
-                            ...policy,
-                          });
-                          await refresh();
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                    <span className="flex shrink-0 gap-1.5">
+                      {connection.status === "pending" && connection.incoming ? (
+                        <>
+                          <Button
+                            size="sm"
+                            className="h-7 rounded-lg px-2.5 text-xs"
+                            disabled={!hasRequestVersion(connection)}
+                            onClick={() =>
+                              void act(
+                                () =>
+                                  rpc.messaging.connections.respond({
+                                    connectionId: connection.id,
+                                    requestVersion: connection.requestVersion,
+                                    accept: true,
+                                  }),
+                                "connection",
+                              )
+                            }
+                          >
+                            <Trans>Approve</Trans>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="h-7 rounded-lg px-2.5 text-xs"
+                            disabled={!hasRequestVersion(connection)}
+                            onClick={() =>
+                              void act(
+                                () =>
+                                  rpc.messaging.connections.respond({
+                                    connectionId: connection.id,
+                                    requestVersion: connection.requestVersion,
+                                    accept: false,
+                                  }),
+                                "connection",
+                              )
+                            }
+                          >
+                            <Trans>Decline</Trans>
+                          </Button>
+                        </>
+                      ) : null}
+                      {connection.status === "approved" ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-destructive"
+                          disabled={!hasRequestVersion(connection)}
+                          onClick={() =>
+                            void act(
+                              () =>
+                                rpc.messaging.connections.revoke({
+                                  connectionId: connection.id,
+                                  requestVersion: connection.requestVersion,
+                                }),
+                              "connection",
+                            )
+                          }
+                        >
+                          <Trans>Revoke</Trans>
+                        </Button>
+                      ) : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="min-w-0">
+            <h3 className="text-[12px] font-medium text-muted-foreground">
+              <Trans>Team conversations</Trans>
+            </h3>
+            {externalConversations.length === 0 ? (
+              <p className="mt-1.5 text-[13px] text-muted-foreground/80">
+                <Trans>No team conversations yet.</Trans>
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-border/60">
+                {externalConversations.map((conversation) => {
+                  const bot = bots.find((candidate) => candidate.id === conversation.botId);
+                  const open = settingsConversationId === conversation.id;
+                  return (
+                    <li key={conversation.id} className="py-2 text-[13.5px]">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate text-foreground">
+                          {conversation.displayName || t`External conversation`}
+                          <span className="ml-2 text-[12px] text-muted-foreground">
+                            {localizedProvider(conversation.provider)}
+                          </span>
+                        </span>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="h-7 shrink-0 rounded-lg px-2.5 text-xs"
+                          onClick={() => setSettingsConversationId(open ? null : conversation.id)}
+                        >
+                          {open ? <Trans>Close</Trans> : <Trans>Settings</Trans>}
+                        </Button>
+                      </div>
+                      {open && bot ? (
+                        <div className="mt-3 rounded-xl bg-muted/35 px-3.5 py-3">
+                          <ExternalConversationSettings
+                            conversation={conversation}
+                            bot={bot}
+                            onSave={async (policy) => {
+                              await rpc.externalConversations.updatePolicy({
+                                externalConversationId: conversation.id,
+                                ...policy,
+                              });
+                              await refresh();
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+      </details>
     </div>
   );
   if (embedded) return content;
@@ -608,22 +818,22 @@ export function MessagingSettingsOverlay({
     >
       <DialogContent
         data-testid="messaging-settings"
+        className="flex max-h-[82vh] max-w-2xl flex-col gap-0 overflow-hidden p-0"
         showCloseButton={false}
-        className="rk-scroll block max-h-[calc(100%-2rem)] w-[640px] overflow-y-auto rounded-2xl p-6 sm:max-h-[calc(100%-5rem)] sm:max-w-[calc(100%-5rem)] sm:p-8"
       >
-        <div className="flex items-start justify-between gap-6">
-          <DialogTitle className="text-2xl font-medium text-foreground">
+        <div className="flex items-center justify-between border-b border-border px-6 py-4">
+          <DialogTitle className="text-base font-semibold">
             <Trans>Messaging</Trans>
           </DialogTitle>
           <DialogClose
-            aria-label={t`Close messaging settings`}
-            render={<Button variant="ghost" size="icon-sm" />}
-          >
-            <XIcon />
-          </DialogClose>
+            render={
+              <Button variant="ghost" size="icon-sm" aria-label={t`Close messaging settings`}>
+                <XIcon />
+              </Button>
+            }
+          />
         </div>
-
-        {content}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{content}</div>
       </DialogContent>
     </Dialog>
   );

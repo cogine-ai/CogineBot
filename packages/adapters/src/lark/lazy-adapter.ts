@@ -17,7 +17,10 @@ export interface LarkAdapterConfig {
   verificationToken: string;
   encryptKey: string;
   domain: Domain;
+  mode?: "webhook" | "websocket";
   httpInstance?: HttpInstance;
+  /** Called if the WebSocket client hits a terminal error after startup so its owner can rebuild it. */
+  onTerminalError?: (error: Error) => void;
 }
 
 export class LarkAdapterBase {
@@ -42,16 +45,23 @@ export class LarkAdapterBase {
   async removeReaction(): Promise<never> {
     throw new NotImplementedError("Lark reactions are not supported");
   }
+  groupName(_chatId: string): string | null {
+    return null;
+  }
 }
 
 /** Keeps both the implementation and official SDK out of unconfigured processes. */
 export class LazyLarkAdapter extends LarkAdapterBase implements Adapter {
   readonly name = "lark";
-  readonly incomingConfig = { events: "webhook", callbacks: "webhook" } as const;
+  readonly incomingConfig: { readonly events: "webhook" | "ws"; readonly callbacks: "webhook" };
   private loaded: Promise<LarkAdapter> | undefined;
   private implementation: LarkAdapter | undefined;
   constructor(readonly config: LarkAdapterConfig) {
     super();
+    this.incomingConfig = {
+      events: config.mode === "websocket" ? "ws" : "webhook",
+      callbacks: "webhook",
+    };
   }
   get userName() {
     return this.implementation?.userName ?? "lark";
@@ -71,6 +81,7 @@ export class LazyLarkAdapter extends LarkAdapterBase implements Adapter {
     await (await this.load()).initialize(chat);
   }
   async handleWebhook(request: Request, options?: WebhookOptions) {
+    if (this.config.mode === "websocket") return new Response("Forbidden", { status: 403 });
     return (await this.load()).handleWebhook(request, options);
   }
   async postMessage(threadId: string, message: AdapterPostableMessage) {
@@ -84,6 +95,9 @@ export class LazyLarkAdapter extends LarkAdapterBase implements Adapter {
   }
   async openDM(userId: string) {
     return (await this.load()).openDM(userId);
+  }
+  override groupName(chatId: string): string | null {
+    return this.implementation?.groupName(chatId) ?? null;
   }
   async disconnect() {
     await this.implementation?.disconnect();

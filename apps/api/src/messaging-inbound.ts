@@ -1031,17 +1031,25 @@ async function handleChannelEvent(
     const member = await deps.prisma.messagingChannelMember.findUnique({
       where: { channelId_address: { channelId: channel.id, address } },
     });
+    const autoApproveLarkOwner =
+      event.provider === "lark" && address === event.from && Boolean(identity);
     if (member) {
       // Compare against the current identity, not just null: unlinking
       // deletes the identity row but leaves this FK-free column pointing at
       // the dead id, so a re-link would otherwise never reattach and the
       // member would sit in the channel unreachable by every lookup.
       if (identity && member.identityId !== identity.id) {
+        const autoApprovePending =
+          autoApproveLarkOwner && member.status === "invited" && !member.identityId;
         await deps.prisma.messagingChannelMember.update({
           where: { id: member.id },
-          data: { identityId: identity.id },
+          data: {
+            identityId: identity.id,
+            ...(autoApprovePending ? { status: "approved" } : {}),
+          },
         });
-        if (member.status === "invited") await inviteMember(deps, channel, identity);
+        if (member.status === "invited" && !autoApprovePending)
+          await inviteMember(deps, channel, identity);
       }
       if (member.status === "left") {
         // Back in the group: restart the approval cycle.
@@ -1054,6 +1062,10 @@ async function handleChannelEvent(
       if (!identity) hasUnlinked = true;
       continue;
     }
+    // In Feishu/Lark groups the adapter only forwards explicit @mentions of the
+    // bot, so a linked owner @-mentioning their own bot is already an explicit
+    // opt-in; auto-approve on first contact instead of swallowing the message
+    // behind a DM YES roundtrip.
     // Upsert, not create: concurrent group webhooks race on the unique key.
     await deps.prisma.messagingChannelMember.upsert({
       where: { channelId_address: { channelId: channel.id, address } },
@@ -1061,12 +1073,12 @@ async function handleChannelEvent(
         channelId: channel.id,
         address,
         identityId: identity?.id ?? null,
-        status: "invited",
+        status: autoApproveLarkOwner ? "approved" : "invited",
       },
       update: {},
     });
-    if (identity) await inviteMember(deps, channel, identity);
-    else hasUnlinked = true;
+    if (identity && !autoApproveLarkOwner) await inviteMember(deps, channel, identity);
+    else if (!identity) hasUnlinked = true;
   }
 
   // Someone removed from the group must stop receiving its content.

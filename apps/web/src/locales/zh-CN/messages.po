@@ -9294,3 +9294,183 @@ msgstr "我的聊天"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "核对"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "App Secret"
+msgstr "App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Confirm disconnect"
+msgstr "确认断开"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark long connection configuration."
+msgstr "已保存飞书 / Lark 长连接配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connection mode"
+msgstr "接入方式"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not connect Feishu / Lark."
+msgstr "连接飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not disconnect Feishu / Lark."
+msgstr "断开飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Couldn't load Feishu / Lark settings."
+msgstr "无法加载飞书 / Lark 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Create a custom app in Feishu / Lark Open Platform, enable Bot capability, and copy its App ID and App Secret."
+msgstr "在飞书 / Lark 开放平台创建企业自建应用并开启机器人能力，复制 App ID 和 App Secret。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Disconnected Feishu / Lark."
+msgstr "已断开飞书 / Lark 连接。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key (optional)"
+msgstr "Encrypt Key（可选）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App ID."
+msgstr "请填写飞书 / Lark 的 App ID。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App Secret."
+msgstr "请填写飞书 / Lark 的 App Secret。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu"
+msgstr "飞书"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu (China)"
+msgstr "飞书（中国大陆）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu / Lark"
+msgstr "飞书 / Lark"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Lark (International)"
+msgstr "Lark（海外版）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved App Secret"
+msgstr "留空保持已保存的 App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Encrypt Key"
+msgstr "留空保持已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Verification Token"
+msgstr "留空保持已保存的 Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Loaded from environment variables. Save here to manage credentials in the app UI."
+msgstr "当前由环境变量加载；在此保存后即可直接在页面管理凭证。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Not configured"
+msgstr "未配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Region"
+msgstr "平台区域"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Required for Webhook mode"
+msgstr "Webhook 模式必填"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save & connect"
+msgstr "保存并连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save below, then link a bot under Chat apps and send the pairing code in a DM."
+msgstr "保存连接后，在下方「聊天应用」选择 Bot 关联，并在飞书私聊发送配对码即可在群里 @ 使用。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark Webhook configuration."
+msgstr "已保存飞书 / Lark Webhook 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, choose persistent long connection (recommended), add <0>im.message.receive_v1</0>, and publish a version."
+msgstr "在「事件与回调」选择使用长连接接收事件（推荐），添加 <0>im.message.receive_v1</0> 并发布版本。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token"
+msgstr "Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token is required for Webhook mode."
+msgstr "Webhook 模式必须填写 Verification Token。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verifying & connecting…"
+msgstr "正在校验并连接…"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Send this code in a direct message to the bot <0>{larkBotName}</0> within 10 minutes. You'll get a confirmation reply once linked."
+msgstr "请在 10 分钟内私聊机器人「<0>{larkBotName}</0>」发送以下配对码，关联成功后会收到确认回复："
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Configured"
+msgstr "已配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Long connection"
+msgstr "长连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connect your Feishu / Lark custom app via long connection."
+msgstr "填写飞书 / Lark 自建应用凭证，通过长连接快速接入。"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Declined"
+msgstr "已拒绝"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Left"
+msgstr "已退出"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "More collaboration"
+msgstr "更多协作"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "{0} members"
+msgstr "{0} 位成员"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Pairing another bot with the same chat account replaces its current link."
+msgstr "同一个聊天账号关联新 Bot 时，会替换该账号当前的绑定。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Removed saved settings. Using environment configuration."
+msgstr "已清除页面配置，当前改用环境变量配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Clear Encrypt Key"
+msgstr "清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Keep saved Encrypt Key"
+msgstr "保留已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key will be cleared on save"
+msgstr "保存后将清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Encrypt Key again, or clear it."
+msgstr "请重新填写 Encrypt Key，或点击「清除 Encrypt Key」。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr "在「事件与回调」填写请求地址 <0>{0}</0>，添加 <1>im.message.receive_v1</1> 并发布版本。"

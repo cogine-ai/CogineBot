@@ -6,6 +6,9 @@ import {
   createVoiceProvider,
   deletePushToken,
   isScratchpadStatus,
+  LarkConfigForbiddenError,
+  LarkConfigValidationError,
+  LarkCredentialVerificationError,
   listScratchpadItems,
   listSpaceBotCredentialMetadata,
   mapScratchpadItem,
@@ -1350,6 +1353,72 @@ export function createRouter(deps: RouterDeps) {
           ),
         };
       }),
+      lark: {
+        get: authed.messaging.lark.get.handler(async ({ context }) => {
+          if (!deps.larkMessagingSettings) {
+            return {
+              configured: false,
+              source: "none" as const,
+              appId: null,
+              botName: null,
+              domain: "feishu" as const,
+              mode: "websocket" as const,
+              hasVerificationToken: false,
+              hasEncryptKey: false,
+              canManage: false,
+            };
+          }
+          return deps.larkMessagingSettings.summary(context.actor.userId);
+        }),
+        save: authed.messaging.lark.save.handler(async ({ context, input }) => {
+          if (!deps.larkMessagingSettings) {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Feishu/Lark configuration is unavailable.",
+            });
+          }
+          try {
+            return await deps.larkMessagingSettings.save(input, {
+              operationId: `messaging.lark.save:${context.actor.userId}`,
+              traceId: `messaging.lark.save:${context.actor.userId}`,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              signal: context.signal ?? new AbortController().signal,
+            });
+          } catch (error) {
+            if (error instanceof LarkConfigForbiddenError) {
+              throw new ORPCError("FORBIDDEN", { message: error.message });
+            }
+            if (
+              error instanceof LarkConfigValidationError ||
+              error instanceof LarkCredentialVerificationError
+            ) {
+              throw new ORPCError("BAD_REQUEST", { message: error.message });
+            }
+            throw error;
+          }
+        }),
+        remove: authed.messaging.lark.remove.handler(async ({ context }) => {
+          if (!deps.larkMessagingSettings) {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Feishu/Lark configuration is unavailable.",
+            });
+          }
+          try {
+            return await deps.larkMessagingSettings.remove({
+              operationId: `messaging.lark.remove:${context.actor.userId}`,
+              traceId: `messaging.lark.remove:${context.actor.userId}`,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              signal: context.signal ?? new AbortController().signal,
+            });
+          } catch (error) {
+            if (error instanceof LarkConfigForbiddenError) {
+              throw new ORPCError("FORBIDDEN", { message: error.message });
+            }
+            throw error;
+          }
+        }),
+      },
       link: {
         start: authed.messaging.link.start.handler(async ({ context, input }) => {
           const bot = await deps.prisma.bot.findFirst({

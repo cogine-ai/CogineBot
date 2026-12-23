@@ -17,8 +17,8 @@ import { createWorkerSecretStore } from "./secret-store.js";
 loadRootEnv();
 
 import {
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
+  canRunDynamicMessagingSurface,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createCloudT3Verifier,
@@ -40,6 +40,7 @@ import {
   createTicketChangeNotifier,
   createWebProvider,
   createWorkPoolTools,
+  DynamicMessagingSurface,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
@@ -48,8 +49,8 @@ import {
   InMemoryJobQueue,
   InstalledConnectorProvider,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
+  LarkMessagingSettings,
   LocalAgentHomeStore,
   LocalArtifactStore,
   loadWorkPoolConfig,
@@ -199,14 +200,22 @@ async function main() {
     : undefined;
   // pollInboundMessages stays false (the default) here: this process
   // only ever sends outbound (messaging.deliver jobs). It must never poll
-  // Telegram — that would steal the single getUpdates slot away from the
+  // Telegram or open a Feishu/Lark WebSocket — that would compete with the
   // API process, which is the one with the inbound sink actually wired up.
-  const messagingPlatforms = messagingPlatformsFromEnv(messagingEnvFromProcess(process.env));
-  const messaging = isMessagingSurfaceEnabled(messagingPlatforms, {
+  const messagingEnv = messagingEnvFromProcess(process.env);
+  const messagingPlatforms = messagingPlatformsFromEnv(messagingEnv);
+  const larkMessagingSettings = new LarkMessagingSettings(prisma, secrets, {
+    envFallback: messagingEnv,
+  });
+  const messaging = canRunDynamicMessagingSurface({
     deploymentModelConfigured,
     openSignup: process.env.MESSAGING_OPEN_SIGNUP === "true",
   })
-    ? new ChatSdkMessagingSurface(messagingPlatforms)
+    ? new DynamicMessagingSurface({
+        staticPlatforms: messagingPlatforms,
+        larkSettings: larkMessagingSettings,
+        pollInboundMessages: false,
+      })
     : undefined;
   const integrationSettings = new IntegrationProviderSettings(
     prisma,

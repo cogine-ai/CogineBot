@@ -32,9 +32,9 @@ import type {
 } from "@rakazo/adapters";
 import {
   applyMessagingOutboundStatus,
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
   ComposioConnector,
+  canRunDynamicMessagingSurface,
   connectorBatchApprovalFromEffect,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
@@ -55,6 +55,7 @@ import {
   createTicketChangeNotifier,
   createWebProvider,
   createWorkPoolTools,
+  DynamicMessagingSurface,
   deletePushToken,
   destroyBot,
   EmailEmulator,
@@ -67,8 +68,8 @@ import {
   InstalledConnectorProvider,
   IntegrationProviderSettings,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
+  LarkMessagingSettings,
   LocalAgentHomeStore,
   LocalArtifactStore,
   loadWorkPoolConfig,
@@ -478,18 +479,29 @@ async function buildApp(
     pipedreamOverride ??
     (isPipedreamEnabled(pipedreamConfig) ? new PipedreamConnector(pipedreamConfig) : undefined);
   // This process registers the inbound sink (messaging.onInbound below),
-  // so it's the one that must hold Telegram's live getUpdates connection —
-  // see messagingPlatformsFromEnv's docstring for why a second poller
-  // elsewhere (e.g. the worker) would actively break this.
+  // so it's the one that must hold Telegram's live getUpdates connection and
+  // Feishu/Lark's live WebSocket connection — see messagingPlatformsFromEnv's
+  // docstring for why a second poller elsewhere (e.g. the worker) would break this.
   const messagingPlatforms = messagingPlatformsFromEnv(env, { pollInboundMessages: true });
-  const messaging =
-    messagingOverride ??
-    (isMessagingSurfaceEnabled(messagingPlatforms, {
-      deploymentModelConfigured: env.deploymentModelConfigured,
-      openSignup: env.messagingOpenSignup,
-    })
-      ? new ChatSdkMessagingSurface(messagingPlatforms)
-      : undefined);
+  let dynamicMessaging: DynamicMessagingSurface | undefined;
+  const larkMessagingSettings = new LarkMessagingSettings(prisma, secrets, {
+    envFallback: env,
+    onChanged: async () => {
+      await dynamicMessaging?.reload();
+    },
+  });
+  const canRunDynamicMessaging = canRunDynamicMessagingSurface({
+    deploymentModelConfigured: env.deploymentModelConfigured,
+    openSignup: env.messagingOpenSignup,
+  });
+  if (!messagingOverride && canRunDynamicMessaging) {
+    dynamicMessaging = new DynamicMessagingSurface({
+      staticPlatforms: messagingPlatforms,
+      larkSettings: larkMessagingSettings,
+      pollInboundMessages: true,
+    });
+  }
+  const messaging: MessagingSurface | undefined = messagingOverride ?? dynamicMessaging;
   const localEmailEmulator =
     !emailOverride && !env.smtpUrl && env.emailEmulator
       ? new EmailEmulator((message) => {
@@ -821,9 +833,14 @@ async function buildApp(
     dataDir: env.dataDir,
     billing,
     messagingInstallations,
+    larkMessagingSettings: dynamicMessaging ? larkMessagingSettings : undefined,
     messaging: {
-      enabled: Boolean(messaging || slackProvider),
-      providers: messaging?.platforms().map((platform) => platform.provider) ?? [],
+      get enabled() {
+        return Boolean((messaging?.platforms().length ?? 0) > 0 || slackProvider);
+      },
+      get providers() {
+        return messaging?.platforms().map((platform) => platform.provider) ?? [];
+      },
       openSignup: env.messagingOpenSignup,
     },
     env: {
@@ -1363,7 +1380,7 @@ async function buildApp(
         sandbox: env.sandboxProvider,
         composio: Boolean(stack.composio),
         pipedream: Boolean(pipedream),
-        messaging: Boolean(messaging),
+        messaging: (messaging?.platforms().length ?? 0) > 0,
         email: email?.describe().id ?? null,
         billing: billingProvider?.describe().id ?? null,
         jobs: jobKind,

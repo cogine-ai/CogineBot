@@ -2049,4 +2049,167 @@ describe("teamChatSenderCanWakeMessageRoutines", () => {
       }),
     ).resolves.toBe(false);
   });
+
+  it("auto-approves a linked Lark owner on first group @mention without swallowing the message", async () => {
+    const larkIdentity = {
+      id: "mi-lark-1",
+      provider: "lark",
+      address: "ou-owner",
+      dmThreadId: "lark:b2MtZG0",
+      userId: "user-1",
+      spaceId: "ws-1",
+      botId: "bot-1",
+      verifiedAt: new Date(),
+      lastInboundAt: null,
+      outboundSinceInbound: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const deps = createDeps({ identity: larkIdentity });
+    const larkChannel = {
+      id: "ch-lark-1",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXA",
+      name: "研发群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    // First @mention in a new Feishu group by the linked owner auto-approves
+    // and wakes their bot immediately (no DM YES roundtrip).
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-1",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner",
+      fromLabel: "Zen",
+      channelName: "研发群",
+      participants: [],
+      content: "@Chief 查下生产状态",
+      mediaUrl: null,
+    });
+    expect(deps.outboundRows.some((row) => row.kind === "dm")).toBe(false);
+    expect(deps.outboundRows.some((row) => row.kind === "intro")).toBe(false);
+    const memberRow = await deps.prisma.messagingChannelMember.findUnique({
+      where: { channelId_address: { address: "ou-owner" } },
+    });
+    expect(memberRow).toMatchObject({ address: "ou-owner", status: "approved" });
+    expect(deps.sendUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: "bot-1",
+        trigger: "messaging",
+        blocks: [
+          expect.objectContaining({
+            kind: "channel_message",
+            provider: "lark",
+            channelId: "ch-lark-1",
+            fromAddress: "ou-owner",
+            text: "@Chief 查下生产状态",
+          }),
+        ],
+      }),
+    );
+    expect(deps.enqueue).toHaveBeenCalled();
+  });
+
+  it("does not wake any bot when an unlinked stranger @mentions in a Lark group", async () => {
+    const deps = createDeps();
+    const larkChannel = {
+      id: "ch-lark-stranger",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXAtMg",
+      name: "外部群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-stranger",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-stranger",
+      fromLabel: "Stranger",
+      channelName: "外部群",
+      participants: [],
+      content: "@Chief 帮我干活",
+      mediaUrl: null,
+    });
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: "run.continue" }),
+    );
+  });
+
+  it("auto-approves a Lark owner who @mentioned the group before linking", async () => {
+    const larkIdentity = {
+      id: "id-lark-prelink",
+      provider: "lark",
+      address: "ou-owner-prelink",
+      dmThreadId: "lark:b2MtZG0tMg",
+      userId: "u-1",
+      spaceId: "ws-1",
+      botId: "bot-1",
+      verifiedAt: new Date(),
+      lastInboundAt: null,
+      outboundSinceInbound: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const deps = createDeps({ identity: larkIdentity });
+    const larkChannel = {
+      id: "ch-lark-prelink",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXAtMw",
+      name: "产品群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    // Simulate a prior pre-link @mention that left an unattached invited row.
+    await deps.prisma.messagingChannelMember.upsert({
+      where: { channelId_address: { channelId: larkChannel.id, address: "ou-owner-prelink" } },
+      create: {
+        channelId: larkChannel.id,
+        address: "ou-owner-prelink",
+        identityId: null,
+        status: "invited",
+      },
+      update: {},
+    });
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-after-link",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner-prelink",
+      fromLabel: "Zen",
+      channelName: "产品群",
+      participants: [],
+      content: "@Chief 我绑好了",
+      mediaUrl: null,
+    });
+    expect(deps.outboundRows.some((row) => row.kind === "dm")).toBe(false);
+    const memberRow = await deps.prisma.messagingChannelMember.findUnique({
+      where: { channelId_address: { address: "ou-owner-prelink" } },
+    });
+    expect(memberRow).toMatchObject({
+      address: "ou-owner-prelink",
+      identityId: larkIdentity.id,
+      status: "approved",
+    });
+    expect(deps.sendUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ botId: "bot-1", trigger: "messaging" }),
+    );
+  });
 });

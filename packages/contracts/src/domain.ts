@@ -1240,6 +1240,35 @@ export const MessagingStatusSchema = z.object({
 });
 export type MessagingStatus = z.infer<typeof MessagingStatusSchema>;
 
+export const LarkMessagingDomainSchema = z.enum(["feishu", "lark"]);
+export type LarkMessagingDomain = z.infer<typeof LarkMessagingDomainSchema>;
+
+export const LarkMessagingModeSchema = z.enum(["websocket", "webhook"]);
+export type LarkMessagingMode = z.infer<typeof LarkMessagingModeSchema>;
+
+export const LarkMessagingConfigInputSchema = z.object({
+  appId: z.string().trim().min(1).max(128),
+  appSecret: z.string().trim().max(256).optional(),
+  domain: LarkMessagingDomainSchema.default("feishu"),
+  mode: LarkMessagingModeSchema.default("websocket"),
+  verificationToken: z.string().trim().max(256).optional(),
+  encryptKey: z.string().trim().max(256).optional(),
+});
+export type LarkMessagingConfigInput = z.infer<typeof LarkMessagingConfigInputSchema>;
+
+export const LarkMessagingConfigSummarySchema = z.object({
+  configured: z.boolean(),
+  source: z.enum(["db", "env", "none"]),
+  appId: z.string().nullable(),
+  botName: z.string().nullable(),
+  domain: LarkMessagingDomainSchema,
+  mode: LarkMessagingModeSchema,
+  hasVerificationToken: z.boolean(),
+  hasEncryptKey: z.boolean(),
+  canManage: z.boolean(),
+});
+export type LarkMessagingConfigSummary = z.infer<typeof LarkMessagingConfigSummarySchema>;
+
 export const MessagingChannelMembershipSchema = z.object({
   /** One row per linked identity: the same group can hold two of the caller's. */
   id: Id,
