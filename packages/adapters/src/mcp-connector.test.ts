@@ -2960,9 +2960,164 @@ describe("cloud T3 discovery cache", () => {
       // Closing clears the discovery cache without leaving dangling entries.
       await connector.close();
       expect(
-        (connector as unknown as { cloudDiscoveryCache: Map<string, unknown> }).cloudDiscoveryCache
-          .size,
+        (connector as unknown as { discoveryCache: Map<string, unknown> }).discoveryCache.size,
       ).toBe(0);
+    } finally {
+      await connector.close();
+    }
+  });
+});
+
+describe("MCP cross-run discovery cache and bounded concurrency", () => {
+  const makeContext = () => ({
+    operationId: "discovery",
+    traceId: "fixture",
+    spaceId: "w1",
+    userId: "u1",
+    botId: "bot-1",
+    signal: new AbortController().signal,
+  });
+
+  it("caches remote MCP tools across runs within TTL and invalidates on revision, allowlist, TTL, or forced check", async () => {
+    vi.useFakeTimers();
+    let listCalls = 0;
+    const server = { ...SHARED_SERVER, allowAllTools: true, allowedTools: [] as string[] };
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "remote-cache-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [
+              { name: "alpha", inputSchema: { type: "object" } },
+              { name: "beta", inputSchema: { type: "object" } },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [{ ...server }],
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, discoveryCacheTtlMs: 1_000 },
+    );
+    try {
+      const first = await connector.discoverTools(makeContext());
+      expect(first.map((tool) => tool.name)).toEqual(["mcp__demo__alpha", "mcp__demo__beta"]);
+      expect(listCalls).toBe(1);
+
+      // Hot consecutive run reuses cached catalog with zero extra tools/list round-trips.
+      const second = await connector.discoverTools(makeContext());
+      expect(second.map((tool) => tool.name)).toEqual(["mcp__demo__alpha", "mcp__demo__beta"]);
+      expect(listCalls).toBe(1);
+
+      // Explicit check() forces a fresh probe and refreshes the cache.
+      await connector.check({ ...server } as never, makeContext());
+      expect(listCalls).toBe(2);
+      await connector.discoverTools(makeContext());
+      expect(listCalls).toBe(2);
+
+      // Allowlist change invalidates cache immediately.
+      server.allowAllTools = false;
+      server.allowedTools = ["alpha"];
+      const narrowed = await connector.discoverTools(makeContext());
+      expect(narrowed.map((tool) => tool.name)).toEqual(["mcp__demo__alpha"]);
+      expect(listCalls).toBe(3);
+
+      // Advancing past TTL triggers a fresh probe.
+      await vi.advanceTimersByTimeAsync(1_001);
+      await connector.discoverTools(makeContext());
+      expect(listCalls).toBe(4);
+    } finally {
+      await connector.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps simultaneous MCP discoveries via maxConcurrentDiscoveries and serves warm follow-ups in 0 probes", async () => {
+    const servers = Array.from({ length: 12 }, (_, index) => ({
+      ...SHARED_SERVER,
+      id: `srv-${index}`,
+      serverId: `srv-${index}`,
+      slug: `s${index}`,
+      endpoint: `https://mcp-${index}.example.test/mcp`,
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let listCalls = 0;
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "pool-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [{ name: "ping", inputSchema: { type: "object" } }],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => servers,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, maxConcurrentDiscoveries: 3 },
+    );
+    try {
+      const cold = await connector.discoverTools(makeContext());
+      expect(cold.map((tool) => tool.name)).toEqual(
+        servers.map((server) => `mcp__${server.slug}__ping`),
+      );
+      expect(listCalls).toBe(12);
+      expect(maxInFlight).toBeLessThanOrEqual(3);
+      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+
+      // Warm second run serves all 12 servers from cache with 0 network calls.
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(cold.map((tool) => tool.name));
+      expect(listCalls).toBe(12);
     } finally {
       await connector.close();
     }
