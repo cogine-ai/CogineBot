@@ -37,7 +37,9 @@ function makeDeps(
 ) {
   const identity = cloudIdentity("bot-1", "comp-1");
   const executed: ConnectorCall[] = [];
-  const armWatch = vi.fn().mockResolvedValue({ count: 1 });
+  const reserveControl = vi
+    .fn()
+    .mockResolvedValue([{ id: "bind-1", runId: null, controlSequence: 1 }]);
   const bindingUpsert = vi.fn().mockResolvedValue({ id: "bind-1" });
   const bindingUpdate = vi.fn().mockResolvedValue({ id: "bind-1" });
   const serverId = options.nonCloudServer ? "srv-remote-1" : identity.id;
@@ -91,7 +93,7 @@ function makeDeps(
         ),
     },
     t3ThreadBinding: {
-      updateMany: armWatch,
+      updateManyAndReturn: reserveControl,
       upsert: bindingUpsert,
       findUnique: vi.fn().mockResolvedValue({
         id: "bind-1",
@@ -154,7 +156,7 @@ function makeDeps(
       cloudMode: options.cloudMode ?? "full-access",
     }),
     executed,
-    armWatch,
+    reserveControl,
     bindingUpsert,
     bindingUpdate,
     botMcpFindFirst,
@@ -243,7 +245,7 @@ describe("t3-session-control authorization & binding sync", () => {
       ok: false,
       code: "FORBIDDEN",
     });
-    expect(nonCloudDenied.armWatch).not.toHaveBeenCalled();
+    expect(nonCloudDenied.reserveControl).not.toHaveBeenCalled();
     expect(nonCloudDenied.botMcpFindFirst).toHaveBeenCalledWith({
       where: {
         botId: "bot-1",
@@ -257,7 +259,7 @@ describe("t3-session-control authorization & binding sync", () => {
 
   it("does not dispatch if recovery for a prepared session cannot be saved", async () => {
     const deps = makeDeps();
-    deps.armWatch.mockRejectedValueOnce(new Error("unavailable"));
+    deps.reserveControl.mockRejectedValueOnce(new Error("unavailable"));
     expect(await deps.controller.send(makeBinding(), "Start")).toMatchObject({
       ok: false,
       code: "SERVICE_UNAVAILABLE",
@@ -276,8 +278,27 @@ describe("t3-session-control authorization & binding sync", () => {
       environmentId: "env-1",
       message: "Add /api/health endpoint",
     });
-    expect(deps.armWatch).toHaveBeenCalledBefore(deps.bindingUpsert);
-    expect(deps.bindingUpsert).toHaveBeenCalledTimes(1);
+    expect(deps.reserveControl).toHaveBeenCalledBefore(deps.bindingUpsert);
+    expect(deps.bindingUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({ appliedControlSequence: 1, watching: true }),
+      }),
+    );
+  });
+
+  it("does not dispatch when the owner binding is missing or reassigned", async () => {
+    const deps = makeDeps();
+    deps.reserveControl.mockResolvedValue([]);
+    expect(await deps.controller.interrupt(makeBinding())).toMatchObject({
+      ok: false,
+      preDispatch: true,
+    });
+    expect(deps.reserveControl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "bind-1", workPoolRunId: null }),
+      }),
+    );
+    expect(deps.executed).toHaveLength(0);
   });
 
   it("dispatches t3_thread_interrupt and marks binding stopped", async () => {
@@ -286,7 +307,16 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(res).toEqual({ ok: true, status: "interrupted" });
     expect(deps.executed).toHaveLength(1);
     expect(deps.executed[0]!.route?.toolName).toBe("t3_thread_interrupt");
-    expect(deps.armWatch).not.toHaveBeenCalled();
+    expect(deps.reserveControl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { controlSequence: { increment: 1 } },
+      }),
+    );
+    expect(deps.bindingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ appliedControlSequence: 1, watching: false }),
+      }),
+    );
     expect(deps.bindingUpdate).toHaveBeenCalledTimes(1);
   });
 });

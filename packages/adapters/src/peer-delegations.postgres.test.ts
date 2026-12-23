@@ -33,7 +33,7 @@ import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
 import {
   applyT3Observation,
-  armPreparedT3Send,
+  beginT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
 } from "./t3-thread-binding.js";
@@ -614,7 +614,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     const request = await f.start((await f.request()).id);
     const binding = await f.binding(f.tester, { status: "idle", watching: false });
     const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() } };
-    await armPreparedT3Send(prisma, binding);
+    const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
     await applyT3Observation(deps, binding.id, {
       source: "push",
       status: "completed",
@@ -635,6 +635,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       toolName: "t3_thread_send",
       args: { threadId: binding.t3ThreadId },
       result: { runId: "first", status: "queued" },
+      dispatch,
       requestRunId: request.id,
     });
     expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where })).toMatchObject({

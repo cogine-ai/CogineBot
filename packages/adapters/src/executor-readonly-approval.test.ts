@@ -12343,8 +12343,8 @@ describe("watching T3 threads after a launch or send", () => {
   it("arms first-send recovery before a Bot dispatch even when the receipt is lost", async () => {
     const f = fixture({ name: "mcp__t3__t3_thread_send" });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
-    const arm = vi.fn().mockResolvedValue({ count: 1 });
-    Object.assign(f.prisma, { t3ThreadBinding: { updateMany: arm } });
+    const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    Object.assign(f.prisma, { t3ThreadBinding: { updateManyAndReturn: arm } });
     const send = vi.fn();
     f.execute.mockImplementationOnce(async function* (call) {
       await call.beforeDispatch!();
@@ -12558,7 +12558,12 @@ describe("stopping a T3 thread the Bot started", () => {
     const result = { structuredContent: { threadId: "t3-1", status: "interrupted" }, content: [] };
     const f = fixture({ name: "mcp__t3__t3_thread_interrupt" });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
-    f.execute.mockImplementation(async function* () {
+    const dispatch = { id: "binding", runId: "run-1", controlSequence: 7 };
+    Object.assign(f.prisma, {
+      t3ThreadBinding: { updateManyAndReturn: vi.fn().mockResolvedValue([dispatch]) },
+    });
+    f.execute.mockImplementation(async function* (call) {
+      await call.beforeDispatch!();
       yield outcome === "result"
         ? { type: "result" as const, data: result }
         : { type: "error" as const, message: "denied" };
@@ -12579,6 +12584,7 @@ describe("stopping a T3 thread the Bot started", () => {
       botId: f.runRecord.botId,
       serverId: "server-t3",
       toolName: "t3_thread_interrupt",
+      dispatch: { id: "binding", runId: "run-1", controlSequence: 7 },
       args: { threadId: "t3-1", runId: "run-1" },
       result,
     });

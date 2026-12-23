@@ -6,7 +6,7 @@ import { createScheduleFromTool } from "./schedule-tools.js";
 import {
   applyT3Observation,
   applyT3PushObservation,
-  armPreparedT3Send,
+  beginT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
@@ -195,9 +195,9 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         structuredContent: { threadId: "prepared", runId: null, status: null },
       });
       const binding = await t.state(id!);
-      await armPreparedT3Send(prisma, { ...binding, threadId: "different-chat" });
+      await beginT3Control(prisma, { ...binding, threadId: "different-chat" }, "t3_thread_send");
       expect((await t.state(id!)).watching).toBe(false);
-      await armPreparedT3Send(prisma, binding);
+      await beginT3Control(prisma, binding, "t3_thread_send");
       const armed = await t.state(id!);
       expect(armed).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
       const idle = observation({ status: "idle", latestRunId: null, activeRunId: null });
@@ -209,7 +209,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         nextCheckAt: null,
       });
       expect((await t.state(id!)).stoppedAt).toBeNull();
-      await armPreparedT3Send(prisma, binding);
+      await beginT3Control(prisma, binding, "t3_thread_send");
       const completion = observation({ status: "completed", activeRunId: null });
       expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(1);
       expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(0);
@@ -224,7 +224,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "prepared", runId: null, status: null },
         }))!;
         const binding = await t.state(id);
-        await armPreparedT3Send(prisma, binding);
+        await beginT3Control(prisma, binding, "t3_thread_send");
         const event = observation(
           status === "completed"
             ? { status, activeRunId: null }
@@ -280,6 +280,139 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         });
       },
     );
+
+    describe("control ordering", () => {
+      async function prepare() {
+        const t = await setup();
+        const id = (await t.bind("prepared", {
+          structuredContent: { threadId: "prepared", runId: null, status: null },
+        }))!;
+        const binding = await t.state(id);
+        const send = async () => {
+          const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
+          expect(dispatch).toBeDefined();
+          return (runId: string, messageId = `sent-${runId}`) =>
+            recordT3ThreadBinding(t.deps, {
+              spaceId: t.id,
+              userId: t.id,
+              botId: t.bot.id,
+              threadId: t.thread.id,
+              serverId: t.serverId,
+              toolName: "t3_thread_send",
+              args: { threadId: "prepared" },
+              result: { runId, status: "running", messageId },
+              dispatch,
+            });
+        };
+        const stop = async () => {
+          const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
+          expect(dispatch).toBeDefined();
+          return (runId?: string) =>
+            recordT3ThreadStop(t.deps, {
+              botId: t.bot.id,
+              serverId: t.serverId,
+              toolName: "t3_thread_interrupt",
+              args: { threadId: "prepared" },
+              result: { threadId: "prepared", status: "interrupted", runId },
+              dispatch,
+            });
+        };
+        const finish = async () => {
+          await applyT3Observation(
+            t.deps,
+            id,
+            observation({
+              status: "completed",
+              latestRunId: "second",
+              activeRunId: null,
+            }),
+          );
+          const current = await t.state(id);
+          expect(current.wakeRunId).toBeTruthy();
+          return current;
+        };
+        return { ...t, id, send, stop, finish };
+      }
+
+      it.each([true, false])(
+        "protects a successor wake when the newer receipt arrived first: %s",
+        async (registered) => {
+          const t = await prepare();
+          const first = await t.send();
+          const second = await t.send();
+          if (registered) await second("second");
+          const carrier = await t.finish();
+          const enqueued = t.enqueued.length;
+          await first("first");
+          expect(await t.state(t.id)).toEqual(carrier);
+          expect(t.enqueued).toHaveLength(enqueued);
+          if (!registered) await second("second");
+          expect(await t.state(t.id)).toMatchObject({
+            runId: "second",
+            wakeRunId: carrier.wakeRunId,
+            messageId: "sent-second",
+          });
+        },
+      );
+
+      it("keeps an interruption quiet until a new send is issued", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        expect(await (await t.stop())()).toBe(true);
+        await first("first");
+        expect(await t.state(t.id)).toMatchObject({
+          watching: false,
+          nextCheckAt: null,
+          stoppedAt: expect.any(Date),
+        });
+        expect(t.enqueued).toHaveLength(0);
+        await (await t.send())("second");
+        expect(await t.state(t.id)).toMatchObject({
+          runId: "second",
+          watching: true,
+          stoppedAt: null,
+        });
+      });
+
+      it.each([true, false])(
+        "ignores a late interrupt when the successor is registered: %s",
+        async (registered) => {
+          const t = await prepare();
+          await (await t.send())("first");
+          const stop = await t.stop();
+          const second = await t.send();
+          if (registered) await second("second");
+          const carrier = await t.finish();
+          expect(await stop()).toBe(false);
+          expect(await t.state(t.id)).toEqual(carrier);
+        },
+      );
+
+      it("does not retire an unrelated run named by an interrupt response", async () => {
+        const t = await prepare();
+        await (await t.send())("second");
+        expect(await (await t.stop())("first")).toBe(false);
+        expect((await t.state(t.id)).watching).toBe(true);
+      });
+
+      it("leaves the latest cursor in place when two sends continue one run", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        const second = await t.send();
+        await second("second");
+        const current = await t.state(t.id);
+        await first("second", "older");
+        expect(await t.state(t.id)).toEqual(current);
+      });
+
+      it("accepts an earlier success when the later send failed", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        await t.send();
+        await first("first");
+        expect(await t.state(t.id)).toMatchObject({ runId: "first", watching: true });
+      });
+    });
 
     it("reads a result delivered as JSON text", async () => {
       const t = await setup();

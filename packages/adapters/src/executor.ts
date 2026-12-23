@@ -763,13 +763,14 @@ import {
   withoutEmptyOptionalArgs,
 } from "./t3-dispatch.js";
 import {
-  armPreparedT3Send,
+  beginT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
+  type T3ControlDispatch,
 } from "./t3-thread-binding.js";
 import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
@@ -11038,6 +11039,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             let blockedAtDispatch = false;
             let autoReviewAdmittedAt: Date | undefined;
+            let t3Dispatch: T3ControlDispatch | undefined;
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
               context.signal.throwIfAborted();
               const t3Tool = dispatchCall.route?.toolName;
@@ -11072,17 +11074,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (
                 dispatchCall.route?.connectorId === "mcp" &&
                 dispatchCall.route.resourceId &&
-                t3Tool === T3_SEND_TOOL &&
+                (t3Tool === T3_SEND_TOOL || t3Tool === T3_STOP_TOOL) &&
                 typeof dispatchCall.args.threadId === "string"
               ) {
-                await armPreparedT3Send(tx ?? deps.prisma, {
-                  spaceId: run.spaceId,
-                  userId: run.userId,
-                  botId: bot.id,
-                  threadId: thread.id,
-                  serverId: dispatchCall.route.resourceId,
-                  t3ThreadId: dispatchCall.args.threadId,
-                });
+                t3Dispatch = await beginT3Control(
+                  tx ?? deps.prisma,
+                  {
+                    spaceId: run.spaceId,
+                    userId: run.userId,
+                    botId: bot.id,
+                    threadId: thread.id,
+                    serverId: dispatchCall.route.resourceId,
+                    t3ThreadId: dispatchCall.args.threadId,
+                  },
+                  t3Tool,
+                );
                 context.signal.throwIfAborted();
               }
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
@@ -11200,6 +11206,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     workPoolRunId: workPoolRoot,
                     ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
                     toolName: t3Route.toolName,
+                    dispatch: t3Dispatch,
                     args: dispatchCall.args,
                     result,
                     sourceRunId: run.id,
@@ -11241,6 +11248,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   serverId: t3Route.resourceId,
                   ...(workPoolBindingId && { workPoolWake: true, workPoolRunId: workPoolRoot }),
                   toolName: t3Route.toolName,
+                  dispatch: t3Dispatch,
                   args,
                   result,
                 },

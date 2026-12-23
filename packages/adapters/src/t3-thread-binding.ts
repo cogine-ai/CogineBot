@@ -88,6 +88,7 @@ export function t3ToolPayload(result: unknown): unknown {
 }
 
 export type T3BindingInput = {
+  dispatch?: T3ControlDispatch;
   spaceId: string;
   userId: string;
   botId: string;
@@ -109,36 +110,76 @@ export type T3BindingInput = {
   holdingId?: string;
 };
 
-/** Persist recovery before the first send crosses the connector boundary. The watch
- * reconciler picks up this row if the receipt never arrives. */
-export async function armPreparedT3Send(
+export type T3ControlDispatch = {
+  id: string;
+  runId: string | null;
+  controlSequence: number;
+};
+
+/** Reserve the order before crossing the connector boundary. A prepared send
+ * must also survive a lost receipt, so arm its recovery in the same write. */
+export async function beginT3Control(
   store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
   scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId" | "serverId"> & {
     t3ThreadId: string;
+    ownerBindingId?: string;
   },
-) {
-  await store.t3ThreadBinding.updateMany({
-    where: {
-      spaceId: scope.spaceId,
-      userId: scope.userId,
-      botId: scope.botId,
-      threadId: scope.threadId,
-      serverId: scope.serverId,
-      t3ThreadId: scope.t3ThreadId,
-      status: "idle",
-      runId: null,
-      pendingKey: null,
-      wakeKey: null,
-      stoppedAt: null,
-      workPoolRunId: null,
-      requestRunId: null,
-    },
-    data: {
-      watching: true,
-      errorCount: 0,
-      nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS),
-    },
+  toolName: "t3_thread_send" | typeof T3_STOP_TOOL,
+): Promise<T3ControlDispatch | undefined> {
+  const where = {
+    spaceId: scope.spaceId,
+    userId: scope.userId,
+    botId: scope.botId,
+    threadId: scope.threadId,
+    serverId: scope.serverId,
+    t3ThreadId: scope.t3ThreadId,
+    ...(scope.ownerBindingId ? { id: scope.ownerBindingId, workPoolRunId: null } : {}),
+  };
+  const select = { id: true, runId: true, controlSequence: true } as const;
+  const controlSequence = { increment: 1 };
+  if (toolName === "t3_thread_send") {
+    const [prepared] = await store.t3ThreadBinding.updateManyAndReturn({
+      where: {
+        ...where,
+        status: "idle",
+        runId: null,
+        pendingKey: null,
+        wakeKey: null,
+        stoppedAt: null,
+        workPoolRunId: null,
+        requestRunId: null,
+      },
+      data: {
+        controlSequence,
+        watching: true,
+        errorCount: 0,
+        nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS),
+      },
+      select,
+    });
+    if (prepared) return prepared;
+  }
+  const [current] = await store.t3ThreadBinding.updateManyAndReturn({
+    where,
+    data: { controlSequence },
+    select,
   });
+  return current;
+}
+
+// A push can reveal a successor before its receipt arrives. A later dispatch
+// alone is insufficient evidence of success: it may have been rejected.
+function superseded(
+  binding: T3ControlDispatch & { appliedControlSequence: number },
+  dispatch: T3ControlDispatch,
+  runId: string | null | undefined,
+) {
+  return (
+    binding.appliedControlSequence >= dispatch.controlSequence ||
+    (binding.controlSequence > dispatch.controlSequence &&
+      binding.runId !== dispatch.runId &&
+      binding.runId !== runId)
+  );
 }
 
 async function scheduleWatch(
@@ -216,7 +257,7 @@ export async function recordT3ThreadBinding(
       : undefined;
   const parsed = receipt.success ? receipt.data : undefined;
   const t3ThreadId = parsed?.threadId ?? argThread;
-  if (!t3ThreadId) return undefined;
+  if (!t3ThreadId || (argThread && argThread !== t3ThreadId)) return undefined;
   const runId = parsed?.runId;
   const status = parsed?.status;
   const messageId = parsed?.messageId;
@@ -303,6 +344,7 @@ export async function recordT3ThreadBinding(
                 ? { ownerMessageIds: { push: input.ownerMessageIds } }
                 : {}),
             }),
+        ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
         ...(keepDelivery ? cursor : state),
       },
       select: { id: true, requestRunId: true, nextCheckAt: true },
@@ -338,6 +380,12 @@ export async function recordT3ThreadBinding(
               (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId))
           )
             return;
+          if (input.dispatch) {
+            if (!previous || previous.id !== input.dispatch.id) return;
+            if (superseded(previous, input.dispatch, runId)) {
+              return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
+            }
+          }
           const bind = async (newAssignment = false) => {
             // A push may have queued a wake before the send receipt arrived. Only a
             // different run or assignment can supersede that outstanding delivery.
@@ -609,6 +657,7 @@ function t3CallSucceeded(result: unknown): boolean {
 }
 
 export type T3StopInput = {
+  dispatch?: T3ControlDispatch;
   botId: string;
   serverId: string;
   toolName: string;
@@ -633,7 +682,10 @@ export async function recordT3ThreadStop(
       ? input.args.threadId
       : undefined;
   const t3ThreadId = (receipt.success ? receipt.data.threadId : undefined) ?? argThread;
-  if (!t3ThreadId) return false;
+  if (!t3ThreadId || (argThread && argThread !== t3ThreadId)) return false;
+  const stoppedRunId =
+    (receipt.success ? receipt.data.runId : undefined) ??
+    (typeof input.args.runId === "string" ? input.args.runId : undefined);
   const result = await deps.prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE "botId" = ${input.botId} AND "serverId" = ${input.serverId} AND "t3ThreadId" = ${t3ThreadId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({
@@ -643,6 +695,9 @@ export async function recordT3ThreadStop(
     });
     if (
       !binding ||
+      (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) ||
+      (input.dispatch &&
+        (input.dispatch.id !== binding.id || superseded(binding, input.dispatch, stoppedRunId))) ||
       (input.workPoolWake &&
         (!input.workPoolRunId || binding.workPoolRunId !== input.workPoolRunId))
     )
@@ -654,7 +709,13 @@ export async function recordT3ThreadStop(
       (await lockReachableBinding(tx, binding));
     await tx.t3ThreadBinding.update({
       where: { id: binding.id },
-      data: { watching: false, nextCheckAt: null, stoppedAt: new Date(), ...NO_DELIVERY },
+      data: {
+        ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
+        watching: false,
+        nextCheckAt: null,
+        stoppedAt: new Date(),
+        ...NO_DELIVERY,
+      },
     });
     return {
       notice: reachable ? await concludeWorkPoolDelivery(tx, binding, "cancelled") : undefined,

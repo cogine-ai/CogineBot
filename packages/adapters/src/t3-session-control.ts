@@ -18,7 +18,7 @@ import {
 } from "./cloud-t3-mcp.js";
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
 import {
-  armPreparedT3Send,
+  beginT3Control,
   recordT3ThreadBinding,
   recordT3ThreadStop,
   T3_STOP_TOOL,
@@ -252,17 +252,18 @@ export function createT3SessionController(deps: {
       }
     }
 
-    if (toolName === T3_SEND_TOOL) {
-      try {
-        await armPreparedT3Send(deps.prisma, binding);
-      } catch {
-        return {
-          ok: false,
-          code: "SERVICE_UNAVAILABLE",
-          message: "Could not prepare the T3 session. Try again.",
-          preDispatch: true,
-        };
-      }
+    const dispatch = await beginT3Control(
+      deps.prisma,
+      { ...binding, ownerBindingId: binding.id },
+      toolName,
+    ).catch(() => undefined);
+    if (!dispatch) {
+      return {
+        ok: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Could not prepare the T3 session. Try again.",
+        preDispatch: true,
+      };
     }
     const operationId = `t3-steer:${binding.id}:${randomUUID()}`;
     const timeout = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
@@ -350,6 +351,7 @@ export function createT3SessionController(deps: {
           threadId: binding.threadId,
           serverId: binding.serverId,
           toolName: T3_SEND_TOOL,
+          dispatch,
           args,
           result,
           ...(binding.holdingId ? { holdingId: binding.holdingId } : {}),
@@ -366,6 +368,7 @@ export function createT3SessionController(deps: {
         botId: binding.botId,
         serverId: binding.serverId,
         toolName: T3_STOP_TOOL,
+        dispatch,
         args,
         result,
       },
