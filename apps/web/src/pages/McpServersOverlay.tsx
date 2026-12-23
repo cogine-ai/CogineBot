@@ -77,9 +77,15 @@ export function McpServersOverlay({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [oauthPending, setOauthPending] = useState<string | null>(null);
-  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedPreset, setSelectedPreset] = useState<McpServerPreset | null>(null);
   const mounted = useRef(false);
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "::1");
+  const availablePresets = MCP_SERVER_PRESETS.filter((preset) => !preset.localOnly || isLocalHost);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -237,7 +243,7 @@ export function McpServersOverlay({
   function applyPreset(preset: McpServerPreset) {
     setError(null);
     setSelectedPreset(preset);
-    setName(preset.name);
+    setName(preset.id === "feishu" ? t`Feishu MCP` : preset.name);
     setTransport(preset.transport);
     setEndpoint(preset.endpoint);
     setAuthentication(preset.authentication);
@@ -248,16 +254,22 @@ export function McpServersOverlay({
   }
 
   async function checkServer(server: McpServer) {
-    if (checkingId || typeof rpc.mcp.servers.check !== "function") return;
+    if (checkingIds.has(server.id) || typeof rpc.mcp.servers.check !== "function") return;
     setError(null);
-    setCheckingId(server.id);
+    setCheckingIds((current) => new Set(current).add(server.id));
     try {
       await rpc.mcp.servers.check({ id: server.id });
       if (mounted.current) await refresh();
     } catch (err) {
       if (mounted.current) setError(errorText(err, t`Could not check MCP server`));
     } finally {
-      if (mounted.current) setCheckingId(null);
+      if (mounted.current) {
+        setCheckingIds((current) => {
+          const next = new Set(current);
+          next.delete(server.id);
+          return next;
+        });
+      }
     }
   }
 
@@ -328,7 +340,7 @@ export function McpServersOverlay({
                 <Trans>Quick fill</Trans>
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {MCP_SERVER_PRESETS.map((preset) => (
+                {availablePresets.map((preset) => (
                   <Button
                     key={preset.id}
                     type="button"
@@ -383,6 +395,7 @@ export function McpServersOverlay({
                 value={transport}
                 onValueChange={(value) => {
                   setTransport(value as McpTransport);
+                  setSelectedPreset(null);
                   if (value === "stdio" && authentication === "header") setAuthentication("none");
                 }}
               >
@@ -425,7 +438,10 @@ export function McpServersOverlay({
                   <Input
                     id="mcp-endpoint"
                     value={endpoint}
-                    onChange={(e) => setEndpoint(e.target.value)}
+                    onChange={(e) => {
+                      setEndpoint(e.target.value);
+                      setSelectedPreset(null);
+                    }}
                     placeholder="https://api.mobbin.com/mcp"
                   />
                 </Field>
@@ -576,10 +592,10 @@ export function McpServersOverlay({
                             type="button"
                             variant="outline"
                             size="sm"
-                            disabled={checkingId === server.id}
+                            disabled={checkingIds.has(server.id)}
                             onClick={() => void checkServer(server)}
                           >
-                            {checkingId === server.id ? (
+                            {checkingIds.has(server.id) ? (
                               <Trans>Checking…</Trans>
                             ) : (
                               <Trans>Check</Trans>

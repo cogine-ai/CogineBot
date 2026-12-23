@@ -8,6 +8,7 @@ export type McpServerPreset = {
   endpoint: string;
   authentication: "none" | "bearer" | "header";
   hintKind: "public" | "oauth" | "feishu_local";
+  localOnly?: boolean;
   commandHint?: string;
 };
 
@@ -15,11 +16,12 @@ export const MCP_SERVER_PRESETS: readonly McpServerPreset[] = [
   {
     id: "feishu",
     label: "Feishu / Lark",
-    name: "飞书 MCP",
+    name: "Feishu MCP",
     transport: "streamable_http",
     endpoint: "http://127.0.0.1:3005/mcp",
     authentication: "none",
     hintKind: "feishu_local",
+    localOnly: true,
     commandHint:
       "npx -y @larksuiteoapi/lark-mcp mcp -a <APP_ID> -s <APP_SECRET> -m streamable --host 127.0.0.1 -p 3005",
   },

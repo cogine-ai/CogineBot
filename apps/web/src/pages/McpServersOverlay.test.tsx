@@ -190,7 +190,7 @@ it("fills form fields and setup hint from quick-fill MCP presets", async () => {
     (node) => node.textContent === "Feishu / Lark",
   )!;
   await act(async () => feishuButton.click());
-  expect(host.querySelector<HTMLInputElement>("#mcp-name")?.value).toBe("飞书 MCP");
+  expect(host.querySelector<HTMLInputElement>("#mcp-name")?.value).toBe("Feishu MCP");
   expect(host.querySelector<HTMLInputElement>("#mcp-endpoint")?.value).toBe(
     "http://127.0.0.1:3005/mcp",
   );
@@ -198,7 +198,7 @@ it("fills form fields and setup hint from quick-fill MCP presets", async () => {
   await add();
   expect(api.create).toHaveBeenCalledWith(
     expect.objectContaining({
-      name: "飞书 MCP",
+      name: "Feishu MCP",
       endpoint: "http://127.0.0.1:3005/mcp",
       transport: "streamable_http",
     }),

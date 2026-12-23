@@ -9604,6 +9604,10 @@ msgid "Quick fill"
 msgstr "快速填充"
 
 #: src/pages/McpServersOverlay.tsx
+msgid "Feishu MCP"
+msgstr "飞书 MCP"
+
+#: src/pages/McpServersOverlay.tsx
 msgid "Add this server first, then click Connect OAuth on its card."
 msgstr "先添加此工具源，再在卡片上点击「连接 OAuth」完成授权。"
 

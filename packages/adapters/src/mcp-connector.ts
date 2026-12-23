@@ -419,7 +419,7 @@ export class McpConnector implements ConnectorProvider {
           const allowedKey = serverAllowedKey(server);
           const hasFreshCloudCache =
             server.endpoint === cloudEndpoint &&
-            this.cachedDiscoveryEntry(key, server, allowedKey, nowMs) !== undefined;
+            this.cachedDiscoveryEntry(key, server, allowedKey, nowMs)?.stale === false;
           const refreshDesktop =
             server.endpoint === cloudEndpoint && !options.useRunCache && !hasFreshCloudCache;
           if (refreshDesktop) {
@@ -776,7 +776,12 @@ export class McpConnector implements ConnectorProvider {
         }),
       )
       .map(t3LaunchDescription);
-    if (entry && this.sessions.get(key) === entry && !this.retired.has(entry)) {
+    if (
+      !this.shutdown.signal.aborted &&
+      entry &&
+      this.sessions.get(key) === entry &&
+      !this.retired.has(entry)
+    ) {
       let byServer = this.runDiscoveryCache.get(context);
       if (!byServer) {
         byServer = new Map();
@@ -1116,7 +1121,7 @@ export class McpConnector implements ConnectorProvider {
     this.shutdown.abort();
     clearInterval(this.reaper);
     await this.stdioReaper;
-    await Promise.allSettled(this.probes.values());
+    await Promise.allSettled([...this.probes.values(), ...this.backgroundRefreshes.values()]);
     await Promise.allSettled([...this.connecting.values()].map(({ promise }) => promise));
     await Promise.allSettled(
       [...this.sessions.values(), ...this.retired].map((entry) => this.closeEntry(entry)),
@@ -1148,12 +1153,12 @@ export class McpConnector implements ConnectorProvider {
 
   private cachedDiscoveryEntry(
     key: string,
-    server: Pick<McpServer, "revision">,
+    server: Pick<McpServer, "revision" | "endpoint">,
     allowedKey: string,
     nowMs: number,
   ) {
     const freshTtlMs = this.discoveryCacheTtlMs();
-    const staleTtlMs = this.discoveryStaleTtlMs();
+    const staleTtlMs = server.endpoint === cloudEndpoint ? freshTtlMs : this.discoveryStaleTtlMs();
     if (freshTtlMs <= 0) return undefined;
     const cached = this.discoveryCache.get(key);
     if (!cached) return undefined;
@@ -1178,11 +1183,12 @@ export class McpConnector implements ConnectorProvider {
     allowedKey: string,
     context: AdapterContext,
   ): void {
-    if (this.shutdown.signal.aborted) return;
+    if (this.shutdown.signal.aborted || server.endpoint === cloudEndpoint) return;
     const refreshKey = `${key}\0${server.revision}\0${allowedKey}`;
     if (this.backgroundRefreshes.has(refreshKey)) return;
     const bgContext: AdapterContext = {
       ...context,
+      runId: undefined,
       signal: this.shutdown.signal,
     };
     const refresh = this.discoverServer(server, bgContext, true, false)
