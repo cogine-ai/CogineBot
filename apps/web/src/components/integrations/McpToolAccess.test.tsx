@@ -440,6 +440,36 @@ it("disables presets and blocks saving when explicit tool selection exceeds 500 
   expect(container.textContent).toContain("Select at most 500 individual tools");
 });
 
+it("keeps discovered tools visible while disabling approval editing when approvalRules.list fails", async () => {
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 1,
+      checkedAt: "2026-12-23T00:00:00Z",
+    },
+    tools: [
+      {
+        name: "im_v1_message_create",
+        description: "Send message",
+        requiresApproval: true,
+      },
+    ],
+  });
+  listRules.mockRejectedValue(new Error("Approval service unavailable"));
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+
+  expect(container.textContent).toContain("im_v1_message_create");
+  expect(container.textContent).toContain("Approval service unavailable");
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Approval rule for im_v1_message_create"]',
+  )!;
+  expect(select.disabled).toBe(true);
+});
+
 it("shows a clear empty-server notice and keeps checklist visible when toggling Share all from manual mode", async () => {
   listTools.mockResolvedValueOnce({
     revision: 4,

@@ -108,6 +108,7 @@ function ToolAccessEditor({
   const [manualMode, setManualMode] = useState(false);
   const [query, setQuery] = useState("");
   const [rules, setRules] = useState<ActionApprovalRule[]>([]);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
   const [ruleBusyTool, setRuleBusyTool] = useState<string | null>(null);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const loadGen = useRef(0);
@@ -119,6 +120,10 @@ function ToolAccessEditor({
   emptyNoticeRef.current = t`Server connected, but it did not offer any tools.`;
   const installingNoticeRef = useRef(t`Server is still installing — refresh once setup completes.`);
   installingNoticeRef.current = t`Server is still installing — refresh once setup completes.`;
+  const rulesLoadErrorRef = useRef(
+    t`Could not load approval rules — refresh before changing per-tool approvals.`,
+  );
+  rulesLoadErrorRef.current = t`Could not load approval rules — refresh before changing per-tool approvals.`;
 
   const hasListTools = typeof rpc.mcp?.servers?.listTools === "function";
   const hasApprovalRules =
@@ -137,14 +142,26 @@ function ToolAccessEditor({
     setLoadingTools(true);
     setDiscoveryNotice(null);
     try {
-      const [catalog, nextRules] = await Promise.all([
+      const [catalog, rulesResult] = await Promise.all([
         rpcRef.current.mcp.servers.listTools({ id: server.id }, { signal }),
         hasApprovalRules
-          ? rpcRef.current.approvalRules.list(undefined, { signal }).catch(() => null)
+          ? rpcRef.current.approvalRules.list(undefined, { signal }).then(
+              (items) => ({ ok: true as const, items }),
+              (reason: unknown) => ({ ok: false as const, reason }),
+            )
           : Promise.resolve(null),
       ]);
       if (signal.aborted || !scopeCurrentRef.current() || gen !== loadGen.current) return;
-      if (nextRules && rulesVersionAtStart === rulesGen.current) setRules(nextRules);
+      if (rulesResult && rulesVersionAtStart === rulesGen.current) {
+        if (rulesResult.ok) {
+          setRules(rulesResult.items);
+          setRulesLoaded(true);
+          setRuleError(null);
+        } else {
+          setRulesLoaded(false);
+          setRuleError(errorText(rulesResult.reason, rulesLoadErrorRef.current));
+        }
+      }
       setDiscoveredRevision(catalog.revision);
       if (catalog.health.status === "ok" && catalog.tools.length > 0) {
         setDiscovered(catalog.tools);
@@ -237,7 +254,7 @@ function ToolAccessEditor({
   }
 
   async function updateApprovalRule(toolName: string, choice: ToolApprovalChoice) {
-    if (!hasApprovalRules || ruleBusyTool || loadingTools) return;
+    if (!hasApprovalRules || !rulesLoaded || ruleBusyTool || loadingTools) return;
     const existingRules = rulesByToolName.get(toolName.toLowerCase()) ?? [];
     if (effectiveToolApproval(existingRules) === "deny") return;
     setRuleBusyTool(toolName);
@@ -264,6 +281,7 @@ function ToolAccessEditor({
         setRuleError(errorText(reason, t`Could not update approval rule`));
       }
     } finally {
+      rulesGen.current += 1;
       if (scopeCurrentRef.current()) setRuleBusyTool(null);
     }
   }
@@ -523,7 +541,7 @@ function ToolAccessEditor({
                             aria-label={t`Approval rule for ${tool.name}`}
                             className="shrink-0 [&_select]:text-xs"
                             value={ruleValue}
-                            disabled={busy || loadingTools || ruleBusyTool !== null}
+                            disabled={busy || loadingTools || !rulesLoaded || ruleBusyTool !== null}
                             onChange={(event) =>
                               void updateApprovalRule(
                                 tool.name,

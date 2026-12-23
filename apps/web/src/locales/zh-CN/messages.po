@@ -9528,6 +9528,10 @@ msgid "Could not update approval rule"
 msgstr "无法更新审批规则"
 
 #: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load approval rules — refresh before changing per-tool approvals."
+msgstr "暂时无法加载审批规则，请刷新后再修改按工具审批设置。"
+
+#: src/components/integrations/McpToolAccess.tsx
 msgid "Loading tools from server…"
 msgstr "正在从工具源拉取工具列表…"
 
