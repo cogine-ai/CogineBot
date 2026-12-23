@@ -575,7 +575,9 @@ test("an identity reassigned to the selected bot completes its original link cod
   await expect(messaging.getByTestId("messaging-link-code")).toContainText("ABCD-2345");
   linked = true;
   await expect(messaging.getByTestId("messaging-link-code")).toHaveCount(0, { timeout: 10_000 });
-  await expect(messaging).toContainText("Chief");
+  await expect(
+    messaging.getByRole("listitem").filter({ hasText: "Telegram · example" }).getByText("Chief"),
+  ).toBeVisible();
   expect(codes).toBe(1);
   await captureScreenshot(page, info, "b5-linked-identity-refreshed");
 });

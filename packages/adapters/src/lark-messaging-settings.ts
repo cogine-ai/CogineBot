@@ -11,7 +11,7 @@ import { Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import type { MessagingPlatform } from "./chat-sdk-surface.js";
-import { createSanitizedLarkLogger } from "./lark/lark-adapter.js";
+import { boundedLarkHttp, createSanitizedLarkLogger } from "./lark/lark-adapter.js";
 import { LazyLarkAdapter } from "./lark/lazy-adapter.js";
 import { Domain } from "./lark/thread-id.js";
 import type { MessagingEnvironmentValues } from "./messaging-platforms.js";
@@ -159,7 +159,9 @@ export async function verifyLarkBotCredentials(
     loggerLevel: sdk.LoggerLevel.error,
     logger: createSanitizedLarkLogger(),
     cache: noOpLarkCache,
-    ...(httpInstance ? { httpInstance } : {}),
+    httpInstance: boundedLarkHttp(
+      httpInstance ?? (sdk.defaultHttpInstance as unknown as Pick<LarkSdk.HttpInstance, "request">),
+    ),
   });
   let response: {
     code?: number;

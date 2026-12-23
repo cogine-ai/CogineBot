@@ -123,7 +123,7 @@ function withLarkErrorCode(error: Error, providerCode: number) {
   });
 }
 
-function boundedHttp(http: Pick<LarkSdk.HttpInstance, "request">): LarkSdk.HttpInstance {
+export function boundedLarkHttp(http: Pick<LarkSdk.HttpInstance, "request">): LarkSdk.HttpInstance {
   const request: LarkSdk.HttpInstance["request"] = (options) =>
     http.request({ ...options, timeout: 10_000 }).catch((error: unknown) => {
       if (error instanceof Error && "response" in error) {
@@ -170,7 +170,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
       logger: createSanitizedLarkLogger(),
       cache: createIsolatedLarkCache(),
       // The SDK's default response interceptor unwraps the Axios envelope.
-      httpInstance: boundedHttp(
+      httpInstance: boundedLarkHttp(
         config.httpInstance ??
           (sdk.defaultHttpInstance as unknown as Pick<LarkSdk.HttpInstance, "request">),
       ),
@@ -247,7 +247,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
           }
         },
         ...(this.config.httpInstance
-          ? { httpInstance: boundedHttp(this.config.httpInstance) }
+          ? { httpInstance: boundedLarkHttp(this.config.httpInstance) }
           : {}),
       });
       this.wsClient = wsClient;

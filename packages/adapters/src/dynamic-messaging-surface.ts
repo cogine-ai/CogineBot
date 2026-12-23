@@ -47,6 +47,7 @@ export class DynamicMessagingSurface implements MessagingSurface {
   private loadedCiphertext: string | null = null;
   private sink: ((event: MessagingInboundEvent) => Promise<void>) | undefined;
   private reloadQueue: Promise<void> = Promise.resolve();
+  private inFlightSync: Promise<void> | undefined;
   private pendingReloads = 0;
   private recoveryTimer: ReturnType<typeof setInterval> | undefined;
   private stopped = false;
@@ -103,10 +104,12 @@ export class DynamicMessagingSurface implements MessagingSurface {
     request: MessagingSendRequest,
     context: AdapterContext,
   ): Promise<MessagingSendResult> {
+    if (this.stopped) throw new MessagingSendError("retryable", "rejected");
     if (isLarkThreadId(request.threadId)) {
       const surface = await this.ensureLarkSurface().catch((cause: unknown) => {
         throw new MessagingSendError("retryable", "rejected", undefined, cause);
       });
+      if (this.stopped) throw new MessagingSendError("retryable", "rejected");
       if (!surface) throw new MessagingSendError("permanent", "rejected");
       return surface.sendToThread(request, context);
     }
@@ -119,10 +122,12 @@ export class DynamicMessagingSurface implements MessagingSurface {
     address: string,
     context: AdapterContext,
   ): Promise<string> {
+    if (this.stopped) throw new MessagingSendError("retryable", "rejected");
     if (provider === "lark") {
       const surface = await this.ensureLarkSurface().catch((cause: unknown) => {
         throw new MessagingSendError("retryable", "rejected", undefined, cause);
       });
+      if (this.stopped) throw new MessagingSendError("retryable", "rejected");
       if (!surface) throw new MessagingSendError("permanent", "rejected");
       return surface.openDirectThread(provider, address, context);
     }
@@ -206,7 +211,13 @@ export class DynamicMessagingSurface implements MessagingSurface {
     ) {
       return this.larkSurface;
     }
-    await this.enqueueReload({ force: false });
+    if (!this.inFlightSync) {
+      const sync = this.enqueueReload({ force: false }).finally(() => {
+        if (this.inFlightSync === sync) this.inFlightSync = undefined;
+      });
+      this.inFlightSync = sync;
+    }
+    await this.inFlightSync;
     return this.larkSurface;
   }
 

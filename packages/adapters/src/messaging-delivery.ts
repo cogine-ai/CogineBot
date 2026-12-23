@@ -300,14 +300,32 @@ async function mirrorChannelRun(
           where: { id: peer.identityId! },
         });
         if (!peerIdentity) continue;
+        const [peerMember, peerBot] = await Promise.all([
+          deps.prisma.spaceMember.findUnique({
+            where: {
+              spaceId_userId: { spaceId: peerIdentity.spaceId, userId: peerIdentity.userId },
+            },
+            select: { id: true },
+          }),
+          deps.prisma.bot.findUnique({
+            where: {
+              id: peerIdentity.botId,
+              spaceId: peerIdentity.spaceId,
+              userId: peerIdentity.userId,
+              archivedAt: null,
+            },
+            select: { name: true },
+          }),
+        ]);
+        if (!peerMember || !peerBot) continue;
         const peerThread = await deps.prisma.thread.findFirst({
-          where: { botId: peerIdentity.botId },
+          where: {
+            botId: peerIdentity.botId,
+            spaceId: peerIdentity.spaceId,
+            userId: peerIdentity.userId,
+          },
         });
         if (!peerThread) continue;
-        const peerBot = await deps.prisma.bot.findUnique({
-          where: { id: peerIdentity.botId },
-          select: { name: true },
-        });
         const block: MessageBlock = {
           kind: "channel_message",
           provider: identity.provider,

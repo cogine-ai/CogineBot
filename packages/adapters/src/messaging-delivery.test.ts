@@ -648,6 +648,7 @@ function createChannelDeps(
     sourceHop?: number;
     transport?: string;
     peerBotName?: string | null;
+    peerInSpace?: boolean;
     messages?: unknown[];
   } = {},
 ) {
@@ -757,6 +758,9 @@ function createChannelDeps(
     },
     messagingOutbound: messagingOutboxFixture(rows),
     $queryRaw: vi.fn(async () => []),
+    spaceMember: {
+      findUnique: vi.fn(async () => (overrides.peerInSpace === false ? null : { id: "sm-2" })),
+    },
     user: { findUnique: vi.fn(async () => ({ id: "user-1", name: "Alice Owner" })) },
     bot: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -959,6 +963,15 @@ describe("deliverMessagingOutbound channel runs", () => {
     expect(deps.contextMessages[0]).toEqual(
       expect.objectContaining({ clientNonce: "messaging-peer:m-1:bot-2" }),
     );
+  });
+
+  it("skips peer wake and fan-out when the peer user was removed from the Space", async () => {
+    const deps = createChannelDeps({ text: "@Helper ping", peerInSpace: false });
+    await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
+
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.contextMessages).toHaveLength(0);
   });
 });
 
