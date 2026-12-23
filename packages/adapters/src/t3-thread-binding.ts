@@ -238,6 +238,13 @@ export async function recordT3ThreadBinding(
   // A prepared session remains readable and steerable without scheduling worker activity.
   const nextCheckAt = idle ? null : new Date(Date.now() + initialPollMs);
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
+  // The Bot's own send advances the message cursor even if a push has already queued a wake.
+  const cursor =
+    input.toolName === "t3_thread_launch"
+      ? { messagePosition: -1, messageId: null }
+      : messageId
+        ? { messagePosition: null, messageId }
+        : {};
   const state = {
     threadId: input.threadId,
     ...(input.workPoolRunId || input.toolName === "t3_thread_launch"
@@ -253,13 +260,7 @@ export async function recordT3ThreadBinding(
     pendingRequestId: null,
     // The Bot acted on the thread, so whatever it was last woken for has reached it.
     ...NO_DELIVERY,
-    // The executor's messages before this call are not news: a launch starts the thread, and a send
-    // counts from the Bot's own message. A send without a message id keeps the old position.
-    ...(input.toolName === "t3_thread_launch"
-      ? { messagePosition: -1, messageId: null }
-      : messageId
-        ? { messagePosition: null, messageId }
-        : {}),
+    ...cursor,
     errorCount: 0,
     nextCheckAt,
   };
@@ -302,7 +303,7 @@ export async function recordT3ThreadBinding(
                 ? { ownerMessageIds: { push: input.ownerMessageIds } }
                 : {}),
             }),
-        ...(keepDelivery ? {} : state),
+        ...(keepDelivery ? cursor : state),
       },
       select: { id: true, requestRunId: true, nextCheckAt: true },
     });
@@ -340,15 +341,31 @@ export async function recordT3ThreadBinding(
           const bind = async (newAssignment = false) => {
             // A push may have queued a wake before the send receipt arrived. Only a
             // different run or assignment can supersede that outstanding delivery.
+            const oldId = previous?.requestRunId;
+            const firstRequest =
+              !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
+                ? input.requestRunId
+                : undefined;
             const keepDelivery = Boolean(
               send &&
                 !newAssignment &&
                 previous?.wakeKey &&
-                (!input.requestRunId || input.requestRunId === previous.requestRunId) &&
+                (!input.requestRunId || oldId === input.requestRunId || firstRequest) &&
                 (!runId || !previous.runId || previous.runId === runId),
             );
             const binding = await upsert(tx, { newAssignment, keepDelivery });
-            const oldId = previous?.requestRunId;
+            if (keepDelivery && firstRequest && previous?.wakeRunId) {
+              // The early wake was created before this peer request was linked to the thread.
+              await tx.run.updateMany({
+                where: {
+                  ...scope,
+                  id: previous.wakeRunId,
+                  trigger: "cloud_agent",
+                  peerRequestRunId: null,
+                },
+                data: { peerRequestRunId: firstRequest },
+              });
+            }
             if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
 
             const notices = await settleDisplacedRequest(tx, scope, oldId);

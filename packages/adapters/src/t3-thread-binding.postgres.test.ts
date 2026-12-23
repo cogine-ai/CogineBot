@@ -1315,6 +1315,51 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       observation({ source: "read", messages, ...overrides });
     const ended = { status: "completed", activeRunId: null } as const;
 
+    it("advances the send cursor while retaining an early wake for the same run", async () => {
+      const t = await setup();
+      const id = (await t.bind())!;
+      await applyT3Observation(
+        t.deps,
+        id,
+        observation({
+          status: "waiting",
+          pending: { id: "first", kind: "command_approval", blocking: true, userOnly: false },
+        }),
+      );
+      await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-1" },
+        result: { runId: "run-1", messageId: "m-2" },
+      });
+      expect(await t.state(id)).toMatchObject({
+        wakeKey: "pending:first",
+        messagePosition: null,
+        messageId: "m-2",
+      });
+      await applyT3Observation(
+        t.deps,
+        id,
+        read(
+          [
+            said(1, "Earlier output"),
+            said(2, "Follow up", { fromExecutor: false }),
+            said(3, "New output"),
+          ],
+          ended,
+        ),
+      );
+      const result = (await t.wakes()).find(
+        (run) => run.clientNonce === t3WakeNonce(id, "terminal:run-1"),
+      );
+      expect(result?.task.prompt).toContain("New output");
+      expect(result?.task.prompt).not.toContain("Earlier output");
+    });
+
     it("never wakes for a message alone, and carries it with the terminal wake, once", async () => {
       const t = await setup();
       const bindingId = (await t.bind())!;
