@@ -40,6 +40,7 @@ export interface MessagingEnvironmentValues {
   larkVerificationToken?: string | undefined;
   larkEncryptKey?: string | undefined;
   larkDomain?: string | undefined;
+  larkMode?: string | undefined;
 }
 
 export function messagingEnvFromProcess(
@@ -67,6 +68,7 @@ export function messagingEnvFromProcess(
     larkVerificationToken: clean(env.LARK_VERIFICATION_TOKEN),
     larkEncryptKey: clean(env.LARK_ENCRYPT_KEY),
     larkDomain: clean(env.LARK_DOMAIN),
+    larkMode: clean(env.LARK_MODE),
   };
 }
 
@@ -292,24 +294,26 @@ export function messagingPlatformsFromEnv(
     });
   }
 
-  // App ID, secret, and verification token are all required: without the
-  // token the adapter accepts unsigned webhook posts. Encrypt key and
-  // domain are optional (event encryption / open.feishu.cn vs open.larksuite.com).
-  if (env.larkAppId && env.larkAppSecret && env.larkVerificationToken) {
+  // Webhook mode requires verificationToken so unsigned webhook posts are
+  // never accepted. Explicit LARK_MODE=websocket|ws uses Feishu/Lark's
+  // outbound WSClient long connection in the API process (pollInboundMessages)
+  // while keeping workers passive for outbound delivery only.
+  const larkMode = env.larkMode?.toLowerCase();
+  const larkWebsocket = larkMode === "websocket" || larkMode === "ws";
+  if (env.larkAppId && env.larkAppSecret && (larkWebsocket || env.larkVerificationToken)) {
     const adapter = new LazyLarkAdapter({
       ...(options.larkTransport ? { httpInstance: options.larkTransport } : {}),
       appId: env.larkAppId,
       appSecret: env.larkAppSecret,
-      verificationToken: env.larkVerificationToken,
+      verificationToken: env.larkVerificationToken ?? "",
       // Explicit defaults prevent the adapter from rereading untrimmed process.env values.
       encryptKey: env.larkEncryptKey ?? "",
       domain: env.larkDomain?.toLowerCase() === "lark" ? Domain.Lark : Domain.Feishu,
+      mode: larkWebsocket && options.pollInboundMessages ? "websocket" : "webhook",
     });
     platforms.push({
       provider: "lark",
       capabilities: { direct: true, groups: true, typing: false },
-      // Webhook-only: ws/long-connection incoming would consume events so
-      // the HTTP webhook at /api/v1/messaging/webhook/lark never sees them.
       adapter,
       channelName: (raw) => larkGroupName(raw, adapter),
       redeliveryKeys: larkRedeliveryKeys,
@@ -340,6 +344,15 @@ export function isMessagingSurfaceEnabled(
   options: { deploymentModelConfigured: boolean; openSignup: boolean },
 ): boolean {
   if (!isMessagingEnabled(platforms)) return false;
+  return options.openSignup ? options.deploymentModelConfigured : true;
+}
+
+/** Dynamic messaging surface can always boot outside Vitest so UI-configured channels hot-reload. */
+export function canRunDynamicMessagingSurface(options: {
+  deploymentModelConfigured: boolean;
+  openSignup: boolean;
+}): boolean {
+  if (isVitestRuntime()) return false;
   return options.openSignup ? options.deploymentModelConfigured : true;
 }
 

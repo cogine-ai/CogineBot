@@ -8959,7 +8959,11 @@ export function ShellPage() {
             onSandboxProviderChange={(sandboxProvider) =>
               setBootstrapMe((prev) => (prev ? { ...prev, sandboxProvider } : prev))
             }
-            messagingEnabled={messagingSurfaceEnabled || Boolean(slackOutcome)}
+            messagingEnabled={
+              messagingSurfaceEnabled ||
+              Boolean(slackOutcome) ||
+              bootstrapMe?.isDeploymentOwner === true
+            }
             slackOutcome={slackOutcome}
             integrationView={integrationView}
             integrationEntry={integrationEntry}
@@ -8980,6 +8984,13 @@ export function ShellPage() {
               setSettingsOpen(false);
               setSettingsSection("general");
               void refreshModelConnection().catch(() => undefined);
+              void rpc.messaging
+                .status()
+                .then((status) => {
+                  setMessagingSurfaceEnabled(status.enabled);
+                  setMessagingProviders(status.providers);
+                })
+                .catch(() => undefined);
             }}
           />
         ) : null}

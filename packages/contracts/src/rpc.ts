@@ -117,6 +117,8 @@ import {
   HoldingActivitySchema,
   HoldingListItemSchema,
   IntegrationCatalogResultSchema,
+  LarkMessagingConfigInputSchema,
+  LarkMessagingConfigSummarySchema,
   McpServerConfigInput,
   McpServerHealthSchema,
   McpServerSchema,
@@ -1462,6 +1464,11 @@ export const appContract = {
   /** External messaging surface: link state, group channels, agent connections. */
   messaging: {
     status: oc.output(MessagingStatusSchema),
+    lark: {
+      get: oc.output(LarkMessagingConfigSummarySchema),
+      save: oc.input(LarkMessagingConfigInputSchema).output(LarkMessagingConfigSummarySchema),
+      remove: oc.output(LarkMessagingConfigSummarySchema),
+    },
     installations: {
       list: oc.output(
         z.object({

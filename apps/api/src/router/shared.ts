@@ -18,6 +18,7 @@ import type {
   ConnectorRegistry,
   FaviconResolver,
   IntegrationProviderSettings,
+  LarkMessagingSettings,
   McpConnector,
   McpOAuthBroker,
   MemoryProviderResolver,
@@ -269,6 +270,7 @@ export interface RouterDeps {
   dataDir: string;
   /** Present when the external messaging surface is enabled. */
   messagingInstallations?: MessagingInstallations;
+  larkMessagingSettings?: LarkMessagingSettings;
   messaging?: { enabled: boolean; providers: string[]; openSignup: boolean };
   /** Present only when the deployment bills; self-hosted installs leave it unset. */
   billing?: BillingService;
