@@ -205,14 +205,12 @@ export function LarkMessagingSettings({
 
   return (
     <section
-      className="overflow-hidden rounded-2xl border border-border bg-background shadow-2xs"
+      className="overflow-hidden rounded-xl border border-border bg-card"
       data-testid="lark-messaging-settings"
     >
-      <div className="flex items-center justify-between gap-4 px-5 py-4">
-        <div className="flex min-w-0 items-center gap-3.5">
-          <div className="grid size-11 shrink-0 place-items-center rounded-xl border border-border/80 bg-background">
-            <IntegrationAppIcon appId="feishulark" name="Feishu" />
-          </div>
+      <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <IntegrationAppIcon appId="feishulark" name="Feishu" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="truncate text-[15px] font-semibold text-foreground">{primaryTitle}</h3>
