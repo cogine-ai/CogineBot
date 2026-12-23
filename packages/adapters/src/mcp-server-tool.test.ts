@@ -12,6 +12,35 @@ describe("deriveMcpSlug", () => {
     expect(deriveMcpSlug("  --  ")).toMatch(/^mcp-\d+$/);
     expect(deriveMcpSlug("x".repeat(100))).toHaveLength(64);
   });
+
+  it("derives distinct deterministic slugs for non-ASCII names without colliding on ASCII fragments", () => {
+    const validSlug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+    const feishu = deriveMcpSlug("飞书 MCP");
+    const dingtalk = deriveMcpSlug("钉钉 MCP");
+    const pureChinese = deriveMcpSlug("飞书");
+    const mixedUnderscore = deriveMcpSlug("飞书_MCP");
+    const onlyUnderscore = deriveMcpSlug("飞书_测试");
+    const leadingUnderscoreAscii = deriveMcpSlug("_internal");
+    expect(feishu).toMatch(/^mcp-[0-9a-f]{6}$/);
+    expect(dingtalk).toMatch(/^mcp-[0-9a-f]{6}$/);
+    expect(pureChinese).toMatch(/^mcp-[0-9a-f]{6}$/);
+    expect(feishu).not.toBe(dingtalk);
+    expect(feishu).not.toBe(pureChinese);
+    expect(deriveMcpSlug("飞书 MCP")).toBe(feishu);
+    expect(leadingUnderscoreAscii).toBe("internal");
+    for (const slug of [
+      feishu,
+      dingtalk,
+      pureChinese,
+      mixedUnderscore,
+      onlyUnderscore,
+      leadingUnderscoreAscii,
+      deriveMcpSlug(`飞书 ${"x".repeat(100)}`),
+      deriveMcpSlug(`飞书 ${"x".repeat(56)}_end`),
+    ]) {
+      expect(slug).toMatch(validSlug);
+    }
+  });
 });
 
 describe("parseMcpServerToolArgs", () => {

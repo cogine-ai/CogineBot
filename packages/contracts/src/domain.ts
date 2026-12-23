@@ -1001,6 +1001,22 @@ export const McpServerHealthSchema = z.object({
 });
 export type McpServerHealth = z.infer<typeof McpServerHealthSchema>;
 
+export const McpDiscoveredToolSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  readOnly: z.boolean().optional(),
+  destructive: z.boolean().optional(),
+  requiresApproval: z.boolean(),
+});
+export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
+
+export const McpServerToolCatalogSchema = z.object({
+  revision: z.number().int().positive(),
+  health: McpServerHealthSchema,
+  tools: z.array(McpDiscoveredToolSchema),
+});
+export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
+
 export const McpServerSchema = z.object({
   id: Id,
   spaceId: Id,

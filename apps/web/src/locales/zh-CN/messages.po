@@ -9502,3 +9502,91 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "对话多模态 (/v1/chat/completions)"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load tools from server — edit tool names manually."
+msgstr "暂时无法从工具源拉取工具列表，可先手动输入工具名。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server connected, but it did not offer any tools."
+msgstr "工具源已连接，但当前未提供任何工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server is still installing — refresh once setup completes."
+msgstr "工具源仍在安装中，完成后请点击刷新。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server offers more than 500 tools. Turn on “Share all tools with this space” to expose all of them."
+msgstr "该工具源提供超过 500 个工具，如需全部开放请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not update approval rule"
+msgstr "无法更新审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading tools from server…"
+msgstr "正在从工具源拉取工具列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} tools available"
+msgstr "共 {0} 个可用工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{selectedOfferedCount} of {0} tools selected"
+msgstr "已选 {selectedOfferedCount} / {0} 个工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Use checklist"
+msgstr "切换勾选列表"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Edit manually"
+msgstr "手动编辑"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools…"
+msgstr "搜索工具…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools"
+msgstr "搜索工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Select all"
+msgstr "全选"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only only"
+msgstr "仅只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Tools set to Always allow can modify external data without asking for confirmation."
+msgstr "设为「总是允许」的写入工具将在不询问的情况下直接修改外部数据。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No matching tools."
+msgstr "没有匹配的工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Write"
+msgstr "写入"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only"
+msgstr "只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Approval rule for {0}"
+msgstr "{0} 的审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always ask"
+msgstr "每次询问"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always allow"
+msgstr "总是允许"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Not currently offered"
+msgstr "当前未提供"

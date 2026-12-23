@@ -122,6 +122,7 @@ import {
   McpServerConfigInput,
   McpServerHealthSchema,
   McpServerSchema,
+  McpServerToolCatalogSchema,
   McpServerUpdateConfigInput,
   MemoryDocumentSchema,
   MemoryScopeSchema,
@@ -1279,6 +1280,7 @@ export const appContract = {
         .input(z.object({ shareCodingTools: z.literal(true) }).optional())
         .output(z.object({ id: Id })),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
+      listTools: oc.input(z.object({ id: Id })).output(McpServerToolCatalogSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       setTools: oc
         .input(

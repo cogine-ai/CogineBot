@@ -2027,6 +2027,95 @@ describe("MCP loopback endpoints", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it("auto-suffixes duplicate MCP slugs on unique-constraint collision during create", async () => {
+    const { create, handler } = mcpDeps();
+    create
+      .mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }))
+      .mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...data,
+        id: "server-2",
+        secretId: null,
+        revision: 1,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      }));
+    const { response } = await handler.handle(rpc("mcp/servers/create", createInput), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { json: { slug: string } };
+    expect(body.json.slug).toBe("local-2");
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("discovers unfiltered server tools via mcp.servers.listTools and conflicts on revision change", async () => {
+    const catalog = {
+      revision: 3,
+      health: {
+        status: "ok" as const,
+        message: null,
+        code: null,
+        toolCount: 2,
+        checkedAt: "2026-12-23T00:00:00.000Z",
+      },
+      tools: [
+        { name: "chat_list", description: "List chats", readOnly: true, requiresApproval: false },
+        { name: "message_send", description: "Send", readOnly: false, requiresApproval: true },
+      ],
+    };
+    const findFirst = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce({ id: "server-1" })
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce(null);
+    const listServerTools = vi.fn().mockResolvedValue(catalog);
+    const prisma = { mcpServer: { findFirst } } as unknown as PrismaClient;
+    const deps = {
+      prisma,
+      mcpConnector: { check: vi.fn(), listServerTools },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+      },
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const handler = new RPCHandler(createRouter(deps));
+
+    const ok = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(ok.response.status).toBe(200);
+    await expect(ok.response.json()).resolves.toEqual({ json: catalog });
+    expect(listServerTools).toHaveBeenCalledTimes(1);
+
+    const conflict = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(conflict.response.status).toBe(409);
+  });
+
   it("refuses to start OAuth against a stored loopback endpoint for a non-owner", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);

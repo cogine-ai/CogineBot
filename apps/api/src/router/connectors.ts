@@ -64,6 +64,7 @@ import {
   assertMcpRemoteEndpoint,
   computerContext,
   connectionContext,
+  isUniqueViolation,
   mayUsePrivateEndpoint,
 } from "./shared.js";
 
@@ -586,6 +587,37 @@ export function createMcpRoutes({
           });
         return health;
       }),
+      listTools: authed.mcp.servers.listTools.handler(async ({ context, input }) => {
+        if (!deps.mcpConnector) throw new ORPCError("NOT_IMPLEMENTED");
+        const server = await deps.prisma.mcpServer.findFirst({
+          where: {
+            id: input.id,
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            enabled: true,
+          },
+        });
+        if (!server) throw new IsolationError();
+        const catalog = await deps.mcpConnector.listServerTools(
+          server,
+          connectionContext(context.actor, "mcp.servers.listTools", context.signal),
+        );
+        const current = await deps.prisma.mcpServer.findFirst({
+          where: {
+            id: server.id,
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            enabled: true,
+            revision: server.revision,
+          },
+          select: { id: true },
+        });
+        if (!current)
+          throw new ORPCError("CONFLICT", {
+            message: "MCP server changed during tool discovery; retry",
+          });
+        return catalog;
+      }),
       create: authed.mcp.servers.create.handler(async ({ context, input }) => {
         let secretPayload: string | null;
         if (input.transport === "stdio") {
@@ -608,44 +640,64 @@ export function createMcpRoutes({
           deps.prisma,
           deps.secrets,
           stored ?? undefined,
-          () =>
-            deps.prisma.$transaction(async (tx) => {
-              if (stored) {
-                await tx.secret.create({
-                  data: {
-                    id: stored.id,
-                    userId: context.actor.userId,
-                    spaceId: context.actor.spaceId,
-                    kind: "mcp",
-                    ciphertext: stored.ciphertext,
-                  },
+          async () => {
+            const baseSlug = input.slug.slice(0, 64);
+            for (let attempt = 1; attempt <= 20; attempt += 1) {
+              const suffix = attempt === 1 ? "" : `-${attempt}`;
+              const candidateSlug = `${baseSlug.slice(0, 64 - suffix.length)}${suffix}`;
+              let pastSecretCreate = false;
+              try {
+                return await deps.prisma.$transaction(async (tx) => {
+                  if (stored) {
+                    await tx.secret.create({
+                      data: {
+                        id: stored.id,
+                        userId: context.actor.userId,
+                        spaceId: context.actor.spaceId,
+                        kind: "mcp",
+                        ciphertext: stored.ciphertext,
+                      },
+                    });
+                  }
+                  pastSecretCreate = true;
+                  return tx.mcpServer.create({
+                    data: {
+                      spaceId: context.actor.spaceId,
+                      userId: context.actor.userId,
+                      slug: candidateSlug,
+                      name: input.name,
+                      description: input.description,
+                      transport: input.transport,
+                      endpoint: "endpoint" in input ? input.endpoint : null,
+                      command: "command" in input ? input.command : null,
+                      args: ("args" in input ? (input.args ?? []) : []) as Prisma.InputJsonValue,
+                      env: ("env" in input
+                        ? Object.fromEntries(Object.keys(input.env ?? {}).map((key) => [key, true]))
+                        : {}) as Prisma.InputJsonValue,
+                      headers: ("headers" in input
+                        ? Object.fromEntries(Object.keys(input.headers).map((key) => [key, true]))
+                        : {}) as Prisma.InputJsonValue,
+                      secretId: stored?.id,
+                      enabled: input.enabled,
+                      verbatimResults: input.verbatimResults ?? false,
+                      allowAllTools: false,
+                      allowedTools: [],
+                    },
+                  });
                 });
+              } catch (error) {
+                if (!pastSecretCreate || !isUniqueViolation(error)) throw error;
+                if (attempt === 20) {
+                  throw new ORPCError("CONFLICT", {
+                    message: "An MCP server with this name already exists.",
+                  });
+                }
               }
-              return tx.mcpServer.create({
-                data: {
-                  spaceId: context.actor.spaceId,
-                  userId: context.actor.userId,
-                  slug: input.slug,
-                  name: input.name,
-                  description: input.description,
-                  transport: input.transport,
-                  endpoint: "endpoint" in input ? input.endpoint : null,
-                  command: "command" in input ? input.command : null,
-                  args: ("args" in input ? (input.args ?? []) : []) as Prisma.InputJsonValue,
-                  env: ("env" in input
-                    ? Object.fromEntries(Object.keys(input.env ?? {}).map((key) => [key, true]))
-                    : {}) as Prisma.InputJsonValue,
-                  headers: ("headers" in input
-                    ? Object.fromEntries(Object.keys(input.headers).map((key) => [key, true]))
-                    : {}) as Prisma.InputJsonValue,
-                  secretId: stored?.id,
-                  enabled: input.enabled,
-                  verbatimResults: input.verbatimResults ?? false,
-                  allowAllTools: false,
-                  allowedTools: [],
-                },
-              });
-            }),
+            }
+            throw new ORPCError("CONFLICT", {
+              message: "An MCP server with this name already exists.",
+            });
+          },
         );
         if (stored) {
           await recordCredentialAudit(

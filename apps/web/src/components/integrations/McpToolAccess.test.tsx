@@ -6,8 +6,34 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpToolAccess } from "./McpToolAccess";
 
-const { save } = vi.hoisted(() => ({ save: vi.fn() }));
-vi.mock("../../lib/rpc", () => ({ rpc: { mcp: { servers: { setTools: save } } } }));
+const { save, listTools, listRules, setRule, removeRule, mockRpc, mockIsCurrent } = vi.hoisted(
+  () => {
+    const save = vi.fn();
+    const listTools = vi.fn();
+    const listRules = vi.fn();
+    const setRule = vi.fn();
+    const removeRule = vi.fn();
+    return {
+      save,
+      listTools,
+      listRules,
+      setRule,
+      removeRule,
+      mockRpc: {
+        mcp: { servers: { setTools: save, listTools } },
+        approvalRules: { list: listRules, set: setRule, remove: removeRule },
+      },
+      mockIsCurrent: () => true,
+    };
+  },
+);
+vi.mock("../../lib/rpc", () => ({
+  rpc: mockRpc,
+}));
+vi.mock("../../lib/space-rpc", () => ({
+  useSpaceRpc: () => mockRpc,
+  useSpaceRpcCurrent: () => mockIsCurrent,
+}));
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({
     t: (parts: TemplateStringsArray, ...values: unknown[]) =>
@@ -33,6 +59,25 @@ vi.mock("@rakazo/ui-web", () => ({
   FieldGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   FieldLabel: ({ children, htmlFor }: { children: ReactNode; htmlFor: string }) => (
     <label htmlFor={htmlFor}>{children}</label>
+  ),
+  Input: ({
+    value,
+    onChange,
+    placeholder,
+    "aria-label": ariaLabel,
+  }: {
+    value: string;
+    onChange: ChangeEventHandler<HTMLInputElement>;
+    placeholder?: string;
+    "aria-label"?: string;
+  }) => (
+    <input
+      type="text"
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+    />
   ),
   Switch: ({
     id,
@@ -65,6 +110,8 @@ vi.mock("@rakazo/ui-web", () => ({
 }));
 const server = {
   id: "server",
+  slug: "feishu-a1b2c3",
+  enabled: true,
   revision: 4,
   allowAllTools: false,
   allowedTools: [],
@@ -76,6 +123,10 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(async () => {
   await act(async () => root.render(null));
   save.mockReset();
+  listTools.mockReset();
+  listRules.mockReset();
+  setRule.mockReset();
+  removeRule.mockReset();
 });
 function button(name: string) {
   return [...container.querySelectorAll("button")].find((node) => node.textContent === name)!;
@@ -166,4 +217,203 @@ it("preserves the whole-result draft after a failed save and blocks it after a r
   expect(button("Save tool access").disabled).toBe(true);
   await act(async () => button("Save tool access").click());
   expect(save).toHaveBeenCalledTimes(1);
+});
+
+it("discovers tools into a searchable checklist, supports Read-only preset, preserves stale items, and updates per-tool approval rules", async () => {
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 2,
+      checkedAt: "2026-12-23T00:00:00Z",
+    },
+    tools: [
+      {
+        name: "im_v1_chat_list",
+        description: "List chats",
+        readOnly: true,
+        requiresApproval: false,
+      },
+      {
+        name: "im_v1_message_create",
+        description: "Send a chat message",
+        readOnly: false,
+        requiresApproval: true,
+      },
+    ],
+  });
+  listRules.mockResolvedValue([]);
+  setRule.mockResolvedValue({
+    id: "rule-1",
+    effect: "always_allow",
+    matchKind: "tool",
+    matchValue: "mcp__feishu-a1b2c3__im_v1_message_create",
+    createdAt: "2026-12-23T00:00:00Z",
+  });
+  save.mockResolvedValue({ ...server, revision: 5, allowedTools: ["im_v1_chat_list"] });
+  const onSaved = vi.fn().mockResolvedValue(undefined);
+  const configured = { ...server, allowedTools: ["removed_old_tool"] };
+  await act(async () => root.render(<McpToolAccess server={configured} onSaved={onSaved} />));
+  await act(async () => button("Tool access").click());
+
+  expect(container.textContent).toContain("im_v1_chat_list");
+  expect(container.textContent).toContain("im_v1_message_create");
+  expect(container.textContent).toContain("removed_old_tool");
+  expect(container.textContent).toContain("Not currently offered");
+
+  // Update per-tool approval rule on the write tool.
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Approval rule for im_v1_message_create"]',
+  )!;
+  expect(select).toBeTruthy();
+  await act(async () => {
+    select.value = "always_allow";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(setRule).toHaveBeenCalledWith({
+    effect: "always_allow",
+    matchKind: "tool",
+    matchValue: "mcp__feishu-a1b2c3__im_v1_message_create",
+  });
+
+  // Read-only preset selects only im_v1_chat_list and drops stale removed_old_tool.
+  await act(async () => button("Read-only only").click());
+  await act(async () => button("Save tool access").click());
+  expect(save).toHaveBeenCalledWith({
+    id: "server",
+    revision: 4,
+    allowAllTools: false,
+    allowedTools: ["im_v1_chat_list"],
+    verbatimResults: false,
+  });
+  expect(onSaved).toHaveBeenCalledOnce();
+});
+
+it("falls back to manual textarea when tool discovery fails", async () => {
+  listTools.mockRejectedValue(new Error("Server offline"));
+  listRules.mockResolvedValue([]);
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+  expect(container.textContent).toContain("Server offline");
+  expect(container.querySelector<HTMLTextAreaElement>("#mcp-tool-names-server")).toBeTruthy();
+});
+
+it("preserves deny rules as Blocked, applies runtime rule precedence, and sets before removing old rules", async () => {
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 2,
+      checkedAt: "2026-12-23T00:00:00Z",
+    },
+    tools: [
+      {
+        name: "blocked_tool",
+        description: "Blocked by space rule",
+        requiresApproval: true,
+      },
+      {
+        name: "write_tool",
+        description: "Has conflicting rules",
+        requiresApproval: true,
+      },
+    ],
+  });
+  listRules.mockResolvedValue([
+    {
+      id: "rule-deny",
+      effect: "deny",
+      matchKind: "tool",
+      matchValue: "mcp__feishu-a1b2c3__blocked_tool",
+      createdAt: "2026-12-23T00:00:00Z",
+    },
+    {
+      id: "rule-req",
+      effect: "require_approval",
+      matchKind: "tool",
+      matchValue: "mcp__feishu-a1b2c3__write_tool",
+      createdAt: "2026-12-23T00:00:00Z",
+    },
+    {
+      id: "rule-allow-later",
+      effect: "always_allow",
+      matchKind: "tool",
+      matchValue: "mcp__feishu-a1b2c3__write_tool",
+      createdAt: "2026-12-23T00:01:00Z",
+    },
+  ]);
+
+  const callOrder: string[] = [];
+  setRule.mockImplementation(async (input) => {
+    callOrder.push(`set:${input.effect}`);
+    return {
+      id: "rule-new",
+      ...input,
+      createdAt: "2026-12-23T00:02:00Z",
+    };
+  });
+  removeRule.mockImplementation(async ({ id }) => {
+    callOrder.push(`remove:${id}`);
+    return { ok: true };
+  });
+
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+
+  // Blocked tool renders non-editable Blocked badge, never a select that could delete the deny rule.
+  expect(container.querySelector('select[aria-label="Approval rule for blocked_tool"]')).toBeNull();
+  expect(container.textContent).toContain("Blocked");
+
+  // Conflicting require_approval + later always_allow resolves to require_approval per runtime precedence.
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Approval rule for write_tool"]',
+  )!;
+  expect(select.value).toBe("require_approval");
+
+  // Switching to always_allow must call set BEFORE removing old rules.
+  await act(async () => {
+    select.value = "always_allow";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(callOrder).toEqual(["set:always_allow", "remove:rule-req", "remove:rule-allow-later"]);
+});
+
+it("shows a clear empty-server notice and keeps checklist visible when toggling Share all from manual mode", async () => {
+  listTools.mockResolvedValueOnce({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 0,
+      checkedAt: "2026-12-23T00:00:00Z",
+    },
+    tools: [],
+  });
+  listRules.mockResolvedValue([]);
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+  expect(container.textContent).toContain("Server connected, but it did not offer any tools.");
+
+  // Now simulate discovering tools, entering manual mode, and toggling Share all ON.
+  listTools.mockResolvedValueOnce({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 1,
+      checkedAt: "2026-12-23T00:01:00Z",
+    },
+    tools: [{ name: "ping", description: "Ping", requiresApproval: false }],
+  });
+  await act(async () => button("Refresh").click());
+  await act(async () => button("Edit manually").click());
+  expect(container.querySelector<HTMLTextAreaElement>("#mcp-tool-names-server")).toBeTruthy();
+  await act(async () => container.querySelector<HTMLInputElement>("#mcp-tools-server")?.click());
+  expect(container.querySelector('[data-testid="mcp-discovered-tools"]')).toBeTruthy();
 });

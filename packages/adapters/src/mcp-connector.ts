@@ -8,13 +8,14 @@ import type {
   SecretStore,
 } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { McpServerHealth } from "@rakazo/contracts";
+import type { McpDiscoveredTool, McpServerHealth, McpServerToolCatalog } from "@rakazo/contracts";
 import {
   isLocalMcpHost,
   MCP_STDIO_OAUTH_REFERENCE,
   MCP_STDIO_OAUTH_REFERENCE_START,
   validateMcpStdioCredentials,
 } from "@rakazo/contracts";
+import { connectorToolRequiresApproval } from "@rakazo/core";
 import type { McpServer, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   assertManagedPluginActive,
@@ -51,8 +52,8 @@ import { appendToolCompletionAudit } from "./executor.js";
 import {
   CATALOG_EXECUTE,
   catalogEntries,
-  DIRECT_TOOL_LIMIT,
   executeLazyCatalogControl,
+  fitsDirectToolBudget,
   isLazyCatalogControlRoute,
   lazyCatalogTools,
   loadCatalogTools,
@@ -271,7 +272,7 @@ export class McpConnector implements ConnectorProvider {
     }
   >();
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
-  private readonly probes = new Map<string, Promise<McpServerHealth>>();
+  private readonly probes = new Map<string, Promise<McpServerToolCatalog>>();
   private readonly shutdown = new AbortController();
   private readonly retired = new Set<SessionEntry>();
   private reaper?: ReturnType<typeof setInterval>;
@@ -318,7 +319,7 @@ export class McpConnector implements ConnectorProvider {
     const origins = new Set<string>();
     const tools = await this.authorizedTools(context, origins, { useRunCache: false });
     this.offeredOrigins.set(context, origins);
-    if (tools.length <= DIRECT_TOOL_LIMIT) return tools;
+    if (fitsDirectToolBudget(tools)) return tools;
     // The catalog wrappers must not be named `mcp_*`: Anthropic rejects Claude Code OAuth
     // requests that carry a tool whose name starts with "mcp_" (single underscore) with a
     // misleading "You're out of extra usage" 400, on every model. Direct MCP tools are
@@ -434,6 +435,14 @@ export class McpConnector implements ConnectorProvider {
 
   /** An explicit check can recover a server before its automatic cooldown expires. */
   async check(server: McpServer, context: AdapterContext): Promise<McpServerHealth> {
+    return (await this.listServerTools(server, context)).health;
+  }
+
+  /**
+   * Probe an MCP server and return its full unfiltered tool catalog alongside
+   * health metadata and conservative approval classification for UI selection.
+   */
+  async listServerTools(server: McpServer, context: AdapterContext): Promise<McpServerToolCatalog> {
     if (
       !permitsCloud(cloudRegistration(this.options.cloud, context), server, context) ||
       !server.enabled ||
@@ -447,7 +456,11 @@ export class McpConnector implements ConnectorProvider {
     let probe = this.probes.get(key);
     if (!probe) {
       probe = this.discoverServer(server, { ...context, signal: this.shutdown.signal }, true)
-        .then(({ health, checkedAt }) => ({ ...health, checkedAt: checkedAt.toISOString() }))
+        .then(({ health, checkedAt, offeredTools }) => ({
+          revision: server.revision,
+          health: { ...health, checkedAt: checkedAt.toISOString() },
+          tools: offeredTools,
+        }))
         .finally(() => this.probes.delete(key));
       this.probes.set(key, probe);
     }
@@ -508,7 +521,7 @@ export class McpConnector implements ConnectorProvider {
       };
       const write = recordMcpServerHealth(this.prisma, server, health, checkedAt, force);
       if (force) await withAbort(write, signal).catch(() => undefined);
-      return { tools: [], health, checkedAt };
+      return { tools: [], health, checkedAt, offeredTools: [] };
     }
     if (
       !force &&
@@ -520,6 +533,7 @@ export class McpConnector implements ConnectorProvider {
         tools: [unavailableTool(server)],
         health: backoff.health,
         checkedAt: backoff.checkedAt,
+        offeredTools: [],
       };
     }
     const allowedKey = serverAllowedKey(server);
@@ -536,6 +550,7 @@ export class McpConnector implements ConnectorProvider {
         tools: cachedDiscovery.tools,
         health: cachedDiscovery.health,
         checkedAt: cachedDiscovery.checkedAt,
+        offeredTools: [],
       };
     }
     const cloudCachedDiscovery =
@@ -547,6 +562,7 @@ export class McpConnector implements ConnectorProvider {
         tools: cloudCachedDiscovery.tools,
         health: cloudCachedDiscovery.health,
         checkedAt: cloudCachedDiscovery.checkedAt,
+        offeredTools: [],
       };
     }
     if (server.endpoint === cloudEndpoint && !useRunCache) {
@@ -667,8 +683,24 @@ export class McpConnector implements ConnectorProvider {
       const write = recordMcpServerHealth(this.prisma, server, health, checkedAt, force);
       if (force) await withAbort(write, signal).catch(() => undefined);
     }
-    if (!listed) return { tools: [unavailableTool(server)], health, checkedAt };
+    if (!listed) return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
     reportAllowlistDrift(server, listed.tools, context);
+    const offeredTools: McpDiscoveredTool[] = listed.tools
+      .filter((tool) => tool.name !== UNAVAILABLE_ROUTE)
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        ...(typeof tool.annotations?.readOnlyHint === "boolean"
+          ? { readOnly: tool.annotations.readOnlyHint }
+          : {}),
+        ...(typeof tool.annotations?.destructiveHint === "boolean"
+          ? { destructive: tool.annotations.destructiveHint }
+          : {}),
+        requiresApproval: connectorToolRequiresApproval(
+          mcpToolName(server.slug, tool.name),
+          tool.annotations?.readOnlyHint,
+        ),
+      }));
     const declaredWrites = listed.tools
       .filter((tool) => tool.annotations?.readOnlyHint === false)
       .map((tool) => tool.name.toUpperCase());
@@ -723,7 +755,7 @@ export class McpConnector implements ConnectorProvider {
         });
       }
     }
-    return { tools, health, checkedAt };
+    return { tools, health, checkedAt, offeredTools };
   }
 
   /**

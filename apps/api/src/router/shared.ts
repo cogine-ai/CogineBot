@@ -261,7 +261,7 @@ export interface RouterDeps {
   nativeConnectors?: NativeConnectorProvider;
   composio?: ComposioProvider;
   mcpOAuth?: McpOAuthBroker;
-  mcpConnector?: Pick<McpConnector, "check">;
+  mcpConnector?: Pick<McpConnector, "check" | "listServerTools">;
   readT3Thread?: T3ThreadReader;
   t3SessionController?: T3SessionController;
   connectors: ConnectorRegistry;
