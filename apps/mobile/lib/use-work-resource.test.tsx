@@ -140,12 +140,60 @@ it("keeps a write in the Space loaded before the first local selection", async (
   expect(write?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("first");
 });
 
+function Work() {
+  resource = useWorkResource(read, workRefreshDelay);
+  return null;
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+it("recovers visible work after a network failure and resumes its normal cadence", async () => {
+  vi.useFakeTimers();
+  await act(async () => root.render(<Work />));
+  scope.rpc.mockRejectedValueOnce(new Error("Network request failed")).mockResolvedValue("new");
+  await advance(workRefreshDelay());
+  expect(resource.data).toBe("original");
+  await advance(5000);
+  expect(resource.data).toBe("new");
+  expect(resource.error).toBe("");
+  await advance(workRefreshDelay());
+  expect(scope.rpc).toHaveBeenCalledTimes(4);
+});
+
+it("backs off failed reads and cancels recovery on blur", async () => {
+  vi.useFakeTimers();
+  scope.rpc.mockRejectedValue(new Error("Network request failed"));
+  await act(async () => root.render(<Work />));
+  await advance(14_999);
+  expect(scope.rpc).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(scope.rpc).toHaveBeenCalledTimes(3);
+  scope.focused = false;
+  await act(async () => root.render(<Work />));
+  await advance(60_000);
+  expect(scope.rpc).toHaveBeenCalledTimes(3);
+});
+
+it("does not keep polling forbidden work or replay an uncertain write", async () => {
+  vi.useFakeTimers();
+  scope.rpc.mockRejectedValueOnce(new Error("Forbidden"));
+  await act(async () => root.render(<Work />));
+  await advance(60_000);
+  expect(scope.rpc).toHaveBeenCalledTimes(1);
+  await act(async () => resource.refresh());
+  const write = vi.fn().mockRejectedValue(new Error("Network request failed"));
+  await act(async () => resource.mutate(write));
+  await advance(60_000);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(scope.rpc).toHaveBeenCalledTimes(2);
+});
+
 it("refreshes visible work and cancels polling when navigation hides it", async () => {
   vi.useFakeTimers();
-  function Work() {
-    resource = useWorkResource(read, workRefreshDelay);
-    return null;
-  }
   await act(async () => root.render(<Work />));
   scope.rpc.mockResolvedValue("updated");
   await act(async () => {

@@ -47,6 +47,9 @@ export function createT3Timeline() {
       } else if (live) {
         if (skipped) afterPosition = skipped.position - 1;
         delay = 2500;
+      } else if (phase === "idle") {
+        // Another client or the Bot can start the first run while the session is open.
+        delay = 30_000;
       }
       return { page: { ...next, entries: timeline }, reconciling, delay };
     },

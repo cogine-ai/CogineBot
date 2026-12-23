@@ -349,6 +349,7 @@ async function render(entry = "/app/chief") {
     root.render(
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
+          <Route path="/app" element={<div data-testid="empty-space" />} />
           <Route path="/app/:botId" element={<RoutedShell />} />
           <Route path="/app/g/:groupId" element={<RoutedShell />} />
         </Routes>
@@ -375,6 +376,18 @@ async function openPanelAndStartComputer() {
   }
   expect(bootCalls).toEqual(["chief"]);
 }
+
+it("leaves an archived chat on bootstrap without waiting for the roster poll", async () => {
+  boundary.bootstrap.mockResolvedValue({
+    ...bootstrap(),
+    bots: [],
+    groups: [],
+    archivedBots: [{ ...chief, archivedAt: chief.createdAt }],
+    thread: null,
+  });
+  await render();
+  expect(container.querySelector('[data-testid="empty-space"]')).not.toBeNull();
+});
 
 it("restores a tool already running when switching to another Bot's chat", async () => {
   const worker = snapshot(status("worker"));

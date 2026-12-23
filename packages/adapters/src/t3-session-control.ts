@@ -18,6 +18,7 @@ import {
 } from "./cloud-t3-mcp.js";
 import { T3_SEND_TOOL } from "./t3-dispatch.js";
 import {
+  armPreparedT3Send,
   recordT3ThreadBinding,
   recordT3ThreadStop,
   T3_STOP_TOOL,
@@ -251,6 +252,18 @@ export function createT3SessionController(deps: {
       }
     }
 
+    if (toolName === T3_SEND_TOOL) {
+      try {
+        await armPreparedT3Send(deps.prisma, binding);
+      } catch {
+        return {
+          ok: false,
+          code: "SERVICE_UNAVAILABLE",
+          message: "Could not prepare the T3 session. Try again.",
+          preDispatch: true,
+        };
+      }
+    }
     const operationId = `t3-steer:${binding.id}:${randomUUID()}`;
     const timeout = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
     const mergedSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;

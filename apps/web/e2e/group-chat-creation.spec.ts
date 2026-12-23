@@ -736,6 +736,7 @@ test("archiving a recipient keeps the draft and creates the group with its curre
     description: "",
     notifyOnFinish: true,
   });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(sidebar.locator(`[data-roster-bot-id="${replacement.id}"]`)).toBeVisible();
   await recipients.getByTestId("recipient-search").click();
   await page.getByTestId(`recipient-option-${replacement.id}`).click();

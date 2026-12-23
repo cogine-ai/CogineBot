@@ -22,12 +22,13 @@ const first: T3SessionPage = {
   ],
 };
 
-it("waits for the first send before polling an empty thread", () => {
+it("checks an open empty thread slowly until the first run starts", () => {
   const timeline = createT3Timeline();
   const empty = { ...first, entries: [], nextPosition: null, notStarted: true };
   expect(t3SessionPhase(empty)).toBe("idle");
-  expect(timeline.accept(empty).delay).toBeUndefined();
-  expect(timeline.accept(first).delay).toBe(0);
+  expect(timeline.accept(empty).delay).toBe(30_000);
+  expect(timeline.accept({ ...first, nextPosition: null }).delay).toBe(2500);
+  expect(timeline.accept({ ...empty, stopped: true }).delay).toBeUndefined();
 });
 
 it("rewinds a stale command once before completing a paged session", () => {

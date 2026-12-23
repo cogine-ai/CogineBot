@@ -68,17 +68,25 @@ export function useWorkResource<T>(
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retryMs = 5000;
     async function run(background = false) {
       if (!background) setLoading(true);
       try {
         const result = await read(await request(signal));
         if (signal.aborted || !isMobileScopeCurrent(owner)) return;
+        retryMs = 5000;
         setData(result);
         setError("");
         const ms = interval?.(result);
         if (ms !== undefined) timer = setTimeout(() => void run(true), ms);
       } catch (cause) {
-        if (!signal.aborted) {
+        if (signal.aborted || !isMobileScopeCurrent(owner)) return;
+        const retry = interval && isServerUnreachable(cause);
+        if (retry) {
+          timer = setTimeout(() => void run(true), retryMs);
+          retryMs = Math.min(retryMs * 2, 60_000);
+        }
+        if (!retry || !background) {
           setData(undefined);
           setError(errorText(cause, t("Something went wrong. Try again.")));
         }

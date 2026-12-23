@@ -763,6 +763,7 @@ import {
   withoutEmptyOptionalArgs,
 } from "./t3-dispatch.js";
 import {
+  armPreparedT3Send,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
@@ -11068,6 +11069,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
               context.signal.throwIfAborted();
+              if (
+                dispatchCall.route?.connectorId === "mcp" &&
+                dispatchCall.route.resourceId &&
+                t3Tool === T3_SEND_TOOL &&
+                typeof dispatchCall.args.threadId === "string"
+              ) {
+                await armPreparedT3Send(tx ?? deps.prisma, {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  botId: bot.id,
+                  threadId: thread.id,
+                  serverId: dispatchCall.route.resourceId,
+                  t3ThreadId: dispatchCall.args.threadId,
+                });
+                context.signal.throwIfAborted();
+              }
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
             };
             const beforeDispatch = Object.assign(() => verifyDispatch(), {

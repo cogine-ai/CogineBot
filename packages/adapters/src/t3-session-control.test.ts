@@ -37,6 +37,7 @@ function makeDeps(
 ) {
   const identity = cloudIdentity("bot-1", "comp-1");
   const executed: ConnectorCall[] = [];
+  const armWatch = vi.fn().mockResolvedValue({ count: 1 });
   const bindingUpsert = vi.fn().mockResolvedValue({ id: "bind-1" });
   const bindingUpdate = vi.fn().mockResolvedValue({ id: "bind-1" });
   const serverId = options.nonCloudServer ? "srv-remote-1" : identity.id;
@@ -90,6 +91,7 @@ function makeDeps(
         ),
     },
     t3ThreadBinding: {
+      updateMany: armWatch,
       upsert: bindingUpsert,
       findUnique: vi.fn().mockResolvedValue({
         id: "bind-1",
@@ -152,6 +154,7 @@ function makeDeps(
       cloudMode: options.cloudMode ?? "full-access",
     }),
     executed,
+    armWatch,
     bindingUpsert,
     bindingUpdate,
     botMcpFindFirst,
@@ -240,6 +243,7 @@ describe("t3-session-control authorization & binding sync", () => {
       ok: false,
       code: "FORBIDDEN",
     });
+    expect(nonCloudDenied.armWatch).not.toHaveBeenCalled();
     expect(nonCloudDenied.botMcpFindFirst).toHaveBeenCalledWith({
       where: {
         botId: "bot-1",
@@ -249,6 +253,17 @@ describe("t3-session-control authorization & binding sync", () => {
       },
       select: { allowAllTools: true, allowedTools: true },
     });
+  });
+
+  it("does not dispatch if recovery for a prepared session cannot be saved", async () => {
+    const deps = makeDeps();
+    deps.armWatch.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await deps.controller.send(makeBinding(), "Start")).toMatchObject({
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      preDispatch: true,
+    });
+    expect(deps.executed).toHaveLength(0);
   });
 
   it("dispatches t3_thread_send and re-arms binding watch with fast poll", async () => {
@@ -261,6 +276,7 @@ describe("t3-session-control authorization & binding sync", () => {
       environmentId: "env-1",
       message: "Add /api/health endpoint",
     });
+    expect(deps.armWatch).toHaveBeenCalledBefore(deps.bindingUpsert);
     expect(deps.bindingUpsert).toHaveBeenCalledTimes(1);
   });
 
@@ -270,6 +286,7 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(res).toEqual({ ok: true, status: "interrupted" });
     expect(deps.executed).toHaveLength(1);
     expect(deps.executed[0]!.route?.toolName).toBe("t3_thread_interrupt");
+    expect(deps.armWatch).not.toHaveBeenCalled();
     expect(deps.bindingUpdate).toHaveBeenCalledTimes(1);
   });
 });

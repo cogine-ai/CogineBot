@@ -109,6 +109,38 @@ export type T3BindingInput = {
   holdingId?: string;
 };
 
+/** Persist recovery before the first send crosses the connector boundary. The watch
+ * reconciler picks up this row if the receipt never arrives. */
+export async function armPreparedT3Send(
+  store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
+  scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId" | "serverId"> & {
+    t3ThreadId: string;
+  },
+) {
+  await store.t3ThreadBinding.updateMany({
+    where: {
+      spaceId: scope.spaceId,
+      userId: scope.userId,
+      botId: scope.botId,
+      threadId: scope.threadId,
+      serverId: scope.serverId,
+      t3ThreadId: scope.t3ThreadId,
+      status: "idle",
+      runId: null,
+      pendingKey: null,
+      wakeKey: null,
+      stoppedAt: null,
+      workPoolRunId: null,
+      requestRunId: null,
+    },
+    data: {
+      watching: true,
+      errorCount: 0,
+      nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS),
+    },
+  });
+}
+
 async function scheduleWatch(
   deps: Pick<T3WatchDeps, "jobs">,
   bindingId: string,
@@ -203,8 +235,8 @@ export async function recordT3ThreadBinding(
   // A prepared thread is steerable, but cannot satisfy a delegated delivery without a run.
   const idle = input.toolName === "t3_thread_launch" && status === null && runId === null;
   if (idle && (input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId)) return;
-  // Recover a first send whose receipt was lost without actively polling an empty session.
-  const nextCheckAt = new Date(Date.now() + (idle ? T3_PUSH_RECONCILE_MS : initialPollMs));
+  // A prepared session remains readable and steerable without scheduling worker activity.
+  const nextCheckAt = idle ? null : new Date(Date.now() + initialPollMs);
   const key = { botId: input.botId, serverId: input.serverId, t3ThreadId };
   const state = {
     threadId: input.threadId,
@@ -213,7 +245,7 @@ export async function recordT3ThreadBinding(
       : {}),
     runId: runId ?? null,
     status: idle ? "idle" : (status ?? "running"),
-    watching: true,
+    watching: !idle,
     // A send re-arms a thread the Bot had stopped.
     stoppedAt: null,
     terminalRunId: null,
@@ -651,6 +683,15 @@ export async function applyT3Observation(
     )
       return undefined;
     const decision = decideT3Wake(binding, observation);
+    const stillEmpty =
+      binding.status === "idle" &&
+      !binding.pendingKey &&
+      !binding.wakeKey &&
+      decision.patch.status === "idle" &&
+      !decision.patch.runId &&
+      !decision.patch.pendingKey;
+    // Empty pushes cannot confirm a failed send or postpone its recovery read.
+    if (stillEmpty && observation.source === "push") return undefined;
     // An idle shell update carries no outcome. Keep the known terminal status for this run.
     const keepTerminalStatus =
       binding.workPoolRunId &&
@@ -693,12 +734,11 @@ export async function applyT3Observation(
       if (wakeRunId) delivery = { wakeKey: wake.key, wakeRunId, wakeAttempts: 1 };
     }
     // The thread's own watch may end, but not while a wake is still on its way to the Bot.
-    const watching = reachable && (decision.patch.watching || delivery.wakeKey !== null);
+    const watching =
+      reachable && !stillEmpty && (decision.patch.watching || delivery.wakeKey !== null);
     // A healthy push stream delivers changes; reads then only reconcile what it missed.
-    const idle =
-      decision.patch.status === "idle" && !decision.patch.runId && !decision.patch.pendingKey;
     let interval =
-      (idle || options.pushHealthy) && decision.checkInMs === T3_POLL_MS
+      options.pushHealthy && decision.checkInMs === T3_POLL_MS
         ? T3_PUSH_RECONCILE_MS
         : decision.checkInMs === T3_POLL_MS && isCloudT3ServerId(binding.serverId)
           ? adaptiveCloudT3PollMs(

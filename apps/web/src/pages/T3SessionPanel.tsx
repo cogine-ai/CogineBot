@@ -10,6 +10,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../lib/rpc";
 import { transcriptIsNearEnd } from "../lib/transcript-scroll";
 import { useT3SessionLabels } from "../lib/use-t3-session-labels";
+import { scheduleAdaptivePoll } from "../lib/visibility-poll";
 import { T3ActivityEntry, T3CommandGroup } from "./T3ActivityEntry";
 import { groupT3Activity } from "./t3-activity";
 
@@ -49,6 +50,7 @@ export function T3SessionPanel({
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let idlePoll: ReturnType<typeof scheduleAdaptivePoll> | undefined;
     let inFlight = false;
     let rerunRequested = false;
     const timeline = createT3Timeline();
@@ -93,9 +95,21 @@ export function T3SessionPanel({
           stopped: reconciling ? previous?.stopped : page.stopped,
           status: reconciling ? (previous?.status ?? "running") : page.status,
         }));
-        nextDelayMs = delay;
+        if (t3SessionPhase(page) === "idle" && delay) {
+          idlePoll ??= scheduleAdaptivePoll({
+            activeMs: delay,
+            refreshOnWakeIfStale: true,
+            onTick: () => void read(),
+          });
+        } else {
+          idlePoll?.dispose();
+          idlePoll = undefined;
+          nextDelayMs = delay;
+        }
       } catch (cause) {
         if (controller.signal.aborted) return;
+        idlePoll?.dispose();
+        idlePoll = undefined;
         if (
           cause instanceof ORPCError &&
           (cause.code === "NOT_FOUND" ||
@@ -132,6 +146,7 @@ export function T3SessionPanel({
     void read();
     return () => {
       retry.current = null;
+      idlePoll?.dispose();
       controller.abort();
       if (timer !== undefined) clearTimeout(timer);
     };

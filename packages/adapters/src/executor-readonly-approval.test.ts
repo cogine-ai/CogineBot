@@ -12340,6 +12340,32 @@ describe("watching T3 threads after a launch or send", () => {
     });
   });
 
+  it("arms first-send recovery before a Bot dispatch even when the receipt is lost", async () => {
+    const f = fixture({ name: "mcp__t3__t3_thread_send" });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const arm = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(f.prisma, { t3ThreadBinding: { updateMany: arm } });
+    const send = vi.fn();
+    f.execute.mockImplementationOnce(async function* (call) {
+      await call.beforeDispatch!();
+      send();
+      yield { type: "error" as const, message: "receipt lost", uncertain: true };
+    });
+    f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+    await f.run();
+    expect(arm).toHaveBeenCalledBefore(send);
+    expect(arm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          botId: f.runRecord.botId,
+          t3ThreadId: "prepared",
+          serverId: "server-t3",
+        }),
+      }),
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("carries the verified owner correction claimed before the launch", async () => {
     const { calls } = await call("t3_thread_launch", "result", "ok", [
       {
