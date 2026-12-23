@@ -783,20 +783,26 @@ it("waits for the Bot profile before loading creator routines on retry", async (
 });
 
 it.each([true, false])(
-  "keeps a private bot profile read-only and gates Space owner withdrawal (%s)",
+  "opens only the member’s private tools and gates Space owner withdrawal (%s)",
   async (canWithdraw) => {
     state.rpc.mockImplementation(async (proc) =>
-      proc === "bots/teamMemory"
-        ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
-        : {
-            ...bot,
-            chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
-          },
+      proc === "routines/list"
+        ? []
+        : proc === "bots/teamMemory"
+          ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
+          : {
+              ...bot,
+              chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
+            },
     );
     await render();
-    expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
+    expect(state.rpc).toHaveBeenCalledWith(
+      "routines/list",
+      expect.objectContaining({ memberGrant: "g" }),
+      expect.anything(),
+    );
     expect(container.textContent).not.toContain("Chat settings");
-    expect(container.textContent).not.toContain("Computer");
+    expect(container.textContent).toContain("Computer");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
   },
@@ -820,6 +826,8 @@ it.each([true, false])(
     expect(container.textContent).toContain("Team rule");
     expect(state.rpc.mock.calls.some(([p]) => p === "memory/list")).toBe(false);
     expect(container.textContent?.includes("Your private memory")).toBe(!sharedChat);
+    expect(container.textContent?.includes("Computer")).toBe(!sharedChat);
+    expect(state.rpc.mock.calls.some(([path]) => path === "routines/list")).toBe(!sharedChat);
     if (sharedChat) return;
     await act(async () => button("Your private memory").click());
     await act(async () => button(note.path).click());

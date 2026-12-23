@@ -128,18 +128,20 @@ function fakeSerializingPrisma(initialInUse = 0) {
             const row = rows.get(args.where.scopeKey);
             return row ? { id: row.id } : null;
           }),
-          count: vi.fn(async (args: { where: { bots?: { some?: { id?: { not?: string } } } } }) => {
-            const excludeBot = args.where.bots?.some?.id?.not;
-            let used = 0;
-            for (const bots of refs.values()) {
-              if (excludeBot) {
-                if ([...bots].some((bot) => bot !== excludeBot)) used += 1;
-              } else if (bots.size > 0) {
-                used += 1;
+          count: vi.fn(
+            async (args: { where: { OR: { bots?: { some?: { id?: { not?: string } } } }[] } }) => {
+              const excludeBot = args.where.OR.find((item) => item.bots)?.bots?.some?.id?.not;
+              let used = 0;
+              for (const bots of refs.values()) {
+                if (excludeBot) {
+                  if ([...bots].some((bot) => bot !== excludeBot)) used += 1;
+                } else if (bots.size > 0) {
+                  used += 1;
+                }
               }
-            }
-            return used;
-          }),
+              return used;
+            },
+          ),
           upsert: vi.fn(async (args: { where: { scopeKey: string } }) => {
             const existing = rows.get(args.where.scopeKey);
             if (existing) return existing;

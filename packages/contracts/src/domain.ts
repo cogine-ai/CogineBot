@@ -607,6 +607,7 @@ export type Routine = z.infer<typeof RoutineSchema>;
 
 export const CreateRoutineInput = z
   .object({
+    memberGrant: Id.optional(),
     botId: Id,
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),
@@ -1176,6 +1177,7 @@ export const ComputerStatusSchema = z.object({
   mode: ComputerModeSchema,
   kind: SandboxKind.or(z.literal("none")),
   providerDisabled: z.literal(true).optional(),
+  privateUnavailable: z.enum(["limit", "unavailable"]).optional(),
   state: z.enum([
     "stopped",
     "booting",
@@ -1213,8 +1215,13 @@ export function currentComputerStatus(status: ComputerStatus): ComputerStatus {
     : status;
 }
 
-export function computerStateRequiresRecovery(state: ComputerStatus["state"] | undefined): boolean {
+export function computerStateRequiresRecovery(state: string | undefined): boolean {
   return state === "needs_recovery" || state === "quarantined";
+}
+
+// A failed boot can also be retried normally. Reset is an explicit alternative.
+export function canResetMemberComputer(state: string): boolean {
+  return state === "error" || computerStateRequiresRecovery(state);
 }
 
 export const ComputerReleaseReasonSchema = z.enum(["done", "skipped"]);

@@ -34,6 +34,17 @@ function fixture(count: number) {
   return { prisma, artifacts, groupArtifacts };
 }
 
+it("omits private routines whose grant disappeared before loading the thread", async () => {
+  const { prisma } = fixture(0);
+  const routine = { botId: "bot", bot: { name: "Bot" }, name: "Report", prompt: "Write a report" };
+  prisma.routine.findMany.mockResolvedValue([
+    { ...routine, id: "personal", memberThreadId: null, memberThread: null },
+    { ...routine, id: "private", memberThreadId: "thread", memberThread: { memberGrant: null } },
+  ]);
+  const hits = await querySpaceSearch(prisma as unknown as PrismaClient, actor, "report");
+  expect(hits.map((hit) => hit.routineId)).toEqual(["personal"]);
+});
+
 describe("artifact search batching", () => {
   it.each([1, 25])("uses one lookup per destination for %i matching artifacts", async (count) => {
     const { prisma } = fixture(count);

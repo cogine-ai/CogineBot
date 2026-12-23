@@ -101,9 +101,9 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "team_suggestions",
       "bot_signals",
     ];
-    // Pages fingerprints the exact pre-Pages policies too. Before private member
-    // chats these seven tenant policies only checked the current Space.
-    const chatTables = new Set([
+    // Pages fingerprints the exact pre-Pages policies. Before member chats
+    // and private tools these tables only checked the current Space.
+    const spaceOnlyTables = new Set([
       "threads",
       "events",
       "tasks",
@@ -111,9 +111,12 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "artifacts",
       "memory_documents",
       "usage_records",
+      "computers",
+      "routines",
+      "taught_skills",
     ]);
     const policies = (await catalog("public")).filter(
-      (row) => chatTables.has(row.name) && row.policy === `${row.name}_tenant`,
+      (row) => spaceOnlyTables.has(row.name) && row.policy === `${row.name}_tenant`,
     );
     const setPolicy = (row: { name: string; policy: string }, predicate: string) =>
       `ALTER POLICY ${identifier(row.policy)} ON public.${identifier(row.name)} USING (${predicate})`;

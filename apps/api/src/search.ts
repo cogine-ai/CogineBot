@@ -226,16 +226,33 @@ export async function querySpaceSearch(
     where: {
       spaceId: actor.spaceId,
       userId: actor.userId,
+      AND: {
+        OR: [
+          { memberThreadId: null },
+          { memberThread: { memberGrant: { not: null }, userId: actor.userId } },
+        ],
+      },
       OR: [
         { name: { contains: literalQuery, mode: "insensitive" } },
         { prompt: { contains: literalQuery, mode: "insensitive" } },
       ],
       bot: { archivedAt: null },
     },
-    include: { bot: { select: { name: true } } },
+    select: {
+      id: true,
+      name: true,
+      prompt: true,
+      botId: true,
+      bot: { select: { name: true } },
+      memberThreadId: true,
+      memberThread: { select: { memberGrant: true } },
+    },
     take: SEARCH_LIMIT,
   });
   for (const routine of routines) {
+    const memberGrant = routine.memberThread?.memberGrant;
+    // Prisma fetches the thread separately. Access can end between the two reads.
+    if (routine.memberThreadId && !memberGrant) continue;
     pushInto(
       contentHits,
       {
@@ -245,6 +262,7 @@ export async function querySpaceSearch(
         title: routine.name,
         snippet: snippetAroundMatch(routine.prompt, query),
         routineId: routine.id,
+        ...(memberGrant && { memberGrant }),
       },
       contentBudget,
     );

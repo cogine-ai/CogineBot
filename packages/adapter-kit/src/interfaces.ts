@@ -126,6 +126,7 @@ export interface SandboxProvider {
       homePath: string;
       providerRef?: string;
       providerKind?: ComputerRef["kind"];
+      isolatedOnly?: boolean;
       /** Allocate a distinct local workspace when the previous reference cannot be reused. */
       isolateWorkspaceGeneration?: boolean;
       /** Persist restore intent before replacing workspace bytes under an existing reference. */

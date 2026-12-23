@@ -62,7 +62,27 @@ export function mountScreenTarget(app: Hono, prisma: PrismaClient, secret: strin
         },
       }),
     );
-    const computer = bot?.computer;
+    const computer =
+      bot?.computer ??
+      (await runAsSystem("check a private computer's screen generation", () =>
+        prisma.computer.findFirst({
+          where: {
+            id: scope.computerId,
+            scope: "member",
+            memberCleanup: null,
+            memberThread: {
+              memberGrant: { not: null },
+              memberBotId: scope.botId,
+              memberBot: {
+                screenGeneration: scope.botGeneration,
+                archivedAt: null,
+                sharedChat: false,
+                teamAccessKey: { not: null },
+              },
+            },
+          },
+        }),
+      ));
     if (
       !computer ||
       computer.screenGeneration !== scope.computerGeneration ||

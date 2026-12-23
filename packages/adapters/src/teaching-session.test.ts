@@ -254,6 +254,35 @@ describe("completeTeachingSession", () => {
 });
 
 describe("recordTeachingInputEvent", () => {
+  it.each([null, "private"])(
+    "only looks up a recording on the input computer's thread (%s)",
+    async (memberThreadId) => {
+      const { deps } = recordingDeps(skillRow({ status: "draft" }));
+      await recordTeachingInputEvent(
+        deps as never,
+        { spaceId: "workspace-1", userId: "user-1" } as never,
+        "bot-1",
+        { kind: "key", key: "x" },
+        {
+          id: "computer",
+          memberThreadId,
+          providerRef: "box",
+          screenGeneration: 1,
+          controlLeaseId: "lease",
+        },
+      );
+      expect(deps.prisma.taughtSkill.findFirst).toHaveBeenCalledWith({
+        where: {
+          spaceId: "workspace-1",
+          userId: "user-1",
+          botId: "bot-1",
+          status: "recording",
+          memberThreadId,
+        },
+      });
+    },
+  );
+
   it.each(["restore pending", "new generation", "control lost", "still current"] as const)(
     "handles %s after the initial input authorization",
     async (change) => {

@@ -1,13 +1,37 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ComputerMode } from "@rakazo/contracts";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
+import { lockMemberGrant } from "./member-chats.js";
 import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "./row-security.js";
+import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
 export type { ComputerMode } from "@rakazo/contracts";
 
+export async function hasUnconfirmedComputerStops(
+  prisma: PrismaClient,
+  memberToolsSchema: boolean,
+) {
+  // The rollback planner also runs against databases from before member cleanup existed.
+  const unconfirmed = memberToolsSchema
+    ? Prisma.sql`AND NOT (scope = 'member' AND "memberCleanup" IS NULL
+        AND "suspensionReason" IS NOT DISTINCT FROM 'withdrawn')`
+    : Prisma.empty;
+  const [computer] = await runAsSystem(
+    "verify rollback-safe computer state",
+    () => prisma.$queryRaw<Array<{ pending: boolean }>>`
+      SELECT EXISTS (
+        SELECT FROM public.computers
+        WHERE "stopRequestedAt" IS NOT NULL OR state IN ('quarantined', 'restoring')
+          OR (state = 'needs_recovery' ${unconfirmed})
+      ) AS pending`,
+  );
+  return computer?.pending !== false;
+}
+
 export function parseComputerMode(scope: string): ComputerMode {
+  if (scope === "member") return "dedicated";
   if (scope === "team" || scope === "dedicated") return scope;
   throw new Error(`Unknown computer scope: ${scope}`);
 }
@@ -78,7 +102,8 @@ export class ComputerLimitError extends Error {
 }
 
 /**
- * Computers a user still backs with a live (non-archived) bot.
+ * Computers linked to live bots and all member computers. Retiring member
+ * computers lose their thread link before cleanup frees their quota slot.
  *
  * excludeBotId drops one bot's current reference: a bot being re-linked to a
  * new computer in the same transaction leaves its old row behind, so that
@@ -93,11 +118,16 @@ async function countInUseComputersForUser(
     prisma.computer.count({
       where: {
         userId,
-        bots: {
-          some: excludeBotId
-            ? { archivedAt: null, id: { not: excludeBotId } }
-            : { archivedAt: null },
-        },
+        OR: [
+          {
+            bots: {
+              some: excludeBotId
+                ? { archivedAt: null, id: { not: excludeBotId } }
+                : { archivedAt: null },
+            },
+          },
+          { scope: "member" },
+        ],
       },
     });
   const reason = "computer quota across the user's Spaces";
@@ -319,4 +349,68 @@ async function ensureScopedComputer(
     );
   }
   throw new Error("Computer quota enforcement requires a Prisma transaction");
+}
+
+// A private computer is referenced only by its member thread. A retired home
+// must never be reconstructed from a bot id, even on immediate re-enrollment.
+export async function ensureMemberComputer(
+  prisma: PrismaClient,
+  viewer: { spaceId: string; userId: string },
+  botId: string,
+  grant: string,
+  kind: string,
+) {
+  if (kind === "desktop" || kind === "none") return null;
+  const { spaceId, userId } = viewer;
+  return withTransactionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      // Serialize the deletion preview check with allocation, before taking bot and thread locks.
+      await tx.$queryRaw`SELECT id FROM spaces WHERE id=${spaceId} FOR KEY SHARE`;
+      const rows = await tx.$queryRaw<unknown[]>`
+      SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId}
+      AND "teamAccessKey" IS NOT NULL AND NOT "sharedChat" AND "archivedAt" IS NULL
+      AND NOT "computerSwitching" FOR SHARE`;
+      if (!rows.length) throw new IsolationError();
+      const thread = await tx.thread.findFirst({
+        where: { spaceId, userId, memberBotId: botId, memberGrant: grant },
+        select: { id: true, memberBot: { select: { computer: { select: { kind: true } } } } },
+      });
+      if (!thread) throw new IsolationError();
+      if (
+        !thread.memberBot?.computer ||
+        ["desktop", "none"].includes(thread.memberBot.computer.kind)
+      )
+        return null;
+      await lockMemberGrant(tx, viewer, thread.id, grant);
+      const memberThreadId = thread.id;
+      const existing = await tx.computer.findUnique({ where: { memberThreadId } });
+      if (existing) {
+        if (
+          existing.userId !== userId ||
+          existing.spaceId !== spaceId ||
+          existing.scope !== "member" ||
+          existing.kind === "desktop"
+        )
+          throw new IsolationError();
+        return existing.memberCleanup ? null : existing;
+      }
+      const limit = resolveMaxComputersPerUser();
+      if (limit > 0) {
+        await lockUserForComputerQuota(tx, userId);
+        if ((await countInUseComputersForUser(tx, userId)) >= limit)
+          throw new ComputerLimitError(limit);
+      }
+      return tx.computer.create({
+        data: {
+          spaceId,
+          userId,
+          scope: "member",
+          memberThreadId,
+          scopeKey: `member:${memberThreadId}`,
+          homeKey: `member-${randomUUID()}`,
+          kind,
+        },
+      });
+    }),
+  );
 }

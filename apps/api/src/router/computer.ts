@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { MiddlewareNextFn } from "@orpc/server";
 import { ORPCError } from "@orpc/server";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
 import { ComputerStorageFullError, computerControlExpireJobKey } from "@rakazo/adapter-kit";
@@ -13,6 +14,7 @@ import {
   clearInactiveUserComputerControl,
   computerActiveDeadline,
   computerActiveEpoch,
+  computerBot,
   computerSupportsTerminal,
   computerSupportsUpdate,
   computerUpdateView,
@@ -56,12 +58,13 @@ import {
   foldComputerCommands,
 } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Computer, PrismaClient } from "@rakazo/db";
 import {
   bindWaitingTakeoverControl,
-  createRepos,
+  ComputerLimitError,
   IsolationError,
   parseComputerMode,
+  privateToolThread,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -89,12 +92,30 @@ async function computerStatus(
   deps: RouterDeps,
   actor: Actor,
   botId: string,
+  memberGrant?: string,
 ): Promise<ComputerStatus> {
-  const repos = createRepos(deps.prisma);
-  let bot = await repos.getBot(actor, botId);
-  if (await expireStaleComputerControl(deps, bot.computer)) {
-    bot = await repos.getBot(actor, botId);
+  let bot: Awaited<ReturnType<typeof computerBot>>;
+  try {
+    bot = await computerBot(deps, actor, { botId, memberGrant });
+    if (await expireStaleComputerControl(deps, bot.computer)) {
+      bot = await computerBot(deps, actor, { botId, memberGrant });
+    }
+  } catch (error) {
+    if (!memberGrant || !(error instanceof ComputerLimitError)) throw error;
+    return {
+      ...toComputerStatus(botId, null, null, deps.sandbox),
+      mode: "dedicated",
+      kind: "none",
+      privateUnavailable: "limit",
+    };
   }
+  if (memberGrant && !bot.computer)
+    return {
+      ...toComputerStatus(botId, null, null, deps.sandbox),
+      mode: "dedicated",
+      kind: "none",
+      privateUnavailable: "unavailable",
+    };
   const busyBotName = await resolveBusyBotName(deps.prisma, {
     computerId: bot.computer?.id,
     botId,
@@ -109,8 +130,9 @@ async function releaseComputerControl(
   actor: Actor,
   botId: string,
   reason?: ComputerReleaseReason,
+  memberGrant?: string,
 ): Promise<void> {
-  const bot = await createRepos(deps.prisma).getBot(actor, botId);
+  const bot = await computerBot(deps, actor, { botId, memberGrant });
   if (!bot.computer) throw new IsolationError();
   const controlBotId = bot.computer.controlBotId;
   const controlLeaseId = bot.computer.controlLeaseId;
@@ -135,6 +157,7 @@ async function releaseComputerControl(
   const released = await deps.events.finalizeComputerControlRelease({
     spaceId: actor.spaceId,
     computerId: bot.computer.id,
+    memberThreadId: bot.computer.memberThreadId,
     botId: controlBotId,
     runId: bot.computer.controlRunId,
     leaseId: controlLeaseId,
@@ -155,50 +178,37 @@ async function releaseComputerControl(
   scheduleComputerSleep(deps.jobs, bot.computer.id);
 }
 
-async function runComputerReplace(
+async function resetComputer(
   deps: RouterDeps,
-  context: { actor: Actor },
+  actor: Actor,
   botId: string,
-  mode: "recover" | "reset" | "update",
-  operationId: string,
+  computer: Computer,
+  memberGrant?: string,
 ): Promise<ComputerStatus> {
-  const repos = createRepos(deps.prisma);
-  const bot = await repos.getBot(context.actor, botId);
-  if (!bot.computer) throw new IsolationError();
-  if (mode === "update" && !computerSupportsUpdate(bot.computer.kind)) {
-    throw new ORPCError("BAD_REQUEST", {
-      message: "Computer update is not available on this device",
-    });
-  }
-  const manualRunId = `${mode}:${randomUUID()}`;
-  let lease: ComputerExecutionLease | null;
+  const computerId = computer.id;
+  const manualRunId = `reset:${randomUUID()}`;
+  let lease: ComputerExecutionLease | null = null;
   try {
-    requireComputerRecoveryProvider(deps.sandbox, bot.computer);
+    requireComputerRecoveryProvider(deps.sandbox, computer);
     lease = await acquireComputerExecutionLease(deps.prisma, {
-      computerId: bot.computer.id,
+      computerId,
       runId: manualRunId,
-      botId: bot.id,
+      botId,
     });
-  } catch (error) {
-    if (error instanceof ComputerBusyError) {
-      throw new ORPCError("CONFLICT", { message: "Computer is busy" });
-    }
-    throw mapComputerCheckpointError(error);
-  }
-  try {
     await replaceComputer(
       deps,
-      bot.computer.id,
-      mode,
+      computerId,
+      "reset",
       {
-        ...computerContext(context.actor, bot.id, operationId),
+        ...computerContext(actor, botId, "reset"),
+        memberGrant,
         screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
       },
       "none",
       undefined,
       { handBackIdleTakeover: true },
     );
-    scheduleComputerSleep(deps.jobs, bot.computer.id);
+    scheduleComputerSleep(deps.jobs, computerId);
   } catch (error) {
     if (error instanceof ComputerBusyError) {
       throw new ORPCError("CONFLICT", { message: "Computer is busy" });
@@ -207,7 +217,7 @@ async function runComputerReplace(
   } finally {
     await releaseComputerExecutionLease(deps.prisma, lease);
   }
-  return computerStatus(deps, context.actor, botId);
+  return computerStatus(deps, actor, botId, memberGrant);
 }
 
 async function expireStaleComputerControl(
@@ -366,6 +376,22 @@ export function createComputerRoutes({
   taughtSkills,
   procedures: { authed, newWork },
 }: RouterBindings) {
+  // A grant can be withdrawn while the provider is reading data or opening a terminal.
+  async function readAuth<T>(
+    { context, next }: { context: { actor: Actor }; next: MiddlewareNextFn<T> },
+    { botId, memberGrant }: { botId: string; memberGrant?: string },
+  ) {
+    if (!memberGrant) return next();
+    try {
+      const result = await next();
+      await privateToolThread(deps.prisma, context.actor, botId, memberGrant);
+      return result;
+    } catch (error) {
+      if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+      throw error;
+    }
+  }
+
   return {
     diskUsage: authed.computer.diskUsage.handler(async ({ context, input }) => {
       const result = await readComputerDiskUsage(input, context, computerStorageDeps);
@@ -390,15 +416,15 @@ export function createComputerRoutes({
       cancelComputerCleanup(input, context, computerStorageDeps),
     ),
     status: authed.computer.status.handler(async ({ context, input }) =>
-      computerStatus(deps, context.actor, input.botId),
+      computerStatus(deps, context.actor, input.botId, input.memberGrant),
     ),
     boot: newWork.computer.boot.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+      const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const ref = bot.computer.providerRef ? toComputerRef(bot.computer) : undefined;
       const billable = ref && powerProvider(deps.sandbox, ref)?.billsWhileRunning?.(ref) === true;
       if (input.onlyIfRunning && (billable || bot.computer.state !== "running" || !ref)) {
-        return computerStatus(deps, context.actor, input.botId);
+        return computerStatus(deps, context.actor, input.botId, input.memberGrant);
       }
       if (
         bot.computer.state === "running" &&
@@ -419,12 +445,13 @@ export function createComputerRoutes({
             computerContext(context.actor, bot.id, "boot"),
           );
           scheduleComputerSleep(deps.jobs, bot.computer.id);
-          return computerStatus(deps, context.actor, input.botId);
+          return computerStatus(deps, context.actor, input.botId, input.memberGrant);
         } catch (error) {
           await clearGoneSandbox(deps, bot.computer, error);
         }
       }
-      if (input.onlyIfRunning) return computerStatus(deps, context.actor, input.botId);
+      if (input.onlyIfRunning)
+        return computerStatus(deps, context.actor, input.botId, input.memberGrant);
       const ctx = computerContext(context.actor, bot.id, "boot");
       const manualRunId = `boot:${randomUUID()}`;
       let lease: ComputerExecutionLease | null;
@@ -443,6 +470,7 @@ export function createComputerRoutes({
       try {
         await provisionComputer(deps, bot.computer.id, {
           ...ctx,
+          memberGrant: input.memberGrant,
           screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
         });
         scheduleComputerSleep(deps.jobs, bot.computer.id);
@@ -454,10 +482,10 @@ export function createComputerRoutes({
       } finally {
         await releaseComputerExecutionLease(deps.prisma, lease);
       }
-      return computerStatus(deps, context.actor, input.botId);
+      return computerStatus(deps, context.actor, input.botId, input.memberGrant);
     }),
     stop: authed.computer.stop.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+      const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       if (
         bot.computer.stopRequestedAt ||
@@ -580,7 +608,7 @@ export function createComputerRoutes({
       await deps.jobs.cancel(
         computerControlExpireJobKey(bot.computer.id, controlLeaseId ?? undefined),
       );
-      return computerStatus(deps, context.actor, input.botId);
+      return computerStatus(deps, context.actor, input.botId, input.memberGrant);
     }),
     recover: newWork.computer.recover.handler(async ({ context, input }) => {
       const bot = await repos.getBot(context.actor, input.botId);
@@ -593,9 +621,23 @@ export function createComputerRoutes({
         throw mapComputerCheckpointError(error);
       }
     }),
-    reset: newWork.computer.reset.handler(async ({ context, input }) =>
-      runComputerReplace(deps, context, input.botId, "reset", "reset"),
-    ),
+    reset: newWork.computer.reset.handler(async ({ context: { actor }, input }) => {
+      const { botId, memberGrant } = input;
+      // Only reset an existing workspace. A stale confirmation must never create a new one.
+      const computer = memberGrant
+        ? await deps.prisma.computer.findUnique({
+            where: {
+              memberThreadId: (await privateToolThread(deps.prisma, actor, botId, memberGrant)).id,
+              spaceId: actor.spaceId,
+              userId: actor.userId,
+              scope: "member",
+              memberCleanup: null,
+            },
+          })
+        : (await repos.getBot(actor, botId)).computer;
+      if (!computer) throw new IsolationError();
+      return resetComputer(deps, actor, botId, computer, memberGrant);
+    }),
     update: newWork.computer.update.handler(async ({ context, input }) => {
       const bot = await repos.getBot(context.actor, input.botId);
       if (!bot.computer) throw new IsolationError();
@@ -686,7 +728,7 @@ export function createComputerRoutes({
       return { ok: true as const };
     }),
     takeover: newWork.computer.takeover.handler(async ({ context, input }) => {
-      let bot = await repos.getBot(context.actor, input.botId);
+      let bot = await computerBot(deps, context.actor, input);
       if (
         !bot.computer?.providerRef ||
         bot.computer.state !== "running" ||
@@ -732,12 +774,12 @@ export function createComputerRoutes({
             controlRunId: null,
           },
         });
-        bot = await repos.getBot(context.actor, input.botId);
+        bot = await computerBot(deps, context.actor, input);
         if (!bot.computer) throw new IsolationError();
       }
       if (bot.computer.controlLeaseId) {
         await expireComputerControl(deps, bot.computer.id, bot.computer.controlLeaseId);
-        bot = await repos.getBot(context.actor, input.botId);
+        bot = await computerBot(deps, context.actor, input);
       }
       if (!bot.computer) throw new IsolationError();
       // Gone-sandbox revoke may have marked the row stopped; do not fall through to the
@@ -799,6 +841,10 @@ export function createComputerRoutes({
           state: "running",
           restorePending: false,
           maintenanceId: null,
+          ...(input.memberGrant && {
+            memberCleanup: null,
+            memberThread: { memberGrant: input.memberGrant },
+          }),
           controlHolder: { not: "user" },
           controlLeaseId: null,
           // A Dedicated run may request takeover after the snapshot above.
@@ -873,11 +919,17 @@ export function createComputerRoutes({
       return { leaseId, expiresAt: expiresAt.toISOString() };
     }),
     release: authed.computer.release.handler(async ({ context, input }) => {
-      await releaseComputerControl(deps, context.actor, input.botId, input.reason);
+      await releaseComputerControl(
+        deps,
+        context.actor,
+        input.botId,
+        input.reason,
+        input.memberGrant,
+      );
       return { ok: true as const };
     }),
     input: newWork.computer.input.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+      const bot = await computerBot(deps, context.actor, input);
       const computer = bot.computer;
       if (
         computer?.state !== "running" ||
@@ -937,8 +989,8 @@ export function createComputerRoutes({
       scheduleComputerSleep(deps.jobs, computer.id);
       return { ok: true as const };
     }),
-    files: authed.computer.files.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+    files: authed.computer.files.use(readAuth).handler(async ({ context, input }) => {
+      const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const computer = bot.computer;
       const computerMode = parseComputerMode(computer.scope);
@@ -968,8 +1020,8 @@ export function createComputerRoutes({
         path: displayBotWorkspacePath(computerMode, bot.id, input.path, entry.path),
       }));
     }),
-    readFile: authed.computer.readFile.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+    readFile: authed.computer.readFile.use(readAuth).handler(async ({ context, input }) => {
+      const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const computerMode = parseComputerMode(bot.computer.scope);
       const ctx = computerContext(context.actor, bot.id, "read");
@@ -1005,8 +1057,8 @@ export function createComputerRoutes({
       }
       return { path: input.path, content };
     }),
-    downloadFile: authed.computer.downloadFile.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+    downloadFile: authed.computer.downloadFile.use(readAuth).handler(async ({ context, input }) => {
+      const bot = await computerBot(deps, context.actor, input);
       const computer = bot.computer;
       if (!computer) throw new IsolationError();
       const storedPath = resolveBotWorkspacePath(
@@ -1042,9 +1094,9 @@ export function createComputerRoutes({
       return { path: input.path, contentBase64: Buffer.from(bytes).toString("base64") };
     }),
     uploadFile: newWork.computer.uploadFile.handler(async ({ context, input }) => {
-      let bot = await repos.getBot(context.actor, input.botId);
+      let bot = await computerBot(deps, context.actor, input);
       if (await expireStaleComputerControl(deps, bot.computer)) {
-        bot = await repos.getBot(context.actor, input.botId);
+        bot = await computerBot(deps, context.actor, input);
       }
       const computer = bot.computer;
       if (!computer) throw new IsolationError();
@@ -1080,7 +1132,8 @@ export function createComputerRoutes({
         );
       } catch (error) {
         if (error instanceof ComputerStorageFullError && error.computer === ref) {
-          const recovery = workspaceFullRecovery(context.actor, bot);
+          const recovery =
+            "computerSwitching" in bot ? workspaceFullRecovery(context.actor, bot) : undefined;
           if (recovery)
             throw new ORPCError("COMPUTER_STORAGE_FULL", {
               status: 507,
@@ -1092,10 +1145,15 @@ export function createComputerRoutes({
       }
       return { ok: true as const };
     }),
-    commands: authed.computer.commands.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+    commands: authed.computer.commands.use(readAuth).handler(async ({ context, input }) => {
+      const bot = await computerBot(deps, context.actor, input);
       const events = await deps.prisma.event.findMany({
-        where: { spaceId: context.actor.spaceId, botId: bot.id, type: "computer.command" },
+        where: {
+          spaceId: context.actor.spaceId,
+          botId: bot.id,
+          ...(input.memberGrant ? { threadId: bot.thread?.id } : { thread: { memberBotId: null } }),
+          type: "computer.command",
+        },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: COMPUTER_COMMAND_HISTORY_EVENTS,
         select: { payload: true, createdAt: true },
@@ -1109,10 +1167,10 @@ export function createComputerRoutes({
         }),
       );
     }),
-    terminalUrl: newWork.computer.terminalUrl.handler(async ({ context, input }) => {
-      let bot = await repos.getBot(context.actor, input.botId);
+    terminalUrl: newWork.computer.terminalUrl.use(readAuth).handler(async ({ context, input }) => {
+      let bot = await computerBot(deps, context.actor, input);
       if (await expireStaleComputerControl(deps, bot.computer)) {
-        bot = await repos.getBot(context.actor, input.botId);
+        bot = await computerBot(deps, context.actor, input);
       }
       const computer = bot.computer;
       if (
@@ -1163,9 +1221,9 @@ export function createComputerRoutes({
       };
     }),
     screenUrl: authed.computer.screenUrl.handler(async ({ context, input }) => {
-      let bot = await repos.getBot(context.actor, input.botId);
+      let bot = await computerBot(deps, context.actor, input);
       if (await expireStaleComputerControl(deps, bot.computer)) {
-        bot = await repos.getBot(context.actor, input.botId);
+        bot = await computerBot(deps, context.actor, input);
       }
       if (
         !bot.computer?.providerRef ||
@@ -1214,7 +1272,7 @@ export function createComputerRoutes({
           return clearGoneSandbox(deps, computer, error);
         });
       if (!session?.url) return { url: null };
-      const current = await repos.getBot(context.actor, input.botId);
+      const current = await computerBot(deps, context.actor, input);
       const sameComputer =
         current.computer?.id === computer.id &&
         current.computer.providerRef === computer.providerRef &&
@@ -1258,7 +1316,7 @@ export function createComputerRoutes({
       };
     }),
     heartbeat: authed.computer.heartbeat.handler(async ({ context, input }) => {
-      const bot = await repos.getBot(context.actor, input.botId);
+      const bot = await computerBot(deps, context.actor, input);
       if (bot.computer?.state === "running" && bot.computer.providerRef) {
         const ref = toComputerRef(bot.computer);
         const deadline = computerActiveDeadline(
@@ -1284,16 +1342,23 @@ export function createComputerRoutes({
             state: "running",
             maintenanceId: null,
             screenGeneration: bot.computer.screenGeneration,
-            bots: {
-              some: {
-                id: bot.id,
-                spaceId: context.actor.spaceId,
-                userId: context.actor.userId,
-                archivedAt: null,
-                computerSwitching: false,
-                screenGeneration: bot.screenGeneration,
-              },
-            },
+            ...(input.memberGrant
+              ? {
+                  memberCleanup: null,
+                  memberThread: { memberGrant: input.memberGrant, memberBotId: bot.id },
+                }
+              : {
+                  bots: {
+                    some: {
+                      id: bot.id,
+                      spaceId: context.actor.spaceId,
+                      userId: context.actor.userId,
+                      archivedAt: null,
+                      computerSwitching: false,
+                      screenGeneration: bot.screenGeneration,
+                    },
+                  },
+                }),
           },
           data: { updatedAt: new Date() },
         });

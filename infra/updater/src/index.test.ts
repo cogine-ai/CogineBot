@@ -548,51 +548,54 @@ describe("updater orchestration", () => {
     expect(await readFile(envFile, "utf8")).toBe(before);
   });
 
-  it("rechecks both pinned writers if shared chat becomes active before rollback stops them", async () => {
-    const fixture = await deployment();
-    const calls: string[][] = [];
-    const run: UpdaterCommandRunner = async (_command, args, { env }) => {
-      calls.push(args);
-      if (args.includes("--plan-rollback")) {
-        expect(env?.RAKAZO_IMAGE_TAG).toBe("v1.0.0");
-        const file = args[args.lastIndexOf("--file") + 1]!;
-        const { services } = JSON.parse(await readFile(file, "utf8"));
-        expect(services.migrate.image).toBe(`sha256:${"a".repeat(64)}`);
-        return ok(
-          calls.some((row) => row.includes("stop"))
-            ? "rollback-writers=shared-chat"
-            : "rollback-writers=standard",
-        );
-      }
-      if (args.includes("db:row-security") || args.includes("up")) {
-        expect(env?.RAKAZO_IMAGE_TAG).toBe("v0.9.0");
-        const file = args[args.lastIndexOf("--file") + 1]!;
-        const { services } = JSON.parse(await readFile(file, "utf8"));
-        expect(services).toEqual({
-          api: { image: `sha256:${"c".repeat(64)}` },
-          worker: { image: `sha256:${"d".repeat(64)}` },
-        });
-      }
-      return ok();
-    };
-    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
-    const record = (await response.json()) as ServerUpdateRun;
-    expect(record.ok).toBe(true);
-    expect(
-      calls.filter((args) => args.includes("db:row-security")).map((args) => args.at(-1)),
-    ).toEqual([
-      "--plan-rollback",
-      "verify",
-      "verify",
-      "--plan-rollback",
-      "--shared-chat-rollback",
-      "--shared-chat-rollback",
-    ]);
-    expect(calls.some((args) => args.includes("pull"))).toBe(false);
-    expect(calls.find((args) => args.includes("up"))).toEqual(
-      expect.arrayContaining(["--pull", "never"]),
-    );
-  });
+  it.each(["shared-chat", "member-tools"])(
+    "rechecks both pinned writers if %s becomes active before rollback stops them",
+    async (writers) => {
+      const fixture = await deployment();
+      const calls: string[][] = [];
+      const run: UpdaterCommandRunner = async (_command, args, { env }) => {
+        calls.push(args);
+        if (args.includes("--plan-rollback")) {
+          expect(env?.RAKAZO_IMAGE_TAG).toBe("v1.0.0");
+          const file = args[args.lastIndexOf("--file") + 1]!;
+          const { services } = JSON.parse(await readFile(file, "utf8"));
+          expect(services.migrate.image).toBe(`sha256:${"a".repeat(64)}`);
+          return ok(
+            calls.some((row) => row.includes("stop"))
+              ? `rollback-writers=${writers}`
+              : "rollback-writers=standard",
+          );
+        }
+        if (args.includes("db:row-security") || args.includes("up")) {
+          expect(env?.RAKAZO_IMAGE_TAG).toBe("v0.9.0");
+          const file = args[args.lastIndexOf("--file") + 1]!;
+          const { services } = JSON.parse(await readFile(file, "utf8"));
+          expect(services).toEqual({
+            api: { image: `sha256:${"c".repeat(64)}` },
+            worker: { image: `sha256:${"d".repeat(64)}` },
+          });
+        }
+        return ok();
+      };
+      const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+      const record = (await response.json()) as ServerUpdateRun;
+      expect(record.ok).toBe(true);
+      expect(
+        calls.filter((args) => args.includes("db:row-security")).map((args) => args.at(-1)),
+      ).toEqual([
+        "--plan-rollback",
+        "verify",
+        "verify",
+        "--plan-rollback",
+        `--${writers}-rollback`,
+        `--${writers}-rollback`,
+      ]);
+      expect(calls.some((args) => args.includes("pull"))).toBe(false);
+      expect(calls.find((args) => args.includes("up"))).toEqual(
+        expect.arrayContaining(["--pull", "never"]),
+      );
+    },
+  );
 
   it("rechecks the running release before restoring it after a cached worker fails the second check", async () => {
     const fixture = await deployment();

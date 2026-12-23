@@ -140,27 +140,40 @@ function Profile({
     }
   }, [botId, current, readOnly, scope, t]);
 
-  const loadRoutines = useCallback(async () => {
-    const request = ++routinesRequest.current;
-    const epoch = lifetime.current;
-    const eligible = () =>
-      current() && epoch === lifetime.current && request === routinesRequest.current;
-    if (!eligible() || !botId) return;
-    try {
-      const requestContext = await spaceRequestContext(scope, eligible);
-      if (!eligible()) return;
-      const next = await rpc<Routine[]>("routines/list", { botId }, { requestContext });
-      if (!eligible()) return;
-      setRoutines(sortRoutinesByNextRun(next));
-      setRoutinesError(null);
-    } catch (error) {
-      if (eligible()) setRoutinesError(errorText(error, t("Could not load routines")));
-    }
-  }, [botId, current, scope, t]);
+  const loadRoutines = useCallback(
+    async (memberGrant?: string) => {
+      const request = ++routinesRequest.current;
+      const epoch = lifetime.current;
+      const eligible = () =>
+        current() && epoch === lifetime.current && request === routinesRequest.current;
+      if (!eligible() || !botId) return;
+      try {
+        const requestContext = await spaceRequestContext(scope, eligible);
+        if (!eligible()) return;
+        const next = await rpc<Routine[]>(
+          "routines/list",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { requestContext },
+        );
+        if (!eligible()) return;
+        setRoutines(sortRoutinesByNextRun(next));
+        setRoutinesError(null);
+      } catch (error) {
+        if (eligible()) setRoutinesError(errorText(error, t("Could not load routines")));
+      }
+    },
+    [botId, current, scope, t],
+  );
 
   const loadProfile = useCallback(async () => {
     const next = await loadBot();
-    if (next && next.chatAccess?.kind !== "member") await loadRoutines();
+    if (!next) return;
+    const access = next.chatAccess;
+    if (access?.kind !== "member") await loadRoutines();
+    else {
+      setRoutines(null);
+      if (!access.sharedChat && access.grant) await loadRoutines(access.grant);
+    }
   }, [loadBot, loadRoutines]);
 
   useFocusEffect(
@@ -297,6 +310,7 @@ function Profile({
   }
 
   const member = bot?.chatAccess?.kind === "member" ? bot.chatAccess : null;
+  const privateGrant = member && !member.sharedChat ? (member.grant ?? undefined) : undefined;
   async function withdraw() {
     if (!member?.canWithdraw || !current()) return;
     try {
@@ -396,13 +410,17 @@ function Profile({
               if (current()) router.push({ pathname: "/artifacts", params: { botId, ...history } });
             }}
           />
-          {!readOnly && !member ? (
+          {!readOnly && (!member || privateGrant) ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("Computer")}
               chevron="right"
               onPress={() => {
-                if (current()) router.push({ pathname: "/computer", params: { botId, name } });
+                if (current())
+                  router.push({
+                    pathname: "/computer",
+                    params: { botId, name, ...(privateGrant && { memberGrant: privateGrant }) },
+                  });
               }}
             />
           ) : null}
@@ -425,14 +443,14 @@ function Profile({
           ) : null}
         </SettingsGroup>
       ) : null}
-      {bot && !member ? (
+      {bot && (!member || privateGrant) ? (
         <SettingsGroup label={t("Routines")}>
           {routinesError ? (
             <SettingsRow
               accessibilityRole="button"
               title={routinesError}
               detail={t("Try again.")}
-              onPress={() => void loadRoutines()}
+              onPress={() => void loadRoutines(privateGrant)}
             />
           ) : (
             routines?.map((routine) => (
@@ -450,6 +468,7 @@ function Profile({
                         botId,
                         botName: name,
                         routineId: routine.id,
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         origin: "profile",
                         ...history,
                       },

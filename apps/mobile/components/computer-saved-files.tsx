@@ -12,7 +12,15 @@ import { NativeActionButton } from "./native-action-button";
 type Entry = { path: string; kind: "file" | "dir" };
 const MIME_TYPE = "application/octet-stream";
 
-export function ComputerSavedFiles({ botId, live = false }: { botId: string; live?: boolean }) {
+export function ComputerSavedFiles({
+  botId,
+  memberGrant,
+  live = false,
+}: {
+  botId: string;
+  memberGrant?: string;
+  live?: boolean;
+}) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
   const [open, setOpen] = useState(false);
@@ -36,7 +44,7 @@ export function ComputerSavedFiles({ botId, live = false }: { botId: string; liv
         if (!current()) return;
         const files = await rpc<Entry[]>(
           "computer/files",
-          { botId, path, source: live ? undefined : "saved" },
+          { botId, ...(memberGrant && { memberGrant }), path, source: live ? undefined : "saved" },
           { requestContext, signal: controller.signal },
         );
         if (current()) setEntries(files);
@@ -48,7 +56,7 @@ export function ComputerSavedFiles({ botId, live = false }: { botId: string; liv
       controller.abort();
       if (active.current === session) active.current = null;
     };
-  }, [botId, live, open, path, t]);
+  }, [botId, memberGrant, live, open, path, t]);
 
   function navigate(next: string) {
     setEntries(null);
@@ -71,7 +79,12 @@ export function ComputerSavedFiles({ botId, live = false }: { botId: string; liv
       if (!current()) return;
       const { contentBase64 } = await rpc<{ contentBase64: string }>(
         "computer/downloadFile",
-        { botId, path: entry.path, source: live ? undefined : "saved" },
+        {
+          botId,
+          ...(memberGrant && { memberGrant }),
+          path: entry.path,
+          source: live ? undefined : "saved",
+        },
         { requestContext, timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS, signal: controller.signal },
       );
       if (!current()) return;

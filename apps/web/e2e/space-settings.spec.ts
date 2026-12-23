@@ -787,6 +787,66 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await captureScreenshot(member, testInfo, "space-member-image-model-settings");
     await member.keyboard.press("Escape");
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
+    const computerButton = member.getByTitle("Agent computer", { exact: true });
+    // Simulate a failed boot on the first read only. A confirmed
+    // reset must refresh the member's status before the preview can be opened.
+    await member.route(
+      "**/rpc/computer/status",
+      async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await member.route("**/rpc/computer/reset", (reset) => reset.fulfill({ json: body }), {
+          times: 1,
+        });
+        await route.fulfill({
+          response,
+          json: { json: { ...body.json, state: "error" } },
+        });
+      },
+      { times: 1 },
+    );
+    const status = member.waitForResponse(
+      (response) => response.url().includes("/rpc/computer/status") && response.ok(),
+    );
+    await computerButton.click();
+    const { memberGrant } = (await status).request().postDataJSON().json;
+    expect(memberGrant).toBeTruthy();
+    await member.getByTestId("computer-more-button").click();
+    await expect(member.getByRole("menuitem")).toHaveCount(1);
+    await member.getByRole("menuitem", { name: "Reset computer", exact: true }).click();
+    const dialog = member.getByRole("alertdialog");
+    await expect(dialog.getByRole("heading")).toHaveText("Reset computer?");
+    await captureScreenshot(member, testInfo, "space-member-computer-reset");
+    const reset = member.waitForRequest("**/rpc/computer/reset");
+    await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+    expect((await reset).postDataJSON().json).toEqual({ botId, memberGrant });
+    await expect(member.getByRole("button", { name: "Create Routine", exact: true })).toBeVisible();
+    await expect(member.getByText("Computer is stopped", { exact: true })).toBeVisible();
+    await captureScreenshot(member, testInfo, "space-member-private-computer");
+    await member.getByTestId("computer-preview-open").click();
+    const chrome = member.getByTestId("computer-chrome");
+    await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
+    await chrome.getByRole("button", { name: "Take control", exact: true }).click();
+    await expect(chrome.getByText("You have control", { exact: true })).toBeVisible();
+    const release = member.waitForResponse("**/rpc/computer/release");
+    await chrome.getByRole("button", { name: "I’m done", exact: true }).click();
+    expect((await release).ok()).toBe(true);
+    await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
+    await chrome.getByRole("button", { name: "Close computer", exact: true }).click();
+    await computerButton.click();
+    const routine = await inSpace<{ id: string }>(member, owner.spaceId, "routines/create", {
+      botId,
+      memberGrant,
+      name: "Private reminder",
+      prompt: "Summarize the week",
+      crons: ["0 9 * * 1"],
+      timezone: "UTC",
+      active: false,
+    });
+    await member.goto(`/app/${botId}?routine=${routine.id}`);
+    await expect(member.getByTestId("side-panel")).toHaveAttribute("data-panel", "routine");
+    await expect(member.locator("label:has-text('Name') input")).toHaveValue("Private reminder");
+    await expect(member).not.toHaveURL(/routine=/);
     await member.getByTestId("bot-settings-trigger").click();
     await expect(member.getByText("My chat", { exact: true })).toBeVisible();
     await expect(member.getByLabel("Who can use")).toHaveCount(0);

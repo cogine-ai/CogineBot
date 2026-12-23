@@ -54,8 +54,11 @@ import {
   findBoundModelCredential,
   IsolationError,
   lockActiveRoutineGroup,
+  lockMemberGrant,
   lockPluginInstall,
   PluginInstallInactiveError,
+  privateToolScope,
+  privateToolThread,
   recordCredentialAudit,
   runAsSystem,
 } from "@rakazo/db";
@@ -486,15 +489,27 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     await deps.billing?.assertAccess(context.actor);
     return next();
   });
-  async function routineTestTarget(actor: Actor, routineId: string) {
+  async function routineTestTarget(actor: Actor, routineId: string, memberGrant?: string) {
     const routine = await deps.prisma.routine.findFirst({
       where: {
         id: routineId,
+        ...privateToolScope(actor, memberGrant),
         spaceId: actor.spaceId,
         userId: actor.userId,
       },
     });
     if (!routine) throw new IsolationError();
+    if (memberGrant) {
+      const thread = await privateToolThread(deps.prisma, actor, routine.botId, memberGrant);
+      if (thread.id !== routine.memberThreadId) throw new IsolationError();
+      return {
+        routineId,
+        botId: routine.botId,
+        threadId: thread.id,
+        groupScoped: false,
+        memberGrant,
+      };
+    }
     const bot = await repos.getBot(actor, routine.botId);
     if (!bot.thread) throw new IsolationError();
     const threadId = routine.groupScoped ? routine.threadId : bot.thread.id;
@@ -504,10 +519,17 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
   async function createRoutineTestRun(
     tx: Prisma.TransactionClient,
     actor: Actor,
-    { routineId, botId, threadId, groupScoped }: Awaited<ReturnType<typeof routineTestTarget>>,
+    {
+      routineId,
+      botId,
+      threadId,
+      groupScoped,
+      memberGrant,
+    }: Awaited<ReturnType<typeof routineTestTarget>>,
     skillRecords: Awaited<ReturnType<typeof agentSkills.listWithContent>>,
     nonce?: string,
   ) {
+    if (memberGrant) await lockMemberGrant(tx, actor, threadId, memberGrant);
     if (groupScoped && !(await lockActiveRoutineGroup(tx, { ...actor, botId, threadId }))) {
       throw new IsolationError("The original conversation is no longer available.");
     }
@@ -543,7 +565,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
           AND provider=${current.modelProvider} FOR KEY SHARE`;
       if (credential.length !== 1) throw new IsolationError("Model connection is unavailable.");
     }
-    const nativeTriggers = await listNativeRoutineTriggers(tx, actor, routineId);
+    const nativeTriggers = memberGrant ? [] : await listNativeRoutineTriggers(tx, actor, routineId);
     const connectionIds = [...new Set(nativeTriggers.map((trigger) => trigger.connectionId))];
     const task = await tx.task.create({
       data: {
@@ -567,6 +589,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         userId: actor.userId,
         status: "queued",
         trigger: "routine",
+        memberGrant,
         routineId,
         ...routineRunModelPin(current),
         clientNonce: nonce,
@@ -588,8 +611,14 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
       allowPrivateOpen: !prepareRoutines,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
-    if (target.kind === "bot" && !target.memberGrant) {
-      await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
+    if (target.kind === "bot" && !target.sharedChat) {
+      await assertTeachingSendAllowed(
+        deps.prisma,
+        actor.spaceId,
+        target.botId,
+        actor.userId,
+        target.memberGrant ? target.threadId : undefined,
+      );
     }
     return sendThreadMessage(
       {

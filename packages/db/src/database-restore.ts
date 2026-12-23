@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { Client, escapeLiteral } from "pg";
 import { createDb } from "./client.js";
 import { databaseUrls, RUNTIME_ROLE } from "./database-access.js";
@@ -42,14 +43,24 @@ async function withRestoreOwner<T>(
   return result as T;
 }
 
-async function assertStoppedWriters(owner: Client): Promise<void> {
-  const { rows } = await owner.query<{ busy: boolean }>(`SELECT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_stat_activity
-    WHERE datname = pg_catalog.current_database()
-      AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()
-  ) AS busy`);
-  if (rows[0]?.busy !== false)
-    throw new Error("Stop database writers before verifying the restored database");
+function recordProbe(client: Client, probes: Set<number>) {
+  // pg exposes the backend PID on connected clients, including pool replacements.
+  if ("processID" in client && typeof client.processID === "number") probes.add(client.processID);
+}
+
+async function assertStoppedWriters(owner: Client, probes?: ReadonlySet<number>): Promise<void> {
+  // PostgreSQL can still list our probes after their sockets have closed.
+  // Only wait for those backends. Success always requires an empty result.
+  for (let attempt = 0; ; attempt++) {
+    const { rows } = await owner.query<{ pid: number }>(`
+      SELECT pid FROM pg_catalog.pg_stat_activity
+      WHERE datname = pg_catalog.current_database()
+        AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()`);
+    if (rows.length === 0) return;
+    if (attempt >= 20 || rows.some(({ pid }) => !probes?.has(pid)))
+      throw new Error("Stop database writers before verifying the restored database");
+    await delay(25);
+  }
 }
 
 function authorityFence(roles: readonly string[]): string {
@@ -137,10 +148,8 @@ END;`;
   return `DO ${delimiter}\n${body}\n${delimiter};`;
 }
 
-async function selectedRestoreRoles(
-  owner: Client,
-  runtimeUrls: readonly string[],
-): Promise<string[]> {
+async function selectedRestoreRoles(owner: Client, runtimeUrls: readonly string[]) {
+  const probes = new Set<number>();
   const {
     rows: [identity],
   } = await owner.query<{
@@ -175,6 +184,7 @@ async function selectedRestoreRoles(
     }
     try {
       await runtime.connect();
+      recordProbe(runtime, probes);
       const {
         rows: [actual],
       } = await runtime.query<{ current: string; session: string }>(
@@ -187,7 +197,7 @@ async function selectedRestoreRoles(
       await runtime.end();
     }
   }
-  return [...roles];
+  return { roles: [...roles], probes };
 }
 
 /** Native catalog check appended after restored SQL, within the same restore transaction. */
@@ -199,8 +209,8 @@ export async function databaseRestoreFence(
     databaseUrls({ DATABASE_URL: url, DATABASE_MIGRATION_URL: migrationUrl });
   return withRestoreOwner(migrationUrl, async (owner) => {
     await assertStoppedWriters(owner);
-    const roles = await selectedRestoreRoles(owner, runtimeUrls);
-    await assertStoppedWriters(owner);
+    const { roles, probes } = await selectedRestoreRoles(owner, runtimeUrls);
+    await assertStoppedWriters(owner, probes);
     return authorityFence(roles);
   });
 }
@@ -214,9 +224,9 @@ export async function prepareDatabaseRestore(
     databaseUrls({ DATABASE_URL: url, DATABASE_MIGRATION_URL: migrationUrl });
   await withRestoreOwner(migrationUrl, async (owner) => {
     await assertStoppedWriters(owner);
-    const roles = await selectedRestoreRoles(owner, runtimeUrls);
+    const { roles, probes } = await selectedRestoreRoles(owner, runtimeUrls);
     await owner.query(authorityFence(roles));
-    await assertStoppedWriters(owner);
+    await assertStoppedWriters(owner, probes);
     const statement = Prisma.sql`SELECT ${RUNTIME_ROLE} || '_' || oid::text AS role
       FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()`;
     const { rows } = await owner.query<{ role: string }>(statement.text, statement.values);
@@ -279,6 +289,7 @@ export async function verifyDatabaseRestore(
       "pg_database_owner",
     ]);
     const selectedDigests = new Set<string>();
+    const probes = new Set<number>();
     let result: RowSecurityPolicyStatus | undefined;
     const { rows: policyCounts } = await owner.query<{
       count: number;
@@ -290,6 +301,7 @@ export async function verifyDatabaseRestore(
       const { prisma, pool } = createDb(url, { poolMax: 1, rowSecurity: true });
       const connectionsClosed: Promise<void>[] = [];
       pool.on("connect", (client) => {
+        recordProbe(client, probes);
         connectionsClosed.push(new Promise<void>((resolve) => client.once("end", resolve)));
       });
       try {
@@ -346,7 +358,7 @@ export async function verifyDatabaseRestore(
       throw new Error(
         "The restored database contains system keys outside the selected credential inventory",
       );
-    await assertStoppedWriters(owner);
+    await assertStoppedWriters(owner, probes);
     if (!result) throw new Error("A selected runtime credential is required");
     return result;
   });

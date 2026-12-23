@@ -5,6 +5,7 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { RunErrorDetails } from "../components/RunErrorDetails";
+import { useMemberToolGrant } from "../lib/member-tools";
 import { rpc } from "../lib/rpc";
 import { formatToolActivityDuration } from "../lib/tool-activity-view";
 import { statusLabel, statusTone } from "./ActivityList";
@@ -16,6 +17,7 @@ export function RoutineRunHistory({
   routineId: string;
   onAddKey?: () => void;
 }) {
+  const memberGrant = useMemberToolGrant();
   const { i18n } = useLingui();
   const [history, setHistory] = useState<RoutineHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -45,7 +47,7 @@ export function RoutineRunHistory({
 
     async function loadFirstPage() {
       try {
-        const page = await rpc.routines.history({ routineId });
+        const page = await rpc.routines.history({ ...(memberGrant && { memberGrant }), routineId });
         if (cancelled) return;
         hasLoadedOlder.current = false;
         setHistory(page);
@@ -64,7 +66,7 @@ export function RoutineRunHistory({
       const request = generation.current;
       const sequence = ++firstPageRequest.current;
       try {
-        const page = await rpc.routines.history({ routineId });
+        const page = await rpc.routines.history({ ...(memberGrant && { memberGrant }), routineId });
         if (
           cancelled ||
           request !== generation.current ||
@@ -109,7 +111,7 @@ export function RoutineRunHistory({
     const request = generation.current;
     const sequence = ++firstPageRequest.current;
     void rpc.routines
-      .history({ routineId })
+      .history({ ...(memberGrant && { memberGrant }), routineId })
       .then((page) => {
         if (
           request !== generation.current ||
@@ -137,7 +139,11 @@ export function RoutineRunHistory({
     const request = generation.current;
     setLoadingMore(true);
     try {
-      const page = await rpc.routines.history({ routineId, before: history.nextCursor });
+      const page = await rpc.routines.history({
+        ...(memberGrant && { memberGrant }),
+        routineId,
+        before: history.nextCursor,
+      });
       if (request !== generation.current) return;
       hasLoadedOlder.current = true;
       setHistory((current) =>

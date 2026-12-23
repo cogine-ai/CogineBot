@@ -87,7 +87,8 @@ export function toComputerStatus(
   sandbox?: SandboxProvider,
 ): ComputerStatus {
   const kind = ((computer?.kind.trim() ?? "fake") || "none") as ComputerStatus["kind"];
-  const mode = computer?.scope === "dedicated" ? "dedicated" : "team";
+  const mode =
+    computer?.scope === "dedicated" || computer?.scope === "member" ? "dedicated" : "team";
   const screen = computerScreenSize(kind);
   const providerDisabled = !computer?.providerRef && sandbox?.describe().id === "none";
   if (kind === "none" || providerDisabled) {
@@ -204,7 +205,11 @@ export function toComputerStatus(
     screenHeight: screen.height,
     homeRevision: computer?.homeRevision ?? null,
     busyBotName,
-    canUpdate: !unavailable && !recoveryBlocked && computerSupportsUpdate(kind),
+    canUpdate:
+      computer?.scope !== "member" &&
+      !unavailable &&
+      !recoveryBlocked &&
+      computerSupportsUpdate(kind),
     terminalAvailable: computerSupportsTerminal(kind),
   };
 }

@@ -315,6 +315,7 @@ export function createRouter(deps: RouterDeps) {
             { ...actor, spaceId: input.spaceId },
             input.userId,
             "remove",
+            input.computerRevision,
           );
           await Promise.all([
             revokeDepartedControl(deps, input.spaceId, input.userId),
@@ -858,39 +859,59 @@ export function createRouter(deps: RouterDeps) {
     ...createBoardAndTicketRoutes(bindings),
     skills: {
       list: authed.skills.list.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        return taughtSkills.list(context.actor, input.botId);
+        if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
+        return taughtSkills.list({ ...context.actor, memberGrant: input.memberGrant }, input.botId);
       }),
       get: authed.skills.get.handler(async ({ context, input }) =>
-        taughtSkills.get(context.actor, input.skillId),
+        taughtSkills.get({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
       ),
       start: newWork.skills.start.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        return taughtSkills.start(context.actor, input.botId, input.goal);
+        if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
+        return taughtSkills.start(
+          { ...context.actor, memberGrant: input.memberGrant },
+          input.botId,
+          input.goal,
+        );
       }),
       appendEvent: authed.skills.appendEvent.handler(async ({ context, input }) =>
-        taughtSkills.appendEvent(context.actor, input.skillId, input.event),
+        taughtSkills.appendEvent(
+          { ...context.actor, memberGrant: input.memberGrant },
+          input.skillId,
+          input.event,
+        ),
       ),
       snapshot: authed.skills.snapshot.handler(async ({ context, input }) =>
-        taughtSkills.snapshot(context.actor, input.skillId),
+        taughtSkills.snapshot({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
       ),
       stop: authed.skills.stop.handler(async ({ context, input }) =>
-        taughtSkills.stop(context.actor, input.skillId),
+        taughtSkills.stop({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
       ),
       updateDraft: authed.skills.updateDraft.handler(async ({ context, input }) =>
-        taughtSkills.updateDraft(context.actor, input.skillId, {
-          name: input.name,
-          playbook: input.playbook,
-        }),
+        taughtSkills.updateDraft(
+          { ...context.actor, memberGrant: input.memberGrant },
+          input.skillId,
+          {
+            name: input.name,
+            playbook: input.playbook,
+          },
+        ),
       ),
       save: authed.skills.save.handler(async ({ context, input }) =>
-        taughtSkills.save(context.actor, input.skillId, input.name),
+        taughtSkills.save(
+          { ...context.actor, memberGrant: input.memberGrant },
+          input.skillId,
+          input.name,
+        ),
       ),
       testRun: newWork.skills.testRun.handler(async ({ context, input }) =>
-        taughtSkills.testRun(context.actor, input.skillId, input.prompt),
+        taughtSkills.testRun(
+          { ...context.actor, memberGrant: input.memberGrant },
+          input.skillId,
+          input.prompt,
+        ),
       ),
       remove: authed.skills.remove.handler(async ({ context, input }) =>
-        taughtSkills.remove(context.actor, input.skillId),
+        taughtSkills.remove({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
       ),
     },
     agentSkills: {
@@ -2069,7 +2090,12 @@ export function createRouter(deps: RouterDeps) {
             },
           }),
           deps.prisma.routine.findMany({
-            where: { botId: input.botId, spaceId: context.actor.spaceId },
+            where: {
+              botId: input.botId,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              memberThreadId: null,
+            },
           }),
           (async () => {
             const exported: ExportManifest["files"] = [];

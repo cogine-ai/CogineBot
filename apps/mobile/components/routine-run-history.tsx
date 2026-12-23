@@ -15,11 +15,13 @@ import { RunErrorNotice } from "./run-error-notice";
 /** An existing Routine's history is read-only, including its failure diagnostics. */
 export function RoutineRunHistory({
   routineId,
+  memberGrant,
   owner,
   spaceId,
   isCurrent,
 }: {
   routineId: string;
+  memberGrant?: string;
   owner: MobileScope;
   spaceId: string;
   isCurrent: () => boolean;
@@ -58,6 +60,7 @@ export function RoutineRunHistory({
         "routines/history",
         {
           routineId,
+          ...(memberGrant && { memberGrant }),
           ...(older && history?.nextCursor ? { before: history.nextCursor } : {}),
         },
         { requestContext: context, signal: controller.signal },
@@ -93,7 +96,7 @@ export function RoutineRunHistory({
       request.current?.abort();
       request.current = null;
     };
-  }, [routineId, ownerKey, spaceId, revision]);
+  }, [routineId, memberGrant, ownerKey, spaceId, revision]);
 
   return (
     <View style={{ gap: 8 }}>

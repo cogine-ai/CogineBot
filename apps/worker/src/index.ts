@@ -68,7 +68,7 @@ import {
   RunStarter,
   RunWorkerHost,
   reconcileCloudAgents,
-  reconcileComputerUpdates,
+  reconcileComputerMaintenance,
   reconcileHoldings,
   reconcilePendingSignals,
   reconcileT3ThreadWatches,
@@ -447,7 +447,8 @@ async function main() {
     reconcileSignalPools: async () => {
       await reconcilePendingSignals({ prisma, jobs });
     },
-    reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileComputerUpdates: () =>
+      reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),
