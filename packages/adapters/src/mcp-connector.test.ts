@@ -175,6 +175,67 @@ describe("MCP discovery lifecycle", () => {
     }
   });
 
+  it("lists all unfiltered offered tools with conservative approval classification via listServerTools", async () => {
+    const restrictedServer = {
+      ...SHARED_SERVER,
+      allowAllTools: false,
+      allowedTools: [],
+    };
+    const fetch = mcpFetch({
+      failNext: false,
+      initializations: 0,
+      tools: [
+        {
+          name: "im_v1_chat_list",
+          description: "List chats",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+        } as never,
+        {
+          name: "im_v1_message_create",
+          description: "Send message",
+          inputSchema: { type: "object" },
+        },
+        {
+          name: "im_v1_chat_delete",
+          description: "Delete chat (untrusted hint)",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+        } as never,
+      ],
+    });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const connector = new McpConnector({ mcpServer: { updateMany } } as never, {} as never, {
+      network: { ...TEST_NETWORK, fetch },
+    });
+    try {
+      const catalog = await connector.listServerTools(restrictedServer as never, context);
+      expect(catalog.revision).toBe(1);
+      expect(catalog.health).toMatchObject({ status: "ok", toolCount: 3, message: null });
+      expect(catalog.tools).toEqual([
+        {
+          name: "im_v1_chat_list",
+          description: "List chats",
+          readOnly: true,
+          requiresApproval: false,
+        },
+        {
+          name: "im_v1_message_create",
+          description: "Send message",
+          requiresApproval: true,
+        },
+        {
+          name: "im_v1_chat_delete",
+          description: "Delete chat (untrusted hint)",
+          readOnly: true,
+          requiresApproval: true,
+        },
+      ]);
+    } finally {
+      await connector.close();
+    }
+  });
+
   it("preserves the remaining observation when a newer discovery is cancelled", async () => {
     let enteredFirst!: () => void;
     let enteredSecond!: () => void;

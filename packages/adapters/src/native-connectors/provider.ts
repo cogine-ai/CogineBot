@@ -24,8 +24,8 @@ import { redactConnectorPayload } from "../connector-safety.js";
 import {
   CATALOG_EXECUTE,
   catalogEntries,
-  DIRECT_TOOL_LIMIT,
   executeLazyCatalogControl,
+  fitsDirectToolBudget,
   isLazyCatalogControlRoute,
   lazyCatalogTools,
   loadCatalogEntry,
@@ -403,7 +403,7 @@ export class NativeConnectorProvider implements ManagedConnectorProvider {
   }
   async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
     const tools = await this.authorizedTools(context);
-    return tools.length <= DIRECT_TOOL_LIMIT
+    return fitsDirectToolBudget(tools)
       ? tools
       : lazyCatalogTools("native", "native", "native applications", catalogEntries(tools));
   }

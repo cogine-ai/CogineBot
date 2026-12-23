@@ -1,6 +1,6 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
-import { DIRECT_TOOL_LIMIT, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
+import { fitsDirectToolBudget, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
 import {
   buildCapabilityMap,
   buildRegistryEntries,
@@ -126,8 +126,8 @@ export function partitionTools(
     !isLazyCatalogControlRoute(tool.route) &&
     tool.name !== FIND_TOOL &&
     tool.name !== USE_TOOL;
-  const externalCount = tools.filter(isDeferrableExternal).length;
-  const deferExternal = externalCount > DIRECT_TOOL_LIMIT;
+  const deferrableExternal = tools.filter(isDeferrableExternal);
+  const deferExternal = !fitsDirectToolBudget(deferrableExternal);
   const shouldDefer = (tool: ConnectorTool) =>
     isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
   // Enforce the 100KB L2 schema ceiling ONCE at partition time for deferred external tools so

@@ -218,6 +218,116 @@ describe("account preferences", () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it("atomically replaces or clears non-deny tool rules and refuses to overwrite deny rules", async () => {
+    const { deps, actor } = preferencesDeps("robot");
+    const createdAt = new Date("2026-12-23T00:00:00Z");
+    let rows = [
+      {
+        id: "rule-req",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "require_approval",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+      {
+        id: "rule-allow",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "always_allow",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+    ];
+    const deleteMany = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
+      rows = rows.filter((row) => !where.id.in.includes(row.id));
+      return { count: where.id.in.length };
+    });
+    const createManyAndReturn = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const match = rows.find(
+        (row) => row.effect === data.effect && row.matchValue === data.matchValue,
+      );
+      if (match) return [];
+      const next = { id: "rule-new", ...data, createdAt } as (typeof rows)[number];
+      rows.push(next);
+      return [next];
+    });
+    const findUniqueOrThrow = vi.fn(
+      async ({
+        where,
+      }: {
+        where: {
+          spaceId_createdByUserId_effect_matchKind_matchValue: {
+            effect: string;
+            matchValue: string;
+          };
+        };
+      }) =>
+        rows.find(
+          (row) =>
+            row.effect === where.spaceId_createdByUserId_effect_matchKind_matchValue.effect &&
+            row.matchValue === where.spaceId_createdByUserId_effect_matchKind_matchValue.matchValue,
+        )!,
+    );
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      actionApprovalRule: {
+        findMany: vi.fn(async () => [...rows]),
+        deleteMany,
+        createManyAndReturn,
+        findUniqueOrThrow,
+      },
+      space: { findUniqueOrThrow: vi.fn(async () => ({ organizationId: "organization-1" })) },
+      auditEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+    };
+    Object.assign(deps.prisma, {
+      $transaction: vi.fn(async (work: (client: typeof tx) => Promise<unknown>) => work(tx)),
+      space: tx.space,
+      auditEvent: tx.auditEvent,
+    });
+    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+
+    // Replacing both conflicting rules with default clears both in one transaction.
+    const cleared = await client.approvalRules.replace({
+      effect: "default",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(cleared).toEqual({ rule: null, removedIds: ["rule-req", "rule-allow"] });
+    expect(rows).toEqual([]);
+
+    // Setting always_allow creates one rule.
+    const allowed = await client.approvalRules.replace({
+      effect: "always_allow",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(allowed).toMatchObject({
+      rule: { id: "rule-new", effect: "always_allow", matchValue: "mcp__feishu__send" },
+      removedIds: [],
+    });
+
+    // Refuses to touch a tool that has a deny rule.
+    rows.push({
+      id: "rule-deny",
+      spaceId: actor.spaceId,
+      createdByUserId: actor.userId,
+      effect: "deny",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+      createdAt,
+    });
+    await expect(
+      client.approvalRules.replace({
+        effect: "default",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("reports model credential store outages as service unavailable", async () => {
     const { deps, actor } = preferencesDeps("robot");
     Object.assign(deps.prisma, {
@@ -2025,6 +2135,84 @@ describe("MCP loopback endpoints", () => {
 
     expect(response.status).toBe(200);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 409 CONFLICT on duplicate MCP slug unique-constraint collision during create", async () => {
+    const { create, handler } = mcpDeps();
+    create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
+    const { response } = await handler.handle(rpc("mcp/servers/create", createInput), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+
+    expect(response.status).toBe(409);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers unfiltered server tools via mcp.servers.listTools and conflicts on revision change", async () => {
+    const catalog = {
+      revision: 3,
+      health: {
+        status: "ok" as const,
+        message: null,
+        code: null,
+        toolCount: 2,
+        checkedAt: "2026-12-23T00:00:00.000Z",
+      },
+      tools: [
+        { name: "chat_list", description: "List chats", readOnly: true, requiresApproval: false },
+        { name: "message_send", description: "Send", readOnly: false, requiresApproval: true },
+      ],
+    };
+    const findFirst = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce({ id: "server-1" })
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce(null);
+    const listServerTools = vi.fn().mockResolvedValue(catalog);
+    const prisma = { mcpServer: { findFirst } } as unknown as PrismaClient;
+    const deps = {
+      prisma,
+      mcpConnector: { check: vi.fn(), listServerTools },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+      },
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const handler = new RPCHandler(createRouter(deps));
+
+    const ok = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(ok.response.status).toBe(200);
+    await expect(ok.response.json()).resolves.toEqual({ json: catalog });
+    expect(listServerTools).toHaveBeenCalledTimes(1);
+
+    const conflict = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(conflict.response.status).toBe(409);
   });
 
   it("refuses to start OAuth against a stored loopback endpoint for a non-owner", async () => {
