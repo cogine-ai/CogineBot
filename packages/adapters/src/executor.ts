@@ -7714,7 +7714,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           } else if (needsApproval && applied) {
             return requestApproval();
-          } else if (bypassApproval && applied && usesIntendedClaim) {
+          } else if (
+            (bypassApproval || name === "generate_image") &&
+            applied &&
+            usesIntendedClaim
+          ) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
@@ -11441,6 +11445,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           trace.markFirst("first_tool_call_ms");
           let toolStatus: "ok" | "error" | "paused" = "ok";
           let toolResultChars = 0;
+          let toolOutcome: unknown;
           let finishFailure:
             | ((result: { error: string }, outcome: "error") => Promise<unknown>)
             | undefined;
@@ -11452,12 +11457,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
               toolStatus = "error";
               reportedComputerBusy = true;
               const result = repeatedBusyErrorResult();
+              toolOutcome = result;
               if (trace.enabled) toolResultChars = JSON.stringify(result).length;
               return result;
             }
             const res = await dispatchTool(name, args, executionId, route, observer, (finish) => {
               finishFailure = finish;
             });
+            toolOutcome = res;
             if (COMPUTER_BUSY_GUARD_TOOLS.has(name) && toolResultError(res) === undefined) {
               consecutiveComputerBusyErrors = 0;
               lastComputerBusyError = undefined;
@@ -11511,7 +11518,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (args.bot_id === undefined ||
                 args.bot_id === null ||
                 String(args.bot_id).trim() === "");
-            if (toolResultTaintsRun(name) && !ownProfile) trust.state.tainted = true;
+            if (toolResultTaintsRun(name, toolOutcome) && !ownProfile) trust.state.tainted = true;
             if (trace.enabled) {
               trace.recordTool({
                 name,

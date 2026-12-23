@@ -30,7 +30,7 @@ import {
   rpcRecoveryScopeKey,
   subscribeRpcRecoveryScope,
 } from "../../lib/rpc";
-import { useArtifactImage } from "../../lib/use-artifact-image";
+import { useArtifactImageState } from "../../lib/use-artifact-image";
 import { errorText } from "../../lib/user-error";
 
 const AppIntegrationsOverlay = lazyOverlay(() =>
@@ -710,8 +710,13 @@ export function ArtifactImage({
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [decodeFailed, setDecodeFailed] = useState(false);
   const container = useRef<HTMLDivElement>(null);
-  const src = useArtifactImage(target, artifactId, visible);
+  const { src, failed } = useArtifactImageState(target, artifactId, visible);
+
+  useEffect(() => {
+    setDecodeFailed(false);
+  }, [src]);
 
   useEffect(() => {
     const element = container.current;
@@ -732,25 +737,28 @@ export function ArtifactImage({
     return () => observer.disconnect();
   }, []);
 
+  const showImage = Boolean(src) && !failed && !decodeFailed;
+
   return (
     <div
       ref={container}
       data-testid="message-image-card"
       className="group relative w-fit max-w-full"
     >
-      {src ? (
-        <>
+      {showImage && src ? (
+        <div className="relative max-w-md">
           <button
             type="button"
             aria-label={name}
             onClick={() => setOpen(true)}
-            className="block cursor-zoom-in overflow-hidden rounded-2xl bg-muted/20 ring-1 ring-foreground/10 transition-opacity outline-none select-none hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring"
+            className="block max-w-full cursor-zoom-in overflow-hidden rounded-2xl bg-muted/20 ring-1 ring-foreground/10 transition-opacity outline-none select-none hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <img
               src={src}
               alt={name}
               draggable={false}
-              className="block max-h-96 w-auto max-w-full object-contain select-none sm:max-w-md"
+              onError={() => setDecodeFailed(true)}
+              className="block max-h-96 w-auto max-w-full object-contain select-none"
             />
           </button>
           <a
@@ -761,14 +769,21 @@ export function ArtifactImage({
           >
             <Download className="size-4" />
           </a>
-        </>
+        </div>
+      ) : failed || decodeFailed ? (
+        <div
+          role="status"
+          className="max-w-full rounded-2xl bg-muted/40 px-4 py-3 text-xs text-muted-foreground ring-1 ring-foreground/10"
+        >
+          {name}
+        </div>
       ) : (
         <div
           aria-hidden
           className="size-64 max-w-full animate-pulse rounded-2xl bg-muted/50 ring-1 ring-foreground/5"
         />
       )}
-      {src ? (
+      {showImage && src ? (
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent
             showCloseButton={false}

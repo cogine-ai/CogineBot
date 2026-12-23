@@ -4,7 +4,10 @@ import { cancelResponseBody, readBoundedJsonResponse } from "@rakazo/core";
 import { GEMINI_API_BASE_URL } from "../gemini-model-api.js";
 import { OPENROUTER_API_BASE_URL } from "../openrouter-model-api.js";
 import { sanitizeSensitiveText } from "../pi-model-stream.js";
-import { createOpenAiCompatibleFetch } from "../pi-openai-compatible-provider.js";
+import {
+  createOpenAiCompatibleFetch,
+  createPublicHttpsDownloadFetch,
+} from "../pi-openai-compatible-provider.js";
 import { dispatcherFetch, fetchPairedWithDispatcher } from "../undici-fetch.js";
 import type { GeneratedRasterMimeType, VerifiedGeneratedImage } from "./raster.js";
 import {
@@ -64,6 +67,7 @@ export async function executeImageGeneration(
         signal,
         baseUrl: OPENAI_API_BASE_URL,
         transport: fetchPairedWithDispatcher(input.fetchImpl ?? dispatcherFetch),
+        downloadTransport: createPublicHttpsDownloadFetch(input.fetchImpl ?? dispatcherFetch),
       });
     case "openai-compatible": {
       const compatFetch = createOpenAiCompatibleFetch(
@@ -74,6 +78,13 @@ export async function executeImageGeneration(
           headers: input.target.headers,
         },
       );
+      const compatDownloadFetch = createOpenAiCompatibleFetch(
+        input.fetchImpl ?? dispatcherFetch,
+        undefined,
+        {
+          allowPublic: input.allowPublicCompatibleUrl,
+        },
+      );
       const baseUrl = (input.target.baseUrl ?? "").replace(/\/+$/, "");
       if (input.target.compatibleProtocol === "chat-completions") {
         return generateViaCompatibleChatCompletions({
@@ -81,6 +92,7 @@ export async function executeImageGeneration(
           signal,
           baseUrl,
           transport: compatFetch,
+          downloadTransport: compatDownloadFetch,
         });
       }
       return generateViaOpenAiImages({
@@ -88,6 +100,7 @@ export async function executeImageGeneration(
         signal,
         baseUrl,
         transport: compatFetch,
+        downloadTransport: compatDownloadFetch,
       });
     }
   }
@@ -122,9 +135,11 @@ async function generateViaOpenAiImages(
   input: ExecuteImageGenerationInput & {
     baseUrl: string;
     transport: typeof globalThis.fetch;
+    downloadTransport: typeof globalThis.fetch;
   },
 ): Promise<ImageGenerationProviderResult> {
-  const { target, prompt, references, aspectRatio, signal, baseUrl, transport } = input;
+  const { target, prompt, references, aspectRatio, signal, baseUrl, transport, downloadTransport } =
+    input;
   const size = openAiSizeForAspectRatio(target.modelId, aspectRatio);
   const isDalle = /^dall-e/i.test(target.modelId);
   const headers: Record<string, string> = {};
@@ -207,7 +222,7 @@ async function generateViaOpenAiImages(
   } else if (first && typeof first.url === "string" && first.url.trim()) {
     const dataDecoded = decodeDataImageUri(first.url);
     rawBytes =
-      dataDecoded ?? (await downloadBoundedImageBytes(first.url.trim(), transport, signal));
+      dataDecoded ?? (await downloadBoundedImageBytes(first.url.trim(), downloadTransport, signal));
   }
 
   if (!rawBytes) {
@@ -390,10 +405,12 @@ async function generateViaOpenRouter(
     throw new ImageGenerationError("OpenRouter API key is missing.");
   }
   const transport = fetchPairedWithDispatcher(input.fetchImpl ?? dispatcherFetch);
+  const downloadTransport = createPublicHttpsDownloadFetch(input.fetchImpl ?? dispatcherFetch);
   const generated = await generateViaCompatibleChatCompletions({
     ...input,
     baseUrl: OPENROUTER_API_BASE_URL,
     transport,
+    downloadTransport,
   });
   const catalogModel = getBuiltinImageModels("openrouter").find(
     (model) => model.id === input.target.modelId,
@@ -467,9 +484,11 @@ async function generateViaCompatibleChatCompletions(
   input: ExecuteImageGenerationInput & {
     baseUrl: string;
     transport: typeof globalThis.fetch;
+    downloadTransport: typeof globalThis.fetch;
   },
 ): Promise<ImageGenerationProviderResult> {
-  const { target, prompt, references, aspectRatio, signal, baseUrl, transport } = input;
+  const { target, prompt, references, aspectRatio, signal, baseUrl, transport, downloadTransport } =
+    input;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (target.apiKey?.trim()) {
     headers.authorization = `Bearer ${target.apiKey.trim()}`;
@@ -519,7 +538,7 @@ async function generateViaCompatibleChatCompletions(
   const extracted = extractImageFromChatChoiceMessage(message);
   let rawBytes = extracted.dataBytes ?? null;
   if (!rawBytes && extracted.remoteUrl) {
-    rawBytes = await downloadBoundedImageBytes(extracted.remoteUrl, transport, signal);
+    rawBytes = await downloadBoundedImageBytes(extracted.remoteUrl, downloadTransport, signal);
   }
   if (!rawBytes) {
     throw new ImageGenerationError("Compatible chat endpoint returned no image output.");

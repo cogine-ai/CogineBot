@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ImageModelOption, SpaceImageModelSettings } from "@rakazo/contracts";
 import { NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
 
@@ -34,21 +34,28 @@ export function ImageModelDefaultRow({
   const [state, setState] = useState<SpaceImageModelSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
-    try {
-      const next = await rpc.models.imageModelSettings();
-      if (isCurrent()) {
-        setState(next);
-        setError(null);
+  const load = useCallback(
+    async (surfaceError = false) => {
+      const seq = ++loadSeqRef.current;
+      try {
+        const next = await rpc.models.imageModelSettings();
+        if (isCurrent() && seq === loadSeqRef.current) {
+          setState(next);
+          setError(null);
+        }
+      } catch (err) {
+        if (surfaceError && isCurrent() && seq === loadSeqRef.current) {
+          setError(errorText(err, t`Could not load model settings`));
+        }
       }
-    } catch {
-      // Non-fatal: omit row until settings load.
-    }
-  }, [rpc, isCurrent]);
+    },
+    [rpc, isCurrent, t],
+  );
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load, refreshSignal]);
 
   if (!state || (state.options.length === 0 && !state.choice)) return null;
@@ -69,11 +76,14 @@ export function ImageModelDefaultRow({
 
   async function handleChange(raw: string) {
     if (!state || saving) return;
+    loadSeqRef.current += 1;
     setSaving(true);
     setError(null);
     try {
       if (!raw) {
         await rpc.models.setImageModel({ choice: null });
+        if (!isCurrent()) return;
+        setState((prev) => (prev ? { ...prev, choice: null, unresolved: undefined } : prev));
       } else {
         const matched = state.options.find(
           (opt) => choiceKey(opt.credentialId, opt.modelId) === raw,
@@ -90,10 +100,23 @@ export function ImageModelDefaultRow({
             expectedRevision: matched.revision,
           },
         });
+        if (!isCurrent()) return;
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                choice: {
+                  provider: matched.provider,
+                  modelId: matched.modelId,
+                  modelCredentialId: matched.credentialId,
+                },
+                unresolved: undefined,
+              }
+            : prev,
+        );
       }
-      if (!isCurrent()) return;
-      await load();
       onSaved?.();
+      await load(true);
     } catch (err) {
       if (isCurrent()) {
         setError(errorText(err, t`Could not save image model`));

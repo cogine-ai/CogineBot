@@ -272,6 +272,85 @@ export function createOpenAiCompatibleFetch(
   };
 }
 
+export function createPublicHttpsDownloadFetch(
+  baseFetch: typeof globalThis.fetch = dispatcherFetch,
+  resolve: ResolveHostname = resolveHostname,
+): typeof globalThis.fetch {
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    let url: URL;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      throw new Error("Generated image download URL must be an absolute HTTPS URL");
+    }
+    if (url.protocol !== "https:") {
+      throw new Error("Generated image download URL must use HTTPS");
+    }
+    if (url.username || url.password) {
+      throw new Error("Generated image download URL must not contain credentials");
+    }
+    const hostname = url.hostname
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "")
+      .toLowerCase();
+    if (
+      !hostname ||
+      hostname === "metadata.google.internal" ||
+      hostname === "metadata.goog" ||
+      isPrivateOpenAiCompatibleHostname(hostname) ||
+      (isIP(hostname) !== 0 &&
+        (isPrivateAddress(hostname) ||
+          isLinkLocalAddress(hostname) ||
+          isCloudMetadataAddress(hostname)))
+    ) {
+      throw new Error("Generated image download URL targets a non-public host");
+    }
+    const dispatcher = new Agent({
+      connect: {
+        timeout: MODEL_CONNECT_TIMEOUT_MS,
+        ...(isIP(hostname) === 0
+          ? {
+              lookup: createAddressCheckedLookup(resolve, (addresses) => {
+                if (addresses.length === 0) {
+                  throw new Error("Generated image host did not resolve to an address");
+                }
+                if (
+                  addresses.some(
+                    (entry) =>
+                      isIP(entry.address) === 0 ||
+                      isPrivateAddress(entry.address) ||
+                      isLinkLocalAddress(entry.address) ||
+                      isCloudMetadataAddress(entry.address),
+                  )
+                ) {
+                  throw new Error("Generated image host resolved to a non-public address");
+                }
+              }),
+            }
+          : {}),
+      },
+    });
+    const transport = fetchPairedWithDispatcher(baseFetch);
+    try {
+      const requestInit = await requestInitFor(input, init);
+      const headers = new Headers(requestInit.headers);
+      headers.delete("authorization");
+      headers.delete("x-api-key");
+      const response = await transport(url, {
+        ...requestInit,
+        headers,
+        redirect: "error",
+        dispatcher,
+      } as RequestInit & { dispatcher: Agent });
+      return await closeDispatcherWithResponse(response, dispatcher);
+    } catch (error) {
+      await dispatcher.destroy().catch(() => undefined);
+      throw error;
+    }
+  };
+}
+
 /** The base fetch comes from the undici package, which recognizes only its own
  * Request class and reads a global Request as the string "[object Request]".
  * Flatten Request inputs to a URL plus init, with init overriding the

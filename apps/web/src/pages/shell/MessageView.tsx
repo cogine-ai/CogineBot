@@ -901,7 +901,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex w-fit max-w-full flex-col ${ownMessage ? "items-end" : "items-start"}`}
+                className={`flex w-fit max-w-full flex-col ${ownMessage ? "items-end self-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">

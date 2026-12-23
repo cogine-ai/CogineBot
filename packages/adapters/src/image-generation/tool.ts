@@ -212,9 +212,6 @@ async function resolveLatestAttachedArtifactId(
 async function resolveLatestThreadImageArtifactId(
   ctx: GenerateImageToolContext,
 ): Promise<string | undefined> {
-  const direct = extractAttachedImageBlockIds(ctx.sourceMessageBlocks).at(-1);
-  if (direct) return direct;
-
   const recentMessages = await ctx.deps.prisma.message.findMany({
     where: {
       threadId: ctx.run.threadId,
@@ -228,7 +225,8 @@ async function resolveLatestThreadImageArtifactId(
     const found = extractAttachedImageBlockIds(msg.blocks as MessageBlock[]).at(-1);
     if (found) return found;
   }
-  return undefined;
+
+  return extractAttachedImageBlockIds(ctx.sourceMessageBlocks).at(-1);
 }
 
 async function loadReferenceImages(
@@ -326,6 +324,13 @@ export async function runGenerateImageTool(
     };
   }
 
+  if (input.path !== undefined) {
+    const precheckedPath = normalizeWorkspaceImagePath(input.path, "image.png", ".png");
+    if (typeof precheckedPath === "object") {
+      return precheckedPath;
+    }
+  }
+
   const tainted = await ctx.isTainted();
   if (tainted && input.references?.length) {
     return {
@@ -395,6 +400,7 @@ export async function runGenerateImageTool(
   }
 
   const shouldPublishToChat = input.attach !== false && !isBackgroundRunTrigger(ctx.run.trigger);
+  const target = ctx.target;
   const attached = await attachWorkspaceFileToThread(
     {
       prisma: ctx.deps.prisma,
@@ -408,6 +414,33 @@ export async function runGenerateImageTool(
             },
           }
         : {}),
+      inTransaction: async (tx) => {
+        await recordUsage(
+          tx,
+          {
+            type: "usage",
+            provider: target.provider,
+            model: target.modelId,
+            modelCredentialId: target.modelCredentialId ?? undefined,
+            costOwner: target.costOwner,
+            providerRequestId: generated.usage.providerRequestId,
+            inputTokens: generated.usage.inputTokens,
+            outputTokens: generated.usage.outputTokens,
+            totalTokens: generated.usage.totalTokens,
+            costUsd: generated.usage.costUsd,
+            usageSource: "generate_image",
+            callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
+          },
+          {
+            spaceId: ctx.run.spaceId,
+            userId: ctx.run.userId,
+            botId: ctx.bot.id,
+            runId: ctx.run.id,
+            parentRunId: ctx.run.parentRunId ?? undefined,
+            operationId: ctx.executionId,
+          },
+        );
+      },
     },
     {
       spaceId: ctx.run.spaceId,
@@ -424,34 +457,6 @@ export async function runGenerateImageTool(
       ...(ctx.effectId ? { clientNonce: imageEffectClientNonce(ctx.effectId) } : {}),
     },
   );
-
-  await recordUsage(
-    ctx.deps.prisma,
-    {
-      type: "usage",
-      provider: ctx.target.provider,
-      model: ctx.target.modelId,
-      modelCredentialId: ctx.target.modelCredentialId ?? undefined,
-      costOwner: ctx.target.costOwner,
-      providerRequestId: generated.usage.providerRequestId,
-      inputTokens: generated.usage.inputTokens,
-      outputTokens: generated.usage.outputTokens,
-      totalTokens: generated.usage.totalTokens,
-      costUsd: generated.usage.costUsd,
-      usageSource: "generate_image",
-      callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
-    },
-    {
-      spaceId: ctx.run.spaceId,
-      userId: ctx.run.userId,
-      botId: ctx.bot.id,
-      runId: ctx.run.id,
-      parentRunId: ctx.run.parentRunId ?? undefined,
-      operationId: ctx.executionId,
-    },
-  ).catch((error) => {
-    getLogger().error("generate_image usage record error", error);
-  });
 
   let writtenWorkspacePath: string | undefined;
   if (workspacePathCandidate && ctx.writeWorkspaceBytes) {

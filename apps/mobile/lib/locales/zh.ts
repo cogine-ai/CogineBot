@@ -1700,4 +1700,11 @@ export const ZH_MESSAGES: Record<string, string> = {
     "我需要 T3 Code 来改你的代码。连上后我就接着做。",
   "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
     "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n**产品**：把你的想法写成需求说明。\n\n**开发**：通过这台电脑上的 T3 Code 写代码。\n\n**测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。",
+  "Image generation": "生图模型",
+  "Use current connection": "使用当前连接",
+  "Not an image model": "非生图模型",
+  "Images API (/v1/images)": "Images API (/v1/images)",
+  "Chat multimodal (/v1/chat/completions)": "对话多模态 (/v1/chat/completions)",
+  "Selected image connection is unavailable.": "所选生图连接不可用。",
+  "Could not save image model": "无法保存生图模型",
 };

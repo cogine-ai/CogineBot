@@ -1,4 +1,9 @@
-import type { ModelCatalogEntry, ModelCredential, ModelSettings } from "@rakazo/contracts";
+import type {
+  ImageGenerationProtocol,
+  ModelCatalogEntry,
+  ModelCredential,
+  ModelSettings,
+} from "@rakazo/contracts";
 import { MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_MAX_TOKENS } from "@rakazo/contracts";
 import type { ModelSettingsFields } from "@rakazo/core";
 import {
@@ -23,6 +28,7 @@ import { mobileTokens } from "../lib/appearance";
 import { useI18n } from "../lib/i18n";
 import { native, useThemedStyles } from "../lib/native";
 import { errorText } from "../lib/user-error";
+import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
 
@@ -184,13 +190,26 @@ export function ModelSettingsPanel({
           {capabilities
             ? toggle(t("Supports thinking"), fields.reasoning, (reasoning) => update({ reasoning }))
             : null}
-          {capabilities
-            ? toggle(t("Supports image generation"), Boolean(fields.imageGeneration), (enabled) =>
+          {capabilities ? (
+            <MenuPicker
+              label={t("Image generation")}
+              value={fields.imageGeneration ?? ""}
+              disabled={pending}
+              choices={[
+                { key: "", label: t("Not an image model") },
+                { key: "images-api", label: t("Images API (/v1/images)") },
+                {
+                  key: "chat-completions",
+                  label: t("Chat multimodal (/v1/chat/completions)"),
+                },
+              ]}
+              onChange={(value) =>
                 update({
-                  imageGeneration: enabled ? fields.imageGeneration || "images-api" : "",
-                }),
-              )
-            : null}
+                  imageGeneration: (value as "" | ImageGenerationProtocol) ?? "",
+                })
+              }
+            />
+          ) : null}
           {dirty ? (
             <NativeActionButton
               disabled={pending}

@@ -77,6 +77,11 @@ export async function verifyGeneratedRasterBytes(raw: Uint8Array): Promise<Verif
   if (!metadata.width || !metadata.height || metadata.width < 1 || metadata.height < 1) {
     throw new ImageGenerationError("Generated image dimensions are invalid.");
   }
+  try {
+    await sharp(raw).raw().toBuffer();
+  } catch {
+    throw new ImageGenerationError("Image model returned invalid or corrupted image data.");
+  }
   return {
     bytes: raw,
     mimeType: mapped.mimeType,

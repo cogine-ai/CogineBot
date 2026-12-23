@@ -31,24 +31,30 @@ export interface ResolveRunImageTargetInput {
 export async function resolveRunImageTarget(
   input: ResolveRunImageTargetInput,
 ): Promise<ResolvedImageTarget | null> {
-  const member =
-    typeof input.prisma.spaceMember?.findUnique === "function"
-      ? await input.prisma.spaceMember
-          .findUnique({
-            where: {
-              spaceId_userId: {
-                spaceId: input.spaceId,
-                userId: input.userId,
-              },
-            },
-            select: {
-              imageModelProvider: true,
-              imageModelId: true,
-              imageModelCredentialId: true,
-            },
-          })
-          .catch(() => null)
-      : null;
+  let member: {
+    imageModelProvider: string | null;
+    imageModelId: string | null;
+    imageModelCredentialId: string | null;
+  } | null = null;
+  if (typeof input.prisma.spaceMember?.findUnique === "function") {
+    try {
+      member = await input.prisma.spaceMember.findUnique({
+        where: {
+          spaceId_userId: {
+            spaceId: input.spaceId,
+            userId: input.userId,
+          },
+        },
+        select: {
+          imageModelProvider: true,
+          imageModelId: true,
+          imageModelCredentialId: true,
+        },
+      });
+    } catch {
+      return null;
+    }
+  }
 
   if (member?.imageModelCredentialId && member.imageModelProvider && member.imageModelId) {
     if (member.imageModelCredentialId === input.activeCredentialId && input.activeStoredSecret) {

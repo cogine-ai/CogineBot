@@ -8479,5 +8479,5 @@ msgid "Images API (/v1/images)"
 msgstr "Images API (/v1/images)"
 
 #: src/pages/model-settings-panel.tsx
-msgid "Chat completions (/v1/chat/completions)"
-msgstr "Chat completions (/v1/chat/completions)"
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "Chat multimodal (/v1/chat/completions)"

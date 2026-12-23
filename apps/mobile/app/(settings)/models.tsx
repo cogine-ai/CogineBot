@@ -89,6 +89,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ApprovalModelSettingsRows } from "../../components/approval-model-settings";
+import { ImageModelSettingsRows } from "../../components/image-model-settings";
 import { MenuPicker } from "../../components/menu-picker";
 import { ModelDefaultSettingsRows } from "../../components/model-default-settings";
 import { ModelSettingsPanel } from "../../components/model-settings-panel";
@@ -2562,6 +2563,15 @@ function ModelsForm({
             rpc={rpc}
             isCurrent={settingsCurrent}
             connections={credentials}
+            onSaved={refreshReferences}
+          />
+        ) : null}
+        {me ? (
+          <ImageModelSettingsRows
+            rpc={rpc}
+            isCurrent={settingsCurrent}
+            refreshKey={credentials}
+            disabled={busy}
             onSaved={refreshReferences}
           />
         ) : null}

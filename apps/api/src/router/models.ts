@@ -977,23 +977,33 @@ export function createModelRoutes({
           message: "That model connection does not support image generation.",
         });
       }
-      await deps.prisma.$transaction(async (tx) => {
-        const current = await tx.userModelCredential.findFirst({
-          where: { id: choice.modelCredentialId, userId },
-          select: { connectionRevision: true, secretId: true },
-        });
-        if (!current) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
-        assertConnectionRevision(current, choice.expectedRevision);
-        const updated = await tx.spaceMember.updateMany({
-          where: { spaceId, userId },
-          data: {
-            imageModelProvider: valid.provider,
-            imageModelId: valid.modelId,
-            imageModelCredentialId: valid.credentialId,
+      await withSerializableRetry(() =>
+        deps.prisma.$transaction(
+          async (tx) => {
+            await tx.$queryRaw(Prisma.sql`
+              SELECT id FROM user_model_credentials
+              WHERE "userId" = ${userId} AND id = ${choice.modelCredentialId}
+              FOR UPDATE
+            `);
+            const current = await tx.userModelCredential.findFirst({
+              where: { id: choice.modelCredentialId, userId },
+              select: { connectionRevision: true, secretId: true },
+            });
+            if (!current) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
+            assertConnectionRevision(current, choice.expectedRevision);
+            const updated = await tx.spaceMember.updateMany({
+              where: { spaceId, userId },
+              data: {
+                imageModelProvider: valid.provider,
+                imageModelId: valid.modelId,
+                imageModelCredentialId: valid.credentialId,
+              },
+            });
+            if (updated.count === 0) throw new ORPCError("FORBIDDEN");
           },
-        });
-        if (updated.count === 0) throw new ORPCError("FORBIDDEN");
-      });
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        ),
+      );
       return { ok: true as const };
     }),
     connect: authed.models.connect.handler(async ({ context, input }) => {

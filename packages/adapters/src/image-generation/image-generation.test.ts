@@ -13,6 +13,7 @@ import {
   resolveImageTargetFromSecret,
   resolveRunImageTarget,
   runGenerateImageTool,
+  verifyGeneratedRasterBytes,
 } from "./index.js";
 
 let samplePngBytes: Uint8Array;
@@ -187,6 +188,25 @@ describe("generate_image tool discovery and routing", () => {
       apiKey: "sk-live-image-secret",
     });
     expect(registeredSecrets).toContain("sk-live-image-secret");
+
+    // Fails closed if spaceMember lookup throws instead of falling back to active chat provider
+    const failedMemberLookup = await resolveRunImageTarget({
+      prisma: {
+        spaceMember: {
+          findUnique: vi.fn().mockRejectedValue(new Error("transient db read error")),
+        },
+        userModelCredential: { findFirst: vi.fn() },
+        secret: { findFirst: vi.fn() },
+      } as never,
+      secretStore: { load: vi.fn() },
+      userId: "user-1",
+      spaceId: "space-1",
+      activeProvider: "openai",
+      activeModelId: "gpt-5.4",
+      activeCredentialId: "cred-oai",
+      activeApiKey: "sk-fallback-must-not-run",
+    });
+    expect(failedMemberLookup).toBeNull();
   });
 });
 
@@ -349,6 +369,91 @@ describe("provider adapters and boundary verification", () => {
         allowPublicCompatibleUrl: true,
       }),
     ).rejects.toThrow(/blocked metadata/i);
+  });
+
+  it("never leaks custom compatible headers to returned download URLs and blocks non-public URLs on native providers", async () => {
+    const seenHeaders: Array<{ url: string; headers: Headers }> = [];
+    const mockCompatFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      seenHeaders.push({ url, headers: new Headers(init?.headers) });
+      if (url.endsWith("/images/generations")) {
+        return new Response(
+          JSON.stringify({
+            data: [{ url: "https://93.184.216.34/generated.png" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(Buffer.from(samplePngBytes), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    };
+
+    const compatTarget = resolveImageTargetFromSecret({
+      provider: "openai-compatible",
+      requestedModelId: "seedream-5.0",
+      credentialId: "cred-compat",
+      secret: {
+        kind: "openai_compatible",
+        baseUrl: "https://93.184.216.34/v1",
+        headers: { "x-gateway-secret": "gw-top-secret" },
+        models: { "seedream-5.0": { imageGeneration: "images-api" } },
+      },
+    })!;
+
+    await executeImageGeneration({
+      target: compatTarget,
+      prompt: "A forest",
+      references: [],
+      aspectRatio: "1:1",
+      signal: new AbortController().signal,
+      fetchImpl: mockCompatFetch,
+      allowPublicCompatibleUrl: true,
+    });
+    expect(seenHeaders[0]?.headers.get("x-gateway-secret")).toBe("gw-top-secret");
+    expect(seenHeaders[1]?.headers.get("x-gateway-secret")).toBeNull();
+
+    // Native OpenAI / OpenRouter returned URLs must reject metadata, private IPs, and HTTP URLs
+    const nativeOpenRouterTarget = resolveImageTargetFromSecret({
+      provider: "openrouter",
+      credentialId: "cred-or",
+      apiKey: "sk-or-test",
+    })!;
+    await expect(
+      executeImageGeneration({
+        target: nativeOpenRouterTarget,
+        prompt: "Test SSRF",
+        references: [],
+        aspectRatio: "1:1",
+        signal: new AbortController().signal,
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/chat/completions")) {
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      images: [{ image_url: { url: "https://127.0.0.1/internal.png" } }],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          throw new Error(`Should never fetch loopback: ${url}`);
+        }) as typeof globalThis.fetch,
+      }),
+    ).rejects.toThrow(/non-public host/i);
+  });
+
+  it("rejects truncated raster pixel streams even when image headers are intact", async () => {
+    const truncated = samplePngBytes.slice(0, Math.max(33, Math.floor(samplePngBytes.length / 2)));
+    await expect(verifyGeneratedRasterBytes(truncated)).rejects.toThrow(/invalid or corrupted/i);
   });
 
   it("extracts inline data-URI images from OpenAI-compatible chat-completions multimodal proxies", async () => {
@@ -523,6 +628,14 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
     expect(leaked.error).toMatch(/protected credential/i);
     expect(baseCtx.deps.fetchImpl).not.toHaveBeenCalled();
 
+    // 1b. Invalid workspace path rejected BEFORE provider execution
+    const invalidPath = await runGenerateImageTool(baseCtx, {
+      prompt: "Valid prompt",
+      path: "../outside.png",
+    });
+    expect(invalidPath.error).toMatch(/safe relative path/i);
+    expect(baseCtx.deps.fetchImpl).not.toHaveBeenCalled();
+
     // 2. Tainted run blocked from forwarding reference attachments
     const taintedRef = await runGenerateImageTool(
       { ...baseCtx, isTainted: async () => true },
@@ -594,11 +707,20 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
     expect(String(scrubbedError.error)).toContain("[REDACTED]");
     expect(String(scrubbedError.error)).not.toContain("top-secret-token-999");
 
-    // 6. latest_thread_image resolves the most recent bot-generated image in the thread
+    // 6. latest_thread_image prefers newer persisted bot image over older sourceMessageBlocks attachment
+    const requestedArtifactIds: string[] = [];
     const editCalls: Array<{ url: string }> = [];
     const editedFromThread = await runGenerateImageTool(
       {
         ...baseCtx,
+        sourceMessageBlocks: [
+          {
+            kind: "image",
+            artifactId: "clx0000000000olderupload1",
+            name: "older-upload.png",
+            mimeType: "image/png",
+          },
+        ],
         deps: {
           ...baseCtx.deps,
           artifacts: {
@@ -637,14 +759,17 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
                 ]),
               },
               artifact: {
-                findFirst: vi.fn().mockResolvedValue({
-                  id: "clx1234567890abcdefghijkl",
-                  name: "mori-v1.png",
-                  mimeType: "image/png",
-                  size: samplePngBytes.byteLength,
-                  storageKey: "k-v1",
-                  userId: "user-1",
-                  version: 1,
+                findFirst: vi.fn(async ({ where }: { where: { id?: string } }) => {
+                  if (where.id) requestedArtifactIds.push(where.id);
+                  return {
+                    id: "clx1234567890abcdefghijkl",
+                    name: "mori-v1.png",
+                    mimeType: "image/png",
+                    size: samplePngBytes.byteLength,
+                    storageKey: "k-v1",
+                    userId: "user-1",
+                    version: 1,
+                  };
                 }),
                 create: vi.fn().mockResolvedValue({
                   id: "clx1234567890abcdefghijkm",
@@ -653,7 +778,10 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
                   mimeType: "image/png",
                 }),
               },
-              usageRecord: { create: vi.fn().mockResolvedValue({}) },
+              usageRecord: {
+                createMany: vi.fn().mockResolvedValue({ count: 1 }),
+                create: vi.fn().mockResolvedValue({}),
+              },
             };
             return {
               ...tx,
@@ -668,6 +796,7 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
         references: [{ kind: "latest_thread_image" }],
       },
     );
+    expect(requestedArtifactIds[0]).toBe("clx1234567890abcdefghijkl");
     expect(editCalls[0]?.url).toBe("https://api.openai.com/v1/images/edits");
     expect(editedFromThread).toMatchObject({
       ok: true,

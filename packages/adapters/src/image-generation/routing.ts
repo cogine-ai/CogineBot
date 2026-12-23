@@ -30,10 +30,8 @@ export const DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-2";
 
 export const CURATED_GOOGLE_IMAGE_MODELS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "gemini-2.5-flash-image", label: "Gemini 2.5 Flash Image (Nano Banana)" },
-  { id: "gemini-3.1-flash-image-preview", label: "Gemini 3.1 Flash Image (Nano Banana 2)" },
   { id: "gemini-3.1-flash-lite-image", label: "Gemini 3.1 Flash Lite Image" },
-  { id: "gemini-3-pro-image-preview", label: "Gemini 3 Pro Image (Nano Banana Pro)" },
-  { id: "imagen-3.0-generate-002", label: "Imagen 3" },
+  { id: "gemini-3-pro-image", label: "Gemini 3 Pro Image (Nano Banana Pro)" },
 ];
 
 export const CURATED_OPENAI_IMAGE_MODELS: ReadonlyArray<{ id: string; label: string }> = [
