@@ -9598,3 +9598,39 @@ msgstr "总是允许"
 #: src/components/integrations/McpToolAccess.tsx
 msgid "Not currently offered"
 msgstr "当前未提供"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Quick fill"
+msgstr "快速填充"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Feishu MCP"
+msgstr "飞书 MCP"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Add this server first, then click Connect OAuth on its card."
+msgstr "先添加此工具源，再在卡片上点击「连接 OAuth」完成授权。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Run the official Feishu MCP bridge on the API host (for Docker Compose, use a container-reachable address instead of 127.0.0.1):"
+msgstr "请在与 API 同一宿主机运行飞书官方 MCP 桥接服务（Docker Compose 部署请将 127.0.0.1 改为容器可达地址）："
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Public MCP endpoint — no credentials required."
+msgstr "公开 MCP 端点，无需填写凭证。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Connected · {0} tools"
+msgstr "已连接 · {0} 个工具"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Installing"
+msgstr "安装中"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Check"
+msgstr "检查连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Could not check MCP server"
+msgstr "无法检查 MCP 服务器连接"

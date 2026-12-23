@@ -5,7 +5,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), check: vi.fn() }));
 vi.mock("../lib/rpc", () => ({ rpc: { mcp: { servers: api } } }));
 vi.mock("../lib/mcp-connect", () => ({ MCP_OAUTH_CHANNEL: "fixture", connectMcpOauth: vi.fn() }));
 vi.mock("../components/integrations/McpToolAccess", () => ({ McpToolAccess: () => null }));
@@ -94,6 +94,13 @@ let root: Root;
 beforeEach(() => {
   api.list.mockReset().mockResolvedValue([]);
   api.create.mockReset().mockResolvedValue({ id: "fixture-server" });
+  api.check.mockReset().mockResolvedValue({
+    status: "ok",
+    message: null,
+    code: null,
+    toolCount: 3,
+    checkedAt: "2026-12-23T00:00:00Z",
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
     "BroadcastChannel",
@@ -175,4 +182,66 @@ it("does not save an abandoned creation draft and reopens with whole results off
   expect(api.create).not.toHaveBeenCalled();
   await render();
   expect(host.querySelector<HTMLInputElement>("#mcp-verbatim-results")?.checked).toBe(false);
+});
+
+it("fills form fields and setup hint from quick-fill MCP presets", async () => {
+  await render();
+  const feishuButton = [...host.querySelectorAll("button")].find(
+    (node) => node.textContent === "Feishu / Lark",
+  )!;
+  await act(async () => feishuButton.click());
+  expect(host.querySelector<HTMLInputElement>("#mcp-name")?.value).toBe("Feishu MCP");
+  expect(host.querySelector<HTMLInputElement>("#mcp-endpoint")?.value).toBe(
+    "http://127.0.0.1:3005/mcp",
+  );
+  expect(host.textContent).toContain("@larksuiteoapi/lark-mcp");
+  await add();
+  expect(api.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "Feishu MCP",
+      endpoint: "http://127.0.0.1:3005/mcp",
+      transport: "streamable_http",
+    }),
+  );
+});
+
+it("displays persisted server health status and runs on-demand Check", async () => {
+  api.list.mockResolvedValue([
+    {
+      id: "srv-1",
+      spaceId: "space-1",
+      slug: "deepwiki-3b9731",
+      name: "DeepWiki",
+      description: "",
+      transport: "streamable_http",
+      endpoint: "https://mcp.deepwiki.com/mcp",
+      command: null,
+      args: [],
+      envKeys: [],
+      headerKeys: [],
+      hasSecret: false,
+      oauthStatus: "none",
+      health: {
+        status: "ok",
+        message: null,
+        code: null,
+        toolCount: 3,
+        checkedAt: "2026-12-23T00:00:00Z",
+      },
+      enabled: true,
+      verbatimResults: false,
+      allowAllTools: false,
+      allowedTools: [],
+      revision: 1,
+      createdAt: "2026-12-23T00:00:00Z",
+      updatedAt: "2026-12-23T00:00:00Z",
+    },
+  ]);
+  await render();
+  expect(host.textContent).toContain("Connected · 3 tools");
+  const checkButton = [...host.querySelectorAll("button")].find(
+    (node) => node.textContent === "Check",
+  )!;
+  await act(async () => checkButton.click());
+  expect(api.check).toHaveBeenCalledExactlyOnceWith({ id: "srv-1" });
 });
