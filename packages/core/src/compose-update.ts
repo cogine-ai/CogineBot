@@ -485,7 +485,7 @@ export function composeMigrationArgv(
 export function composeVerifyArgv(
   target: ComposeTarget,
   service: "migrate" | "api" | "worker",
-  check: "standard" | "plan" | "shared-chat" = "standard",
+  check: "standard" | "plan" | "shared-chat" | "t3-control" = "standard",
 ): ComposeInvocation {
   return {
     command: "docker",

@@ -13,7 +13,11 @@ export class ActionRuleDispatchError extends NativeActionError {
 /** Managed MCP already owns a dispatch transaction. Reuse it instead of borrowing another connection. */
 export const dispatchTransaction = Symbol("connector dispatch transaction");
 
+/** Persist recovery before a managed connector opens its admission transaction. */
+export const prepareManagedDispatch = Symbol("prepare managed connector dispatch");
+
 export type ConnectorDispatchCheck = (() => Promise<void>) & {
+  [prepareManagedDispatch]?: () => Promise<void>;
   [dispatchTransaction]?: (tx: Prisma.TransactionClient) => Promise<void>;
 };
 

@@ -398,7 +398,11 @@ import {
   refreshRunConnectorContext,
   selectExplicitConnectorAccounts,
 } from "./connector-account-binding.js";
-import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
+import {
+  ActionRuleDispatchError,
+  dispatchTransaction,
+  prepareManagedDispatch,
+} from "./connector-dispatch.js";
 import { redactConnectorPayload, sanitizeConnectorError } from "./connector-safety.js";
 import { formatContinuationInstruction } from "./continuation-context.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
@@ -11042,9 +11046,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
             let blockedAtDispatch: "policy" | "delegation" | undefined;
             let autoReviewAdmittedAt: Date | undefined;
             let t3Dispatch: T3ControlDispatch | undefined;
-            let checkedInTransaction = false;
+            const reserveT3Control = async () => {
+              const route = dispatchCall.route;
+              if (
+                route?.connectorId !== "mcp" ||
+                !route.resourceId ||
+                (route.toolName !== T3_SEND_TOOL && route.toolName !== T3_STOP_TOOL) ||
+                typeof dispatchCall.args.threadId !== "string"
+              )
+                return;
+              context.signal.throwIfAborted();
+              // Recovery must commit independently before a managed plugin starts its call.
+              t3Dispatch ??= await beginT3Control(
+                deps.prisma,
+                {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  botId: bot.id,
+                  threadId: thread.id,
+                  serverId: route.resourceId,
+                  t3ThreadId: dispatchCall.args.threadId,
+                },
+                route.toolName,
+              );
+              context.signal.throwIfAborted();
+            };
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
-              checkedInTransaction = tx !== undefined;
               context.signal.throwIfAborted();
               const t3Tool = dispatchCall.route?.toolName;
               if (
@@ -11078,31 +11105,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
               context.signal.throwIfAborted();
-              if (
-                dispatchCall.route?.connectorId === "mcp" &&
-                dispatchCall.route.resourceId &&
-                (t3Tool === T3_SEND_TOOL || t3Tool === T3_STOP_TOOL) &&
-                typeof dispatchCall.args.threadId === "string"
-              ) {
-                // Managed MCP checks policy both at admission and at the transport.
-                // The same tool call reserves the session only once.
-                t3Dispatch ??= await beginT3Control(
-                  tx ?? deps.prisma,
-                  {
-                    spaceId: run.spaceId,
-                    userId: run.userId,
-                    botId: bot.id,
-                    threadId: thread.id,
-                    serverId: dispatchCall.route.resourceId,
-                    t3ThreadId: dispatchCall.args.threadId,
-                  },
-                  t3Tool,
-                );
-                context.signal.throwIfAborted();
-              }
+              if (!tx) await reserveT3Control();
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
             };
             const beforeDispatch = Object.assign(() => verifyDispatch(), {
+              [prepareManagedDispatch]: reserveT3Control,
               [dispatchTransaction]: verifyDispatch,
             });
             let result: unknown = { error: `unknown tool ${name}` };
@@ -11128,13 +11135,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               if (event.type === "error") {
-                // A rejection inside managed admission rolls the reservation back.
-                // Its sequence may already belong to another call by the time we get here.
                 rejectedBeforeDispatch =
-                  !checkedInTransaction &&
-                  !connectorOutcome &&
-                  event.preDispatch === true &&
-                  !event.uncertain;
+                  !connectorOutcome && event.preDispatch === true && !event.uncertain;
                 connectorOutcome = "error";
                 result = {
                   error: event.message,

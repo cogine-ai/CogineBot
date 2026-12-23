@@ -60,7 +60,7 @@ import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import * as ComputerWorkspaceModule from "./computer-workspace.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
 import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
-import { dispatchTransaction } from "./connector-dispatch.js";
+import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
 import { DestinationEmulator } from "./destination-emulator.js";
 import type { ExecutorDeps } from "./executor.js";
 import {
@@ -12380,7 +12380,7 @@ describe("watching T3 threads after a launch or send", () => {
       preDispatch: true,
       uncertain: false,
       managed: "rollback",
-      released: false,
+      released: true,
     },
     {
       toolName: "t3_thread_send",
@@ -12388,6 +12388,13 @@ describe("watching T3 threads after a launch or send", () => {
       uncertain: false,
       managed: "committed",
       released: true,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: false,
+      uncertain: true,
+      managed: "lost receipt",
+      released: false,
     },
   ])(
     "releases a Bot $toolName only for a committed reservation rejected before dispatch (%#)",
@@ -12403,11 +12410,12 @@ describe("watching T3 threads after a launch or send", () => {
       });
       f.execute.mockImplementationOnce(async function* (call) {
         const check = call.beforeDispatch as ConnectorDispatchCheck;
-        if (managed)
-          await check[dispatchTransaction]!(
-            f.prisma as unknown as DbModule.Prisma.TransactionClient,
-          );
-        // A rolled-back increment may be reused by another dispatch before the error arrives.
+        if (managed) {
+          await check[prepareManagedDispatch]?.();
+          expect(reserve).toHaveBeenCalledOnce();
+          const tx = { actionApprovalRule: f.prisma.actionApprovalRule };
+          await check[dispatchTransaction]!(tx as unknown as DbModule.Prisma.TransactionClient);
+        }
         if (managed !== "rollback") await check();
         yield {
           type: "error",

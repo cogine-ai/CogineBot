@@ -298,6 +298,18 @@ older schema. If either writer fails, both stay stopped. For manual recovery
 with shared chat, use this same command on the target release instead of
 `--team-access-rollback`. Older releases reject the shared chat option.
 
+A prepared T3 session can be idle even after every running task has drained.
+Before manual recovery, stop writers and run
+`pnpm db:row-security verify --plan-rollback` with the current maintenance image.
+If it prints `rollback-writers=t3-control`, verify **both** cached API and worker
+images with `pnpm db:row-security verify --t3-control-rollback`. This includes
+the shared chat checks. The requirement covers prepared sessions, unexpired
+control reservations and pending empty Work Pool launches. Keep the additive
+columns in place. If either image rejects the option, use a compatible pair.
+An earlier controller can lose the first message's recovery watch if the
+executor accepts it but the receipt is lost. Updaters that do not recognize
+the plan refuse to restore the cached writers.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and

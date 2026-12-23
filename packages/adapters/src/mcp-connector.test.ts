@@ -1,6 +1,6 @@
 import { createLogger, createTestSink, getLogger, installLogger } from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatchTransaction } from "./connector-dispatch.js";
+import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
 import { InfisicalSecretStore } from "./infisical-secret-store.js";
 import { allowlistDrift, McpConnector } from "./mcp-connector.js";
 import type { McpOAuthBroker, OAuthMaterial } from "./mcp-oauth.js";
@@ -2562,6 +2562,96 @@ describe("managed plugin MCP lifecycle", () => {
 });
 
 describe("plugin MCP dispatch settlement", () => {
+  it.each([true, false])(
+    "prepares recovery before a managed call even if admission rolls back (ready %s)",
+    async (ready) => {
+      const server = { ...SHARED_SERVER, installId: "plugin-one" };
+      const order: string[] = [];
+      const prisma = {
+        mcpServer: { findFirst: async () => server },
+        capabilityInstall: {
+          findFirst: async () => ({
+            id: server.installId,
+            kind: "plugin",
+            clientNonce: "one",
+            status: "installed",
+            spaceId: "w1",
+            userId: "u1",
+          }),
+        },
+        $queryRaw: async () => [],
+        $transaction: async (work: (tx: unknown) => Promise<void>) => {
+          order.push("begin");
+          await work(prisma);
+          order.push("rollback");
+          throw new Error("Admission transaction rolled back after invocation");
+        },
+      };
+      const state = { failNext: false, initializations: 0, calls: [] as string[] };
+      const respond = mcpFetch(state);
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const response = await respond(input, init);
+        if (state.calls.length) throw new Error("Lost receipt");
+        return response;
+      });
+      const connector = new McpConnector(prisma as never, {} as never, { network: TEST_NETWORK });
+      const beforeDispatch = Object.assign(
+        async () => {
+          order.push("transport");
+        },
+        {
+          [prepareManagedDispatch]: async () => {
+            if (!ready) throw new Error("Recovery is unavailable");
+            order.push("committed");
+          },
+          [dispatchTransaction]: async () => {
+            order.push("checked");
+          },
+        },
+      );
+      try {
+        const events = [];
+        for await (const event of connector.execute(
+          {
+            tool: "mcp__demo__t3_thread_send",
+            route: {
+              connectorId: "mcp",
+              resourceId: server.id,
+              resourceRevision: 1,
+              toolName: "t3_thread_send",
+            },
+            args: { threadId: "prepared" },
+            executionId: "first-send",
+            beforeDispatch,
+          },
+          {
+            operationId: "test",
+            traceId: "test",
+            botId: "bot-1",
+            spaceId: "w1",
+            userId: "u1",
+            signal: new AbortController().signal,
+          },
+        ))
+          events.push(event);
+        expect(events).toMatchObject([{ type: "error" }]);
+        if (!ready) {
+          expect(order).toEqual([]);
+          expect(events[0]).toHaveProperty("preDispatch", true);
+          expect(state.calls).toHaveLength(0);
+        } else {
+          expect(order.slice(0, 3)).toEqual(["committed", "begin", "checked"]);
+          expect(order).toContain("rollback");
+          expect(order).toContain("transport");
+          expect(state.calls).toEqual(["t3_thread_send"]);
+          expect(events[0]).not.toHaveProperty("preDispatch");
+        }
+      } finally {
+        await connector.close();
+      }
+    },
+  );
+
   const withdrawals = ["plugin lock", "approval at lock", "approval at DNS"] as const;
   it.each(withdrawals)("rejects withdrawal during %s", async (withdrawal) => {
     const server = { ...SHARED_SERVER, installId: "plugin-one" };

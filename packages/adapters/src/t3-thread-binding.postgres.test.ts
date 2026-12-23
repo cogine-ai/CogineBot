@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
-import { createDb, type PrismaClient } from "@rakazo/db";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import type { Prisma, PrismaClient } from "@rakazo/db";
+import { createDb, requiresT3ControlRecovery } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
@@ -195,6 +197,74 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       ).toBeUndefined();
       expect(t.enqueued).toHaveLength(2);
       expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(3);
+    });
+
+    it("requires compatible rollback writers until T3 recovery and empty dispatches settle", async () => {
+      const t = await setup();
+      // Other tests may have their own prepared sessions on the same database.
+      const scoped = prisma.$extends({
+        query: {
+          t3ThreadBinding: {
+            findFirst({ args, query }) {
+              return query({ ...args, where: { ...args.where, spaceId: t.id } });
+            },
+          },
+          run: {
+            findFirst({ args, query }) {
+              return query({ ...args, where: { ...args.where, spaceId: t.id } });
+            },
+          },
+        },
+      });
+      const needsRecovery = () => requiresT3ControlRecovery(scoped as unknown as PrismaClient);
+      expect(await needsRecovery()).toBe(false);
+      const id = await t.bind("prepared", { threadId: "prepared", status: "idle" });
+      const change = (data: Prisma.T3ThreadBindingUpdateInput) =>
+        prisma.t3ThreadBinding.update({ where: { id: id! }, data });
+      expect(await needsRecovery()).toBe(true);
+      await change({ status: "unverified" });
+      expect(await needsRecovery()).toBe(true);
+      await change({ status: "interrupted", stoppedAt: new Date() });
+      expect(await needsRecovery()).toBe(false);
+      await change({
+        status: "running",
+        runId: "started",
+        stoppedAt: null,
+        controlLeaseUntil: new Date(Date.now() + 120_000),
+      });
+      expect(await needsRecovery()).toBe(true);
+      await change({ controlLeaseUntil: new Date(0) });
+      expect(await needsRecovery()).toBe(false);
+
+      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, threadId: t.thread.id };
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Dispatch", status: "running" },
+      });
+      const run = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          status: "running",
+          workPoolItemUrl: "https://github.com/example-org/example-repo/issues/1",
+        },
+      });
+      expect(await needsRecovery()).toBe(false);
+      await recordT3ThreadBinding(t.deps, {
+        ...scope,
+        serverId: t.serverId,
+        workPoolRunId: run.id,
+        toolName: "t3_thread_launch",
+        args: {},
+        result: { threadId: "empty-pool", status: "idle" },
+      });
+      expect(await needsRecovery()).toBe(true);
+      await prisma.run.update({
+        where: { id: run.id },
+        data: { status: "completed", workPoolDeliveryOutcome: "failed" },
+      });
+      expect(await needsRecovery()).toBe(false);
     });
 
     it("keeps a launch receipt before the first message starts a run", async () => {

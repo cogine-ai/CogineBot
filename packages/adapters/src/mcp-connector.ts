@@ -37,7 +37,7 @@ import {
 } from "./cloud-t3-mcp.js";
 import { composioToolBatch } from "./composio-batch.js";
 import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
-import { dispatchTransaction } from "./connector-dispatch.js";
+import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
 import type { ConnectorCredentialMatches, ConnectorPayloadFormat } from "./connector-safety.js";
 import {
   combineSignals,
@@ -960,6 +960,8 @@ export class McpConnector implements ConnectorProvider {
       };
       if (server.installId) {
         try {
+          // The invocation may outlive a rolled-back admission transaction.
+          await guard?.[prepareManagedDispatch]?.();
           await this.prisma.$transaction(async (tx) => {
             await lockPluginInstall(tx, server.installId!);
             await assertManagedPluginActive(tx, server.installId!, context);

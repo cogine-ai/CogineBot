@@ -8,6 +8,7 @@ import {
   runAsSystem,
   runAsTenant,
   settleCollaborationReturnInTransaction,
+  T3_FIRST_SEND_STATE,
   WORK_POOL_FAILURE_NOTICE,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -121,18 +122,7 @@ export class T3ControlBusyError extends Error {
 // cannot hold the session permanently.
 const CONTROL_LEASE_MS = 120_000;
 
-// A retry can still be the first run after an earlier send exhausted its reads.
-const FIRST_SEND_STATUSES = ["idle", "unverified"];
-const firstSendState = {
-  status: { in: FIRST_SEND_STATUSES },
-  runId: null,
-  terminalRunId: null,
-  pendingKey: null,
-  wakeKey: null,
-  stoppedAt: null,
-  workPoolRunId: null,
-  requestRunId: null,
-};
+const firstSendState = { ...T3_FIRST_SEND_STATE, wakeKey: null };
 
 export type T3ControlDispatch = {
   id: string;
@@ -849,7 +839,7 @@ export function emptyT3Watch(
   observation: T3Observation,
 ) {
   if (
-    !FIRST_SEND_STATUSES.includes(binding.status) ||
+    !T3_FIRST_SEND_STATE.status.in.includes(binding.status) ||
     binding.runId ||
     binding.pendingKey ||
     binding.wakeKey ||
