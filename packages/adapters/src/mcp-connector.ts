@@ -92,6 +92,7 @@ const DISCOVERY_MS = 20_000;
 const DISCOVERY_BACKOFF_MS = 30_000;
 const DISCOVERY_BACKOFF_MAX_MS = 5 * 60_000;
 const DISCOVERY_CACHE_TTL_MS = 60_000;
+const DISCOVERY_STALE_TTL_MS = 10 * 60_000;
 const MAX_CONCURRENT_MCP_DISCOVERIES = 8;
 const UNAVAILABLE_ROUTE = " connector unavailable ";
 
@@ -297,6 +298,7 @@ export class McpConnector implements ConnectorProvider {
   >();
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
   private readonly probes = new Map<string, Promise<McpServerToolCatalog>>();
+  private readonly backgroundRefreshes = new Map<string, Promise<void>>();
   private readonly shutdown = new AbortController();
   private readonly retired = new Set<SessionEntry>();
   private reaper?: ReturnType<typeof setInterval>;
@@ -319,6 +321,7 @@ export class McpConnector implements ConnectorProvider {
       allowPrivateEndpoint?: boolean;
       discoveryTimeoutMs?: number;
       discoveryCacheTtlMs?: number;
+      discoveryStaleTtlMs?: number;
       maxConcurrentDiscoveries?: number;
       credentialTempRoot?: string;
     } = {},
@@ -416,7 +419,7 @@ export class McpConnector implements ConnectorProvider {
           const allowedKey = serverAllowedKey(server);
           const hasFreshCloudCache =
             server.endpoint === cloudEndpoint &&
-            this.freshDiscovery(key, server, allowedKey, nowMs) !== undefined;
+            this.cachedDiscoveryEntry(key, server, allowedKey, nowMs) !== undefined;
           const refreshDesktop =
             server.endpoint === cloudEndpoint && !options.useRunCache && !hasFreshCloudCache;
           if (refreshDesktop) {
@@ -580,13 +583,16 @@ export class McpConnector implements ConnectorProvider {
       };
     }
     const crossRunCachedDiscovery = !force
-      ? this.freshDiscovery(key, server, allowedKey, nowMs)
+      ? this.cachedDiscoveryEntry(key, server, allowedKey, nowMs)
       : undefined;
     if (crossRunCachedDiscovery && !server.secretId) {
+      if (crossRunCachedDiscovery.stale) {
+        this.scheduleBackgroundRefresh(key, server, allowedKey, context);
+      }
       return {
-        tools: crossRunCachedDiscovery.tools,
-        health: crossRunCachedDiscovery.health,
-        checkedAt: crossRunCachedDiscovery.checkedAt,
+        tools: crossRunCachedDiscovery.entry.tools,
+        health: crossRunCachedDiscovery.entry.health,
+        checkedAt: crossRunCachedDiscovery.entry.checkedAt,
         offeredTools: [],
       };
     }
@@ -605,14 +611,17 @@ export class McpConnector implements ConnectorProvider {
       entry = await this.acquire(server, context, signal);
       if (
         crossRunCachedDiscovery &&
-        entry === crossRunCachedDiscovery.session &&
+        entry === crossRunCachedDiscovery.entry.session &&
         this.sessions.get(key) === entry &&
         !this.retired.has(entry)
       ) {
+        if (crossRunCachedDiscovery.stale) {
+          this.scheduleBackgroundRefresh(key, server, allowedKey, context);
+        }
         return {
-          tools: crossRunCachedDiscovery.tools,
-          health: crossRunCachedDiscovery.health,
-          checkedAt: crossRunCachedDiscovery.checkedAt,
+          tools: crossRunCachedDiscovery.entry.tools,
+          health: crossRunCachedDiscovery.entry.health,
+          checkedAt: crossRunCachedDiscovery.entry.checkedAt,
           offeredTools: [],
         };
       }
@@ -1117,24 +1126,40 @@ export class McpConnector implements ConnectorProvider {
     this.retired.clear();
     this.discoveries.clear();
     this.discoveryCache.clear();
+    this.backgroundRefreshes.clear();
   }
 
   private discoveryCacheTtlMs(): number {
     return Math.max(0, this.options.discoveryCacheTtlMs ?? DISCOVERY_CACHE_TTL_MS);
   }
 
-  private freshDiscovery(
+  private discoveryStaleTtlMs(): number {
+    const freshTtlMs = this.discoveryCacheTtlMs();
+    if (freshTtlMs <= 0) return 0;
+    if (this.options.discoveryStaleTtlMs !== undefined) {
+      return Math.max(freshTtlMs, this.options.discoveryStaleTtlMs);
+    }
+    if (this.options.discoveryCacheTtlMs !== undefined) {
+      // Explicit short fresh TTL without a stale override opts into strict TTL expiry.
+      return freshTtlMs;
+    }
+    return Math.max(freshTtlMs, DISCOVERY_STALE_TTL_MS);
+  }
+
+  private cachedDiscoveryEntry(
     key: string,
     server: Pick<McpServer, "revision">,
     allowedKey: string,
     nowMs: number,
   ) {
-    const ttlMs = this.discoveryCacheTtlMs();
-    if (ttlMs <= 0) return undefined;
+    const freshTtlMs = this.discoveryCacheTtlMs();
+    const staleTtlMs = this.discoveryStaleTtlMs();
+    if (freshTtlMs <= 0) return undefined;
     const cached = this.discoveryCache.get(key);
     if (!cached) return undefined;
+    const ageMs = nowMs - cached.cachedAtMs;
     if (
-      nowMs - cached.cachedAtMs >= ttlMs ||
+      ageMs >= staleTtlMs ||
       cached.revision !== server.revision ||
       cached.allowedKey !== allowedKey ||
       this.sessions.get(key) !== cached.session ||
@@ -1144,7 +1169,31 @@ export class McpConnector implements ConnectorProvider {
     ) {
       return undefined;
     }
-    return cached;
+    return { entry: cached, stale: ageMs >= freshTtlMs };
+  }
+
+  private scheduleBackgroundRefresh(
+    key: string,
+    server: McpServer,
+    allowedKey: string,
+    context: AdapterContext,
+  ): void {
+    if (this.shutdown.signal.aborted) return;
+    const refreshKey = `${key}\0${server.revision}\0${allowedKey}`;
+    if (this.backgroundRefreshes.has(refreshKey)) return;
+    const bgContext: AdapterContext = {
+      ...context,
+      signal: this.shutdown.signal,
+    };
+    const refresh = this.discoverServer(server, bgContext, true, false)
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.backgroundRefreshes.get(refreshKey) === refresh) {
+          this.backgroundRefreshes.delete(refreshKey);
+        }
+      });
+    this.backgroundRefreshes.set(refreshKey, refresh);
   }
 
   private sessionKey(
@@ -1174,11 +1223,11 @@ export class McpConnector implements ConnectorProvider {
         this.discoveries.delete(key);
     }
     const nowMs = performance.now();
-    const ttlMs = this.discoveryCacheTtlMs();
+    const maxTtlMs = this.discoveryStaleTtlMs();
     for (const [key, cached] of this.discoveryCache) {
       if (
-        ttlMs <= 0 ||
-        nowMs - cached.cachedAtMs >= ttlMs ||
+        maxTtlMs <= 0 ||
+        nowMs - cached.cachedAtMs >= maxTtlMs ||
         this.sessions.get(key) !== cached.session ||
         this.retired.has(cached.session) ||
         (cached.session.stdio && this.stdioNeedsReplacement(cached.session)) ||

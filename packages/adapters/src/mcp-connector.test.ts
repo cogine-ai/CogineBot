@@ -3122,6 +3122,94 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       await connector.close();
     }
   });
+
+  it("serves stale cache immediately within stale window while coalescing one background refresh", async () => {
+    vi.useFakeTimers();
+    let listCalls = 0;
+    let toolsVersion = 1;
+    let resolveBg!: () => void;
+    let enteredBg!: () => void;
+    const bgGate = new Promise<void>((resolve) => {
+      resolveBg = resolve;
+    });
+    const bgStarted = new Promise<void>((resolve) => {
+      enteredBg = resolve;
+    });
+    const server = { ...SHARED_SERVER, allowAllTools: true, allowedTools: [] as string[] };
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "swr-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        if (listCalls === 2) {
+          enteredBg();
+          await bgGate;
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [{ name: `tool_v${toolsVersion}`, inputSchema: { type: "object" } }],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [{ ...server }],
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      {
+        network: { ...TEST_NETWORK, fetch },
+        discoveryCacheTtlMs: 1_000,
+        discoveryStaleTtlMs: 10_000,
+      },
+    );
+    try {
+      const first = await connector.discoverTools(makeContext());
+      expect(first.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      expect(listCalls).toBe(1);
+
+      // Advance into stale window (1s..10s): returns cached tool_v1 immediately without blocking,
+      // and coalesces concurrent stale hits into a single background refresh.
+      toolsVersion = 2;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const [staleA, staleB] = await Promise.all([
+        connector.discoverTools(makeContext()),
+        connector.discoverTools(makeContext()),
+      ]);
+      expect(staleA.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      expect(staleB.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      await bgStarted;
+      expect(listCalls).toBe(2);
+
+      // Let the coalesced background refresh complete; next call sees fresh tool_v2 with 0 new probes.
+      resolveBg();
+      await vi.advanceTimersByTimeAsync(0);
+      const refreshed = await connector.discoverTools(makeContext());
+      expect(refreshed.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v2"]);
+      expect(listCalls).toBe(2);
+    } finally {
+      resolveBg();
+      await connector.close();
+      vi.useRealTimers();
+    }
+  });
 });
 
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
