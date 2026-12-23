@@ -2137,27 +2137,16 @@ describe("MCP loopback endpoints", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-suffixes duplicate MCP slugs on unique-constraint collision during create", async () => {
+  it("returns 409 CONFLICT on duplicate MCP slug unique-constraint collision during create", async () => {
     const { create, handler } = mcpDeps();
-    create
-      .mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }))
-      .mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...data,
-        id: "server-2",
-        secretId: null,
-        revision: 1,
-        createdAt: new Date(0),
-        updatedAt: new Date(0),
-      }));
+    create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
     const { response } = await handler.handle(rpc("mcp/servers/create", createInput), {
       prefix: "/rpc",
       context: { actor: actor(true) },
     });
 
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { json: { slug: string } };
-    expect(body.json.slug).toBe("local-2");
-    expect(create).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(409);
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("discovers unfiltered server tools via mcp.servers.listTools and conflicts on revision change", async () => {

@@ -641,62 +641,54 @@ export function createMcpRoutes({
           deps.secrets,
           stored ?? undefined,
           async () => {
-            const baseSlug = input.slug.slice(0, 64);
-            for (let attempt = 1; attempt <= 20; attempt += 1) {
-              const suffix = attempt === 1 ? "" : `-${attempt}`;
-              const candidateSlug = `${baseSlug.slice(0, 64 - suffix.length)}${suffix}`;
-              let pastSecretCreate = false;
-              try {
-                return await deps.prisma.$transaction(async (tx) => {
-                  if (stored) {
-                    await tx.secret.create({
-                      data: {
-                        id: stored.id,
-                        userId: context.actor.userId,
-                        spaceId: context.actor.spaceId,
-                        kind: "mcp",
-                        ciphertext: stored.ciphertext,
-                      },
-                    });
-                  }
-                  pastSecretCreate = true;
-                  return tx.mcpServer.create({
+            let pastSecretCreate = false;
+            try {
+              return await deps.prisma.$transaction(async (tx) => {
+                if (stored) {
+                  await tx.secret.create({
                     data: {
-                      spaceId: context.actor.spaceId,
+                      id: stored.id,
                       userId: context.actor.userId,
-                      slug: candidateSlug,
-                      name: input.name,
-                      description: input.description,
-                      transport: input.transport,
-                      endpoint: "endpoint" in input ? input.endpoint : null,
-                      command: "command" in input ? input.command : null,
-                      args: ("args" in input ? (input.args ?? []) : []) as Prisma.InputJsonValue,
-                      env: ("env" in input
-                        ? Object.fromEntries(Object.keys(input.env ?? {}).map((key) => [key, true]))
-                        : {}) as Prisma.InputJsonValue,
-                      headers: ("headers" in input
-                        ? Object.fromEntries(Object.keys(input.headers).map((key) => [key, true]))
-                        : {}) as Prisma.InputJsonValue,
-                      secretId: stored?.id,
-                      enabled: input.enabled,
-                      verbatimResults: input.verbatimResults ?? false,
-                      allowAllTools: false,
-                      allowedTools: [],
+                      spaceId: context.actor.spaceId,
+                      kind: "mcp",
+                      ciphertext: stored.ciphertext,
                     },
                   });
-                });
-              } catch (error) {
-                if (!pastSecretCreate || !isUniqueViolation(error)) throw error;
-                if (attempt === 20) {
-                  throw new ORPCError("CONFLICT", {
-                    message: "An MCP server with this name already exists.",
-                  });
                 }
+                pastSecretCreate = true;
+                return tx.mcpServer.create({
+                  data: {
+                    spaceId: context.actor.spaceId,
+                    userId: context.actor.userId,
+                    slug: input.slug,
+                    name: input.name,
+                    description: input.description,
+                    transport: input.transport,
+                    endpoint: "endpoint" in input ? input.endpoint : null,
+                    command: "command" in input ? input.command : null,
+                    args: ("args" in input ? (input.args ?? []) : []) as Prisma.InputJsonValue,
+                    env: ("env" in input
+                      ? Object.fromEntries(Object.keys(input.env ?? {}).map((key) => [key, true]))
+                      : {}) as Prisma.InputJsonValue,
+                    headers: ("headers" in input
+                      ? Object.fromEntries(Object.keys(input.headers).map((key) => [key, true]))
+                      : {}) as Prisma.InputJsonValue,
+                    secretId: stored?.id,
+                    enabled: input.enabled,
+                    verbatimResults: input.verbatimResults ?? false,
+                    allowAllTools: false,
+                    allowedTools: [],
+                  },
+                });
+              });
+            } catch (error) {
+              if (pastSecretCreate && isUniqueViolation(error)) {
+                throw new ORPCError("CONFLICT", {
+                  message: "An MCP server with this name already exists.",
+                });
               }
+              throw error;
             }
-            throw new ORPCError("CONFLICT", {
-              message: "An MCP server with this name already exists.",
-            });
           },
         );
         if (stored) {
