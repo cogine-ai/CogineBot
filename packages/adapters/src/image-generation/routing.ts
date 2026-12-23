@@ -5,7 +5,11 @@ import type {
   ImageModelOption,
   ModelCredential,
 } from "@rakazo/contracts";
-import { canonicalPiProviderId, OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
+import {
+  canonicalPiProviderId,
+  modelConnectionChoiceLabels,
+  OPENAI_COMPATIBLE_PROVIDER_ID,
+} from "@rakazo/contracts";
 import { credentialModelSettings } from "@rakazo/core";
 import type { StoredModelSecret } from "../pi-oauth.js";
 
@@ -109,10 +113,20 @@ export function listImageModelOptionsForCredentials(
   credentials: readonly ModelCredential[],
 ): ImageModelOption[] {
   const options: ImageModelOption[] = [];
+  const connectionLabels = modelConnectionChoiceLabels(credentials);
   for (const credential of credentials) {
     const revision = credential.connectionRevision;
-    if (!revision || !credential.hasKey) continue;
+    if (!revision) continue;
     const provider = canonicalPiProviderId(credential.provider);
+    if (provider !== OPENAI_COMPATIBLE_PROVIDER_ID && !credential.hasKey) continue;
+    if (
+      provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
+      credential.authKind !== "openai_compatible" &&
+      !credential.baseUrl?.trim()
+    ) {
+      continue;
+    }
+    const connectionLabel = connectionLabels.get(credential.id) ?? credential.label;
 
     if (provider === "openai") {
       if (credential.authKind && credential.authKind !== "api_key") continue;
@@ -123,7 +137,7 @@ export function listImageModelOptionsForCredentials(
           modelId: model.id,
           modelLabel: model.label,
           credentialId: credential.id,
-          connectionLabel: credential.label,
+          connectionLabel,
           revision,
         });
       }
@@ -139,7 +153,7 @@ export function listImageModelOptionsForCredentials(
           modelId: model.id,
           modelLabel: model.label,
           credentialId: credential.id,
-          connectionLabel: credential.label,
+          connectionLabel,
           revision,
         });
       }
@@ -155,7 +169,7 @@ export function listImageModelOptionsForCredentials(
           modelId: model.id,
           modelLabel: model.label,
           credentialId: credential.id,
-          connectionLabel: credential.label,
+          connectionLabel,
           revision,
         });
       }
@@ -178,7 +192,7 @@ export function listImageModelOptionsForCredentials(
           modelId,
           modelLabel: modelId,
           credentialId: credential.id,
-          connectionLabel: credential.label,
+          connectionLabel,
           revision,
         });
       }

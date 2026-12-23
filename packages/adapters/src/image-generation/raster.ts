@@ -3,6 +3,9 @@ import { cancelResponseBody, readBoundedResponseBytes } from "@rakazo/core";
 
 export type GeneratedRasterMimeType = "image/png" | "image/jpeg" | "image/webp";
 
+export const MAX_GENERATED_IMAGE_DIMENSION = 8_192;
+export const MAX_GENERATED_IMAGE_PIXELS = 25_000_000;
+
 export interface VerifiedGeneratedImage {
   bytes: Uint8Array;
   mimeType: GeneratedRasterMimeType;
@@ -43,22 +46,40 @@ export async function verifyGeneratedRasterBytes(raw: Uint8Array): Promise<Verif
     throw new ImageGenerationError("Generated image exceeds the 10 MiB attachment limit.");
   }
   const { default: sharp } = await import("sharp");
+  const sharpOptions = { limitInputPixels: MAX_GENERATED_IMAGE_PIXELS };
   let metadata: Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
   try {
-    metadata = await sharp(raw).metadata();
-  } catch {
+    metadata = await sharp(raw, sharpOptions).metadata();
+  } catch (error) {
+    if (error instanceof Error && /pixel limit/i.test(error.message)) {
+      throw new ImageGenerationError(
+        "Generated image dimensions exceed the maximum supported pixel limit.",
+      );
+    }
     throw new ImageGenerationError("Image model returned invalid or corrupted image data.");
+  }
+  if (!metadata.width || !metadata.height || metadata.width < 1 || metadata.height < 1) {
+    throw new ImageGenerationError("Generated image dimensions are invalid.");
+  }
+  if (
+    metadata.width > MAX_GENERATED_IMAGE_DIMENSION ||
+    metadata.height > MAX_GENERATED_IMAGE_DIMENSION ||
+    metadata.width * metadata.height > MAX_GENERATED_IMAGE_PIXELS
+  ) {
+    throw new ImageGenerationError(
+      "Generated image dimensions exceed the maximum supported pixel limit.",
+    );
   }
   const mapped = formatToMime(metadata.format);
   if (!mapped) {
     // Convert uncommon valid raster formats (e.g. gif/tiff/avif) to PNG so downstream
     // chat and artifact surfaces receive a universally supported raster format.
     try {
-      const pngBuffer = await sharp(raw).png().toBuffer();
+      const pngBuffer = await sharp(raw, sharpOptions).png().toBuffer();
       if (pngBuffer.byteLength > ATTACHMENT_MAX_BYTES) {
         throw new ImageGenerationError("Generated image exceeds the 10 MiB attachment limit.");
       }
-      const pngMeta = await sharp(pngBuffer).metadata();
+      const pngMeta = await sharp(pngBuffer, sharpOptions).metadata();
       if (!pngMeta.width || !pngMeta.height) {
         throw new ImageGenerationError("Generated image dimensions could not be read.");
       }
@@ -74,11 +95,8 @@ export async function verifyGeneratedRasterBytes(raw: Uint8Array): Promise<Verif
       throw new ImageGenerationError("Image model returned an unsupported image format.");
     }
   }
-  if (!metadata.width || !metadata.height || metadata.width < 1 || metadata.height < 1) {
-    throw new ImageGenerationError("Generated image dimensions are invalid.");
-  }
   try {
-    await sharp(raw).raw().toBuffer();
+    await sharp(raw, sharpOptions).raw().toBuffer();
   } catch {
     throw new ImageGenerationError("Image model returned invalid or corrupted image data.");
   }

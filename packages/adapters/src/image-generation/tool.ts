@@ -8,7 +8,7 @@ import {
 } from "@rakazo/contracts";
 import { containsSecret, isBackgroundRunTrigger } from "@rakazo/core";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
-import { recordUsage } from "@rakazo/db";
+import { Prisma, recordUsage } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { sanitizeSensitiveText } from "../pi-model-stream.js";
 import { attachWorkspaceFileToThread } from "../thread-artifacts.js";
@@ -18,6 +18,157 @@ import { ImageGenerationError, verifyGeneratedRasterBytes } from "./raster.js";
 import type { ResolvedImageTarget } from "./routing.js";
 
 const SUPPORTED_REFERENCE_MIME = /^image\/(?:png|jpe?g|webp)$/i;
+
+type RunSlotState = {
+  tail: Promise<void>;
+  inFlightKeys: Set<string>;
+  inFlightEffectIds: Set<string>;
+};
+
+const runImageSlotStates = new Map<string, RunSlotState>();
+
+async function withRunSlotLock<T>(runKey: string, fn: () => Promise<T>): Promise<T> {
+  let state = runImageSlotStates.get(runKey);
+  if (!state) {
+    state = {
+      tail: Promise.resolve(),
+      inFlightKeys: new Set(),
+      inFlightEffectIds: new Set(),
+    };
+    runImageSlotStates.set(runKey, state);
+  }
+  const previous = state.tail;
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  state.tail = previous.then(() => current);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (state.inFlightKeys.size === 0 && state.tail === current) {
+      runImageSlotStates.delete(runKey);
+    }
+  }
+}
+
+async function reserveRunImageSlot(
+  ctx: GenerateImageToolContext,
+): Promise<
+  { reserved: true; release: (succeeded: boolean) => Promise<void> } | { reserved: false }
+> {
+  const runKey = `${ctx.run.spaceId}:${ctx.run.id}`;
+  const slotKey = ctx.effectId ?? ctx.executionId;
+  return withRunSlotLock(runKey, async () => {
+    let state = runImageSlotStates.get(runKey);
+    if (!state) {
+      state = {
+        tail: Promise.resolve(),
+        inFlightKeys: new Set(),
+        inFlightEffectIds: new Set(),
+      };
+      runImageSlotStates.set(runKey, state);
+    }
+
+    const excludedEffectIds = [...(ctx.effectId ? [ctx.effectId] : []), ...state.inFlightEffectIds];
+    const countCompletedOrReserved = async (
+      client: Pick<PrismaClient, "externalEffect">,
+    ): Promise<number> =>
+      client.externalEffect.count({
+        where: {
+          spaceId: ctx.run.spaceId,
+          runId: ctx.run.id,
+          kind: "generate_image",
+          ...(excludedEffectIds.length > 0 ? { id: { notIn: excludedEffectIds } } : {}),
+          OR: [
+            {
+              status: "completed",
+              result: { path: ["ok"], equals: true },
+            },
+            {
+              status: "executing",
+              result: { path: ["slotReserved"], equals: true },
+            },
+          ],
+        },
+      });
+
+    if (
+      ctx.effectId &&
+      typeof ctx.deps.prisma.$transaction === "function" &&
+      typeof ctx.deps.prisma.externalEffect?.updateMany === "function"
+    ) {
+      const admitted = await ctx.deps.prisma.$transaction(async (tx) => {
+        if (typeof tx.$queryRaw === "function") {
+          await tx.$queryRaw(Prisma.sql`
+            SELECT id FROM runs
+            WHERE id = ${ctx.run.id} AND "spaceId" = ${ctx.run.spaceId}
+            FOR UPDATE
+          `);
+        }
+        const usedFromDb = await countCompletedOrReserved(tx);
+        if (usedFromDb + state.inFlightKeys.size >= IMAGE_GENERATION_MAX_PER_RUN) {
+          return false;
+        }
+        await tx.externalEffect.updateMany({
+          where: {
+            id: ctx.effectId,
+            spaceId: ctx.run.spaceId,
+            status: "executing",
+          },
+          data: {
+            result: { slotReserved: true },
+          },
+        });
+        return true;
+      });
+      if (!admitted) return { reserved: false };
+    } else {
+      const usedFromDb = await countCompletedOrReserved(ctx.deps.prisma);
+      if (usedFromDb + state.inFlightKeys.size >= IMAGE_GENERATION_MAX_PER_RUN) {
+        return { reserved: false };
+      }
+    }
+
+    state.inFlightKeys.add(slotKey);
+    if (ctx.effectId) state.inFlightEffectIds.add(ctx.effectId);
+    let released = false;
+    return {
+      reserved: true,
+      release: async (succeeded: boolean) => {
+        if (released) return;
+        released = true;
+        await withRunSlotLock(runKey, async () => {
+          const current = runImageSlotStates.get(runKey);
+          if (current) {
+            current.inFlightKeys.delete(slotKey);
+            if (ctx.effectId) current.inFlightEffectIds.delete(ctx.effectId);
+          }
+          if (
+            !succeeded &&
+            ctx.effectId &&
+            typeof ctx.deps.prisma.externalEffect?.updateMany === "function"
+          ) {
+            await ctx.deps.prisma.externalEffect
+              .updateMany({
+                where: {
+                  id: ctx.effectId,
+                  spaceId: ctx.run.spaceId,
+                  status: "executing",
+                },
+                data: {
+                  result: Prisma.DbNull,
+                },
+              })
+              .catch(() => undefined);
+          }
+        });
+      },
+    };
+  });
+}
 
 export function imageEffectClientNonce(effectId: string): string {
   return `img-effect:${effectId}`;
@@ -345,139 +496,138 @@ export async function runGenerateImageTool(
     };
   }
 
-  const completedInRun = await ctx.deps.prisma.externalEffect.count({
-    where: {
-      spaceId: ctx.run.spaceId,
-      runId: ctx.run.id,
-      kind: "generate_image",
-      status: "completed",
-    },
-  });
-  if (completedInRun >= IMAGE_GENERATION_MAX_PER_RUN) {
+  const slot = await reserveRunImageSlot(ctx);
+  if (!slot.reserved) {
     return {
       error: `Reached the limit of ${IMAGE_GENERATION_MAX_PER_RUN} generated images per turn. Show the current options to the user before generating more.`,
     };
   }
 
-  const refs = await loadReferenceImages(ctx, input.references);
-  if ("error" in refs) return refs;
-
-  let generated: Awaited<ReturnType<typeof executeImageGeneration>>;
+  let succeeded = false;
   try {
-    generated = await executeImageGeneration({
-      target: ctx.target,
-      prompt: input.prompt,
-      references: refs.ok,
-      aspectRatio: input.aspectRatio,
-      signal: ctx.context.signal,
-      fetchImpl: ctx.deps.fetchImpl,
-    });
-  } catch (error) {
-    const rawMessage =
-      error instanceof ImageGenerationError
-        ? error.message
-        : error instanceof Error
+    const refs = await loadReferenceImages(ctx, input.references);
+    if ("error" in refs) return refs;
+
+    let generated: Awaited<ReturnType<typeof executeImageGeneration>>;
+    try {
+      generated = await executeImageGeneration({
+        target: ctx.target,
+        prompt: input.prompt,
+        references: refs.ok,
+        aspectRatio: input.aspectRatio,
+        signal: ctx.context.signal,
+        fetchImpl: ctx.deps.fetchImpl,
+      });
+    } catch (error) {
+      const rawMessage =
+        error instanceof ImageGenerationError
           ? error.message
-          : String(error);
-    let message = sanitizeSensitiveText(rawMessage);
-    for (const secret of ctx.secrets) {
-      const trimmed = secret.trim();
-      if (trimmed.length >= 4 && message.includes(trimmed)) {
-        message = message.replaceAll(trimmed, "[REDACTED]");
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      let message = sanitizeSensitiveText(rawMessage);
+      for (const secret of ctx.secrets) {
+        const trimmed = secret.trim();
+        if (trimmed.length >= 4 && message.includes(trimmed)) {
+          message = message.replaceAll(trimmed, "[REDACTED]");
+        }
+      }
+      getLogger().error(`generate_image failed for bot ${ctx.bot.id}: ${message}`);
+      return { error: message };
+    }
+
+    const fileName = sanitizeGeneratedFileName(input.name, input.path, generated.image.extension);
+    const workspacePathCandidate =
+      input.path || ctx.shouldMirrorToWorkspace
+        ? normalizeWorkspaceImagePath(input.path, fileName, generated.image.extension)
+        : undefined;
+    if (workspacePathCandidate && typeof workspacePathCandidate === "object") {
+      return workspacePathCandidate;
+    }
+
+    const shouldPublishToChat = input.attach !== false && !isBackgroundRunTrigger(ctx.run.trigger);
+    const target = ctx.target;
+    const attached = await attachWorkspaceFileToThread(
+      {
+        prisma: ctx.deps.prisma,
+        artifacts: ctx.deps.artifacts,
+        ...(shouldPublishToChat && ctx.deps.notify
+          ? {
+              publish: {
+                threadId: ctx.run.threadId,
+                lease: ctx.lease,
+                notify: ctx.deps.notify,
+              },
+            }
+          : {}),
+        inTransaction: async (tx) => {
+          await recordUsage(
+            tx,
+            {
+              type: "usage",
+              provider: target.provider,
+              model: target.modelId,
+              modelCredentialId: target.modelCredentialId ?? undefined,
+              costOwner: target.costOwner,
+              providerRequestId: generated.usage.providerRequestId,
+              inputTokens: generated.usage.inputTokens,
+              outputTokens: generated.usage.outputTokens,
+              totalTokens: generated.usage.totalTokens,
+              costUsd: generated.usage.costUsd,
+              usageSource: "generate_image",
+              callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
+            },
+            {
+              spaceId: ctx.run.spaceId,
+              userId: ctx.run.userId,
+              botId: ctx.bot.id,
+              runId: ctx.run.id,
+              parentRunId: ctx.run.parentRunId ?? undefined,
+              operationId: ctx.executionId,
+            },
+          );
+        },
+      },
+      {
+        spaceId: ctx.run.spaceId,
+        userId: ctx.run.userId,
+        botId: ctx.bot.id,
+        ...(ctx.thread.groupId ? { groupId: ctx.thread.groupId } : {}),
+        runId: ctx.run.id,
+        filePath: workspacePathCandidate ?? `images/${fileName}`,
+        bytes: generated.image.bytes,
+        mimeType: generated.image.mimeType,
+        operationId: ctx.executionId,
+        name: fileName,
+        description: input.description,
+        ...(ctx.effectId ? { clientNonce: imageEffectClientNonce(ctx.effectId) } : {}),
+      },
+    );
+
+    let writtenWorkspacePath: string | undefined;
+    if (workspacePathCandidate && ctx.writeWorkspaceBytes) {
+      try {
+        await ctx.writeWorkspaceBytes(workspacePathCandidate, generated.image.bytes);
+        writtenWorkspacePath = workspacePathCandidate;
+      } catch (error) {
+        // Do not fail a committed artifact/chat image if optional workspace mirroring fails.
+        getLogger().error("generate_image workspace mirror error", error);
       }
     }
-    getLogger().error(`generate_image failed for bot ${ctx.bot.id}: ${message}`);
-    return { error: message };
-  }
 
-  const fileName = sanitizeGeneratedFileName(input.name, input.path, generated.image.extension);
-  const workspacePathCandidate =
-    input.path || ctx.shouldMirrorToWorkspace
-      ? normalizeWorkspaceImagePath(input.path, fileName, generated.image.extension)
-      : undefined;
-  if (workspacePathCandidate && typeof workspacePathCandidate === "object") {
-    return workspacePathCandidate;
-  }
-
-  const shouldPublishToChat = input.attach !== false && !isBackgroundRunTrigger(ctx.run.trigger);
-  const target = ctx.target;
-  const attached = await attachWorkspaceFileToThread(
-    {
-      prisma: ctx.deps.prisma,
-      artifacts: ctx.deps.artifacts,
-      ...(shouldPublishToChat && ctx.deps.notify
-        ? {
-            publish: {
-              threadId: ctx.run.threadId,
-              lease: ctx.lease,
-              notify: ctx.deps.notify,
-            },
-          }
-        : {}),
-      inTransaction: async (tx) => {
-        await recordUsage(
-          tx,
-          {
-            type: "usage",
-            provider: target.provider,
-            model: target.modelId,
-            modelCredentialId: target.modelCredentialId ?? undefined,
-            costOwner: target.costOwner,
-            providerRequestId: generated.usage.providerRequestId,
-            inputTokens: generated.usage.inputTokens,
-            outputTokens: generated.usage.outputTokens,
-            totalTokens: generated.usage.totalTokens,
-            costUsd: generated.usage.costUsd,
-            usageSource: "generate_image",
-            callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
-          },
-          {
-            spaceId: ctx.run.spaceId,
-            userId: ctx.run.userId,
-            botId: ctx.bot.id,
-            runId: ctx.run.id,
-            parentRunId: ctx.run.parentRunId ?? undefined,
-            operationId: ctx.executionId,
-          },
-        );
-      },
-    },
-    {
-      spaceId: ctx.run.spaceId,
-      userId: ctx.run.userId,
-      botId: ctx.bot.id,
-      ...(ctx.thread.groupId ? { groupId: ctx.thread.groupId } : {}),
-      runId: ctx.run.id,
-      filePath: workspacePathCandidate ?? `images/${fileName}`,
-      bytes: generated.image.bytes,
-      mimeType: generated.image.mimeType,
-      operationId: ctx.executionId,
+    succeeded = true;
+    return {
+      ok: true,
+      artifactId: attached.artifactId,
+      version: attached.version,
       name: fileName,
-      description: input.description,
-      ...(ctx.effectId ? { clientNonce: imageEffectClientNonce(ctx.effectId) } : {}),
-    },
-  );
-
-  let writtenWorkspacePath: string | undefined;
-  if (workspacePathCandidate && ctx.writeWorkspaceBytes) {
-    try {
-      await ctx.writeWorkspaceBytes(workspacePathCandidate, generated.image.bytes);
-      writtenWorkspacePath = workspacePathCandidate;
-    } catch (error) {
-      // Do not fail a committed artifact/chat image if optional workspace mirroring fails.
-      getLogger().error("generate_image workspace mirror error", error);
-    }
+      mimeType: generated.image.mimeType,
+      width: generated.image.width,
+      height: generated.image.height,
+      ...(writtenWorkspacePath ? { path: writtenWorkspacePath } : {}),
+      attached: shouldPublishToChat,
+    };
+  } finally {
+    await slot.release(succeeded);
   }
-
-  return {
-    ok: true,
-    artifactId: attached.artifactId,
-    version: attached.version,
-    name: fileName,
-    mimeType: generated.image.mimeType,
-    width: generated.image.width,
-    height: generated.image.height,
-    ...(writtenWorkspacePath ? { path: writtenWorkspacePath } : {}),
-    attached: shouldPublishToChat,
-  };
 }

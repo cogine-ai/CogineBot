@@ -13,9 +13,56 @@ function choiceKey(credentialId: string, modelId: string): string {
   return JSON.stringify([credentialId, modelId]);
 }
 
-function optionDisplayLabel(option: ImageModelOption, multiSameProvider: boolean): string {
-  return multiSameProvider && option.connectionLabel
-    ? `${option.providerName} · ${option.modelLabel} (${option.connectionLabel})`
+function buildDisambiguatedConnectionLabels(
+  options: readonly ImageModelOption[],
+): Map<string, string> {
+  const credentialsByProvider = new Map<string, Map<string, string>>();
+  for (const opt of options) {
+    let byId = credentialsByProvider.get(opt.providerName);
+    if (!byId) {
+      byId = new Map();
+      credentialsByProvider.set(opt.providerName, byId);
+    }
+    if (!byId.has(opt.credentialId)) {
+      byId.set(opt.credentialId, opt.connectionLabel?.trim() ?? "");
+    }
+  }
+  const resolved = new Map<string, string>();
+  for (const [, byId] of credentialsByProvider) {
+    if (byId.size <= 1) continue;
+    const idsByLabel = new Map<string, string[]>();
+    for (const [credId, rawLabel] of byId) {
+      const ids = idsByLabel.get(rawLabel) ?? [];
+      ids.push(credId);
+      idsByLabel.set(rawLabel, ids);
+    }
+    const reserved = new Set(idsByLabel.keys());
+    for (const [rawLabel, ids] of idsByLabel) {
+      if (ids.length === 1 && rawLabel) {
+        resolved.set(ids[0]!, rawLabel);
+        continue;
+      }
+      let idx = 0;
+      for (const credId of [...ids].sort()) {
+        let candidate: string;
+        do {
+          candidate = rawLabel ? `${rawLabel} · #${++idx}` : `#${++idx}`;
+        } while (reserved.has(candidate));
+        reserved.add(candidate);
+        resolved.set(credId, candidate);
+      }
+    }
+  }
+  return resolved;
+}
+
+function optionDisplayLabel(
+  option: ImageModelOption,
+  disambiguatedLabels: ReadonlyMap<string, string>,
+): string {
+  const suffix = disambiguatedLabels.get(option.credentialId);
+  return suffix
+    ? `${option.providerName} · ${option.modelLabel} (${suffix})`
     : `${option.providerName} · ${option.modelLabel}`;
 }
 
@@ -69,15 +116,7 @@ export function ImageModelSettingsRows({
 
   if (!state || (state.options.length === 0 && !state.choice)) return null;
 
-  const credentialsByProvider = new Map<string, Set<string>>();
-  for (const opt of state.options) {
-    let set = credentialsByProvider.get(opt.providerName);
-    if (!set) {
-      set = new Set();
-      credentialsByProvider.set(opt.providerName, set);
-    }
-    set.add(opt.credentialId);
-  }
+  const disambiguatedLabels = buildDisambiguatedConnectionLabels(state.options);
 
   const currentValue = state.choice
     ? choiceKey(state.choice.modelCredentialId, state.choice.modelId)
@@ -85,13 +124,10 @@ export function ImageModelSettingsRows({
 
   const choices = [
     { key: "", label: t("Use current connection") },
-    ...state.options.map((opt) => {
-      const multiSameProvider = (credentialsByProvider.get(opt.providerName)?.size ?? 0) > 1;
-      return {
-        key: choiceKey(opt.credentialId, opt.modelId),
-        label: optionDisplayLabel(opt, multiSameProvider),
-      };
-    }),
+    ...state.options.map((opt) => ({
+      key: choiceKey(opt.credentialId, opt.modelId),
+      label: optionDisplayLabel(opt, disambiguatedLabels),
+    })),
   ];
 
   async function handleChange(raw: string) {

@@ -45,6 +45,7 @@ import {
   isPrivateOpenAiCompatibleHostname,
   normalizeOpenAiCompatibleBaseUrl,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  openAiCompatAllowPublicHosts,
 } from "./openai-compatible-url.js";
 import {
   OPENROUTER_API_BASE_URL,
@@ -348,6 +349,53 @@ export function createPublicHttpsDownloadFetch(
       await dispatcher.destroy().catch(() => undefined);
       throw error;
     }
+  };
+}
+
+/**
+ * Safe image download transport for OpenAI-compatible gateways:
+ * - Same-origin URLs with the explicitly configured `configuredBaseUrl` are fetched headerlessly
+ *   through `createOpenAiCompatibleFetch` (preserving authorized local/private model servers).
+ * - Cross-origin URLs (e.g. an external CDN/S3 bucket returned by a gateway) are permitted ONLY
+ *   when public compatible hosts are allowed and must satisfy `createPublicHttpsDownloadFetch`
+ *   (HTTPS-only, public non-private/non-loopback/non-metadata IP & DNS answers).
+ * This blocks a compatible gateway from redirecting downloads to unrelated internal hosts.
+ */
+export function createCompatibleImageDownloadFetch(
+  configuredBaseUrl: string,
+  baseFetch: typeof globalThis.fetch = dispatcherFetch,
+  resolve: ResolveHostname = resolveHostname,
+  opts?: { allowPublic?: boolean },
+): typeof globalThis.fetch {
+  const base = assertAllowedOpenAiCompatibleUrl(configuredBaseUrl, {
+    allowPublic: opts?.allowPublic,
+  });
+  const sameOriginFetch = createOpenAiCompatibleFetch(baseFetch, resolve, {
+    allowPublic: opts?.allowPublic,
+  });
+  const publicHttpsFetch = createPublicHttpsDownloadFetch(baseFetch, resolve);
+
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(rawUrl);
+    } catch {
+      throw new Error("Generated image download URL must be an absolute HTTP(S) URL");
+    }
+    if (targetUrl.username || targetUrl.password) {
+      throw new Error("Generated image download URL must not contain credentials");
+    }
+    if (targetUrl.origin === base.origin) {
+      return sameOriginFetch(input, init);
+    }
+    const allowPublic = opts?.allowPublic ?? openAiCompatAllowPublicHosts();
+    if (!allowPublic) {
+      throw new Error(
+        "Generated image download URL leaves the configured model server origin while public endpoints are disabled",
+      );
+    }
+    return publicHttpsFetch(input, init);
   };
 }
 

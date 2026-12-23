@@ -127,10 +127,33 @@ describe("generate_image tool discovery and routing", () => {
         hasKey: true,
         isDefault: false,
         authKind: "openai_compatible",
+        baseUrl: "https://gw1.example.com/v1",
         enabledModelIds: ["chat-only", "seedream-5.0"],
         modelSettings: {
           "seedream-5.0": { imageGeneration: "images-api" },
         },
+      },
+      {
+        id: "c-compat-keyless",
+        connectionRevision: 4,
+        provider: "openai-compatible",
+        label: "My Gateway",
+        hasKey: false,
+        isDefault: false,
+        authKind: "openai_compatible",
+        baseUrl: "http://127.0.0.1:7860/v1",
+        enabledModelIds: ["sdxl-local"],
+        modelSettings: {
+          "sdxl-local": { imageGeneration: "images-api" },
+        },
+      },
+      {
+        id: "c-unreadable-compat",
+        connectionRevision: 5,
+        provider: "openai-compatible",
+        label: "Broken Gateway",
+        hasKey: false,
+        isDefault: false,
       },
     ];
     const options = listImageModelOptionsForCredentials(credentials);
@@ -141,7 +164,15 @@ describe("generate_image tool discovery and routing", () => {
     expect(options.some((o) => o.credentialId === "c-compat" && o.modelId === "seedream-5.0")).toBe(
       true,
     );
+    expect(
+      options.some((o) => o.credentialId === "c-compat-keyless" && o.modelId === "sdxl-local"),
+    ).toBe(true);
+    expect(options.some((o) => o.credentialId === "c-unreadable-compat")).toBe(false);
     expect(options.some((o) => o.modelId === "chat-only")).toBe(false);
+    const compatLabels = options
+      .filter((o) => o.provider === "openai-compatible")
+      .map((o) => o.connectionLabel);
+    expect(new Set(compatLabels).size).toBe(2);
   });
 
   it("supports cross-connection image routing (e.g. Claude chat brain calling explicit OpenAI image key)", async () => {
@@ -368,7 +399,7 @@ describe("provider adapters and boundary verification", () => {
         fetchImpl: mockFetch,
         allowPublicCompatibleUrl: true,
       }),
-    ).rejects.toThrow(/blocked metadata/i);
+    ).rejects.toThrow(/blocked metadata|non-public host|must use HTTPS/i);
   });
 
   it("never leaks custom compatible headers to returned download URLs and blocks non-public URLs on native providers", async () => {
@@ -414,6 +445,31 @@ describe("provider adapters and boundary verification", () => {
     expect(seenHeaders[0]?.headers.get("x-gateway-secret")).toBe("gw-top-secret");
     expect(seenHeaders[1]?.headers.get("x-gateway-secret")).toBeNull();
 
+    // Compatible gateway returning an unrelated internal/loopback URL must be blocked
+    await expect(
+      executeImageGeneration({
+        target: compatTarget,
+        prompt: "Test cross-origin private SSRF",
+        references: [],
+        aspectRatio: "1:1",
+        signal: new AbortController().signal,
+        allowPublicCompatibleUrl: true,
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/images/generations")) {
+            return new Response(
+              JSON.stringify({
+                data: [{ url: "http://127.0.0.1:8080/admin" }],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          throw new Error(`Should never reach unrelated private host: ${url}`);
+        }) as typeof globalThis.fetch,
+      }),
+    ).rejects.toThrow(/HTTPS|non-public/i);
+
     // Native OpenAI / OpenRouter returned URLs must reject metadata, private IPs, and HTTP URLs
     const nativeOpenRouterTarget = resolveImageTargetFromSecret({
       provider: "openrouter",
@@ -451,9 +507,24 @@ describe("provider adapters and boundary verification", () => {
     ).rejects.toThrow(/non-public host/i);
   });
 
-  it("rejects truncated raster pixel streams even when image headers are intact", async () => {
+  it("rejects truncated raster pixel streams and decompression-bomb pixel dimensions", async () => {
     const truncated = samplePngBytes.slice(0, Math.max(33, Math.floor(samplePngBytes.length / 2)));
     await expect(verifyGeneratedRasterBytes(truncated)).rejects.toThrow(/invalid or corrupted/i);
+
+    const oversizedCompressed = await sharp({
+      create: {
+        width: 9_000,
+        height: 4_000,
+        channels: 3,
+        background: { r: 0, g: 0, b: 0 },
+      },
+    })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+    expect(oversizedCompressed.byteLength).toBeLessThan(200_000);
+    await expect(verifyGeneratedRasterBytes(new Uint8Array(oversizedCompressed))).rejects.toThrow(
+      /pixel limit/i,
+    );
   });
 
   it("extracts inline data-URI images from OpenAI-compatible chat-completions multimodal proxies", async () => {
@@ -803,5 +874,96 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
       version: 2,
       name: "mori-v1.png",
     });
+
+    // 7. Concurrent parallel calls reserve the 4th slot atomically, and failed calls do not consume budget
+    const effectRows = [
+      { id: "done-1", status: "completed", result: { ok: true } },
+      { id: "done-2", status: "completed", result: { ok: true } },
+      { id: "done-3", status: "completed", result: { ok: true } },
+      { id: "fail-1", status: "completed", result: { error: "upstream 500" } },
+      { id: "fail-2", status: "completed", result: { error: "upstream 502" } },
+    ];
+    let providerCallCount = 0;
+    const makeParallelCtx = (effectId: string, executionId: string, shouldFail = false) => {
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        externalEffect: {
+          count: vi.fn(async ({ where }: { where: { id?: { notIn?: string[] } } }) => {
+            const excluded = new Set(where.id?.notIn ?? []);
+            return effectRows.filter(
+              (r) =>
+                !excluded.has(r.id) &&
+                ((r.status === "completed" && (r.result as { ok?: boolean }).ok === true) ||
+                  (r.status === "executing" &&
+                    (r.result as { slotReserved?: boolean }).slotReserved === true)),
+            ).length;
+          }),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        },
+        message: { findMany: vi.fn().mockResolvedValue([]) },
+        artifact: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          create: vi.fn().mockResolvedValue({
+            id: `art-${effectId}`,
+            version: 1,
+            name: "slot.png",
+            mimeType: "image/png",
+          }),
+        },
+        usageRecord: {
+          createMany: vi.fn().mockResolvedValue({ count: 1 }),
+          create: vi.fn().mockResolvedValue({}),
+        },
+      };
+      return {
+        ...baseCtx,
+        effectId,
+        executionId,
+        run: { ...baseCtx.run, id: "run-concurrent-budget" },
+        deps: {
+          ...baseCtx.deps,
+          fetchImpl: (async () => {
+            providerCallCount += 1;
+            await new Promise((r) => setTimeout(r, 25));
+            if (shouldFail) {
+              return new Response(JSON.stringify({ error: { message: "Temporary failure" } }), {
+                status: 503,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(JSON.stringify({ data: [{ b64_json: samplePngBase64 }] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }) as typeof globalThis.fetch,
+          prisma: {
+            ...tx,
+            $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+          } as never,
+        },
+      };
+    };
+
+    // Failed attempt with 3 ok + 2 failed rows still gets admitted (failed receipts excluded), then releases slot on failure
+    const failedAttempt = await runGenerateImageTool(
+      makeParallelCtx("eff-try-fail", "exec-try-fail", true),
+      { prompt: "Will fail" },
+    );
+    expect(failedAttempt.error).toMatch(/Temporary failure/);
+    expect(providerCallCount).toBe(1);
+
+    // Two parallel calls when 3 images succeeded: only ONE reaches the provider; the other fails budget cap
+    providerCallCount = 0;
+    const [parallelA, parallelB] = await Promise.all([
+      runGenerateImageTool(makeParallelCtx("eff-p1", "exec-p1"), { prompt: "Fourth A" }),
+      runGenerateImageTool(makeParallelCtx("eff-p2", "exec-p2"), { prompt: "Fourth B" }),
+    ]);
+    const okCount = [parallelA, parallelB].filter((r) => r.ok === true).length;
+    const capErrors = [parallelA, parallelB].filter((r) =>
+      /limit of 4/i.test(String(r.error ?? "")),
+    ).length;
+    expect(okCount).toBe(1);
+    expect(capErrors).toBe(1);
+    expect(providerCallCount).toBe(1);
   });
 });

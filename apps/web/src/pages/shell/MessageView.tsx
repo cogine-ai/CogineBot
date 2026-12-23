@@ -650,7 +650,7 @@ export const MessageView = memo(function MessageView({
     return (
       <div
         className={cn(
-          "relative w-fit max-w-full has-[[data-testid=message-chart-card]]:w-full has-[[data-testid=page-card]]:w-full [@media(hover:none)]:w-full",
+          "relative w-fit max-w-full has-[.rk-table-card]:w-full has-[[data-testid=message-chart-card]]:w-full has-[[data-testid=page-card]]:w-full [@media(hover:none)]:w-full",
           "flex flex-col gap-2.5",
           singleChat && ownMessage && "items-end",
           alignedBot && "items-start",

@@ -5,6 +5,7 @@ import { GEMINI_API_BASE_URL } from "../gemini-model-api.js";
 import { OPENROUTER_API_BASE_URL } from "../openrouter-model-api.js";
 import { sanitizeSensitiveText } from "../pi-model-stream.js";
 import {
+  createCompatibleImageDownloadFetch,
   createOpenAiCompatibleFetch,
   createPublicHttpsDownloadFetch,
 } from "../pi-openai-compatible-provider.js";
@@ -70,6 +71,7 @@ export async function executeImageGeneration(
         downloadTransport: createPublicHttpsDownloadFetch(input.fetchImpl ?? dispatcherFetch),
       });
     case "openai-compatible": {
+      const baseUrl = (input.target.baseUrl ?? "").replace(/\/+$/, "");
       const compatFetch = createOpenAiCompatibleFetch(
         input.fetchImpl ?? dispatcherFetch,
         undefined,
@@ -78,14 +80,14 @@ export async function executeImageGeneration(
           headers: input.target.headers,
         },
       );
-      const compatDownloadFetch = createOpenAiCompatibleFetch(
+      const compatDownloadFetch = createCompatibleImageDownloadFetch(
+        baseUrl,
         input.fetchImpl ?? dispatcherFetch,
         undefined,
         {
           allowPublic: input.allowPublicCompatibleUrl,
         },
       );
-      const baseUrl = (input.target.baseUrl ?? "").replace(/\/+$/, "");
       if (input.target.compatibleProtocol === "chat-completions") {
         return generateViaCompatibleChatCompletions({
           ...input,

@@ -991,6 +991,15 @@ export function createModelRoutes({
             });
             if (!current) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
             assertConnectionRevision(current, choice.expectedRevision);
+            if (typeof tx.secret?.findFirst === "function") {
+              const currentSecret = await tx.secret.findFirst({
+                where: { id: current.secretId, userId },
+                select: { ciphertext: true },
+              });
+              if (!currentSecret || currentSecret.ciphertext !== loaded.ciphertext) {
+                throw modelConnectionChanged();
+              }
+            }
             const updated = await tx.spaceMember.updateMany({
               where: { spaceId, userId },
               data: {
@@ -1709,7 +1718,7 @@ export function createModelRoutes({
         await tx.spaceModelPreference.deleteMany({
           where: { userId: context.actor.userId, credentialId: { in: ids } },
         });
-        await tx.spaceMember.updateMany({
+        await tx.spaceMember?.updateMany?.({
           where: { userId: context.actor.userId, imageModelCredentialId: { in: ids } },
           data: {
             imageModelProvider: null,
