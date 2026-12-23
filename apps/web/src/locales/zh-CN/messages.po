@@ -9474,3 +9474,31 @@ msgstr "请重新填写 Encrypt Key，或点击「清除 Encrypt Key」。"
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Under Events & Callbacks, enter Request URL <0>{0}</0>, add <1>im.message.receive_v1</1>, and publish a version."
 msgstr "在「事件与回调」填写请求地址 <0>{0}</0>，添加 <1>im.message.receive_v1</1> 并发布版本。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "图片生成"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "使用当前连接"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "所选生图连接当前不可用。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "无法保存生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "非生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat completions (/v1/chat/completions)"
+msgstr "Chat completions (/v1/chat/completions)"

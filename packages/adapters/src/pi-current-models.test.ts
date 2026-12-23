@@ -21,6 +21,8 @@ describe("current model compatibility", () => {
 
   it.each([
     ["openai", "gpt-6.1-terra", "openai-responses", 272_000],
+    ["openai", "gpt-6.2-sol", "openai-responses", 272_000],
+    ["openai", "gpt-6.2-astra", "openai-responses", 272_000],
     ["openai-codex", "gpt-6.1-terra", "openai-codex-responses", 500_000],
     ["vercel-ai-gateway", "openai/gpt-6.1-terra", "anthropic-messages", 1_050_000],
   ] as const)(

@@ -149,16 +149,14 @@ test("message hover shows beside-bubble actions; reply links to parent", async (
       const railBox = await botRail.boundingBox();
       const bubbleBox = await botBubble.boundingBox();
       if (!railBox || !bubbleBox) return null;
-      const railMid = railBox.y + railBox.height / 2;
-      const bubbleMid = bubbleBox.y + bubbleBox.height / 2;
       return {
         beside: railBox.x >= bubbleBox.x + bubbleBox.width - 2,
         flush: railBox.x - (bubbleBox.x + bubbleBox.width) < 8,
-        centered: Math.abs(railMid - bubbleMid) <= 12,
+        bottomAligned: Math.abs(railBox.y + railBox.height - (bubbleBox.y + bubbleBox.height)) <= 6,
         notBelow: railBox.y + railBox.height <= bubbleBox.y + bubbleBox.height + 12,
       };
     })
-    .toEqual({ beside: true, flush: true, centered: true, notBelow: true });
+    .toEqual({ beside: true, flush: true, bottomAligned: true, notBelow: true });
   await captureScreenshot(page, testInfo, "message-bot-actions-desktop");
   await expectRailAtRest(page, botRow);
 
@@ -188,23 +186,21 @@ test("message hover shows beside-bubble actions; reply links to parent", async (
     })
     .toBe(true);
 
-  // User bubble (right): icons sit to the left, vertically centered — not under the bubble.
+  // User bubble (right): icons sit to the left, bottom-aligned — not under the bubble.
   const frame = parentRow.getByTestId("message-bubble-frame");
   await expect
     .poll(async () => {
       const railBox = await rail.boundingBox();
       const frameBox = await frame.boundingBox();
       if (!railBox || !frameBox) return null;
-      const railMid = railBox.y + railBox.height / 2;
-      const frameMid = frameBox.y + frameBox.height / 2;
       return {
         beside: railBox.x + railBox.width <= frameBox.x + 2,
         flush: frameBox.x - (railBox.x + railBox.width) < 8,
-        centered: Math.abs(railMid - frameMid) <= 12,
+        bottomAligned: Math.abs(railBox.y + railBox.height - (frameBox.y + frameBox.height)) <= 6,
         notBelow: railBox.y >= frameBox.y - 12,
       };
     })
-    .toEqual({ beside: true, flush: true, centered: true, notBelow: true });
+    .toEqual({ beside: true, flush: true, bottomAligned: true, notBelow: true });
 
   // User bubble is a muted elevated surface (not cream invert / bright pill).
   const userSurface = parentRow.getByTestId("message-user-bubble");

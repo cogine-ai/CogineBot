@@ -8453,3 +8453,31 @@ msgstr "Мой чат"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "Проверить"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "Генерация изображений"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "Использовать текущее подключение"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "Выбранное подключение для изображений недоступно."
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "Не удалось сохранить модель изображений"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "Не модель для изображений"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat completions (/v1/chat/completions)"
+msgstr "Chat completions (/v1/chat/completions)"

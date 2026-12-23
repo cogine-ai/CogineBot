@@ -764,7 +764,7 @@ function ModelsForm({
     (entry) => entry.modelCredentialId === connectionId,
   );
   const blockingConnectionReferences = connectionReferences.filter(
-    (entry) => entry.kind !== "space-default",
+    (entry) => entry.kind !== "space-default" && entry.kind !== "image-default",
   );
   const unresolvedReferences = references.filter((entry) => entry.unresolved);
   const currentEntry = catalog.find(

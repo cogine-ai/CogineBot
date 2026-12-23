@@ -78,8 +78,13 @@ export async function attachWorkspaceFileToThread(
     operationId: string;
     name?: string;
     description?: string;
+    clientNonce?: string;
   },
-): Promise<{ artifactId: string; block: Extract<MessageBlock, { kind: "image" | "file" }> }> {
+): Promise<{
+  artifactId: string;
+  version: number;
+  block: Extract<MessageBlock, { kind: "image" | "file" }>;
+}> {
   const fileName = path.basename(input.filePath) || input.filePath;
   const mimeType = input.mimeType ?? inferAttachmentMimeType(fileName);
   if (!mimeType) {
@@ -102,7 +107,7 @@ export async function attachWorkspaceFileToThread(
   const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
   const hash = createHash("sha256").update(input.bytes).digest("hex");
   const publish = deps.publish;
-  const { artifactId, block, committed } = await withResolvedArtifactVersion(
+  const { artifactId, version, block, committed } = await withResolvedArtifactVersion(
     deps.prisma,
     {
       spaceId: input.spaceId,
@@ -127,6 +132,7 @@ export async function attachWorkspaceFileToThread(
           storageKey: stored.id,
           rootArtifactId,
           version,
+          ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
         },
       });
       const block = messageBlockForArtifact({
@@ -149,11 +155,11 @@ export async function attachWorkspaceFileToThread(
           "bot",
           [block],
           undefined,
-          undefined,
+          input.clientNonce ? `${input.clientNonce}:msg` : undefined,
           false,
           publish.lease,
         ));
-      return { artifactId: row.id, block, committed };
+      return { artifactId: row.id, version: row.version, block, committed };
     },
   ).catch(async (error) => {
     await deps.artifacts.remove(stored.id, context).catch(() => undefined);
@@ -164,7 +170,7 @@ export async function attachWorkspaceFileToThread(
       .notify(publish.threadId, committed.eventSeq, committed.firstResponseRunId)
       .catch((error) => getLogger().error("thread message realtime notification", error));
   }
-  return { artifactId, block };
+  return { artifactId, version, block };
 }
 
 export async function materializeCurrentTurnFiles(

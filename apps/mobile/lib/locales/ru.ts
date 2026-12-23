@@ -1126,6 +1126,7 @@ export const RU_MESSAGES: Record<string, string> = {
     "Добавьте провайдера голосовой связи в настройках голоса.",
   Advanced: "Расширенные",
   "Supports thinking": "Поддерживает рассуждения",
+  "Supports image generation": "Поддерживает генерацию изображений",
   "Reasoning effort": "Уровень рассуждений",
   Default: "По умолчанию",
   "Maximum output tokens": "Максимум выходных токенов",

@@ -184,6 +184,13 @@ export function ModelSettingsPanel({
           {capabilities
             ? toggle(t("Supports thinking"), fields.reasoning, (reasoning) => update({ reasoning }))
             : null}
+          {capabilities
+            ? toggle(t("Supports image generation"), Boolean(fields.imageGeneration), (enabled) =>
+                update({
+                  imageGeneration: enabled ? fields.imageGeneration || "images-api" : "",
+                }),
+              )
+            : null}
           {dirty ? (
             <NativeActionButton
               disabled={pending}

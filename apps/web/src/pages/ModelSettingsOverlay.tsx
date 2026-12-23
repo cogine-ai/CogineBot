@@ -91,6 +91,7 @@ import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-r
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorCode, errorText } from "../lib/user-error";
 import { ApprovalModelSettings } from "./ApprovalModelSettings";
+import { ImageModelDefaultRow } from "./ImageModelSettings";
 import type { ModelConnectionSave } from "./ModelBackupsSettings";
 import { ModelBackupsSettings } from "./ModelBackupsSettings";
 import {
@@ -594,9 +595,11 @@ export function ModelSettingsOverlay({
   const referenceLabel = (entry: ModelCredentialReference) =>
     entry.kind === "space-default"
       ? t({ id: "modelSettings.spaceDefault", message: "Space default" })
-      : entry.kind === "backup"
-        ? t`Backup models`
-        : entry.name;
+      : entry.kind === "image-default"
+        ? t`Image generation`
+        : entry.kind === "backup"
+          ? t`Backup models`
+          : entry.name;
   const disconnectName = selectedProviderName;
   const hostCredentialSource = me?.hostCredentialSource ?? "";
   const serverCredentialsNote = (
@@ -627,7 +630,7 @@ export function ModelSettingsOverlay({
     (entry) => entry.modelCredentialId === credential?.id,
   );
   const blockingConnectionReferences = connectionReferences.filter(
-    (entry) => entry.kind !== "space-default",
+    (entry) => entry.kind !== "space-default" && entry.kind !== "image-default",
   );
   const unresolvedReferences = references.filter((entry) => entry.unresolved);
   const unconfirmedDraft = selected?.draftCatalogModel === "unconfirmed";
@@ -2051,6 +2054,13 @@ export function ModelSettingsOverlay({
                   ) : (
                     defaultSettings.rows
                   )}
+                  {me && credentials.length ? (
+                    <ImageModelDefaultRow
+                      disabled={busy}
+                      refreshSignal={credentials}
+                      onSaved={refreshReferences}
+                    />
+                  ) : null}
                   {me ? (
                     <button
                       type="button"

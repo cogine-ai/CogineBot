@@ -6,8 +6,7 @@ import type { HistorySourceReference, MessageBlock } from "@rakazo/contracts";
 import { NativeAppIdSchema } from "@rakazo/contracts";
 import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { cn } from "@rakazo/ui-web/lib/utils";
-import { ChartColumn, Globe, Image as ImageIcon, Plug, X } from "lucide-react";
+import { ChartColumn, Download, Globe, Plug, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -734,36 +733,75 @@ export function ArtifactImage({
   }, []);
 
   return (
-    <div ref={container} className="w-full">
-      <ConversationCard wide data-testid="message-image-card">
-        {src ? (
+    <div
+      ref={container}
+      data-testid="message-image-card"
+      className="group relative w-fit max-w-full"
+    >
+      {src ? (
+        <>
           <button
             type="button"
+            aria-label={name}
             onClick={() => setOpen(true)}
-            className="w-full overflow-hidden rounded-lg"
+            className="block cursor-zoom-in overflow-hidden rounded-2xl bg-muted/20 ring-1 ring-foreground/10 transition-opacity outline-none select-none hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <img src={src} alt={name} className="mx-auto max-h-[150px] w-full object-contain" />
+            <img
+              src={src}
+              alt={name}
+              draggable={false}
+              className="block max-h-96 w-auto max-w-full object-contain select-none sm:max-w-md"
+            />
           </button>
-        ) : null}
-        <ConversationCardHeader icon={<ImageIcon className="size-5" />} title={name} />
-      </ConversationCard>
+          <a
+            href={src}
+            download={name}
+            aria-label={t`Download ${name}`}
+            className="absolute top-2.5 end-2.5 grid size-8 place-items-center rounded-full bg-background/80 text-foreground opacity-0 ring-1 ring-foreground/10 backdrop-blur-sm transition-opacity group-hover:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <Download className="size-4" />
+          </a>
+        </>
+      ) : (
+        <div
+          aria-hidden
+          className="size-64 max-w-full animate-pulse rounded-2xl bg-muted/50 ring-1 ring-foreground/5"
+        />
+      )}
       {src ? (
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent
             showCloseButton={false}
-            className="w-auto max-w-none bg-transparent p-0 ring-0 sm:max-w-none"
+            className="w-auto max-w-none bg-transparent p-0 shadow-none ring-0 select-none sm:max-w-none"
           >
             <DialogTitle className="sr-only">{name}</DialogTitle>
-            <DialogClose
-              aria-label={t`Close image preview`}
-              render={<Button variant="ghost" size="icon-sm" className="absolute end-2 top-2" />}
-            >
-              <X />
-            </DialogClose>
+            <div className="absolute top-3 end-3 flex items-center gap-1.5">
+              <a
+                href={src}
+                download={name}
+                aria-label={t`Download ${name}`}
+                className="grid size-8 place-items-center rounded-full bg-background/80 text-foreground ring-1 ring-foreground/10 backdrop-blur-sm transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <Download className="size-4" />
+              </a>
+              <DialogClose
+                aria-label={t`Close image preview`}
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-8 rounded-full bg-background/80 text-foreground ring-1 ring-foreground/10 backdrop-blur-sm hover:bg-background"
+                  />
+                }
+              >
+                <X className="size-4" />
+              </DialogClose>
+            </div>
             <img
               src={src}
               alt={name}
-              className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain"
+              draggable={false}
+              className="block max-h-[85vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ring-1 ring-foreground/10 select-none"
             />
           </DialogContent>
         </Dialog>

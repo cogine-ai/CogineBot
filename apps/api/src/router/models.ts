@@ -22,6 +22,7 @@ import {
   isCatalogModelChoice,
   isLegacyConfiguredOpenRouterModel,
   listAvailablePiCatalog,
+  listImageModelOptionsForCredentials,
   listPiCatalog,
   loadStoredModelSecret,
   lockModelOAuthProvider,
@@ -40,6 +41,7 @@ import {
   serializeModelSecret,
   supportsProviderCatalogModels,
   updateStoredModelSecret,
+  validateExplicitImageChoice,
   waitForModelOAuthSave,
   withCatalogModelAliases,
   withModelSettings,
@@ -848,6 +850,152 @@ export function createModelRoutes({
       if (!saved) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
       return { ok: true as const };
     }),
+    imageModelSettings: authed.models.imageModelSettings.handler(async ({ context }) => {
+      const { userId, spaceId } = context.actor;
+      const [rows, member] = await Promise.all([
+        deps.prisma.userModelCredential.findMany({
+          where: { userId },
+          include: {
+            preferences: {
+              where: { userId, spaceId },
+            },
+          },
+          orderBy: newestModelCredentialOrder,
+        }),
+        deps.prisma.spaceMember.findUnique({
+          where: { spaceId_userId: { spaceId, userId } },
+          select: {
+            imageModelProvider: true,
+            imageModelId: true,
+            imageModelCredentialId: true,
+          },
+        }),
+      ]);
+      const secrets = rows.length
+        ? await deps.prisma.secret.findMany({
+            where: {
+              id: { in: rows.map((row) => row.secretId) },
+              userId,
+              spaceId: null,
+            },
+            select: { id: true, ciphertext: true },
+          })
+        : [];
+      const ciphertextById = new Map(secrets.map((secret) => [secret.id, secret.ciphertext]));
+      const credentials = await Promise.all(
+        rows.map(async (row) => {
+          const preference = row.preferences[0];
+          const selected = {
+            ...row,
+            isDefault: preference?.isDefault ?? false,
+            defaultModel: preference?.modelId ?? null,
+            thinkingLevel: preference?.thinkingLevel ?? null,
+          };
+          const ciphertext = ciphertextById.get(row.secretId);
+          if (!ciphertext) return modelCredentialDto(selected);
+          try {
+            const plaintext = await deps.secrets.load(ciphertext, row.secretId);
+            return modelCredentialDto(selected, plaintext);
+          } catch (error) {
+            if (error instanceof SecretStoreUnavailableError)
+              throw new ORPCError("SERVICE_UNAVAILABLE", {
+                message: "Model connection is unavailable.",
+              });
+            return modelCredentialDto(selected);
+          }
+        }),
+      );
+      const options = listImageModelOptionsForCredentials(credentials);
+      const hasChoice = Boolean(
+        member?.imageModelProvider && member.imageModelId && member.imageModelCredentialId,
+      );
+      const choice = hasChoice
+        ? {
+            provider: member!.imageModelProvider!,
+            modelId: member!.imageModelId!,
+            modelCredentialId: member!.imageModelCredentialId!,
+          }
+        : null;
+      const unresolved =
+        choice !== null && validateExplicitImageChoice(choice, options) === undefined;
+      return {
+        choice,
+        options,
+        ...(unresolved ? { unresolved: true } : {}),
+      };
+    }),
+    setImageModel: authed.models.setImageModel.handler(async ({ context, input }) => {
+      const { userId, spaceId } = context.actor;
+      if (!input.choice) {
+        const cleared = await deps.prisma.spaceMember.updateMany({
+          where: { spaceId, userId },
+          data: {
+            imageModelProvider: null,
+            imageModelId: null,
+            imageModelCredentialId: null,
+          },
+        });
+        if (cleared.count === 0) throw new ORPCError("FORBIDDEN");
+        return { ok: true as const };
+      }
+      const { choice } = input;
+      const credential = await deps.prisma.userModelCredential.findFirst({
+        where: { id: choice.modelCredentialId, userId },
+        include: {
+          preferences: {
+            where: { userId, spaceId },
+          },
+        },
+      });
+      if (!credential) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
+      assertConnectionRevision(credential, choice.expectedRevision);
+      const loaded = await loadConnectionSecret(
+        deps.prisma,
+        deps.secrets,
+        userId,
+        credential.secretId,
+      );
+      const dto = modelCredentialDto(
+        {
+          ...credential,
+          isDefault: credential.preferences[0]?.isDefault ?? false,
+          defaultModel: credential.preferences[0]?.modelId ?? null,
+          thinkingLevel: credential.preferences[0]?.thinkingLevel ?? null,
+        },
+        loaded.plaintext,
+      );
+      const valid = validateExplicitImageChoice(
+        {
+          provider: choice.provider,
+          modelId: choice.modelId,
+          modelCredentialId: choice.modelCredentialId,
+        },
+        listImageModelOptionsForCredentials([dto]),
+      );
+      if (!valid) {
+        throw new ORPCError("BAD_REQUEST", {
+          message: "That model connection does not support image generation.",
+        });
+      }
+      await deps.prisma.$transaction(async (tx) => {
+        const current = await tx.userModelCredential.findFirst({
+          where: { id: choice.modelCredentialId, userId },
+          select: { connectionRevision: true, secretId: true },
+        });
+        if (!current) throw new ORPCError("NOT_FOUND", { message: "Connection not found" });
+        assertConnectionRevision(current, choice.expectedRevision);
+        const updated = await tx.spaceMember.updateMany({
+          where: { spaceId, userId },
+          data: {
+            imageModelProvider: valid.provider,
+            imageModelId: valid.modelId,
+            imageModelCredentialId: valid.credentialId,
+          },
+        });
+        if (updated.count === 0) throw new ORPCError("FORBIDDEN");
+      });
+      return { ok: true as const };
+    }),
     connect: authed.models.connect.handler(async ({ context, input }) => {
       if (input.provider === CHATGPT_PLAN_PROVIDER_ID) {
         throw new ORPCError("BAD_REQUEST", {
@@ -1523,7 +1671,10 @@ export function createModelRoutes({
           await refuseAccountModelReferences(
             tx,
             context.actor.userId,
-            references.filter((reference) => reference.kind !== "space-default"),
+            references.filter(
+              (reference) =>
+                reference.kind !== "space-default" && reference.kind !== "image-default",
+            ),
           );
         }
         if (subscription)
@@ -1547,6 +1698,14 @@ export function createModelRoutes({
         const ids = existing.map((row) => row.id);
         await tx.spaceModelPreference.deleteMany({
           where: { userId: context.actor.userId, credentialId: { in: ids } },
+        });
+        await tx.spaceMember.updateMany({
+          where: { userId: context.actor.userId, imageModelCredentialId: { in: ids } },
+          data: {
+            imageModelProvider: null,
+            imageModelId: null,
+            imageModelCredentialId: null,
+          },
         });
         const removed = await tx.userModelCredential.deleteMany({
           where: { userId: context.actor.userId, id: { in: ids } },

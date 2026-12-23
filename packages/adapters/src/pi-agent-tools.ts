@@ -287,6 +287,11 @@ export function describeToolActivity(toolName: string, args: unknown): string {
   if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
   if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
   if (toolName === "open_path") return `Opening ${detail(record.path)}`;
+  if (toolName === "generate_image") {
+    return Array.isArray(record.references) && record.references.length > 0
+      ? "Editing an image"
+      : "Generating an image";
+  }
   if (toolName === "render_plot") return "Rendering a chart";
   if (toolName === "save_page") {
     return record.help === true ? "Reading the page kit reference" : "Working on a page";

@@ -1091,6 +1091,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Add a voice provider in Voice settings.": "请先在语音设置中添加语音提供商。",
   Advanced: "高级",
   "Supports thinking": "支持思考",
+  "Supports image generation": "支持生图",
   "Reasoning effort": "推理强度",
   Default: "默认",
   "Maximum output tokens": "最大输出 token 数",
