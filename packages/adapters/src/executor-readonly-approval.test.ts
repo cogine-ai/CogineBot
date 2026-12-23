@@ -12399,6 +12399,71 @@ describe("watching T3 threads after a launch or send", () => {
     },
   );
 
+  it("disarms a prepared T3 send when delegated approval expires between admission and transport", async () => {
+    const name = "mcp__t3__t3_thread_send";
+    const f = fixture({
+      name,
+      readOnly: false,
+      rules: [{ effect: "require_approval", matchKind: "tool", matchValue: name }],
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const reserve = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    const release = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(f.prisma, {
+      t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+    });
+    f.tool.inputSchema = {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    };
+    const args = { threadId: "prepared", message: "Start" };
+    f.setCalls([{ args, executionId: "ask" }]);
+    await f.run();
+    expect(f.execute).not.toHaveBeenCalled();
+    const effect = f.effects[0]!;
+    Object.assign(effect, { status: "approved", requiresPeerApprovalRecheck: true });
+    const claim = vi
+      .spyOn(DbModule, "claimDelegatedApprovedEffect")
+      .mockImplementation(async () => {
+        effect.status = "executing";
+        return true;
+      });
+    const check = vi
+      .spyOn(DbModule, "recheckDelegatedApprovalDispatch")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    try {
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "The delegated action is no longer authorized." };
+        }
+      });
+      f.setCalls([{ args, executionId: "approved" }]);
+      await f.run();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            controlLeaseUntil: null,
+            watching: false,
+            nextCheckAt: null,
+          }),
+        }),
+      );
+      expect(f.results.at(-1)).toMatchObject({
+        error: "The delegated action is no longer authorized.",
+      });
+    } finally {
+      check.mockRestore();
+      claim.mockRestore();
+    }
+  });
+
   it("carries the verified owner correction claimed before the launch", async () => {
     const { calls } = await call("t3_thread_launch", "result", "ok", [
       {

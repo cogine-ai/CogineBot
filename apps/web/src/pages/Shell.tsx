@@ -7747,6 +7747,7 @@ export function ShellPage() {
             key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
+            onOpenComputer={openComputer}
             onClose={() => setPanel(null)}
           />
         ) : null}

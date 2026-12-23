@@ -1,7 +1,7 @@
 import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
-import { T3SessionRefSchema } from "@rakazo/contracts";
+import { offlineT3Computer, T3SessionRefSchema } from "@rakazo/contracts";
 import { createT3Timeline, isVisibleT3Entry, t3EntrySource, t3SessionPhase } from "@rakazo/core";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -128,6 +128,7 @@ export default function Session() {
 }
 function SessionView({ threadId, environmentId }: T3SessionRef) {
   const { t } = useI18n();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const [message, setMessage] = useState("");
   const [logs, setLogs] = useState(false);
@@ -137,16 +138,49 @@ function SessionView({ threadId, environmentId }: T3SessionRef) {
     useCallback(
       async (call: WorkRequest) => {
         const ref = T3SessionRefSchema.parse(session);
-        const page = await call<T3SessionPage>("mcp/t3Session", {
-          ...ref,
-          afterPosition: timeline.afterPosition,
-        });
-        return timeline.accept(page);
+        try {
+          const page = await call<T3SessionPage>("mcp/t3Session", {
+            ...ref,
+            afterPosition: timeline.afterPosition,
+          });
+          return { ...timeline.accept(page), computer: undefined };
+        } catch (error) {
+          const computer = offlineT3Computer(error);
+          if (!computer) throw error;
+          return { computer, page: undefined, delay: undefined, reconciling: false };
+        }
       },
       [session, timeline],
     ),
     delay,
   );
+  const computer = state.data?.computer;
+  if (computer) {
+    return (
+      <WorkScreen state={state}>
+        <Text style={{ color: native.secondaryLabel }}>
+          {computer.botName} · {t("Computer is not running.")}
+        </Text>
+        <NativeActionButton
+          label={t("Open computer")}
+          disabled={state.loading}
+          onPress={() =>
+            router.push({
+              pathname: "/computer",
+              params: { botId: computer.botId, name: computer.botName },
+            })
+          }
+        />
+        <NativeActionButton
+          label={t("Retry")}
+          prominence="plain"
+          fill
+          disabled={state.loading}
+          onPress={state.refresh}
+        />
+      </WorkScreen>
+    );
+  }
   const page = state.data?.page;
   const phase = page && t3SessionPhase(page);
   const live = phase === "running" || phase === "blocked";

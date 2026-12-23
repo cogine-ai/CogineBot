@@ -742,7 +742,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Confirm password": "确认密码",
   "Computer failed to boot": "电脑启动失败",
   "Computer is asleep": "电脑已休眠",
-  "Computer is asleep. Take control to wake it.": "电脑已休眠。接管控制即可唤醒。",
+  "Computer is asleep. Tap to wake it.": "电脑已休眠。轻点此处唤醒。",
   "Computers are disabled on this server.": "此服务器已禁用电脑功能。",
   "Computer is stopped": "电脑已停止",
   "Configured by deployment": "由部署配置",

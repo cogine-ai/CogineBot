@@ -2,7 +2,7 @@ import { useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
 import type { T3SessionPage, T3SessionRef } from "@rakazo/contracts";
-import { t3SessionLink } from "@rakazo/contracts";
+import { offlineT3Computer, t3SessionLink } from "@rakazo/contracts";
 import { createT3Timeline, t3SessionPhase } from "@rakazo/core";
 import { Button, cn, Input } from "@rakazo/ui-web";
 import { ExternalLink, Send, Square, TriangleAlert, X } from "lucide-react";
@@ -26,17 +26,21 @@ const statusColor: Record<ReturnType<typeof t3SessionPhase>, string> = {
 export function T3SessionPanel({
   session,
   spaceId,
+  onOpenComputer,
   onClose,
 }: {
   session: T3SessionRef;
   spaceId: string;
+  onOpenComputer: (botId: string) => Promise<boolean>;
   onClose: () => void;
 }) {
   const { t, i18n } = useLingui();
   const { open, dialog } = useExternalLinkOpener();
   const titleId = useId();
   const [page, setPage] = useState<T3SessionPage>();
-  const [error, setError] = useState<"denied" | "connection">();
+  const [error, setError] = useState<
+    "denied" | "connection" | ReturnType<typeof offlineT3Computer>
+  >();
   const [retrying, setRetrying] = useState(false);
   const [steerInput, setSteerInput] = useState("");
   const [steering, setSteering] = useState(false);
@@ -120,7 +124,9 @@ export function T3SessionPanel({
           setError("denied");
           return;
         }
-        setError("connection");
+        const computer = offlineT3Computer(cause);
+        if (computer) setPage(undefined);
+        setError(computer ?? "connection");
       } finally {
         inFlight = false;
         if (!controller.signal.aborted) {
@@ -157,6 +163,7 @@ export function T3SessionPanel({
       scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [page]);
 
+  const computer = typeof error === "object" ? error : undefined;
   const phase = page && t3SessionPhase(page);
   const live = phase === "running" || phase === "blocked";
   const labels = useT3SessionLabels();
@@ -275,13 +282,30 @@ export function T3SessionPanel({
       {!page ? (
         <div className="grid flex-1 place-content-center gap-2 px-4 text-center text-sm text-muted-foreground">
           <p role="status">
-            {error === "denied"
-              ? t`You don’t have access to this T3 session.`
-              : error === "connection"
-                ? t`Could not refresh the T3 session.`
-                : t`Loading…`}
+            {computer ? (
+              <>
+                <bdi>{computer.botName}</bdi> · {t`Computer is not running.`}
+              </>
+            ) : error === "denied" ? (
+              t`You don’t have access to this T3 session.`
+            ) : error === "connection" ? (
+              t`Could not refresh the T3 session.`
+            ) : (
+              t`Loading…`
+            )}
           </p>
-          {error === "connection" ? (
+          {computer ? (
+            <Button
+              size="sm"
+              disabled={retrying}
+              onClick={async () => {
+                setRetrying(true);
+                if (await onOpenComputer(computer.botId)) retry.current?.();
+                else setRetrying(false);
+              }}
+            >{t`Open`}</Button>
+          ) : null}
+          {error === "connection" || computer ? (
             <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
               {retrying ? t`Loading…` : t`Retry`}
             </Button>

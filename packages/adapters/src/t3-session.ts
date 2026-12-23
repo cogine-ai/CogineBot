@@ -39,7 +39,7 @@ export async function readT3SessionPage(
   botName: string,
   input: T3SessionInput,
   signal?: AbortSignal,
-): Promise<T3SessionPage | "not-found" | "unavailable"> {
+): Promise<T3SessionPage | "not-found" | "unavailable" | "computer-offline"> {
   // Only the binding supplies the provider's routing identifiers. Older bindings omit the
   // default environment, so confirm their canonical link before exposing the transcript.
   const read = () => {
@@ -51,11 +51,15 @@ export async function readT3SessionPage(
     });
   };
   let result = await read();
-  if (!result.ok && !signal?.aborted) {
+  if (!result.ok && !result.computerOffline && !signal?.aborted) {
     await abortableDelay(RETRY_DELAY_MS, signal);
     if (!signal?.aborted) result = await read();
   }
-  if (!result.ok) return "unavailable";
+  if (!result.ok) {
+    return result.computerOffline && binding.environmentId === input.environmentId
+      ? "computer-offline"
+      : "unavailable";
+  }
   const parsed = T3ThreadReadResult.safeParse(result.data);
   if (!parsed.success) return "unavailable";
   const { thread, recentRuns = [], items = [], hasMore, nextPosition } = parsed.data;

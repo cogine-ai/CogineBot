@@ -11039,7 +11039,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 dispatchCall.args = { ...cleaned, environmentId: continuation.environmentId };
               }
             }
-            let blockedAtDispatch = false;
+            let blockedAtDispatch: "policy" | "delegation" | undefined;
             let autoReviewAdmittedAt: Date | undefined;
             let t3Dispatch: T3ControlDispatch | undefined;
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
@@ -11054,7 +11054,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   (await deps.workPool?.continuationRunId(workPoolRun, workPoolBindingId)) !==
                     workPoolRoot)
               ) {
-                blockedAtDispatch = true;
+                blockedAtDispatch = "policy";
                 throw new ActionRuleDispatchError(
                   "This work pool assignment no longer owns the executor thread.",
                 );
@@ -11066,10 +11066,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : await runAsSystem("recheck the approved peer tool before dispatch", () =>
                       recheckDelegatedApprovalDispatch(deps.prisma, scope),
                     );
-                if (!allowed) throw new Error("The delegated action is no longer authorized.");
+                if (!allowed) {
+                  blockedAtDispatch = "delegation";
+                  throw new Error("The delegated action is no longer authorized.");
+                }
               }
               if (await rulesBlockDispatch(tx)) {
-                blockedAtDispatch = true;
+                blockedAtDispatch = "policy";
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
               context.signal.throwIfAborted();
@@ -11152,7 +11155,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 )
               ) {
                 if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, true);
-                return finishPolicyBlock();
+                if (blockedAtDispatch === "policy") return finishPolicyBlock();
               }
             } else if (t3Dispatch && connectorOutcome === "result") {
               await finishT3Control(deps.prisma, t3Dispatch, isT3ToolError(result));

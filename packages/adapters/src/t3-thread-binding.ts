@@ -8,7 +8,6 @@ import {
   runAsSystem,
   runAsTenant,
   settleCollaborationReturnInTransaction,
-  WORK_POOL_UNSTARTED,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
@@ -152,19 +151,20 @@ export async function beginT3Control(
   };
   const select = { id: true, runId: true, controlSequence: true } as const;
   const controlSequence = { increment: 1 };
-  if (toolName === "t3_thread_send") {
+  const preparedState = {
+    status: "idle",
+    watching: false,
+    runId: null,
+    pendingKey: null,
+    wakeKey: null,
+    stoppedAt: null,
+    workPoolRunId: null,
+    requestRunId: null,
+  };
+  const send = toolName === "t3_thread_send";
+  if (send) {
     const [prepared] = await store.t3ThreadBinding.updateManyAndReturn({
-      where: {
-        ...where,
-        status: "idle",
-        watching: false,
-        runId: null,
-        pendingKey: null,
-        wakeKey: null,
-        stoppedAt: null,
-        workPoolRunId: null,
-        requestRunId: null,
-      },
+      where: { ...where, ...preparedState },
       data: {
         controlSequence,
         controlLeaseUntil,
@@ -176,8 +176,10 @@ export async function beginT3Control(
     });
     if (prepared) return { ...prepared, armed: true };
   }
+  // A refusal can restore the prepared state between the two updates.
+  // Only the first update can safely admit a send in that state.
   const [current] = await store.t3ThreadBinding.updateManyAndReturn({
-    where,
+    where: send ? { ...where, NOT: preparedState } : where,
     data: { controlSequence, controlLeaseUntil },
     select,
   });
@@ -291,6 +293,13 @@ export async function reconcileDisplacedWake(
   });
   await notifyCollaborationNotices(deps.events, notices);
 }
+
+// Keep a standard failure outcome so even a previous worker can finalize the
+// dispatch. Only the first real binding can replace this provisional report.
+const unstartedDelivery = {
+  workPoolDeliveryOutcome: "failed",
+  workPoolDeliveryText: "T3 did not start a run.",
+} as const;
 
 /** T3 can refuse a call using the MCP error flag or an error in the payload. */
 export function isT3ToolError(result: unknown): boolean {
@@ -530,16 +539,28 @@ export async function recordT3ThreadBinding(
               workPoolConclusionMessageId: null,
               status: { notIn: ["cancelled", "failed"] },
             },
-            select: { id: true },
+            select: { id: true, workPoolDeliveryOutcome: true, workPoolDeliveryText: true },
           });
           if (!dispatch) return;
           if (idle) {
-            // A later real delivery can supersede this provisional outcome.
             await tx.run.updateMany({
-              where: { id: dispatch.id, workPoolDeliveryOutcome: null },
-              data: { workPoolDeliveryOutcome: WORK_POOL_UNSTARTED },
+              where: {
+                id: dispatch.id,
+                workPoolDeliveryOutcome: null,
+                workPoolBindings: { none: {} },
+              },
+              data: unstartedDelivery,
             });
             return;
+          }
+          if (
+            dispatch.workPoolDeliveryOutcome === unstartedDelivery.workPoolDeliveryOutcome &&
+            dispatch.workPoolDeliveryText === unstartedDelivery.workPoolDeliveryText
+          ) {
+            await tx.run.updateMany({
+              where: { id: dispatch.id, ...unstartedDelivery, workPoolBindings: { none: {} } },
+              data: { workPoolDeliveryOutcome: null, workPoolDeliveryText: null },
+            });
           }
           const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
           const notice =

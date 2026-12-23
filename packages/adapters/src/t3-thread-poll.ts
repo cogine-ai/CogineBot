@@ -17,6 +17,7 @@ import {
   cloudEndpoint,
   cloudIdentity,
   cloudModeSetting,
+  eligibleCloudComputer,
 } from "./cloud-t3-mcp.js";
 import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
@@ -210,7 +211,7 @@ export type T3ReadDispatchCheck = (
 
 type T3ThreadReadOutcome =
   | { ok: true; data: unknown }
-  | { ok: false; reason: string; blockedByRule?: true; paused?: true };
+  | { ok: false; reason: string; blockedByRule?: true; paused?: true; computerOffline?: true };
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
@@ -250,10 +251,44 @@ export function createT3ThreadReader(deps: {
         return { ok: false, paused: true, reason: "Cloud T3 is disabled." };
       const bot = await deps.prisma.bot.findFirst({
         where: { id: binding.botId, userId: binding.userId, spaceId: binding.spaceId },
-        select: { computerId: true },
+        select: {
+          computerId: true,
+          ...(page && {
+            archivedAt: true,
+            computerSwitching: true,
+            deletionPending: true,
+            computer: {
+              select: {
+                state: true,
+                kind: true,
+                scope: true,
+                homeKey: true,
+                spaceId: true,
+                userId: true,
+                controlHolder: true,
+                stopRequestedAt: true,
+              },
+            },
+          }),
+        },
       });
       if (!bot?.computerId || cloudIdentity(binding.botId, bot.computerId).id !== server.id)
         return { ok: false, reason: "The dedicated T3 computer changed." };
+      // A session preview must not wake a computer or retry a known power state.
+      if (
+        page &&
+        bot.computer &&
+        (bot.computer.state === "suspended" || bot.computer.state === "stopped")
+      ) {
+        if (
+          bot.archivedAt ||
+          bot.computerSwitching ||
+          bot.deletionPending ||
+          !eligibleCloudComputer(bot.computer, binding)
+        )
+          return { ok: false, reason: "The dedicated T3 computer is unavailable." };
+        return { ok: false, computerOffline: true, reason: "Computer is not running." };
+      }
       computerId = bot.computerId;
     }
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);

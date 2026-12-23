@@ -783,8 +783,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Confirm password": "Подтвердите пароль",
   "Computer failed to boot": "Компьютер не смог загрузиться",
   "Computer is asleep": "Компьютер спит",
-  "Computer is asleep. Take control to wake it.":
-    "Компьютер спит. Возьмите под свой контроль, чтобы разбудить его.",
+  "Computer is asleep. Tap to wake it.": "Компьютер спит. Нажмите, чтобы разбудить его.",
   "Computers are disabled on this server.": "Компьютеры отключены на этом сервере.",
   "Computer is stopped": "Компьютер остановлен",
   "Configured by deployment": "Настроено развёртыванием",

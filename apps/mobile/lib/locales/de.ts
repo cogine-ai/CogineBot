@@ -1314,8 +1314,8 @@ export const DE_MESSAGES: Record<string, string> = {
   Asleep: "Im Ruhezustand",
   "Booting live desktop…": "Live-Desktop wird gestartet…",
   "Computer failed to boot": "Computer konnte nicht gestartet werden",
-  "Computer is asleep. Take control to wake it.":
-    "Der Computer ist im Ruhezustand. Übernimm die Kontrolle, um ihn zu wecken.",
+  "Computer is asleep. Tap to wake it.":
+    "Der Computer ist im Ruhezustand. Tippe, um ihn zu wecken.",
   "Computers are disabled on this server.": "Computer sind auf diesem Server deaktiviert.",
   "Computer is stopped": "Computer ist gestoppt",
   "Team Computer": "Team-Computer",

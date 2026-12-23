@@ -1,5 +1,23 @@
 import { z } from "zod";
 
+export const T3_COMPUTER_OFFLINE_REASON = "t3_computer_offline";
+const offlineComputerError = z.object({
+  code: z.literal("CONFLICT"),
+  data: z.object({
+    reason: z.literal(T3_COMPUTER_OFFLINE_REASON),
+    botId: z.string().min(1),
+    botName: z.string(),
+  }),
+});
+
+export function offlineT3Computer(error: unknown) {
+  const parsed = offlineComputerError.safeParse(error);
+  if (parsed.success) {
+    const { botId, botName } = parsed.data.data;
+    return { botId, botName };
+  }
+}
+
 export const T3SessionRefSchema = z.object({
   environmentId: z
     .string()

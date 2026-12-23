@@ -1,6 +1,9 @@
+import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import { cloudEndpoint, cloudIdentity } from "./cloud-t3-mcp.js";
 import { readT3SessionPage } from "./t3-session.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
+import { createT3ThreadReader } from "./t3-thread-poll.js";
 
 const binding = {
   id: "binding",
@@ -40,6 +43,68 @@ describe("T3 session reads", () => {
     ).toBe("not-found");
     reader.mockResolvedValue({ ok: true, data: { thread: { ...thread, link: null } } });
     expect(await readT3SessionPage(reader, binding, "Developer", input)).toBe("not-found");
+  });
+
+  it.each(["suspended", "stopped"])(
+    "offers the matching dedicated computer when it is %s without calling MCP",
+    async (state) => {
+      const computerId = "dedicated";
+      const server = {
+        ...cloudIdentity(binding.botId, computerId),
+        revision: 1,
+        endpoint: cloudEndpoint,
+      };
+      const computer = {
+        state,
+        scope: "dedicated",
+        kind: "docker",
+        homeKey: binding.botId,
+        userId: binding.userId,
+        spaceId: binding.spaceId,
+        controlHolder: "none",
+        stopRequestedAt: null,
+      };
+      const bot = { computerId, computer };
+      const findBot = vi.fn().mockResolvedValue(bot);
+      const prisma = {
+        mcpServer: { findFirst: vi.fn().mockResolvedValue(server) },
+        bot: { findFirst: findBot },
+      } as unknown as PrismaClient;
+      const execute = vi.fn(async function* () {
+        yield { type: "result" as const, data: { structuredContent: { thread } } };
+      });
+      const reader = createT3ThreadReader({ prisma, connector: { execute } });
+      const owned = { ...binding, serverId: server.id, environmentId: input.environmentId };
+      expect(await readT3SessionPage(reader, owned, "Developer", input)).toBe("computer-offline");
+      expect(execute).not.toHaveBeenCalled();
+      for (const other of [
+        { ...bot, archivedAt: new Date() },
+        { ...bot, computerSwitching: true },
+        { ...bot, computer: { ...computer, controlHolder: "user" } },
+        { ...bot, computer: { ...computer, spaceId: "other" } },
+      ]) {
+        findBot.mockResolvedValueOnce(other);
+        expect(await reader(owned, { afterPosition: -1 })).not.toHaveProperty("computerOffline");
+      }
+      expect(execute).not.toHaveBeenCalled();
+      bot.computerId = "replacement";
+      expect(await reader(owned, { afterPosition: -1 })).not.toHaveProperty("computerOffline");
+      expect(execute).not.toHaveBeenCalled();
+      bot.computerId = computerId;
+      computer.state = "running";
+      expect(await readT3SessionPage(reader, owned, "Developer", input)).toMatchObject({
+        status: "running",
+      });
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the computer private when a legacy session cannot verify its environment", async () => {
+    const reader = vi
+      .fn<T3ThreadReader>()
+      .mockResolvedValue({ ok: false, reason: "Offline", computerOffline: true });
+    expect(await readT3SessionPage(reader, binding, "Developer", input)).toBe("unavailable");
+    expect(reader).toHaveBeenCalledOnce();
   });
 
   it("retries a provider read once within the same request", async () => {

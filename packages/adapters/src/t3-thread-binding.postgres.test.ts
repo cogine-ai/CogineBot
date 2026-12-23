@@ -228,6 +228,43 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       });
     });
 
+    it("does not skip recovery if the first send is refused between reservation attempts", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const first = await beginT3Control(prisma, binding, "t3_thread_send");
+      let released = false;
+      const competing = prisma.$extends({
+        query: {
+          t3ThreadBinding: {
+            async updateManyAndReturn({ args, query }) {
+              const result = await query(args);
+              if (!released) {
+                expect(result).toHaveLength(0);
+                await finishT3Control(prisma, first!, true);
+                released = true;
+              }
+              return result;
+            },
+          },
+        },
+      });
+      await expect(
+        beginT3Control(competing as unknown as PrismaClient, binding, "t3_thread_send"),
+      ).rejects.toThrow("in progress");
+      expect(released).toBe(true);
+      expect(await t.state(id)).toMatchObject({
+        watching: false,
+        controlLeaseUntil: null,
+        controlSequence: 1,
+      });
+      const retry = await beginT3Control(prisma, binding, "t3_thread_send");
+      expect(retry).toMatchObject({ armed: true, controlSequence: 2 });
+      expect(await t.state(id)).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
+    });
+
     it("retires a rejected first send without disarming a later attempt", async () => {
       const t = await setup();
       const id = (await t.bind("prepared", {
