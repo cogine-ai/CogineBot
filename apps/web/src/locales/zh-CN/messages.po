@@ -9612,8 +9612,8 @@ msgid "Add this server first, then click Connect OAuth on its card."
 msgstr "先添加此工具源，再在卡片上点击「连接 OAuth」完成授权。"
 
 #: src/pages/McpServersOverlay.tsx
-msgid "Run the official Feishu MCP bridge locally first:"
-msgstr "请先在本地运行飞书官方 MCP 桥接服务："
+msgid "Run the official Feishu MCP bridge on the API host (for Docker Compose, use a container-reachable address instead of 127.0.0.1):"
+msgstr "请在与 API 同一宿主机运行飞书官方 MCP 桥接服务（Docker Compose 部署请将 127.0.0.1 改为容器可达地址）："
 
 #: src/pages/McpServersOverlay.tsx
 msgid "Public MCP endpoint — no credentials required."

@@ -85,6 +85,7 @@ export function McpServersOverlay({
     typeof window !== "undefined" &&
     (window.location.hostname === "localhost" ||
       window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "[::1]" ||
       window.location.hostname === "::1");
   const availablePresets = MCP_SERVER_PRESETS.filter((preset) => !preset.localOnly || isLocalHost);
 
@@ -364,7 +365,10 @@ export function McpServersOverlay({
                   ) : selectedPreset.hintKind === "feishu_local" ? (
                     <div className="space-y-1">
                       <p>
-                        <Trans>Run the official Feishu MCP bridge locally first:</Trans>
+                        <Trans>
+                          Run the official Feishu MCP bridge on the API host (for Docker Compose,
+                          use a container-reachable address instead of 127.0.0.1):
+                        </Trans>
                       </p>
                       {selectedPreset.commandHint ? (
                         <code className="block overflow-x-auto rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
