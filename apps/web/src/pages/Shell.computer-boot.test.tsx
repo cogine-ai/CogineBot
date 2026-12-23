@@ -233,9 +233,12 @@ let bootCalls: string[];
 let boots: Array<ReturnType<typeof deferred<ComputerStatus>>>;
 let navigate: NavigateFunction;
 let routerSearch = "";
+let routerPath = "";
 function RoutedShell() {
   navigate = useNavigate();
-  routerSearch = useLocation().search;
+  const location = useLocation();
+  routerSearch = location.search;
+  routerPath = location.pathname;
   return <ShellPage />;
 }
 
@@ -376,6 +379,22 @@ async function openPanelAndStartComputer() {
   }
   expect(bootCalls).toEqual(["chief"]);
 }
+
+it.each([
+  ["/app/g/ops", "/app/chief"],
+  ["/app/worker", "/app/worker"],
+])("closes a pending chat on %s against the latest roster", async (start, expected) => {
+  vi.useFakeTimers();
+  await render(`${start}?new-chat=1`);
+  // Bootstrap contains the group. The next roster refresh only contains the Bots.
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(callsTo("spaces.list").length).toBeGreaterThan(0);
+  expect(routerSearch).toBe("?new-chat=1");
+  await click(container.querySelector<HTMLElement>('[data-testid="chat-close"]')!);
+  expect(routerSearch).toBe("");
+  expect(routerPath).toBe(expected);
+});
 
 it("leaves an archived chat on bootstrap without waiting for the roster poll", async () => {
   boundary.bootstrap.mockResolvedValue({

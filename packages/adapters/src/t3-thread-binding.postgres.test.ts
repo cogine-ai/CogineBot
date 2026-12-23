@@ -216,6 +216,71 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await t.wakes()).toHaveLength(1);
     });
 
+    it.each(["completed", "waiting"])(
+      "preserves a %s wake observed before the first send receipt",
+      async (status) => {
+        const t = await setup();
+        const id = (await t.bind("prepared", {
+          structuredContent: { threadId: "prepared", runId: null, status: null },
+        }))!;
+        const binding = await t.state(id);
+        await armPreparedT3Send(prisma, binding);
+        const event = observation(
+          status === "completed"
+            ? { status, activeRunId: null }
+            : {
+                status,
+                pending: { id: "first", kind: "command_approval", blocking: true, userOnly: false },
+              },
+        );
+        await applyT3Observation(t.deps, id, event);
+        const before = await t.state(id);
+        const [first] = await t.wakes();
+        expect(first?.id).toBe(before.wakeRunId);
+        const receipt = (runId: string) =>
+          recordT3ThreadBinding(t.deps, {
+            spaceId: t.id,
+            userId: t.id,
+            botId: t.bot.id,
+            threadId: t.thread.id,
+            serverId: t.serverId,
+            toolName: "t3_thread_send",
+            args: { threadId: "prepared" },
+            result: { structuredContent: { runId, status: "queued", messageId: "sent" } },
+            ownerMessageIds: ["answer"],
+          });
+        expect(await receipt("run-1")).toBe(id);
+        expect(await t.state(id)).toMatchObject({
+          status,
+          wakeKey: before.wakeKey,
+          wakeRunId: first!.id,
+          wakeAttempts: 1,
+          pendingKey: before.pendingKey,
+          terminalRunId: before.terminalRunId,
+          nextCheckAt: before.nextCheckAt,
+          ownerMessageIds: ["answer"],
+        });
+        expect(await loadT3ContinuationContext(prisma, first!)).toMatchObject({ bindingId: id });
+        await applyT3Observation(t.deps, id, event);
+        expect(await t.wakes()).toHaveLength(1);
+        await prisma.run.update({
+          where: { id: first!.id },
+          data: { status: "failed", completedAt: new Date() },
+        });
+        await settleT3WakeDelivery(t.deps, id, new Date(Date.now() + 60 * 60_000));
+        expect(await t.state(id)).toMatchObject({ wakeAttempts: 2, wakeKey: before.wakeKey });
+        expect(await receipt("run-2")).toBe(id);
+        expect(await t.state(id)).toMatchObject({
+          status: "queued",
+          runId: "run-2",
+          wakeRunId: null,
+          wakeKey: null,
+          pendingKey: null,
+          terminalRunId: null,
+        });
+      },
+    );
+
     it("reads a result delivered as JSON text", async () => {
       const t = await setup();
       const bindingId = await t.bind("t3-thread-2", {

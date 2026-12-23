@@ -265,7 +265,7 @@ export async function recordT3ThreadBinding(
   };
   const upsert = (
     store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
-    newAssignment = false,
+    { newAssignment = false, keepDelivery = false } = {},
   ) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
@@ -302,15 +302,17 @@ export async function recordT3ThreadBinding(
                 ? { ownerMessageIds: { push: input.ownerMessageIds } }
                 : {}),
             }),
-        ...state,
+        ...(keepDelivery ? {} : state),
       },
-      select: { id: true, requestRunId: true },
+      select: { id: true, requestRunId: true, nextCheckAt: true },
     });
+  const delegated = input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId;
+  const send = input.toolName === "t3_thread_send";
   const committed =
-    input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId
+    delegated || send
       ? await deps.prisma.$transaction(async (tx) => {
           // Serialize peer deferral and reassignment, including the first insert for a thread.
-          await lockSpaceLifecycle(tx, input.spaceId);
+          if (delegated) await lockSpaceLifecycle(tx, input.spaceId);
           const scope = {
             spaceId: input.spaceId,
             userId: input.userId,
@@ -336,7 +338,16 @@ export async function recordT3ThreadBinding(
           )
             return;
           const bind = async (newAssignment = false) => {
-            const binding = await upsert(tx, newAssignment);
+            // A push may have queued a wake before the send receipt arrived. Only a
+            // different run or assignment can supersede that outstanding delivery.
+            const keepDelivery = Boolean(
+              send &&
+                !newAssignment &&
+                previous?.wakeKey &&
+                (!input.requestRunId || input.requestRunId === previous.requestRunId) &&
+                (!runId || !previous.runId || previous.runId === runId),
+            );
+            const binding = await upsert(tx, { newAssignment, keepDelivery });
             const oldId = previous?.requestRunId;
             if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
 
@@ -395,7 +406,7 @@ export async function recordT3ThreadBinding(
       : { binding: await upsert(deps.prisma), notices: [] };
   if (!committed) return;
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
-  await scheduleWatch(deps, committed.binding.id, nextCheckAt);
+  await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
   return committed.binding.id;
 }
 

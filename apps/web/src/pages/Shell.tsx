@@ -1834,15 +1834,7 @@ export function ShellPage() {
           return;
         }
         if (inNewChatRef.current) return;
-        const currentGroupId = routeGroupId.current;
-        if (currentGroupId) {
-          if (!groupList.some((group) => group.id === currentGroupId)) {
-            navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
-          }
-          return;
-        }
-        const currentBotId = routeBotId.current;
-        if (!currentBotId || !list.some((bot) => bot.id === currentBotId)) {
+        if (!hasThreadRoute(list, groupList, routeBotId.current, routeGroupId.current)) {
           navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
         }
       } finally {
@@ -5140,6 +5132,13 @@ export function ShellPage() {
   function closeNewChat() {
     const params = new URLSearchParams(searchParams);
     params.delete("new-chat");
+    if (initialBotsLoaded && !hasThreadRoute(bots, groups, botId, groupId)) {
+      navigate(
+        { pathname: firstThreadRoute(bots, groups), search: params.toString() },
+        { replace: true },
+      );
+      return;
+    }
     setSearchParams(params);
   }
 
@@ -9194,6 +9193,17 @@ export function ShellPage() {
 function privatePageSearch(params: URLSearchParams): string {
   const page = params.get(PAGE_PARAM);
   return page ? `?${new URLSearchParams({ [PAGE_PARAM]: page })}` : "";
+}
+
+function hasThreadRoute(
+  bots: readonly Pick<Bot, "id">[],
+  groups: readonly Pick<Group, "id">[],
+  botId: string | undefined,
+  groupId: string | undefined,
+): boolean {
+  return groupId
+    ? groups.some((group) => group.id === groupId)
+    : bots.some((bot) => bot.id === botId);
 }
 
 function firstThreadRoute(
