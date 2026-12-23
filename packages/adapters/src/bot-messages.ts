@@ -1033,15 +1033,28 @@ export async function peerRequestWorkInFlight(
   });
   if (linkedRun) return true;
   const bindings = await prisma.t3ThreadBinding.findMany({
-    where: { requestRunId, stoppedAt: null },
-    select: { status: true, terminalRunId: true, watching: true, wakeKey: true, wakeRunId: true },
+    where: {
+      OR: [
+        { requestRunId, stoppedAt: null },
+        { stoppedAt: { not: null }, pendingSend: { path: ["requestRunId"], equals: requestRunId } },
+      ],
+    },
+    select: {
+      stoppedAt: true,
+      status: true,
+      terminalRunId: true,
+      watching: true,
+      wakeKey: true,
+      wakeRunId: true,
+    },
   });
   if (
     bindings.some(
       (binding) =>
-        binding.watching &&
-        binding.status !== "unverified" &&
-        (binding.terminalRunId === null || !isT3TerminalStatus(binding.status)),
+        binding.stoppedAt != null ||
+        (binding.watching &&
+          binding.status !== "unverified" &&
+          (binding.terminalRunId === null || !isT3TerminalStatus(binding.status))),
     )
   )
     return true;

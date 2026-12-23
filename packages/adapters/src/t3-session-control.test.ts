@@ -35,6 +35,7 @@ function makeDeps(
     executeResult?: unknown;
     stopped?: boolean;
     reconciliation?: unknown;
+    policy?: { revision: number; t3PolicyFrom: number; t3PolicyThrough: number };
     executeError?: Extract<ConnectorEvent, { type: "error" }>;
   } = {},
 ) {
@@ -78,6 +79,7 @@ function makeDeps(
         id: serverId,
         slug: serverSlug,
         revision: 1,
+        ...options.policy,
         endpoint: options.nonCloudServer ? "https://t3.example.com/mcp" : cloudEndpoint,
         allowAllTools: false,
         allowedTools: ["t3_thread_read", "t3_thread_send", "t3_thread_interrupt"],
@@ -529,6 +531,25 @@ describe("t3-session-control authorization & binding sync", () => {
         await deps.controller.verifySend(makeBinding({ serverId: "srv-remote-1" }), "run-2", 1),
       ).toBeUndefined();
       expect(deps.executed).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [1, 3, true],
+    [2, 3, true],
+    [1, 4, false],
+  ] as const)(
+    "checks policy continuity from %i through the current revision %i",
+    async (revision, current, allowed) => {
+      const deps = makeDeps({
+        nonCloudServer: true,
+        policy: { revision: current, t3PolicyFrom: 1, t3PolicyThrough: 3 },
+        reconciliation: { thread: { threadId: "mcp:t1", status: "running", activeRunId: "run-2" } },
+      });
+      const binding = makeBinding({ serverId: "srv-remote-1" });
+      expect(await deps.controller.verifySend(binding, "run-2", revision)).toBe(allowed);
+      expect(deps.executed).toHaveLength(allowed ? 1 : 0);
+      if (allowed) expect(deps.executed[0]?.route?.resourceRevision).toBe(current);
     },
   );
 

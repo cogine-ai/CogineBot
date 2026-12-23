@@ -15,19 +15,20 @@ export const T3_FIRST_SEND_STATE = {
   requestRunId: null,
 };
 
-/** Only the tool-policy transaction can advance a receipt without changing the server identity. */
-export async function advanceT3ReadPolicy(
-  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
-  server: { id: string; spaceId: string; userId: string; revision: number },
-) {
-  return tx.$executeRaw`
-    UPDATE t3_thread_bindings
-    SET "pendingSend" = jsonb_set("pendingSend", '{serverRevision}', to_jsonb(${server.revision + 1}::int)),
-        "updatedAt" = NOW()
-    WHERE "spaceId" = ${server.spaceId} AND "userId" = ${server.userId} AND "serverId" = ${server.id}
-      AND NOT watching AND "stoppedAt" IS NOT NULL AND "workPoolRunId" IS NULL
-      AND "pendingSend" -> 'serverRevision' = to_jsonb(${server.revision}::int)
-  `;
+/** A connection change breaks the range even if the next edit only changes tool sharing. */
+export function nextT3ToolPolicy(server: {
+  revision: number;
+  t3PolicyFrom: number | null;
+  t3PolicyThrough: number | null;
+}) {
+  return {
+    revision: { increment: 1 },
+    t3PolicyFrom:
+      server.t3PolicyThrough === server.revision
+        ? (server.t3PolicyFrom ?? server.revision)
+        : server.revision,
+    t3PolicyThrough: server.revision + 1,
+  };
 }
 
 /** Older writers only start watching a prepared session after receiving a send receipt. */

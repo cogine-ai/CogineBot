@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { advanceT3ReadPolicy, createDb, requiresT3ControlRecovery } from "@rakazo/db";
+import { createDb, requiresT3ControlRecovery } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { peerRequestWorkInFlight } from "./bot-messages.js";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
   applyT3Observation,
@@ -758,6 +759,53 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         expect(await t.wakes()).toHaveLength(0);
       });
 
+      it("retains a delayed peer return address until its accepted run is verified", async () => {
+        const t = await prepare();
+        const { spaceId, userId, botId, threadId } = await t.state(t.id);
+        const scope = { spaceId, userId, botId, threadId };
+        const task = await prisma.task.create({
+          data: { ...scope, prompt: "Peer", status: "running" },
+        });
+        const peer = await prisma.run.create({
+          data: {
+            ...scope,
+            taskId: task.id,
+            trigger: "bot_message",
+            origin: "bot_peer",
+            status: "running",
+          },
+        });
+        await (await t.send())("prior");
+        const delayed = await t.send(undefined, peer.id);
+        await (await t.stop())("prior");
+        await delayed("actual", "sent", peer.id);
+        expect(await t.state(t.id)).toMatchObject({
+          watching: false,
+          requestRunId: null,
+          pendingSend: { requestRunId: peer.id },
+        });
+        expect(await peerRequestWorkInFlight(prisma, peer.id)).toBe(true);
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.id },
+          data: { nextCheckAt: new Date(0) },
+        });
+        await pollT3Thread(
+          { ...t.deps, readThread: vi.fn(), verifySend: vi.fn().mockResolvedValue(true) },
+          t.id,
+        );
+        await applyT3Observation(
+          t.deps,
+          t.id,
+          observation({
+            source: "read",
+            latestRunId: "actual",
+            activeRunId: null,
+            status: "completed",
+          }),
+        );
+        expect((await t.wakes())[0]?.peerRequestRunId).toBe(peer.id);
+      });
+
       it("stores a late Bot send for worker verification without a foreground reader", async () => {
         const t = await prepare();
         await (await t.send())("prior");
@@ -770,22 +818,13 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           nextCheckAt: expect.any(Date),
           pendingSend: { runId: "actual", serverRevision: 7 },
         });
-        const server = {
-          id: saved.serverId,
-          spaceId: saved.spaceId,
-          userId: saved.userId,
-          revision: 7,
-        };
-        expect(await advanceT3ReadPolicy(prisma, { ...server, revision: 6 })).toBe(0);
-        expect(await advanceT3ReadPolicy(prisma, { ...server, userId: "another" })).toBe(0);
-        expect(await advanceT3ReadPolicy(prisma, server)).toBe(1);
         const verifySend = vi.fn().mockResolvedValue(true);
         await prisma.t3ThreadBinding.update({
           where: { id: t.id },
           data: { nextCheckAt: new Date(0) },
         });
         await pollT3Thread({ ...t.deps, readThread: vi.fn(), verifySend }, t.id);
-        expect(verifySend).toHaveBeenCalledWith(expect.anything(), "actual", 8);
+        expect(verifySend).toHaveBeenCalledWith(expect.anything(), "actual", 7);
         expect(await t.state(t.id)).toMatchObject({
           runId: "actual",
           watching: true,

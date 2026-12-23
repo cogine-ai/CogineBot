@@ -28,8 +28,8 @@ import {
 } from "@rakazo/contracts";
 import type { ConnectionRevocationRemoteOutcome, PrismaClient } from "@rakazo/db";
 import {
-  advanceT3ReadPolicy,
   IsolationError,
+  nextT3ToolPolicy,
   Prisma,
   readPluginCleanupRefs,
   recordConnectionActivationAudit,
@@ -467,7 +467,7 @@ export function createMcpRoutes({
                 ];
                 const row = await tx.mcpServer.update({
                   where: { id: server.id, revision: server.revision },
-                  data: { allowedTools, revision: { increment: 1 } },
+                  data: { allowedTools, ...nextT3ToolPolicy(server) },
                   select: { updatedAt: true },
                 });
                 return { id: server.id, policy: { count: allowedTools.length, at: row.updatedAt } };
@@ -689,14 +689,13 @@ export function createMcpRoutes({
                   ...(input.verbatimResults === undefined
                     ? {}
                     : { verbatimResults: input.verbatimResults }),
-                  revision: { increment: 1 },
+                  ...nextT3ToolPolicy(existing),
                 },
               });
               if (updated.count !== 1)
                 throw new ORPCError("CONFLICT", {
                   message: "MCP server changed; reload its tool settings",
                 });
-              await advanceT3ReadPolicy(tx, existing);
               const row = await tx.mcpServer.findFirstOrThrow({
                 where: {
                   id: existing.id,
@@ -1396,8 +1395,8 @@ export function createMcpRoutes({
             // An old card must never widen an already configured shared allowlist.
             if (hasMcpTools(server)) return { value: server, sharedPolicyChanged: false };
             const value = await tx.mcpServer.update({
-              where: { id: server.id },
-              data: { allowAllTools: true, allowedTools: [], revision: { increment: 1 } },
+              where: { id: server.id, revision: server.revision },
+              data: { allowAllTools: true, allowedTools: [], ...nextT3ToolPolicy(server) },
             });
             return { value, sharedPolicyChanged: true };
           },

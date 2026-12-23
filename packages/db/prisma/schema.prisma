@@ -1943,6 +1943,9 @@ model McpServer {
   verbatimResults Boolean         @default(false)
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
+  /// Consecutive revisions that only changed tool sharing, never the connection.
+  t3PolicyFrom  Int?
+  t3PolicyThrough Int?
   healthRevision Int?
   healthStatus String @default("unknown")
   healthMessage String?

@@ -311,6 +311,7 @@ export function isT3ToolError(result: unknown): boolean {
 const pendingSendSchema = z.object({
   runId: z.string().min(1).max(512),
   serverRevision: z.number().int(),
+  requestRunId: z.string().optional(),
   messageId: z.string().optional(),
   ownerMessageIds: z.array(z.string()),
 });
@@ -336,7 +337,7 @@ export async function reconcileT3Send(
   const pending = pendingSendSchema.safeParse(binding.pendingSend);
   if (!pending.success || !binding.stoppedAt || binding.workPoolRunId) return;
   const { id, stoppedAt, updatedAt, controlSequence } = binding;
-  const { runId, serverRevision, messageId, ownerMessageIds } = pending.data;
+  const { runId, serverRevision, messageId, ownerMessageIds, requestRunId } = pending.data;
   // No database lock is held over the provider call. A later control always wins.
   const confirmed = await verify(binding, runId, serverRevision).catch(() => undefined);
   const nextCheckAt =
@@ -366,6 +367,7 @@ export async function reconcileT3Send(
         pendingRequestId: null,
         errorCount: 0,
         ...NO_DELIVERY,
+        ...(requestRunId && { requestRunId }),
         ...(messageId && { messageId, messagePosition: null }),
         ...(ownerMessageIds.length && { ownerMessageIds: { push: ownerMessageIds } }),
       }),
@@ -563,12 +565,23 @@ export async function recordT3ThreadBinding(
                   previous.pendingSend ||
                   previous.runId === runId ||
                   previous.workPoolRunId ||
-                  delegated ||
+                  input.workPoolRunId ||
+                  input.workPoolWakeBindingId ||
                   (environmentId && previous.environmentId !== environmentId)
+                )
+                  return;
+                // Keep the peer address with the accepted run until the worker verifies it.
+                if (
+                  input.requestRunId &&
+                  !(await tx.run.findFirst({
+                    where: { ...scope, id: input.requestRunId, origin: "bot_peer" },
+                    select: { id: true },
+                  }))
                 )
                   return;
                 const pendingSend = {
                   runId,
+                  ...(input.requestRunId && { requestRunId: input.requestRunId }),
                   serverRevision: deps.serverRevision,
                   ...(messageId ? { messageId } : {}),
                   ownerMessageIds: input.ownerMessageIds ?? [],

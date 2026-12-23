@@ -117,6 +117,8 @@ export function createT3SessionController(deps: {
         id: true,
         slug: true,
         revision: true,
+        t3PolicyFrom: true,
+        t3PolicyThrough: true,
         endpoint: true,
         allowAllTools: true,
         allowedTools: true,
@@ -134,7 +136,17 @@ export function createT3SessionController(deps: {
     if (!binding.environmentId) return false;
     if (signal?.aborted) return;
     const server = await enabledServer(binding);
-    if (!server || server.revision !== revision) return false;
+    if (!server) return false;
+    if (
+      server.revision !== revision &&
+      !(
+        server.t3PolicyThrough === server.revision &&
+        server.t3PolicyFrom != null &&
+        revision >= server.t3PolicyFrom &&
+        revision < server.revision
+      )
+    )
+      return false;
     if (!allowsTool(server, readTool)) return;
     if (
       !(await deps.prisma.bot.findFirst({
