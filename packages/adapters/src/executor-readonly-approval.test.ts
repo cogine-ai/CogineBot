@@ -59,6 +59,8 @@ import * as ComputerLifecycleModule from "./computer-lifecycle.js";
 import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import * as ComputerWorkspaceModule from "./computer-workspace.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
+import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import { DestinationEmulator } from "./destination-emulator.js";
 import type { ExecutorDeps } from "./executor.js";
 import {
@@ -12367,6 +12369,76 @@ describe("watching T3 threads after a launch or send", () => {
     );
     expect(send).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_interrupt", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_send", preDispatch: false, uncertain: false, released: false },
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: true, released: false },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "rollback",
+      released: false,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "committed",
+      released: true,
+    },
+  ])(
+    "releases a Bot $toolName only for a committed reservation rejected before dispatch (%#)",
+    async ({ toolName, preDispatch, uncertain, released, managed }) => {
+      const f = fixture({ name: `mcp__t3__${toolName}` });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
+      const reserve = vi
+        .fn()
+        .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        const check = call.beforeDispatch as ConnectorDispatchCheck;
+        if (managed)
+          await check[dispatchTransaction]!(
+            f.prisma as unknown as DbModule.Prisma.TransactionClient,
+          );
+        // A rolled-back increment may be reused by another dispatch before the error arrives.
+        if (managed !== "rollback") await check();
+        yield {
+          type: "error",
+          message: "Request aborted",
+          ...(preDispatch && { preDispatch: true as const }),
+          uncertain,
+        };
+      });
+      const send = toolName === "t3_thread_send";
+      f.setCalls([
+        {
+          args: { threadId: "prepared", ...(send && { message: "Start" }) },
+          executionId: "call-1",
+        },
+      ]);
+      await f.run();
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledTimes(released ? 1 : 0);
+      if (released)
+        expect(release).toHaveBeenCalledWith({
+          where: expect.objectContaining({ id: "binding", controlSequence: 1 }),
+          data: send
+            ? expect.objectContaining({
+                controlLeaseUntil: null,
+                watching: false,
+                nextCheckAt: null,
+              })
+            : { controlLeaseUntil: null },
+        });
+    },
+  );
 
   it.each([true, false])(
     "retains recovery only for an uncertain T3 dispatch when the next check blocks (uncertain %s)",

@@ -297,7 +297,7 @@ describe("t3-session-control authorization & binding sync", () => {
       where: expect.objectContaining({
         id: "bind-1",
         controlSequence: 1,
-        status: "idle",
+        status: { in: ["idle", "unverified"] },
         runId: null,
       }),
       data: expect.objectContaining({ watching: false, nextCheckAt: null }),

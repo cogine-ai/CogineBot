@@ -644,13 +644,14 @@ async function recordFailedRead(
     const abandon =
       giveUp && !terminalWake && !(current.terminalRunId && isT3TerminalStatus(current.status));
     const reachable = abandon && (await lockReachableBinding(tx, current));
-    const wakeKey = `unreadable:${current.runId ?? "unknown"}`;
+    // Before the first run, each send can independently exhaust its recovery.
+    const wakeKey = `unreadable:${current.runId ?? `unknown:${current.controlSequence}`}`;
     const wakeRunId = reachable
       ? await createT3WakeRun(
           tx,
           current,
           t3WakeNonce(bindingId, wakeKey),
-          read.ok && current.status === "idle" && !current.runId
+          read.ok && !current.runId && current.controlSequence > current.appliedControlSequence
             ? `T3 never confirmed a run on thread ${current.t3ThreadId}. The watch stopped. Its outcome is unknown.`
             : `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
         )

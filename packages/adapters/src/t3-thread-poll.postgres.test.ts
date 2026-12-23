@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, ConnectorCall, JobPublisher } from "@rakazo/adapter-kit";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import { WORK_POOL_NO_WORK } from "@rakazo/core";
 import { createDb, finalizeRun, type PrismaClient } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applyT3Observation,
   beginT3Control,
+  finishT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
@@ -186,7 +188,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     });
     await pollT3Thread(t.deps, t.bindingId);
     const binding = await state(t.bindingId);
-    expect(binding).toMatchObject({ status: "unverified", wakeKey: "unreadable:unknown" });
+    expect(binding).toMatchObject({ status: "unverified", wakeKey: "unreadable:unknown:1" });
     const wake = await prisma.run.findUniqueOrThrow({
       where: { id: binding.wakeRunId! },
       include: { task: true },
@@ -195,6 +197,68 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     await prisma.run.update({ where: { id: wake.id }, data: { status: "completed" } });
     await settleT3WakeDelivery(t.deps, t.bindingId);
     expect(await state(t.bindingId)).toMatchObject({ watching: false, nextCheckAt: null });
+
+    const send = () =>
+      beginT3Control(prisma, { ...binding, ownerBindingId: binding.id }, "t3_thread_send");
+    const refused = await send();
+    expect(refused).toMatchObject({ armed: true });
+    await finishT3Control(prisma, refused!, true);
+    expect(await state(t.bindingId)).toMatchObject({
+      status: "unverified",
+      watching: false,
+      nextCheckAt: null,
+      controlLeaseUntil: null,
+    });
+    const retry = await send();
+    expect(retry).toMatchObject({ armed: true });
+    expect(await state(t.bindingId)).toMatchObject({
+      watching: true,
+      nextCheckAt: expect.any(Date),
+      errorCount: 0,
+    });
+    await applyT3Observation(t.deps, t.bindingId, terminal("retry", "completed"));
+    expect(await state(t.bindingId)).toMatchObject({ runId: "retry", terminalRunId: "retry" });
+    expect(await wakes(t.id)).toHaveLength(2);
+  });
+
+  it("delivers one unknown outcome for each exhausted first-send attempt", async () => {
+    const t = await setup(async () => ({
+      ok: true,
+      data: readResult({ status: "idle", activeRunId: null, latestRunId: null }),
+    }));
+    const where = { id: t.bindingId };
+    const binding = await prisma.t3ThreadBinding.update({
+      where,
+      data: { status: "idle", watching: false, runId: null, nextCheckAt: null },
+    });
+    for (const attempt of [1, 2]) {
+      expect(await beginT3Control(prisma, binding, "t3_thread_send")).toMatchObject({
+        armed: true,
+        controlSequence: attempt,
+      });
+      await prisma.t3ThreadBinding.update({
+        where,
+        data: {
+          controlLeaseUntil: new Date(0),
+          nextCheckAt: new Date(0),
+          errorCount: T3_MAX_READ_ERRORS - 1,
+        },
+      });
+      await pollT3Thread(t.deps, t.bindingId);
+      const current = await state(t.bindingId);
+      expect(current.wakeRunId).toBeTruthy();
+      expect(await wakes(t.id)).toHaveLength(attempt);
+      await expect(beginT3Control(prisma, binding, "t3_thread_send")).rejects.toThrow(
+        "in progress",
+      );
+      await prisma.run.update({ where: { id: current.wakeRunId! }, data: { status: "completed" } });
+      await settleT3WakeDelivery(t.deps, t.bindingId);
+      expect(await state(t.bindingId)).toMatchObject({
+        status: "unverified",
+        watching: false,
+        wakeKey: null,
+      });
+    }
   });
 
   it("delays an interrupted push read even when a check is already due sooner", async () => {
@@ -266,11 +330,13 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
   it.each([
     { status: null, retry: false },
     { status: "idle", retry: false },
+    { status: "idle", retry: false, omitRunId: true },
+    { status: "idle", retry: false, finalText: WORK_POOL_NO_WORK },
     { status: undefined, retry: false },
     { status: null, retry: true },
   ])(
-    "counts only started Work Pool deliveries (status $status, retry $retry)",
-    async ({ status, retry }) => {
+    "counts only started Work Pool deliveries (status $status, retry $retry, case %#)",
+    async ({ status, retry, omitRunId, finalText }) => {
       const t = await setup(async () => ({ ok: true, data: readResult() }));
       const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
       const current = await dispatch(t.bindingId, 1, "running");
@@ -284,16 +350,19 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         sourceRunId: current.id,
         toolName: "t3_thread_launch",
         args: { title: "Prepare" },
-        result: { structuredContent: { threadId: "prepared", runId: null, status } },
+        result: {
+          structuredContent: { threadId: "prepared", ...(!omitRunId && { runId: null }), status },
+        },
       };
       expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
       expect(
         await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
       ).toBe(0);
       expect(t.enqueued).toHaveLength(0);
-      // An older worker can still bind real work. Its settlement must outrank this marker.
+      // A previous worker can show the failure as a fallback until a real delivery settles.
       expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
-        workPoolDeliveryOutcome: "no_work",
+        workPoolDeliveryOutcome: null,
+        workPoolDeliveryText: "Board task failed.",
         workPoolConclusionMessageId: null,
       });
       const retryId = retry
@@ -308,7 +377,8 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         // A late empty launch cannot overwrite a real delivery.
         expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
         expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
-          workPoolDeliveryOutcome: "no_work",
+          workPoolDeliveryOutcome: null,
+          workPoolDeliveryText: "Board task failed.",
           workPoolConclusionMessageId: null,
         });
       }
@@ -326,7 +396,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         leaseFence: 1,
         outcome: "completed",
         blocks: [],
-        workPoolFinalText: "Finished.",
+        workPoolFinalText: finalText ?? "Finished.",
       });
       if (retry) {
         expect(retryId).toBeTruthy();

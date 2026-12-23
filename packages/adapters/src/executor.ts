@@ -11042,7 +11042,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             let blockedAtDispatch: "policy" | "delegation" | undefined;
             let autoReviewAdmittedAt: Date | undefined;
             let t3Dispatch: T3ControlDispatch | undefined;
+            let checkedInTransaction = false;
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
+              checkedInTransaction = tx !== undefined;
               context.signal.throwIfAborted();
               const t3Tool = dispatchCall.route?.toolName;
               if (
@@ -11104,7 +11106,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               [dispatchTransaction]: verifyDispatch,
             });
             let result: unknown = { error: `unknown tool ${name}` };
-            let connectorOutcome: "result" | "error" = "error";
+            let connectorOutcome: "result" | "error" | undefined;
+            let rejectedBeforeDispatch = false;
             for await (const event of deps.connector.execute(
               { ...dispatchCall, executionId: effectKey, beforeDispatch },
               connectorContext,
@@ -11125,6 +11128,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               if (event.type === "error") {
+                // A rejection inside managed admission rolls the reservation back.
+                // Its sequence may already belong to another call by the time we get here.
+                rejectedBeforeDispatch =
+                  !checkedInTransaction &&
+                  !connectorOutcome &&
+                  event.preDispatch === true &&
+                  !event.uncertain;
                 connectorOutcome = "error";
                 result = {
                   error: event.message,
@@ -11144,6 +11154,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
             }
+            connectorOutcome ??= "error";
             if (blockedAtDispatch) {
               // A retry may be blocked after a previous request already reached the provider.
               if (
@@ -11157,8 +11168,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, true);
                 if (blockedAtDispatch === "policy") return finishPolicyBlock();
               }
-            } else if (t3Dispatch && connectorOutcome === "result") {
-              await finishT3Control(deps.prisma, t3Dispatch, isT3ToolError(result));
+            } else if (t3Dispatch && (connectorOutcome === "result" || rejectedBeforeDispatch)) {
+              await finishT3Control(
+                deps.prisma,
+                t3Dispatch,
+                connectorOutcome === "error" || isT3ToolError(result),
+              );
             }
             if (
               !blockedAtDispatch &&

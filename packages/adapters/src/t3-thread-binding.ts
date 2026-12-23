@@ -8,7 +8,7 @@ import {
   runAsSystem,
   runAsTenant,
   settleCollaborationReturnInTransaction,
-  WORK_POOL_EMPTY_LAUNCH,
+  WORK_POOL_FAILURE_NOTICE,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
@@ -121,6 +121,19 @@ export class T3ControlBusyError extends Error {
 // cannot hold the session permanently.
 const CONTROL_LEASE_MS = 120_000;
 
+// A retry can still be the first run after an earlier send exhausted its reads.
+const FIRST_SEND_STATUSES = ["idle", "unverified"];
+const firstSendState = {
+  status: { in: FIRST_SEND_STATUSES },
+  runId: null,
+  terminalRunId: null,
+  pendingKey: null,
+  wakeKey: null,
+  stoppedAt: null,
+  workPoolRunId: null,
+  requestRunId: null,
+};
+
 export type T3ControlDispatch = {
   id: string;
   runId: string | null;
@@ -152,16 +165,7 @@ export async function beginT3Control(
   };
   const select = { id: true, runId: true, controlSequence: true } as const;
   const controlSequence = { increment: 1 };
-  const preparedState = {
-    status: "idle",
-    watching: false,
-    runId: null,
-    pendingKey: null,
-    wakeKey: null,
-    stoppedAt: null,
-    workPoolRunId: null,
-    requestRunId: null,
-  };
+  const preparedState = { ...firstSendState, watching: false };
   const send = toolName === "t3_thread_send";
   if (send) {
     const [prepared] = await store.t3ThreadBinding.updateManyAndReturn({
@@ -177,10 +181,11 @@ export async function beginT3Control(
     });
     if (prepared) return { ...prepared, armed: true };
   }
-  // A refusal can restore the prepared state between the two updates.
-  // Only the first update can safely admit a send in that state.
+  // A refusal can restore the prepared state between the two updates. Also
+  // wait for an unreadable wake to settle, since it will turn off the watch.
+  const settling = { status: "unverified", runId: null, wakeKey: { not: null } };
   const [current] = await store.t3ThreadBinding.updateManyAndReturn({
-    where: send ? { ...where, NOT: preparedState } : where,
+    where: send ? { ...where, NOT: [preparedState, settling] } : where,
     data: { controlSequence, controlLeaseUntil },
     select,
   });
@@ -213,15 +218,7 @@ export async function finishT3Control(
   try {
     if (refused && dispatch.armed) {
       const released = await store.t3ThreadBinding.updateMany({
-        where: {
-          ...where,
-          status: "idle",
-          runId: null,
-          pendingKey: null,
-          wakeKey: null,
-          watching: true,
-          stoppedAt: null,
-        },
+        where: { ...where, ...firstSendState, watching: true },
         data: { controlLeaseUntil: null, watching: false, nextCheckAt: null, errorCount: 0 },
       });
       if (released.count) return;
@@ -345,8 +342,7 @@ export async function recordT3ThreadBinding(
   // A prepared thread is steerable, but cannot satisfy a delegated delivery without a run.
   const idle =
     input.toolName === "t3_thread_launch" &&
-    runId === null &&
-    (status == null || status === "idle");
+    ((runId === null && status == null) || (runId == null && status === "idle"));
   if (idle && !input.workPoolRunId && (input.workPoolWakeBindingId || input.requestRunId)) return;
   // A prepared session remains readable and steerable without scheduling worker activity.
   const nextCheckAt = idle ? null : new Date(Date.now() + initialPollMs);
@@ -543,7 +539,7 @@ export async function recordT3ThreadBinding(
                 workPoolDeliveryOutcome: null,
                 workPoolBindings: { none: {} },
               },
-              data: WORK_POOL_EMPTY_LAUNCH,
+              data: { workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE },
             });
             return;
           }
@@ -853,7 +849,7 @@ export function emptyT3Watch(
   observation: T3Observation,
 ) {
   if (
-    binding.status !== "idle" ||
+    !FIRST_SEND_STATUSES.includes(binding.status) ||
     binding.runId ||
     binding.pendingKey ||
     binding.wakeKey ||

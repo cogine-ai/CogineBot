@@ -54,12 +54,9 @@ export function workPoolItemLink(value: string): string | null {
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
-// Before dispatch closes, an empty launch must lose to every real delivery,
-// including one registered and settled by an older worker after a rollback.
-export const WORK_POOL_EMPTY_LAUNCH = {
-  workPoolDeliveryOutcome: "no_work",
-  workPoolDeliveryText: "T3 did not start a run.",
-} as const;
+// Store only a fallback report until dispatch closes. Older finalizers can
+// still show the failure and replace it with any real delivery, even no work.
+export const WORK_POOL_FAILURE_NOTICE = "Board task failed.";
 
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
@@ -112,16 +109,14 @@ export async function writeWorkPoolConclusionInTransaction(
   });
   if (!run) return;
   const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
-  const emptyLaunch =
-    run.workPoolDeliveryOutcome === WORK_POOL_EMPTY_LAUNCH.workPoolDeliveryOutcome &&
-    run.workPoolDeliveryText === WORK_POOL_EMPTY_LAUNCH.workPoolDeliveryText;
   let delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
       ? "no_work"
       : delivery?.outcome;
   if (
-    emptyLaunch &&
     !delivery &&
+    run.workPoolDeliveryOutcome === null &&
+    run.workPoolDeliveryText === WORK_POOL_FAILURE_NOTICE &&
     run.status === "completed" &&
     !(await tx.t3ThreadBinding.findFirst({
       where: { workPoolRunId: input.runId },
@@ -140,9 +135,7 @@ export async function writeWorkPoolConclusionInTransaction(
       ? botAuthoredWorkPoolSummary(delivery?.finalText, null)
       : undefined;
   const outcomeChanged = (deliveryOutcome ?? null) !== run.workPoolDeliveryOutcome;
-  const deliveryText =
-    incomingReport ??
-    (outcomeChanged || (emptyLaunch && delivery) ? null : run.workPoolDeliveryText);
+  const deliveryText = incomingReport ?? (outcomeChanged ? null : run.workPoolDeliveryText);
   if (deliveryOutcome && (outcomeChanged || deliveryText !== run.workPoolDeliveryText)) {
     await tx.run.update({
       where: { id: input.runId },
@@ -184,7 +177,7 @@ export async function writeWorkPoolConclusionInTransaction(
         : undefined;
   const statusNotice =
     outcome === "failed"
-      ? "Board task failed."
+      ? WORK_POOL_FAILURE_NOTICE
       : outcome === "cancelled"
         ? "Board task was cancelled."
         : undefined;

@@ -161,6 +161,42 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(t.enqueued.map((job) => job.name)).toContain("t3.thread.watch");
     });
 
+    it("watches a thread-only receipt unless the provider explicitly reports idle", async () => {
+      const t = await setup();
+      const legacyId = await t.bind("legacy", { structuredContent: { threadId: "legacy" } });
+      expect(await t.state(legacyId!)).toMatchObject({
+        watching: true,
+        nextCheckAt: expect.any(Date),
+      });
+      const idleId = await t.bind("empty", {
+        structuredContent: { threadId: "empty", status: "idle" },
+      });
+      expect(await t.state(idleId!)).toMatchObject({
+        status: "idle",
+        watching: false,
+        nextCheckAt: null,
+      });
+      const activeId = await t.bind("active", {
+        structuredContent: { threadId: "active", status: "idle", runId: "first" },
+      });
+      expect(await t.state(activeId!)).toMatchObject({ watching: true, runId: "first" });
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          spaceId: t.id,
+          userId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          serverId: t.serverId,
+          requestRunId: "delegated",
+          toolName: "t3_thread_launch",
+          args: {},
+          result: { structuredContent: { threadId: "peer", status: "idle" } },
+        }),
+      ).toBeUndefined();
+      expect(t.enqueued).toHaveLength(2);
+      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(3);
+    });
+
     it("keeps a launch receipt before the first message starts a run", async () => {
       const t = await setup();
       const bindingId = await t.bind("idle-thread", {
