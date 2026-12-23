@@ -3,7 +3,7 @@ import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import type { Adapter } from "chat";
 import { describe, expect, it, vi } from "vitest";
-import type { MessagingPlatform } from "./chat-sdk-surface.js";
+import { type MessagingPlatform, MessagingSendError } from "./chat-sdk-surface.js";
 import { DynamicMessagingSurface } from "./dynamic-messaging-surface.js";
 import {
   LARK_MESSAGING_CONFIG_ID,
@@ -423,5 +423,31 @@ describe("DynamicMessagingSurface", () => {
 
     await surface.shutdown();
     expect(staticDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("classifies missing surface as permanent and setup errors as retryable MessagingSendError", async () => {
+    const store = createFakeStore();
+    const settings = new LarkMessagingSettings(store.prisma, store.secrets);
+    const surface = new DynamicMessagingSurface({
+      staticPlatforms: [],
+      larkSettings: settings,
+      pollInboundMessages: false,
+    });
+    const threadId = `lark:${Buffer.from("oc_missing").toString("base64url")}`;
+    await expect(surface.sendToThread({ threadId, body: "hi" }, ctx())).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof MessagingSendError &&
+        err.disposition === "permanent" &&
+        err.reason === "rejected",
+    );
+
+    vi.spyOn(settings, "currentCiphertext").mockRejectedValueOnce(new Error("db hiccup"));
+    await expect(surface.sendToThread({ threadId, body: "hi" }, ctx())).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof MessagingSendError &&
+        err.disposition === "retryable" &&
+        err.reason === "rejected",
+    );
+    await surface.shutdown();
   });
 });

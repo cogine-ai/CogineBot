@@ -9,8 +9,7 @@ import { ConsoleLogger, convertEmojiPlaceholders, markdownToPlainText } from "ch
 import { createSendblueAdapter } from "chat-adapter-sendblue";
 import type { ClientOptions as SendblueClientOptions } from "sendblue";
 import type { MessagingPlatform } from "./chat-sdk-surface.js";
-import { LazyLarkAdapter } from "./lark/lazy-adapter.js";
-import { Domain } from "./lark/thread-id.js";
+import { buildLarkMessagingPlatform, envFallbackLarkConfig } from "./lark-messaging-settings.js";
 import {
   downloadMessagingAttachment,
   messagingAttachmentTimeRemaining,
@@ -294,35 +293,14 @@ export function messagingPlatformsFromEnv(
     });
   }
 
-  // Webhook mode requires verificationToken so unsigned webhook posts are
-  // never accepted. Explicit LARK_MODE=websocket|ws uses Feishu/Lark's
-  // outbound WSClient long connection in the API process (pollInboundMessages)
-  // while keeping workers passive for outbound delivery only.
-  const larkMode = env.larkMode?.toLowerCase();
-  const larkWebsocket = larkMode === "websocket" || larkMode === "ws";
-  if (env.larkAppId && env.larkAppSecret && (larkWebsocket || env.larkVerificationToken)) {
-    const adapter = new LazyLarkAdapter({
-      ...(options.larkTransport ? { httpInstance: options.larkTransport } : {}),
-      appId: env.larkAppId,
-      appSecret: env.larkAppSecret,
-      verificationToken: env.larkVerificationToken ?? "",
-      // Explicit defaults prevent the adapter from rereading untrimmed process.env values.
-      encryptKey: env.larkEncryptKey ?? "",
-      domain: env.larkDomain?.toLowerCase() === "lark" ? Domain.Lark : Domain.Feishu,
-      mode: larkWebsocket && options.pollInboundMessages ? "websocket" : "webhook",
-    });
-    platforms.push({
-      provider: "lark",
-      capabilities: { direct: true, groups: true, typing: false },
-      adapter,
-      channelName: (raw) => larkGroupName(raw, adapter),
-      redeliveryKeys: larkRedeliveryKeys,
-      classifyRejection: (error) => {
-        const code = asRecord(error)?.providerCode;
-        if (typeof code === "number" && [230001, 230002, 230013, 99991403, 99992355].includes(code))
-          return "rejected";
-      },
-    });
+  const larkEnvConfig = envFallbackLarkConfig(env);
+  if (larkEnvConfig) {
+    platforms.push(
+      buildLarkMessagingPlatform(larkEnvConfig, {
+        pollInboundMessages: options.pollInboundMessages,
+        httpInstance: options.larkTransport,
+      }),
+    );
   }
 
   return platforms;
@@ -610,19 +588,6 @@ export function parseWhatsAppStatuses(
 function slackRedeliveryKeys(payload: unknown): string[] {
   const eventId = stringField(asRecord(payload) ?? {}, "event_id");
   return eventId ? [`slack:event-delivered:${eventId}`] : [];
-}
-
-/** Feishu/Lark v2 event_id marker so failed inbound deliveries clear dedupe on retry. */
-function larkRedeliveryKeys(payload: unknown): string[] {
-  const header = asRecord(asRecord(payload)?.header);
-  const eventId = header ? stringField(header, "event_id") : undefined;
-  return eventId ? [`lark:event-delivered:${eventId}`] : [];
-}
-
-function larkGroupName(raw: unknown, adapter: Pick<LazyLarkAdapter, "groupName">): string | null {
-  const msg = asRecord(asRecord(raw)?.message);
-  const chatId = msg ? stringField(msg, "chat_id") : undefined;
-  return chatId ? adapter.groupName(chatId) : null;
 }
 
 export function enrichSlackTeamRoom(

@@ -9304,8 +9304,8 @@ msgid "Confirm disconnect"
 msgstr "确认断开"
 
 #: src/pages/LarkMessagingSettings.tsx
-msgid "Connected via Feishu / Lark long connection."
-msgstr "已通过飞书 / Lark 长连接接入。"
+msgid "Saved Feishu / Lark long connection configuration."
+msgstr "已保存飞书 / Lark 长连接配置。"
 
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Connection mode"
@@ -9419,9 +9419,9 @@ msgstr "正在校验并连接…"
 msgid "Send this code in a direct message to the bot <0>{larkBotName}</0> within 10 minutes. You'll get a confirmation reply once linked."
 msgstr "请在 10 分钟内私聊机器人「<0>{larkBotName}</0>」发送以下配对码，关联成功后会收到确认回复："
 
-#: src/pages/MessagingSettingsOverlay.tsx
-msgid "Send this code in a direct message to the bot within 10 minutes. You'll get a confirmation reply once linked."
-msgstr "请在 10 分钟内私聊该机器人发送以下配对码，关联成功后会收到确认回复："
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Configured"
+msgstr "已配置"
 
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Long connection"
@@ -9466,3 +9466,11 @@ msgstr "保留已保存的 Encrypt Key"
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Encrypt Key will be cleared on save"
 msgstr "保存后将清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Encrypt Key again, or clear it."
+msgstr "请重新填写 Encrypt Key，或点击「清除 Encrypt Key」。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr "在「事件与回调」填写请求地址 <0>{0}</0>，添加 <1>im.message.receive_v1</1> 并发布版本。"

@@ -32,7 +32,6 @@ import type {
 } from "@rakazo/adapters";
 import {
   applyMessagingOutboundStatus,
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
   ComposioConnector,
   canRunDynamicMessagingSurface,
@@ -69,7 +68,6 @@ import {
   InstalledConnectorProvider,
   IntegrationProviderSettings,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
   LarkMessagingSettings,
   LocalAgentHomeStore,
@@ -503,15 +501,7 @@ async function buildApp(
       pollInboundMessages: true,
     });
   }
-  const messaging: MessagingSurface | undefined =
-    messagingOverride ??
-    dynamicMessaging ??
-    (isMessagingSurfaceEnabled(messagingPlatforms, {
-      deploymentModelConfigured: env.deploymentModelConfigured,
-      openSignup: env.messagingOpenSignup,
-    })
-      ? new ChatSdkMessagingSurface(messagingPlatforms)
-      : undefined);
+  const messaging: MessagingSurface | undefined = messagingOverride ?? dynamicMessaging;
   const localEmailEmulator =
     !emailOverride && !env.smtpUrl && env.emailEmulator
       ? new EmailEmulator((message) => {

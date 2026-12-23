@@ -68,7 +68,7 @@ export type LarkCredentialVerifier = (config: {
   domain: LarkMessagingDomain;
 }) => Promise<VerifiedLarkBotInfo>;
 
-function envFallbackConfig(
+export function envFallbackLarkConfig(
   env?: Pick<
     MessagingEnvironmentValues,
     | "larkAppId"
@@ -117,10 +117,15 @@ function larkGroupName(raw: unknown, adapter: Pick<LazyLarkAdapter, "groupName">
 
 export function buildLarkMessagingPlatform(
   config: StoredLarkMessagingConfig,
-  options: { pollInboundMessages?: boolean; httpInstance?: LarkSdk.HttpInstance } = {},
+  options: {
+    pollInboundMessages?: boolean;
+    httpInstance?: LarkSdk.HttpInstance;
+    onTerminalError?: (error: Error) => void;
+  } = {},
 ): MessagingPlatform {
   const adapter = new LazyLarkAdapter({
     ...(options.httpInstance ? { httpInstance: options.httpInstance } : {}),
+    ...(options.onTerminalError ? { onTerminalError: options.onTerminalError } : {}),
     appId: config.appId,
     appSecret: config.appSecret,
     verificationToken: config.verificationToken,
@@ -240,7 +245,7 @@ export class LarkMessagingSettings {
       onChanged?: () => Promise<void>;
     } = {},
   ) {
-    this.fallback = envFallbackConfig(options.envFallback);
+    this.fallback = envFallbackLarkConfig(options.envFallback);
     this.httpInstance = options.httpInstance;
     this.verifyCredentials =
       options.verifyCredentials ??
@@ -281,7 +286,9 @@ export class LarkMessagingSettings {
     return { config, source: "db", ciphertext: row.ciphertext };
   }
 
-  async buildPlatform(options: { pollInboundMessages?: boolean } = {}): Promise<{
+  async buildPlatform(
+    options: { pollInboundMessages?: boolean; onTerminalError?: (error: Error) => void } = {},
+  ): Promise<{
     platform: MessagingPlatform | null;
     ciphertext: string | null;
   }> {
@@ -291,6 +298,7 @@ export class LarkMessagingSettings {
       platform: buildLarkMessagingPlatform(config, {
         pollInboundMessages: options.pollInboundMessages,
         httpInstance: this.httpInstance,
+        onTerminalError: options.onTerminalError,
       }),
       ciphertext,
     };

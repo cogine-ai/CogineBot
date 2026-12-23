@@ -19,6 +19,8 @@ export interface LarkAdapterConfig {
   domain: Domain;
   mode?: "webhook" | "websocket";
   httpInstance?: HttpInstance;
+  /** Called if the WebSocket client hits a terminal error after startup so its owner can rebuild it. */
+  onTerminalError?: (error: Error) => void;
 }
 
 export class LarkAdapterBase {

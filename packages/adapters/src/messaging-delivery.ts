@@ -21,6 +21,7 @@ import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
   readMessagingDelivery,
+  runAsSystem,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { MessagingSendError, providerOfThreadId } from "./chat-sdk-surface.js";
@@ -239,127 +240,135 @@ async function mirrorChannelRun(
   run: { id: string; botId: string },
   channelBlock: Extract<MessageBlock, { kind: "channel_message" }>,
 ): Promise<void> {
-  const identity = await deps.prisma.messagingIdentity.findUnique({
-    where: { botId: run.botId },
-  });
-  if (!identity) return;
-  const channel = await deps.prisma.messagingChannel.findUnique({
-    where: { id: channelBlock.channelId },
-  });
-  if (!channel) return;
-  const owner = await deps.prisma.user.findUnique({
-    where: { id: identity.userId },
-    select: { name: true },
-  });
-  const firstName = owner?.name.trim().split(/\s+/)[0] || "Owner";
-  const fromLabel = `${firstName}'s agent`;
+  // Channel ledgers (`messaging_channels`, `messaging_channel_members`),
+  // group outbounds (`identityId = null`), and peer-tenant fanout require
+  // system scope when mirrored from a tenant-scoped `run.continue` job.
+  return runAsSystem("mirror messaging channel outbound", async () => {
+    const identity = await deps.prisma.messagingIdentity.findUnique({
+      where: { botId: run.botId },
+    });
+    if (!identity) return;
+    const channel = await deps.prisma.messagingChannel.findUnique({
+      where: { id: channelBlock.channelId },
+    });
+    if (!channel) return;
+    const owner = await deps.prisma.user.findUnique({
+      where: { id: identity.userId },
+      select: { name: true },
+    });
+    const firstName = owner?.name.trim().split(/\s+/)[0] || "Owner";
+    const fromLabel = `${firstName}'s agent`;
 
-  const replies = await deps.prisma.message.findMany({
-    select: { id: true, blocks: true, createdAt: true },
-    where: { runId: run.id, role: "bot" },
-    orderBy: { seq: "asc" },
-  });
-  // Ask answers are entered privately in the app. Check the same snapshot as
-  // the replies so a resumed run cannot publish an answer-influenced response.
-  if (
-    replies.some((message) =>
-      (message.blocks as MessageBlock[]).some(
-        (block) => block.kind === "ask" && block.status === "answered",
-      ),
+    const replies = await deps.prisma.message.findMany({
+      select: { id: true, blocks: true, createdAt: true },
+      where: { runId: run.id, role: "bot" },
+      orderBy: { seq: "asc" },
+    });
+    // Ask answers are entered privately in the app. Check the same snapshot as
+    // the replies so a resumed run cannot publish an answer-influenced response.
+    if (
+      replies.some((message) =>
+        (message.blocks as MessageBlock[]).some(
+          (block) => block.kind === "ask" && block.status === "answered",
+        ),
+      )
     )
-  )
-    return;
-  const projected = projectExternalPageMessages(replies);
-  await enqueueReplyParts(
-    deps,
-    projected.map(({ message, text }) => ({ message, text: text ? `${fromLabel}: ${text}` : "" })),
-    { kind: "group", threadId: channel.threadId, provider: providerOfThreadId(channel.threadId) },
-  );
-  const messages = projected.filter((entry) => entry.text);
+      return;
+    const projected = projectExternalPageMessages(replies);
+    await enqueueReplyParts(
+      deps,
+      projected.map(({ message, text }) => ({
+        message,
+        text: text ? `${fromLabel}: ${text}` : "",
+      })),
+      { kind: "group", threadId: channel.threadId, provider: providerOfThreadId(channel.threadId) },
+    );
+    const messages = projected.filter((entry) => entry.text);
 
-  const hop = nextBotMessageHop(channelBlock.hop);
-  const peers = await deps.prisma.messagingChannelMember.findMany({
-    where: {
-      channelId: channel.id,
-      status: "approved",
-      identityId: { not: null },
-      NOT: { identityId: identity.id },
-    },
-  });
-  for (const { message, text, authoredText } of messages) {
-    for (const peer of peers) {
-      const peerIdentity = await deps.prisma.messagingIdentity.findUnique({
-        where: { id: peer.identityId! },
-      });
-      if (!peerIdentity) continue;
-      const peerThread = await deps.prisma.thread.findFirst({
-        where: { botId: peerIdentity.botId },
-      });
-      if (!peerThread) continue;
-      const peerBot = await deps.prisma.bot.findUnique({
-        where: { id: peerIdentity.botId },
-        select: { name: true },
-      });
-      const block: MessageBlock = {
-        kind: "channel_message",
-        provider: identity.provider,
-        ...(channelBlock.transport ? { transport: channelBlock.transport } : {}),
+    const hop = nextBotMessageHop(channelBlock.hop);
+    const peers = await deps.prisma.messagingChannelMember.findMany({
+      where: {
         channelId: channel.id,
-        fromAddress: identity.address,
-        fromLabel,
-        text,
-        hop,
-      };
-      const clientNonce = `messaging-peer:${message.id}:${peerIdentity.botId}`;
-      const mentioned = peerBot?.name
-        ? new RegExp(`@${escapeRegExp(peerBot.name)}\\b`, "i").test(authoredText)
-        : false;
-      if (mentioned && !botMessageHopExhausted(hop)) {
-        const sent = await deps.events.sendUserMessage({
-          spaceId: peerIdentity.spaceId,
-          threadId: peerThread.id,
-          botId: peerIdentity.botId,
-          userId: peerIdentity.userId,
-          blocks: [block],
-          prompt: `[Group "${channel.name ?? "group"}" — ${fromLabel}]: ${text}`,
-          trigger: "messaging",
-          clientNonce,
+        status: "approved",
+        identityId: { not: null },
+        NOT: { identityId: identity.id },
+      },
+    });
+    for (const { message, text, authoredText } of messages) {
+      for (const peer of peers) {
+        const peerIdentity = await deps.prisma.messagingIdentity.findUnique({
+          where: { id: peer.identityId! },
         });
-        if (sent.runId) {
-          await deps.jobs.enqueue(runContinueJob(sent.runId)).catch((error) => {
-            getLogger().error("messaging peer wake enqueue error", error);
+        if (!peerIdentity) continue;
+        const peerThread = await deps.prisma.thread.findFirst({
+          where: { botId: peerIdentity.botId },
+        });
+        if (!peerThread) continue;
+        const peerBot = await deps.prisma.bot.findUnique({
+          where: { id: peerIdentity.botId },
+          select: { name: true },
+        });
+        const block: MessageBlock = {
+          kind: "channel_message",
+          provider: identity.provider,
+          ...(channelBlock.transport ? { transport: channelBlock.transport } : {}),
+          channelId: channel.id,
+          fromAddress: identity.address,
+          fromLabel,
+          text,
+          hop,
+        };
+        const clientNonce = `messaging-peer:${message.id}:${peerIdentity.botId}`;
+        const mentioned = peerBot?.name
+          ? new RegExp(`@${escapeRegExp(peerBot.name)}\\b`, "i").test(authoredText)
+          : false;
+        if (mentioned && !botMessageHopExhausted(hop)) {
+          const sent = await deps.events.sendUserMessage({
+            spaceId: peerIdentity.spaceId,
+            threadId: peerThread.id,
+            botId: peerIdentity.botId,
+            userId: peerIdentity.userId,
+            blocks: [block],
+            prompt: `[Group "${channel.name ?? "group"}" — ${fromLabel}]: ${text}`,
+            trigger: "messaging",
+            clientNonce,
           });
+          if (sent.runId) {
+            await deps.jobs.enqueue(runContinueJob(sent.runId)).catch((error) => {
+              getLogger().error("messaging peer wake enqueue error", error);
+            });
+          }
+          continue;
         }
-        continue;
-      }
-      // Context only: the peer sees the post in history without a wake.
-      const existing = await deps.prisma.message.findUnique({
-        where: { threadId_clientNonce: { threadId: peerThread.id, clientNonce } },
-      });
-      if (existing) continue;
-      const event = await deps.prisma.$transaction(async (tx) => {
-        const created = await createThreadMessageInTransaction(tx, {
-          threadId: peerThread.id,
-          role: "user",
-          blocks: [block],
-          clientNonce,
+        // Context only: the peer sees the post in history without a wake.
+        const existing = await deps.prisma.message.findUnique({
+          where: { threadId_clientNonce: { threadId: peerThread.id, clientNonce } },
         });
-        return appendEventInTransaction(tx, {
-          spaceId: peerIdentity.spaceId,
-          threadId: peerThread.id,
-          botId: peerIdentity.botId,
-          type: "thread.message.created",
-          payload: {
-            messageId: created.id,
-            messageSeq: created.seq,
+        if (existing) continue;
+        const event = await deps.prisma.$transaction(async (tx) => {
+          const created = await createThreadMessageInTransaction(tx, {
+            threadId: peerThread.id,
             role: "user",
             blocks: [block],
-          },
+            clientNonce,
+          });
+          return appendEventInTransaction(tx, {
+            spaceId: peerIdentity.spaceId,
+            threadId: peerThread.id,
+            botId: peerIdentity.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: created.id,
+              messageSeq: created.seq,
+              role: "user",
+              blocks: [block],
+            },
+          });
         });
-      });
-      await deps.events.notify(peerThread.id, event.seq).catch(() => undefined);
+        await deps.events.notify(peerThread.id, event.seq).catch(() => undefined);
+      }
     }
-  }
+  });
 }
 
 function escapeRegExp(value: string): string {

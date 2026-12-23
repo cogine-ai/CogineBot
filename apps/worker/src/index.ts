@@ -17,7 +17,6 @@ import { createWorkerSecretStore } from "./secret-store.js";
 loadRootEnv();
 
 import {
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
   canRunDynamicMessagingSurface,
   createBackgroundJobHandlers,
@@ -50,7 +49,6 @@ import {
   InMemoryJobQueue,
   InstalledConnectorProvider,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
   LarkMessagingSettings,
   LocalAgentHomeStore,
@@ -218,12 +216,7 @@ async function main() {
         larkSettings: larkMessagingSettings,
         pollInboundMessages: false,
       })
-    : isMessagingSurfaceEnabled(messagingPlatforms, {
-          deploymentModelConfigured,
-          openSignup: process.env.MESSAGING_OPEN_SIGNUP === "true",
-        })
-      ? new ChatSdkMessagingSurface(messagingPlatforms)
-      : undefined;
+    : undefined;
   const integrationSettings = new IntegrationProviderSettings(
     prisma,
     secrets,

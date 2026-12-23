@@ -501,13 +501,14 @@ for (const copy of [
         },
       }),
     );
-    const { name, botId } = await account(page, `link-${copy.id}`);
+    const { name } = await account(page, `link-${copy.id}`);
     const overlay = await settings(page, name);
     await overlay.getByTestId("ui-locale-select").click();
     await overlay.getByRole("option", { name: copy.locale, exact: true }).click();
     await overlay.getByTestId("settings-nav-messaging").click();
     const messaging = page.getByTestId("messaging-settings");
-    await messaging.getByLabel(copy.bot).selectOption(botId);
+    await messaging.getByLabel(copy.bot).click();
+    await page.getByRole("option", { name: "Chief", exact: true }).click();
     await messaging.getByRole("button", { name: copy.link, exact: true }).click();
     const instruction = messaging.getByTestId("messaging-link-code");
     await expect(instruction).toHaveText(copy.instruction);
@@ -564,16 +565,17 @@ test("an identity reassigned to the selected bot completes its original link cod
       json: { json: { code: "ABCD-2345", expiresAt: new Date(Date.now() + 60_000).toISOString() } },
     });
   });
-  const { name, botId } = await account(page, "link-recovery");
+  const { name } = await account(page, "link-recovery");
   const overlay = await settings(page, name);
   await overlay.getByTestId("settings-nav-messaging").click();
   const messaging = page.getByTestId("messaging-settings");
-  await messaging.getByLabel("Bot to link").selectOption(botId);
+  await messaging.getByLabel("Bot to link").click();
+  await page.getByRole("option", { name: "Chief", exact: true }).click();
   await messaging.getByRole("button", { name: "Link a chat app" }).click();
   await expect(messaging.getByTestId("messaging-link-code")).toContainText("ABCD-2345");
   linked = true;
   await expect(messaging.getByTestId("messaging-link-code")).toHaveCount(0, { timeout: 10_000 });
-  await expect(messaging).toContainText("→ Chief");
+  await expect(messaging).toContainText("Chief");
   expect(codes).toBe(1);
   await captureScreenshot(page, info, "b5-linked-identity-refreshed");
 });
@@ -648,14 +650,16 @@ test("changing the link Bot preserves a completed messaging mutation refresh", a
     await overlay.getByTestId("settings-nav-messaging").click();
     const messaging = page.getByTestId("messaging-settings");
     await expect(messaging.getByText("Telegram · synthetic-line")).toBeVisible();
-    await messaging.getByLabel("Bot to link").selectOption(botId);
+    await messaging.getByLabel("Bot to link").click();
+    await page.getByRole("option", { name: original!.name, exact: true }).click();
     await messaging.getByRole("button", { name: "Unlink", exact: true }).click();
     await started;
-    await messaging.getByLabel("Bot to link").selectOption(second.id);
+    await messaging.getByLabel("Bot to link").click();
+    await page.getByRole("option", { name: second.name, exact: true }).click();
     await expect(messaging.getByRole("button", { name: "Link a chat app" })).toBeDisabled();
     finishMutation();
     await expect(messaging.getByText("No chat apps linked yet.")).toBeVisible();
-    await expect(messaging.getByLabel("Bot to link")).toHaveValue(second.id);
+    await expect(messaging.getByLabel("Bot to link")).toContainText(second.name);
     await expect(messaging.getByRole("button", { name: "Link a chat app" })).toBeEnabled();
     expect(unlinks).toBe(1);
     expect(linkStarts).toBe(0);

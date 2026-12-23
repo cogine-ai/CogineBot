@@ -1415,9 +1415,6 @@ export function createRouter(deps: RouterDeps) {
             if (error instanceof LarkConfigForbiddenError) {
               throw new ORPCError("FORBIDDEN", { message: error.message });
             }
-            if (error instanceof LarkConfigValidationError) {
-              throw new ORPCError("BAD_REQUEST", { message: error.message });
-            }
             throw error;
           }
         }),

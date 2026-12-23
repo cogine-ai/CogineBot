@@ -106,6 +106,16 @@ export function LarkMessagingSettings({
       setError(t`Verification Token is required for Webhook mode.`);
       return;
     }
+    if (
+      mode === "webhook" &&
+      summary?.source === "env" &&
+      summary.hasEncryptKey &&
+      !clearEncryptKey &&
+      !encryptKey.trim()
+    ) {
+      setError(t`Enter your Encrypt Key again, or clear it.`);
+      return;
+    }
     setSaving(true);
     try {
       const updated = await api.save({
@@ -133,10 +143,10 @@ export function LarkMessagingSettings({
       setEditing(false);
       setNotice(
         updated.mode === "websocket"
-          ? t`Connected via Feishu / Lark long connection.`
+          ? t`Saved Feishu / Lark long connection configuration.`
           : t`Saved Feishu / Lark Webhook configuration.`,
       );
-      await onChanged();
+      await onChanged().catch(() => undefined);
     } catch (err) {
       if (currentRef.current()) {
         setError(errorText(err, t`Could not connect Feishu / Lark.`));
@@ -172,7 +182,7 @@ export function LarkMessagingSettings({
           ? t`Removed saved settings. Using environment configuration.`
           : t`Disconnected Feishu / Lark.`,
       );
-      await onChanged();
+      await onChanged().catch(() => undefined);
     } catch (err) {
       if (currentRef.current()) {
         setError(errorText(err, t`Could not disconnect Feishu / Lark.`));
@@ -215,9 +225,9 @@ export function LarkMessagingSettings({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="truncate text-[15px] font-semibold text-foreground">{primaryTitle}</h3>
               {summary.configured ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  <span className="size-1.5 rounded-full bg-emerald-500" />
-                  <Trans>Connected</Trans>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-success/12 px-2.5 py-0.5 text-[11px] font-medium text-success">
+                  <span className="size-1.5 rounded-full bg-success" />
+                  <Trans>Configured</Trans>
                 </span>
               ) : (
                 <span className="inline-flex items-center rounded-full border border-border px-2.5 py-0.5 text-[11px] font-medium text-foreground/65">
@@ -280,7 +290,7 @@ export function LarkMessagingSettings({
       {notice ? (
         <div
           role="status"
-          className="flex items-center gap-2 border-t border-border/50 bg-emerald-500/8 px-5 py-2 text-[12px] text-emerald-700 dark:text-emerald-400"
+          className="flex items-center gap-2 border-t border-border/50 bg-success/8 px-5 py-2 text-[12px] text-success"
         >
           <CheckCircle2 className="size-3.5 shrink-0" />
           <span>{notice}</span>
@@ -314,11 +324,22 @@ export function LarkMessagingSettings({
               </Trans>
             </li>
             <li>
-              <Trans>
-                Under Events &amp; Callbacks, choose persistent long connection (recommended), add{" "}
-                <span className="font-mono text-foreground/80">im.message.receive_v1</span>, and
-                publish a version.
-              </Trans>
+              {mode === "webhook" ? (
+                <Trans>
+                  Under Events &amp; Callbacks, enter Request URL{" "}
+                  <span className="font-mono text-foreground/80">
+                    {`${window.location.origin}/api/v1/messaging/webhook/lark`}
+                  </span>
+                  , add <span className="font-mono text-foreground/80">im.message.receive_v1</span>,
+                  and publish a version.
+                </Trans>
+              ) : (
+                <Trans>
+                  Under Events &amp; Callbacks, choose persistent long connection (recommended), add{" "}
+                  <span className="font-mono text-foreground/80">im.message.receive_v1</span>, and
+                  publish a version.
+                </Trans>
+              )}
             </li>
             <li>
               <Trans>
@@ -454,7 +475,7 @@ export function LarkMessagingSettings({
                   <FieldLabel htmlFor="lark-encrypt-key" className="text-xs">
                     <Trans>Encrypt Key (optional)</Trans>
                   </FieldLabel>
-                  {summary.source === "db" && summary.hasEncryptKey ? (
+                  {summary.hasEncryptKey ? (
                     <button
                       type="button"
                       className="text-[11px] font-medium text-muted-foreground hover:text-foreground"

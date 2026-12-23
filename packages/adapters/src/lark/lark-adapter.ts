@@ -43,6 +43,9 @@ interface LarkMessageEvent {
 const rateLimitCodes = new Set([230020, 11232, 11233, 99991400]);
 const LARK_WS_APP_ID_RE = /^cli_[0-9a-fA-F]{16}$/;
 const LARK_WS_HANDSHAKE_TIMEOUT_MS = 10_000;
+// Shorter than @larksuiteoapi/node-sdk's 120s default ping interval so NAT or
+// proxy half-open drops without close frames trigger the SDK reconnect flow.
+const LARK_WS_PING_TIMEOUT_SEC = 10;
 
 function sanitizeLarkSdkArg(arg: unknown): string | null {
   if (Array.isArray(arg)) {
@@ -213,6 +216,7 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
         loggerLevel: this.sdk.LoggerLevel.error,
         logger: createSanitizedLarkLogger(),
         handshakeTimeoutMs: LARK_WS_HANDSHAKE_TIMEOUT_MS,
+        wsConfig: { pingTimeout: LARK_WS_PING_TIMEOUT_SEC },
         onReady: () => {
           getLogger().info("lark websocket connected", { appId: this.config.appId });
           if (!settled) {
@@ -233,10 +237,13 @@ export class LarkAdapter extends LarkAdapterBase implements Adapter {
             appId: this.config.appId,
             detail,
           });
+          const terminalError = new Error(detail);
           if (!settled) {
             settled = true;
             clearTimeout(timer);
-            rejectReady(new Error(detail));
+            rejectReady(terminalError);
+          } else {
+            this.config.onTerminalError?.(terminalError);
           }
         },
         ...(this.config.httpInstance

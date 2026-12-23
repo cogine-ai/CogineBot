@@ -481,12 +481,12 @@ export function MessagingSettingsOverlay({
         ) : null}
 
         {linkCode ? (
-          <div
-            className="mt-3 rounded-xl bg-emerald-500/8 px-4 py-3"
-            data-testid="messaging-link-code"
-          >
-            <p className="text-[12.5px] leading-relaxed text-foreground/85">
-              {larkBotName && status?.providers.includes("lark") ? (
+          <div className="mt-3 rounded-xl bg-success/8 px-4 py-3">
+            <p
+              className="text-[12.5px] leading-relaxed text-foreground/85"
+              data-testid="messaging-link-code"
+            >
+              {larkBotName && status?.providers.length === 1 && status.providers[0] === "lark" ? (
                 <Trans>
                   Send this code in a direct message to the bot{" "}
                   <span className="font-semibold text-foreground">{larkBotName}</span> within 10
@@ -494,8 +494,9 @@ export function MessagingSettingsOverlay({
                 </Trans>
               ) : (
                 <Trans>
-                  Send this code in a direct message to the bot within 10 minutes. You'll get a
-                  confirmation reply once linked.
+                  Send <span className="font-mono text-foreground">{linkCode.code}</span> to the
+                  line from your chat app within 10 minutes. You'll get a confirmation reply once
+                  linked.
                 </Trans>
               )}
             </p>
