@@ -54,6 +54,13 @@ export function workPoolItemLink(value: string): string | null {
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
+// Before dispatch closes, an empty launch must lose to every real delivery,
+// including one registered and settled by an older worker after a rollback.
+export const WORK_POOL_EMPTY_LAUNCH = {
+  workPoolDeliveryOutcome: "no_work",
+  workPoolDeliveryText: "T3 did not start a run.",
+} as const;
+
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
 function botAuthoredWorkPoolSummary(
@@ -105,10 +112,24 @@ export async function writeWorkPoolConclusionInTransaction(
   });
   if (!run) return;
   const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
-  const delivered =
+  const emptyLaunch =
+    run.workPoolDeliveryOutcome === WORK_POOL_EMPTY_LAUNCH.workPoolDeliveryOutcome &&
+    run.workPoolDeliveryText === WORK_POOL_EMPTY_LAUNCH.workPoolDeliveryText;
+  let delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
       ? "no_work"
       : delivery?.outcome;
+  if (
+    emptyLaunch &&
+    !delivery &&
+    run.status === "completed" &&
+    !(await tx.t3ThreadBinding.findFirst({
+      where: { workPoolRunId: input.runId },
+      select: { id: true },
+    }))
+  ) {
+    delivered = "failed";
+  }
   // Record settlement before checking for siblings. Later deliveries can clear their own
   // wake state in any order, including while the dispatch's original run is still active.
   const deliveryOutcome = DELIVERY_OUTCOMES.findLast(
@@ -119,7 +140,9 @@ export async function writeWorkPoolConclusionInTransaction(
       ? botAuthoredWorkPoolSummary(delivery?.finalText, null)
       : undefined;
   const outcomeChanged = (deliveryOutcome ?? null) !== run.workPoolDeliveryOutcome;
-  const deliveryText = incomingReport ?? (outcomeChanged ? null : run.workPoolDeliveryText);
+  const deliveryText =
+    incomingReport ??
+    (outcomeChanged || (emptyLaunch && delivery) ? null : run.workPoolDeliveryText);
   if (deliveryOutcome && (outcomeChanged || deliveryText !== run.workPoolDeliveryText)) {
     await tx.run.update({
       where: { id: input.runId },

@@ -856,11 +856,15 @@ export class McpConnector implements ConnectorProvider {
             Array.isArray(server.allowedTools) && server.allowedTools.includes(call.route.toolName)
           ))
     ) {
-      yield { type: "error", message: "MCP tool is not enabled for this space" };
+      yield { type: "error", message: "MCP tool is not enabled for this space", preDispatch: true };
       return;
     }
     if (call.route.resourceRevision !== server.revision) {
-      yield { type: "error", message: "MCP server permissions or credentials changed; retry" };
+      yield {
+        type: "error",
+        message: "MCP server permissions or credentials changed; retry",
+        preDispatch: true,
+      };
       return;
     }
     const rawCloudAccess = (context as CloudContext)[cloudAccess];
@@ -895,7 +899,11 @@ export class McpConnector implements ConnectorProvider {
             }
           : { type: "result", data: "Refresh the tool catalog to get the current MCP tools." };
       } catch {
-        yield { type: "error", message: "MCP tool is not enabled for this space" };
+        yield {
+          type: "error",
+          message: "MCP tool is not enabled for this space",
+          preDispatch: true,
+        };
       }
       return;
     }
@@ -904,6 +912,8 @@ export class McpConnector implements ConnectorProvider {
     // oauthMaterialSecrets(material) so in-place token refresh stays covered.
     let material: OAuthMaterial | undefined;
     let admissionRejected = false;
+    let transportAdmitted = false;
+    let dispatched: ReturnType<McpSession["callTool"]> | undefined;
     let entry: SessionEntry | undefined;
     let response: ConnectorEvent;
     const sessionKey = this.sessionKey(server, context);
@@ -930,13 +940,13 @@ export class McpConnector implements ConnectorProvider {
         ? async () => {
             try {
               await guard();
+              transportAdmitted = true;
             } catch (error) {
               admissionRejected = true;
               throw error;
             }
           }
         : undefined;
-      let dispatched: ReturnType<McpSession["callTool"]> | undefined;
       const dispatch = () => {
         context.signal.throwIfAborted();
         if (stdio && (acquired.retired || this.stdioNeedsReplacement(acquired)))
@@ -1024,6 +1034,8 @@ export class McpConnector implements ConnectorProvider {
       response = {
         type: "error",
         message: health.message ?? "MCP tool failed",
+        // A later guard rejection cannot vouch for an earlier transport attempt.
+        ...(!dispatched || (admissionRejected && !transportAdmitted) ? { preDispatch: true } : {}),
         ...(health.code ? { code: health.code } : {}),
       };
     } finally {

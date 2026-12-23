@@ -49,7 +49,7 @@ export type T3ControlOutcome =
       ok: false;
       code: "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" | "SERVICE_UNAVAILABLE";
       message: string;
-      /** True only when the request was definitively rejected before reaching the T3 connector. */
+      /** True only when the request was definitively rejected before reaching T3. */
       preDispatch?: boolean;
     };
 
@@ -292,6 +292,7 @@ export function createT3SessionController(deps: {
 
     let result: unknown;
     let errorMessage: string | undefined;
+    let preDispatch = false;
     try {
       for await (const event of deps.connector.execute(
         {
@@ -303,19 +304,25 @@ export function createT3SessionController(deps: {
         context,
       )) {
         if (event.type === "result") result = event.data;
-        if (event.type === "error") errorMessage = event.message;
+        if (event.type === "error") {
+          preDispatch = !errorMessage && event.preDispatch === true && !event.uncertain;
+          errorMessage = event.message;
+        }
       }
     } catch (error) {
+      preDispatch = false;
       errorMessage = error instanceof Error ? error.message : String(error);
     }
 
+    preDispatch = preDispatch && result === undefined;
     const refused = isT3ToolError(result);
-    if (result) await finishT3Control(deps.prisma, dispatch, refused);
+    if (result || preDispatch) await finishT3Control(deps.prisma, dispatch, refused || preDispatch);
     if (errorMessage || !result || refused) {
       return {
         ok: false,
         code: "SERVICE_UNAVAILABLE",
         message: errorMessage || "The T3 server rejected the control request.",
+        ...(preDispatch && { preDispatch: true }),
       };
     }
 

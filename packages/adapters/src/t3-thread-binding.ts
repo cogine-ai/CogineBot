@@ -8,6 +8,7 @@ import {
   runAsSystem,
   runAsTenant,
   settleCollaborationReturnInTransaction,
+  WORK_POOL_EMPTY_LAUNCH,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
@@ -294,13 +295,6 @@ export async function reconcileDisplacedWake(
   await notifyCollaborationNotices(deps.events, notices);
 }
 
-// Keep a standard failure outcome so even a previous worker can finalize the
-// dispatch. Only the first real binding can replace this provisional report.
-const unstartedDelivery = {
-  workPoolDeliveryOutcome: "failed",
-  workPoolDeliveryText: "T3 did not start a run.",
-} as const;
-
 /** T3 can refuse a call using the MCP error flag or an error in the payload. */
 export function isT3ToolError(result: unknown): boolean {
   if (!result || typeof result !== "object") return false;
@@ -539,7 +533,7 @@ export async function recordT3ThreadBinding(
               workPoolConclusionMessageId: null,
               status: { notIn: ["cancelled", "failed"] },
             },
-            select: { id: true, workPoolDeliveryOutcome: true, workPoolDeliveryText: true },
+            select: { id: true },
           });
           if (!dispatch) return;
           if (idle) {
@@ -549,18 +543,9 @@ export async function recordT3ThreadBinding(
                 workPoolDeliveryOutcome: null,
                 workPoolBindings: { none: {} },
               },
-              data: unstartedDelivery,
+              data: WORK_POOL_EMPTY_LAUNCH,
             });
             return;
-          }
-          if (
-            dispatch.workPoolDeliveryOutcome === unstartedDelivery.workPoolDeliveryOutcome &&
-            dispatch.workPoolDeliveryText === unstartedDelivery.workPoolDeliveryText
-          ) {
-            await tx.run.updateMany({
-              where: { id: dispatch.id, ...unstartedDelivery, workPoolBindings: { none: {} } },
-              data: { workPoolDeliveryOutcome: null, workPoolDeliveryText: null },
-            });
           }
           const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
           const notice =

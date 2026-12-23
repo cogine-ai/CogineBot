@@ -331,6 +331,8 @@ export type ConnectorEvent =
       message: string;
       logIds?: string[];
       code?: string;
+      /** Only the connector may confirm that no tool invocation reached the provider. */
+      preDispatch?: true;
       uncertain?: boolean;
       recovery?: Record<string, unknown>;
     };

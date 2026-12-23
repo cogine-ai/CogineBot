@@ -291,9 +291,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
       ).toBe(0);
       expect(t.enqueued).toHaveLength(0);
-      // A previous worker version must also see failure if it takes over finalization.
+      // An older worker can still bind real work. Its settlement must outrank this marker.
       expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
-        workPoolDeliveryOutcome: "failed",
+        workPoolDeliveryOutcome: "no_work",
         workPoolConclusionMessageId: null,
       });
       const retryId = retry
@@ -308,8 +308,8 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         // A late empty launch cannot overwrite a real delivery.
         expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
         expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
-          workPoolDeliveryOutcome: null,
-          workPoolDeliveryText: null,
+          workPoolDeliveryOutcome: "no_work",
+          workPoolConclusionMessageId: null,
         });
       }
       const attempt = await prisma.attempt.create({

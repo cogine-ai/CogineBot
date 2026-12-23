@@ -33,6 +33,7 @@ function makeDeps(
     botMcpAllowAll?: boolean;
     botMcpAllowedTools?: string[];
     executeResult?: unknown;
+    executeError?: Extract<ConnectorEvent, { type: "error" }>;
   } = {},
 ) {
   const identity = cloudIdentity("bot-1", "comp-1");
@@ -127,6 +128,10 @@ function makeDeps(
   const connector = {
     async *execute(call: ConnectorCall): AsyncIterable<ConnectorEvent> {
       executed.push(call);
+      if (options.executeError) {
+        yield options.executeError;
+        return;
+      }
       yield {
         type: "result",
         data: options.executeResult ?? {
@@ -299,6 +304,43 @@ describe("t3-session-control authorization & binding sync", () => {
     });
     expect(deps.bindingUpsert).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { preDispatch: true, uncertain: false, released: true },
+    { preDispatch: false, uncertain: false, released: false },
+    { preDispatch: true, uncertain: true, released: false },
+  ])(
+    "retains recovery unless MCP confirms no dispatch ($preDispatch, $uncertain)",
+    async ({ preDispatch, uncertain, released }) => {
+      const deps = makeDeps({
+        executeError: {
+          type: "error",
+          message: "Request failed",
+          ...(preDispatch ? { preDispatch: true } : {}),
+          uncertain,
+        },
+      });
+      const result = await deps.controller.send(makeBinding(), "Start");
+      expect(result).toMatchObject({ ok: false, message: "Request failed" });
+      expect(deps.reserveControl).toHaveBeenCalledOnce();
+      if (released) {
+        expect(result).toMatchObject({ preDispatch: true });
+        expect(deps.releaseWatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              controlLeaseUntil: null,
+              watching: false,
+              nextCheckAt: null,
+            }),
+          }),
+        );
+      } else {
+        expect(result).not.toHaveProperty("preDispatch");
+        expect(deps.releaseWatch).not.toHaveBeenCalled();
+      }
+      expect(deps.bindingUpsert).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns a conflict without sending a second control to T3", async () => {
     const deps = makeDeps();

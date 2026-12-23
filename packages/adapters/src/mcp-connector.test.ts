@@ -2693,7 +2693,7 @@ describe("plugin MCP dispatch settlement", () => {
         approvalActive = false;
         releaseDns();
       }
-      expect(await second).toMatchObject([{ type: "error" }]);
+      expect(await second).toMatchObject([{ type: "error", preDispatch: true }]);
       expect(checkInTransaction).toHaveBeenCalledTimes(guarded ? 1 : 0);
       expect(checkAtWire).toHaveBeenCalledTimes(withdrawal === "approval at DNS" ? 1 : 0);
       finish();
@@ -2880,6 +2880,7 @@ describe("cloud T3 discovery cache", () => {
       }
       expect(secondSendEvents[0]).toMatchObject({
         type: "error",
+        preDispatch: true,
         message: "MCP tool is not enabled for this space",
       });
       expect(sendCalls).toBe(1);
