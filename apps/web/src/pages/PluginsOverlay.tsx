@@ -541,10 +541,12 @@ export function PluginsOverlay({
     [connectedApps],
   );
   const extraAllBundlesCount = appBundleStates.filter(
-    (bundle) => !catalogAppIds.has(bundle.manifest.iconId),
+    (bundle) => !bundle.manifest.catalogAppId || !catalogAppIds.has(bundle.manifest.catalogAppId),
   ).length;
   const extraConnectedBundlesCount = appBundleStates.filter(
-    (bundle) => bundle.connected && !connectedCatalogAppIds.has(bundle.manifest.iconId),
+    (bundle) =>
+      bundle.connected &&
+      (!bundle.manifest.catalogAppId || !connectedCatalogAppIds.has(bundle.manifest.catalogAppId)),
   ).length;
   const detailTitle = detailApp?.name;
   const detailIconId = detailApp?.id;

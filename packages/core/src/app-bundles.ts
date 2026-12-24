@@ -20,6 +20,8 @@ export interface AppBundleManifest {
   readonly appKey: string;
   readonly displayName: string;
   readonly iconId: string;
+  /** Canonical connection-catalog app ID when this bundle represents the same app as a catalog tile. */
+  readonly catalogAppId?: string;
   readonly category: AppBundleCategory;
   readonly summary: string;
   readonly facets: {
@@ -41,6 +43,7 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
     appKey: "feishu",
     displayName: "Feishu / Lark",
     iconId: "feishulark",
+    catalogAppId: "feishulark",
     category: "collaboration",
     summary: "Chat channel, group bots, docs, sheets, and bitable tools",
     facets: {
@@ -57,6 +60,7 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
     appKey: "notion",
     displayName: "Notion",
     iconId: "notion",
+    catalogAppId: "notion",
     category: "knowledge",
     summary: "Pages, databases, and workspace knowledge search via MCP",
     facets: {
@@ -72,6 +76,7 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
     appKey: "linear",
     displayName: "Linear",
     iconId: "linear",
+    catalogAppId: "linear",
     category: "engineering",
     summary: "Issue tracking, cycles, and project workflows via MCP",
     facets: {
