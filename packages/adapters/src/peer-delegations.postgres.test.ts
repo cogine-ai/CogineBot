@@ -737,8 +737,8 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         await finishT3Control(prisma, call!, false);
         return call!;
       };
-      const send = async (runId: string, requestRunId?: string) => {
-        const call = await dispatch("t3_thread_send");
+      const send = async (runId: string, requestRunId?: string, unbound = false) => {
+        const call = unbound ? undefined : await dispatch("t3_thread_send");
         return () =>
           recordT3ThreadBinding(deps, {
             ...scope,
@@ -923,6 +923,107 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(inbox[0]?.received).toMatchObject(
         adopted ? { text: "Final report" } : { outcomeUnknown: true },
       );
+    });
+
+    it.each(["active", "pending", "unbound", "in order"] as const)(
+      "keeps the first registered peer when two requests share one T3 run (%s)",
+      async (phase) => {
+        const { f, peer, binding, deps, state, send, stop } = await peerSends();
+        const server = await registerT3Server(binding);
+        const other = await f.start((await f.request("Check the other change")).id);
+        const first = await send("shared", peer.id, phase === "unbound");
+        const second = await send("shared", other.id);
+        const [accept, displaced, recipient, waiting] =
+          phase === "in order"
+            ? ([first, second, peer, other] as const)
+            : ([second, first, other, peer] as const);
+        if (phase === "pending") await stop("prior");
+        await accept();
+        const before = await state();
+        await Promise.all([displaced(), displaced()]);
+        expect(await state()).toEqual(before);
+        for (const request of [waiting, recipient]) {
+          await f.finish(request.id);
+          await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.", "status");
+        }
+        const early = await f.coderInbox();
+        expect(early).toHaveLength(1);
+        expect(early[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+        expect(early[0]?.run.sourceMessage?.replyToMessageId).toBe(waiting.collaborationMessageId);
+        if (phase === "pending") await reconcileT3Send(deps, before, async () => true);
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "completed",
+            latestRunId: "shared",
+            activeRunId: null,
+            pending: null,
+            latestMessage: null,
+          },
+          { serverRevision: server.revision },
+        );
+        const result = await f.finish((await state()).wakeRunId!);
+        await returnDeferredPeerOutcome(f.deps, result, f.tester.bot, {
+          continuationBindingId: binding.id,
+          outcome: { text: "Confirmed report", intent: "result" },
+        });
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(2);
+        expect(inbox[1]?.run.sourceMessage?.replyToMessageId).toBe(
+          recipient.collaborationMessageId,
+        );
+        expect(inbox[1]?.received?.text).toBe("Confirmed report");
+      },
+    );
+
+    it("keeps a started report linked after its watch moves to another peer", async () => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      const server = await registerT3Server(binding);
+      const late = await send("first", peer.id);
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
+      const wake = await f.start((await state()).wakeRunId!);
+      const recipient = await f.start((await f.request("Check the other change")).id);
+      await (await send("second", recipient.id))();
+      const before = await state();
+      expect(await servedPeerRequest(prisma, wake, binding.id)).toBeUndefined();
+      await Promise.all([late(), late()]);
+      expect((await servedPeerRequest(prisma, wake, binding.id))?.request.id).toBe(peer.id);
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      expect(await f.coderInbox()).toEqual([]);
+      await prisma.message.create({
+        data: {
+          threadId: peer.threadId,
+          runId: wake.id,
+          seq: 701,
+          role: "bot",
+          blocks: [{ kind: "text", text: "Verified the first run." }],
+        },
+      });
+      await f.finish(wake.id);
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toBe("Verified the first run.");
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+      expect(await state()).toEqual(before);
+      expect((await state()).requestRunId).toBe(recipient.id);
     });
 
     async function completedPeerSend(scenario: string) {

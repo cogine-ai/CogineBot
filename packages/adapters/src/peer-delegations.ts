@@ -25,7 +25,7 @@ import {
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
-import { isT3PendingWake } from "./t3-thread-wake.js";
+import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 
 /**
  * A teammate request whose recipient handed the work to its own executor. Its run is finished,
@@ -144,9 +144,26 @@ export async function servedPeerRequest(
         }
       : undefined;
   }
+  // A receipt may have attached a peer since this wake started. Its binding
+  // may now serve a different request, so read the address from the wake itself.
+  const t3Wake = run.trigger === "cloud_agent" && t3WakeBindingId(run.clientNonce);
+  if (!requestId && t3Wake) {
+    const { id, spaceId, userId, threadId, botId } = run;
+    const wake = await prisma.run.findFirst({
+      where: { id, spaceId, userId, threadId, botId },
+      select: { peerRequestRunId: true },
+    });
+    requestId = wake?.peerRequestRunId;
+  }
   if (!requestId && continuationBindingId) {
+    // Older wakes carry the return address only on their original binding.
     const binding = await prisma.t3ThreadBinding.findFirst({
-      where: { id: continuationBindingId, botId: run.botId, spaceId: run.spaceId },
+      where: {
+        id: continuationBindingId,
+        botId: run.botId,
+        spaceId: run.spaceId,
+        ...(t3Wake && { wakeRunId: run.id }),
+      },
       select: { requestRunId: true },
     });
     requestId = binding?.requestRunId;

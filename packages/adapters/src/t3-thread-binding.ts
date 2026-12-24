@@ -269,9 +269,9 @@ async function scheduleWatch(
   });
 }
 
-// Settling clears the binding's wake pointer, but the terminal run is still
-// keyed by binding and executor run. Let the ordinary outcome job deliver it.
-async function linkSettledPeerWake(
+// A started terminal report can outlive the binding's wake pointer. Link its
+// own run so the ordinary outcome job can finish delivery after a handoff.
+async function linkPeerReport(
   tx: Prisma.TransactionClient,
   scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
   bindingId: string,
@@ -284,15 +284,19 @@ async function linkSettledPeerWake(
   const nonces = Array.from({ length: T3_WAKE_MAX_ATTEMPTS }, (_, index) =>
     t3WakeAttemptNonce(bindingId, `terminal:${runId}`, index + 1),
   );
+  const eligible = {
+    ...scope,
+    trigger: "cloud_agent",
+    createdAt: { gte: request.createdAt },
+    receivedOutsideMessage: false,
+    memberGrant: null,
+  };
+  const reportable = [
+    { status: "completed" },
+    { status: { in: [...ACTIVE_RUN_STATUSES] }, startedAt: { not: null } },
+  ];
   const attempts = await tx.run.findMany({
-    where: {
-      ...scope,
-      trigger: "cloud_agent",
-      clientNonce: { in: nonces },
-      createdAt: { gte: request.createdAt },
-      receivedOutsideMessage: false,
-      memberGrant: null,
-    },
+    where: { ...eligible, clientNonce: { in: nonces }, OR: [...reportable, { status: "failed" }] },
     select: {
       id: true,
       status: true,
@@ -310,11 +314,17 @@ async function linkSettledPeerWake(
     )
       return false;
     if (attempt.status === "failed") continue;
-    if (attempt.status !== "completed") return false;
     if (attempt.peerRequestRunId === request.id) return true;
     if (request.collaborationStatus !== "waiting_peer") return false;
     const attached = await tx.run.updateMany({
-      where: { id: attempt.id, peerRequestRunId: null, botOutcomeReturnedAt: null },
+      where: {
+        ...eligible,
+        id: attempt.id,
+        t3WakeServerRevision: attempt.t3WakeServerRevision,
+        peerRequestRunId: null,
+        botOutcomeReturnedAt: null,
+        OR: reportable,
+      },
       data: { peerRequestRunId: request.id },
     });
     return attached.count === 1;
@@ -713,14 +723,25 @@ export async function recordT3ThreadBinding(
         (connection && matchesT3Connection(connection, pending.serverRevision)))
         ? pending
         : undefined;
+    const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
+    // Two requests can steer one run. Only the first registered recipient can
+    // receive its report, regardless of the order in which receipts arrive.
+    const recipient =
+      pending && pending.runId === runId
+        ? pending.requestRunId
+        : sameRun && previous.watching
+          ? oldId
+          : undefined;
+    const claimedByOther = request && recipient && recipient !== request.id;
     // A pending or registered successor owns its own timeline. Report an accepted
     // send separately without changing that timeline or borrowing its output.
-    const reportDisplaced = async (dispatch: T3ControlDispatch) => {
+    const reportDisplaced = async () => {
+      const { dispatch } = input;
       if (
         !send ||
         !runId ||
         !previous ||
-        previous.id !== dispatch.id ||
+        (dispatch ? previous.id !== dispatch.id : !requestRunId) ||
         previous.workPoolRunId ||
         input.workPoolRunId ||
         input.workPoolWakeBindingId ||
@@ -728,16 +749,19 @@ export async function recordT3ThreadBinding(
         !(await lockReachableBinding(tx, scope))
       )
         return;
-      const clientNonce = `t3-unverified:${previous.id}:${dispatch.controlSequence}`;
+      // A first send can leave before the other request creates the binding.
+      const key = dispatch?.controlSequence ?? `peer:${requestRunId}`;
+      const clientNonce = `t3-unverified:${previous.id}:${key}`;
       const existing = await tx.message.findUnique({
         where: { threadId_clientNonce: { threadId: scope.threadId, clientNonce } },
         select: { id: true },
       });
       if (existing) return;
       if (
+        !claimedByOther &&
         request &&
         connection &&
-        (await linkSettledPeerWake(tx, scope, previous.id, runId, request, connection))
+        (await linkPeerReport(tx, scope, previous.id, runId, request, connection))
       ) {
         return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
       }
@@ -766,12 +790,12 @@ export async function recordT3ThreadBinding(
       }
       return { displaced: true, notices: [notice] };
     };
-    const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
+    if (claimedByOther) return reportDisplaced();
     // A completed report can outlive its wake pointer. Claim only that report
     // before handling a pending successor, without reopening the stopped watch.
     if (request && sameRun && previous.terminalRunId === runId) {
       if (!requestRunId || !input.dispatch) return;
-      if (!previous.wakeRunId) return reportDisplaced(input.dispatch);
+      if (!previous.wakeRunId) return reportDisplaced();
     }
     const firstRequest = !oldId && sameRun ? requestRunId : undefined;
     // Check before either path can adopt a return address. A live watch can
@@ -779,7 +803,7 @@ export async function recordT3ThreadBinding(
     if (firstRequest && previous) {
       if (!input.dispatch) return;
       if (!connection || (environmentId && previous.environmentId !== environmentId))
-        return reportDisplaced(input.dispatch);
+        return reportDisplaced();
       if (previous.wakeRunId) {
         const wake = await tx.run.findFirst({
           where: {
@@ -796,7 +820,7 @@ export async function recordT3ThreadBinding(
           wake?.t3WakeServerRevision == null ||
           !matchesT3Connection(connection, wake.t3WakeServerRevision)
         )
-          return reportDisplaced(input.dispatch);
+          return reportDisplaced();
       }
     }
     // A control dispatched before the pending receipt was saved can still finish late.
@@ -809,7 +833,7 @@ export async function recordT3ThreadBinding(
         previous.interruptedRunId === runId
       )
         return;
-      return reportDisplaced(input.dispatch);
+      return reportDisplaced();
     }
     const linkEarlyWake = async () => {
       if (!firstRequest || !previous?.wakeRunId) return;
@@ -900,7 +924,7 @@ export async function recordT3ThreadBinding(
           // A read can advance the watch while a newer control is still undecided.
           // The waiting peer is owed a result even if that control is refused.
           if (applied < sequence && !requestRunId) return;
-          return reportDisplaced(input.dispatch);
+          return reportDisplaced();
         }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
         if (requestRunId && requestRunId !== oldId) {
