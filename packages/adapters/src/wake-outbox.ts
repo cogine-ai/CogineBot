@@ -74,6 +74,7 @@ export async function createOutboxWakeRun(
     origin?: string;
     holdingId?: string | null;
     workPoolSourceRunId?: string | null;
+    t3WakeServerRevision?: number | null;
     peerRequestRunId?: string | null;
     ownerMessageIds?: string[];
     workPoolScope?: string | null;
@@ -110,6 +111,7 @@ export async function createOutboxWakeRun(
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
       ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
       clientNonce: input.clientNonce,
+      t3WakeServerRevision: input.t3WakeServerRevision,
     },
   });
   return run.id;

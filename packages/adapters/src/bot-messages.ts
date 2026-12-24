@@ -335,6 +335,8 @@ export async function messageBot(
   options?: {
     allowTerminalSource?: boolean;
     outcomeUnknown?: boolean;
+    /** A direct return can be superseded by a displaced receipt up to the delivery lock. */
+    directPeerOutcome?: { report: string };
     returnToMessageId?: string;
     servedRequest?: Parameters<typeof loadPeerSourceContexts>[1];
     workPoolSource?: { workerId: WorkPoolRun["workerId"]; fence: number; bindingId?: string };
@@ -450,20 +452,6 @@ export async function messageBot(
       note: `Already sent to ${target.name} in this turn; it was not sent again.`,
     }) as const;
 
-  const outboundBlock: MessageBlock = {
-    kind: "bot_message_sent",
-    ...(options?.outcomeUnknown && { outcomeUnknown: true }),
-    toBotId: target.id,
-    toBotName: target.name,
-    text: message,
-    intent,
-    ...(handoff ? { handoff } : {}),
-    ...((intent === "result" || intent === "status") && request?.returnToMessageId
-      ? { requestReceiptId: request.returnToMessageId }
-      : {}),
-    ...(requestHoldingId ? { holdingId: requestHoldingId } : {}),
-    deliveryStatus: "waiting_peer",
-  };
   let committed:
     | {
         ok: true;
@@ -472,6 +460,7 @@ export async function messageBot(
         requestId: string;
         targetEventSeq: number;
         senderEventSeq: number;
+        delivered: string;
         workPoolReportStatus?: string;
         settlement?: Awaited<ReturnType<typeof settleCollaborationReturnInTransaction>>;
       }
@@ -526,9 +515,51 @@ export async function messageBot(
             return { ok: true as const, replayed: true as const, blocks: already.blocks };
         }
 
+        const senderStillRunning = await tx.run.findFirst({
+          where: {
+            id: run.id,
+            spaceId: run.spaceId,
+            threadId: run.threadId,
+            botId: run.botId,
+            userId: run.userId,
+            status: options?.allowTerminalSource
+              ? { in: ["completed", "failed", "cancelled"] }
+              : "running",
+          },
+          select: {
+            id: true,
+            trigger: true,
+            collaborationStatus: true,
+            origin: true,
+            status: true,
+            peerOutcomeText: true,
+          },
+        });
+        if (!senderStillRunning)
+          return { ok: false as const, error: "source run is no longer active" };
+
+        // A late registration either links a report or records an unknown outcome.
+        // Decide both under the same Space lock that claims the delivery key.
+        const direct = options?.directPeerOutcome;
+        if (
+          direct &&
+          senderStillRunning.status === "completed" &&
+          (await deferPeerOutcome(tx, run.id))
+        )
+          return { ok: false as const, error: "outcome_deferred" };
+        const missing =
+          direct &&
+          senderStillRunning.origin === "bot_peer" &&
+          senderStillRunning.peerOutcomeText === "";
+        const delivered = missing
+          ? [direct.report, missingPeerReport(sender.name)].filter(Boolean).join("\n\n")
+          : message;
+        const deliveredIntent = missing ? "result" : intent;
+        const outcomeUnknown = missing || options?.outcomeUnknown;
+
         // A live turn, its wake and automatic recovery have different tool keys.
         // They all hold the same thread locks here. Only one can answer this receipt.
-        if (intent === "result" && request?.returnToMessageId) {
+        if (deliveredIntent === "result" && request?.returnToMessageId) {
           const answered = await tx.message.findFirst({
             where: {
               threadId: targetThreadId,
@@ -545,22 +576,6 @@ export async function messageBot(
           if (answered)
             return { ok: true as const, replayed: true as const, alreadyAnswered: true };
         }
-
-        const senderStillRunning = await tx.run.findFirst({
-          where: {
-            id: run.id,
-            spaceId: run.spaceId,
-            threadId: run.threadId,
-            botId: run.botId,
-            userId: run.userId,
-            status: options?.allowTerminalSource
-              ? { in: ["completed", "failed", "cancelled"] }
-              : "running",
-          },
-          select: { id: true, trigger: true, collaborationStatus: true, origin: true },
-        });
-        if (!senderStillRunning)
-          return { ok: false as const, error: "source run is no longer active" };
 
         // A recall can settle the original request while its automatic reply is queued.
         if (
@@ -596,6 +611,20 @@ export async function messageBot(
         if (!stillAddressable)
           return { ok: false as const, error: `${target.name} is no longer available` };
 
+        const outboundBlock: MessageBlock = {
+          kind: "bot_message_sent",
+          ...(outcomeUnknown && { outcomeUnknown: true }),
+          toBotId: target.id,
+          toBotName: target.name,
+          text: delivered,
+          intent: deliveredIntent,
+          ...(handoff ? { handoff } : {}),
+          ...((intent === "result" || intent === "status") && request?.returnToMessageId
+            ? { requestReceiptId: request.returnToMessageId }
+            : {}),
+          ...(requestHoldingId ? { holdingId: requestHoldingId } : {}),
+          deliveryStatus: "waiting_peer",
+        };
         // Echo into the sender's chat in the same transaction so a failed notify
         // cannot leave one side delivered and the other blank.
         const outbound = await createThreadMessageInTransaction(tx, {
@@ -609,12 +638,12 @@ export async function messageBot(
         });
         const inboundBlock: MessageBlock = {
           kind: "bot_message_received",
-          ...(options?.outcomeUnknown && { outcomeUnknown: true }),
+          ...(outcomeUnknown && { outcomeUnknown: true }),
           fromBotId: sender.id,
           fromBotName: sender.name,
-          text: message,
+          text: delivered,
           hop,
-          intent,
+          intent: deliveredIntent,
           ...(handoff ? { handoff } : {}),
           returnToMessageId: outbound.id,
         };
@@ -666,8 +695,8 @@ export async function messageBot(
             ...scope,
             prompt: buildBotMessageWakePrompt({
               from: sender,
-              text: message,
-              intent,
+              text: delivered,
+              intent: deliveredIntent,
               handoff,
               messageId: inbound.id,
             }),
@@ -743,6 +772,7 @@ export async function messageBot(
           requestId: outbound.id,
           targetEventSeq: inboundEvent.seq,
           senderEventSeq: outboundEvent.seq,
+          delivered,
           workPoolReportStatus,
           settlement,
         };
@@ -806,7 +836,7 @@ export async function messageBot(
     ok: true as const,
     botId: target.id,
     name: target.name,
-    delivered: message,
+    delivered: committed.delivered,
     ...(expectsReply && { requestId: committed.requestId }),
     ...(committed.workPoolReportStatus && { workPoolReportStatus: committed.workPoolReportStatus }),
     note: handoff
@@ -874,6 +904,13 @@ async function isCancelledDelivery(
   return run?.collaborationStatus === "policy_disabled";
 }
 
+// The caller holds the Space lifecycle lock shared with T3 registration.
+async function deferPeerOutcome(tx: Prisma.TransactionClient, runId: string) {
+  if (!(await peerRequestWorkInFlight(tx, runId))) return false;
+  await markBotOutcomeReturned(tx, runId);
+  return true;
+}
+
 /** Return a delegated run's terminal outcome unless it already sent one explicitly. */
 export async function returnBotMessageOutcome(
   deps: PeerDispatchDeps,
@@ -898,7 +935,6 @@ export async function returnBotMessageOutcome(
       status: true,
       workPoolReportStatus: true,
       peerRequestRunId: true,
-      peerOutcomeText: true,
     },
   });
   if (current?.collaborationStatus === "policy_disabled") {
@@ -911,10 +947,7 @@ export async function returnBotMessageOutcome(
     return true;
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
-  // A displaced T3 receipt leaves an explicit empty outcome for this request.
-  // Its original transcript may only say that work was dispatched.
-  const missing = current?.origin === "bot_peer" && current.peerOutcomeText === "";
-  const outcomeText = missing ? "" : text.trim();
+  const outcomeText = text.trim();
   if (current?.origin === "external_agent") return finish();
   const sourceRun = {
     ...run,
@@ -931,18 +964,9 @@ export async function returnBotMessageOutcome(
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },
   });
-  if (current?.status === "completed") {
-    // A T3 rebind must see either the deferred wait or a request with no work left to defer.
-    const deferred = await deps.prisma.$transaction(async (tx) => {
-      await lockSpaceLifecycle(tx, run.spaceId);
-      if (!(await peerRequestWorkInFlight(tx, run.id))) return false;
-      await markBotOutcomeReturned(tx, run.id);
-      return true;
-    });
-    if (deferred) return true;
-  }
-  for (const source of sources) {
-    const alreadyReturned = sent.some((message) =>
+  const replies = sources.map((source) => ({
+    source,
+    alreadyReturned: sent.some((message) =>
       (Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : []).some(
         (block) =>
           block.kind === "bot_message_sent" &&
@@ -952,7 +976,21 @@ export async function returnBotMessageOutcome(
             ? block.requestReceiptId === source.returnToMessageId
             : sources.length === 1),
       ),
-    );
+    ),
+  }));
+  // Unanswered direct requests decide in the delivery transaction. Preserve
+  // deferral for explicit answers and other turns without a direct return.
+  if (
+    current?.status === "completed" &&
+    (current.origin !== "bot_peer" || replies.every(({ alreadyReturned }) => alreadyReturned))
+  ) {
+    const deferred = await deps.prisma.$transaction(async (tx) => {
+      await lockSpaceLifecycle(tx, run.spaceId);
+      return deferPeerOutcome(tx, run.id);
+    });
+    if (deferred) return true;
+  }
+  for (const { source, alreadyReturned } of replies) {
     if (alreadyReturned && !report) continue;
     const outcomeUnknown = !alreadyReturned && !outcomeText;
     const message = [report, outcomeUnknown ? missingPeerReport(sender.name) : outcomeText]
@@ -965,7 +1003,7 @@ export async function returnBotMessageOutcome(
       {
         bot_id: source.fromBotId,
         message,
-        intent: alreadyReturned && report ? "status" : missing ? "result" : intent,
+        intent: alreadyReturned && report ? "status" : intent,
         deliveryKey:
           sources.length === 1
             ? `auto-outcome:${run.id}`
@@ -974,10 +1012,13 @@ export async function returnBotMessageOutcome(
       {
         allowTerminalSource: true,
         returnToMessageId: source.returnToMessageId,
+        ...(!alreadyReturned &&
+          current?.origin === "bot_peer" && { directPeerOutcome: { report } }),
         outcomeUnknown,
       },
     );
     if (!outcome.ok) {
+      if (outcome.error === "outcome_deferred") return true;
       if (outcome.error !== "policy_disabled") return false;
       await settlePeerDelivery(deps, run.id, "policy_disabled");
       return true;

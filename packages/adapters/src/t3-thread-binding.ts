@@ -277,6 +277,7 @@ async function linkSettledPeerWake(
   bindingId: string,
   runId: string,
   request: { id: string; createdAt: Date; collaborationStatus: string | null },
+  server: Parameters<typeof matchesT3Connection>[0],
 ) {
   // An executor ID ending in a retry suffix is ambiguous after the pointer is gone.
   if (/#\d+$/.test(runId)) return false;
@@ -292,11 +293,21 @@ async function linkSettledPeerWake(
       receivedOutsideMessage: false,
       memberGrant: null,
     },
-    select: { id: true, status: true, clientNonce: true, peerRequestRunId: true },
+    select: {
+      id: true,
+      status: true,
+      clientNonce: true,
+      peerRequestRunId: true,
+      t3WakeServerRevision: true,
+    },
   });
   for (const nonce of nonces) {
     const attempt = attempts.find((row) => row.clientNonce === nonce);
-    if (!attempt || (attempt.peerRequestRunId && attempt.peerRequestRunId !== request.id))
+    if (
+      attempt?.t3WakeServerRevision == null ||
+      !matchesT3Connection(server, attempt.t3WakeServerRevision) ||
+      (attempt.peerRequestRunId && attempt.peerRequestRunId !== request.id)
+    )
       return false;
     if (attempt.status === "failed") continue;
     if (attempt.status !== "completed") return false;
@@ -380,19 +391,18 @@ const pendingSendSchema = z.object({
   ownerMessageIds: z.array(z.string()),
 });
 
-/** A grant edit between sends need not split one run across two owners. */
-async function sameT3Connection(
+/** An endpoint change can reuse a server, thread and run ID. Only policy edits preserve continuity. */
+async function receiptConnection(
   tx: Prisma.TransactionClient,
   { spaceId, userId, serverId }: T3BindingInput,
-  first: number,
-  second: number,
+  revision: number | undefined,
 ) {
-  if (first === second) return true;
+  if (revision == null) return;
   const server = await tx.mcpServer.findFirst({
     where: { id: serverId, spaceId, userId, enabled: true },
     select: { revision: true, t3PolicyFrom: true, t3PolicyThrough: true },
   });
-  return !!server && matchesT3Connection(server, first) && matchesT3Connection(server, second);
+  return server && matchesT3Connection(server, revision) ? server : undefined;
 }
 
 /** A negative result requires a read of the original session. A transient failure stays pending. */
@@ -688,6 +698,10 @@ export async function recordT3ThreadBinding(
     const pending = previous?.pendingSend
       ? pendingSendSchema.safeParse(previous.pendingSend).data
       : undefined;
+    const connection =
+      send && (request || (pending && pending.serverRevision !== deps.serverRevision))
+        ? await receiptConnection(tx, input, deps.serverRevision)
+        : undefined;
     const samePending =
       send &&
       !input.workPoolRunId &&
@@ -695,7 +709,8 @@ export async function recordT3ThreadBinding(
       pending.runId === runId &&
       (!environmentId || environmentId === previous?.environmentId) &&
       deps.serverRevision != null &&
-      (await sameT3Connection(tx, input, pending.serverRevision, deps.serverRevision))
+      (pending.serverRevision === deps.serverRevision ||
+        (connection && matchesT3Connection(connection, pending.serverRevision)))
         ? pending
         : undefined;
     // A pending or registered successor owns its own timeline. Report an accepted
@@ -719,7 +734,11 @@ export async function recordT3ThreadBinding(
         select: { id: true },
       });
       if (existing) return;
-      if (request && (await linkSettledPeerWake(tx, scope, previous.id, runId, request))) {
+      if (
+        request &&
+        connection &&
+        (await linkSettledPeerWake(tx, scope, previous.id, runId, request, connection))
+      ) {
         return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
       }
       if (request && !requestRunId) return;
@@ -750,9 +769,21 @@ export async function recordT3ThreadBinding(
     const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
     // A completed report can outlive its wake pointer. Claim only that report
     // before handling a pending successor, without reopening the stopped watch.
-    if (request && sameRun && previous.terminalRunId === runId && !previous.wakeRunId) {
+    if (request && sameRun && previous.terminalRunId === runId) {
       if (!requestRunId || !input.dispatch) return;
-      return reportDisplaced(input.dispatch);
+      if (!previous.wakeRunId) return reportDisplaced(input.dispatch);
+      if (!oldId) {
+        const wake = await tx.run.findFirst({
+          where: { ...scope, id: previous.wakeRunId, trigger: "cloud_agent" },
+          select: { t3WakeServerRevision: true },
+        });
+        if (
+          !connection ||
+          wake?.t3WakeServerRevision == null ||
+          !matchesT3Connection(connection, wake.t3WakeServerRevision)
+        )
+          return reportDisplaced(input.dispatch);
+      }
     }
     // A control dispatched before the pending receipt was saved can still finish late.
     if (previous?.pendingSend && !samePending) {
@@ -1325,7 +1356,7 @@ export async function applyT3Observation(
   deps: T3WatchDeps,
   bindingId: string,
   observation: T3Observation,
-  options: { pushHealthy?: boolean; observedBindingAt?: Date } = {},
+  options: { pushHealthy?: boolean; observedBindingAt?: Date; serverRevision?: number } = {},
 ): Promise<T3ApplyResult | undefined> {
   const committed = await deps.prisma.$transaction(async (tx) => {
     const endedByStop =
@@ -1411,6 +1442,7 @@ export async function applyT3Observation(
         binding,
         clientNonce,
         buildT3WakePrompt(binding, wake, observation, messages.deliver),
+        options.serverRevision,
       );
       // A new event replaces one still undelivered: the Bot reads the thread as it is now.
       if (wakeRunId) delivery = { wakeKey: wake.key, wakeRunId, wakeAttempts: 1 };

@@ -1017,6 +1017,8 @@ model Run {
   botOutcomeReturnedAt DateTime?
   /// Terminal report for this continuation, available to the parent request before delivery.
   peerOutcomeText      String?
+  /// MCP revision that supplied this T3 wake. Older reports without provenance cannot be reassigned.
+  t3WakeServerRevision Int?
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?

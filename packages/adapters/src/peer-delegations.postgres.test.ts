@@ -613,13 +613,36 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     },
   );
 
+  function registerT3Server(binding: { serverId: string; spaceId: string; userId: string }) {
+    return prisma.mcpServer.create({
+      data: {
+        id: binding.serverId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        name: "Test T3",
+        slug: "t3",
+        transport: "http",
+        revision: 7,
+      },
+    });
+  }
+
   it.each([false, true])(
     "receives an early T3 result on the first peer send (owner replied first: %s)",
     async (overlap) => {
       const f = await fixture();
       const request = await f.start((await f.request()).id);
-      const binding = await f.binding(f.tester, { status: "idle", watching: false });
-      const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() } };
+      const binding = await f.binding(f.tester, {
+        status: "idle",
+        watching: false,
+        serverId: randomUUID(),
+      });
+      const server = await registerT3Server(binding);
+      const deps = {
+        ...f.deps,
+        events: { ...f.deps.events, append: vi.fn() },
+        serverRevision: server.revision,
+      };
       const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
       await finishT3Control(prisma, dispatch!, false);
       const send = {
@@ -633,14 +656,19 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       };
       const owner = overlap ? await beginT3Control(prisma, binding, "t3_thread_send") : undefined;
       if (owner) await finishT3Control(prisma, owner, false);
-      await applyT3Observation(deps, binding.id, {
-        source: "push",
-        status: "completed",
-        latestRunId: "first",
-        activeRunId: null,
-        pending: null,
-        latestMessage: null,
-      });
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "push",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
       const where = { id: binding.id };
       const { wakeRunId } = await prisma.t3ThreadBinding.findUniqueOrThrow({ where });
       expect(wakeRunId).toBeTruthy();
@@ -797,16 +825,33 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
 
     async function completedPeerSend(scenario: string) {
       const { f, peer, binding, deps, state, send, stop } = await peerSends();
+      let server = await registerT3Server(binding);
       const late = await send("first", peer.id);
+      if (scenario === "replacement" || scenario === "policy only") {
+        server = await prisma.mcpServer.update({
+          where: { id: binding.serverId },
+          data: {
+            revision: 8,
+            ...(scenario === "policy only"
+              ? { t3PolicyFrom: 7, t3PolicyThrough: 8 }
+              : { endpoint: "https://replacement.example.test" }),
+          },
+        });
+      }
       if (scenario !== "early") await (await send("first"))();
-      await applyT3Observation(deps, binding.id, {
-        source: "push",
-        status: "completed",
-        latestRunId: "first",
-        activeRunId: null,
-        pending: null,
-        latestMessage: null,
-      });
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
       if (scenario === "retry") {
         await prisma.run.update({
           where: { id: (await state()).wakeRunId! },
@@ -849,6 +894,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       "recalled",
       "no report",
       "deferred",
+      "policy only",
     ] as const)(
       "returns the matching completed wake to a late peer exactly once (%s)",
       async (scenario) => {
@@ -896,31 +942,88 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
-    it.each(["older", "claimed", "steered"] as const)(
-      "never borrows a terminal report marked %s for a late peer",
-      async (scenario) => {
-        const { f, peer, state, late, before, wake, reconciler } =
-          await completedPeerSend(scenario);
-        await prisma.run.update({
-          where: { id: wake },
-          data:
-            scenario === "older"
-              ? { createdAt: new Date(peer.createdAt.getTime() - 1) }
-              : scenario === "claimed"
-                ? { peerRequestRunId: "another-request" }
-                : { receivedOutsideMessage: true },
-        });
-        await late();
+    it.each([
+      "older",
+      "claimed",
+      "steered",
+      "replacement",
+      "previous connection",
+      "legacy",
+      "disconnected",
+    ] as const)("never borrows a terminal report marked %s for a late peer", async (scenario) => {
+      const { f, peer, state, late, before, wake, reconciler } = await completedPeerSend(scenario);
+      if (scenario === "disconnected") {
+        await prisma.mcpServer.delete({ where: { id: before.serverId } });
+      } else if (scenario !== "replacement") {
+        const change = {
+          older: { createdAt: new Date(peer.createdAt.getTime() - 1) },
+          claimed: { peerRequestRunId: "another-request" },
+          steered: { receivedOutsideMessage: true },
+          "previous connection": { t3WakeServerRevision: 6 },
+          legacy: { t3WakeServerRevision: null },
+        };
+        await prisma.run.update({ where: { id: wake }, data: change[scenario] });
+      }
+      await late();
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      await reconciler.reconcileOnce();
+      expect(await state()).toEqual(before);
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received).toMatchObject({
+        intent: "result",
+        outcomeUnknown: true,
+        text: expect.stringContaining("outcome is unknown"),
+      });
+    });
+
+    it.each([
+      ["reading messages", "replacement"],
+      ["resolving target", "replacement"],
+      ["reading messages", "settled"],
+      ["resolving target", "settled"],
+    ] as const)(
+      "honors late registration while the return worker is %s (%s)",
+      async (phase, scenario) => {
+        const { f, peer, state, late, before, reconciler } = await completedPeerSend(scenario);
         await f.finish(peer.id);
-        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        // Let registration commit between the initial snapshot and the delivery lock.
+        const register = vi.fn(late);
+        const worker = prisma.$extends({
+          query: {
+            message: {
+              async findMany({ args, query }) {
+                if (phase === "reading messages" && !register.mock.calls.length) await register();
+                return query(args);
+              },
+            },
+            bot: {
+              async findMany({ args, query }) {
+                if (phase === "resolving target" && !register.mock.calls.length) await register();
+                return query(args);
+              },
+            },
+          },
+        });
+        await returnBotMessageOutcome(
+          { ...f.deps, prisma: worker as unknown as PrismaClient },
+          peer,
+          f.tester.bot,
+          "Dispatched.",
+          "status",
+        );
+        expect(register).toHaveBeenCalledTimes(1);
+        await reconciler.reconcileOnce();
         await reconciler.reconcileOnce();
         expect(await state()).toEqual(before);
         const inbox = await f.coderInbox();
         expect(inbox).toHaveLength(1);
         expect(inbox[0]?.received).toMatchObject({
           intent: "result",
-          outcomeUnknown: true,
-          text: expect.stringContaining("outcome is unknown"),
+          ...(scenario === "replacement"
+            ? { outcomeUnknown: true, text: expect.stringContaining("outcome is unknown") }
+            : { text: "Verified the first run." }),
         });
       },
     );

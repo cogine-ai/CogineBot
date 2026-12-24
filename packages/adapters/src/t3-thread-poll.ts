@@ -212,7 +212,7 @@ export type T3ReadDispatchCheck = (
 ) => Promise<void>;
 
 type T3ThreadReadOutcome =
-  | { ok: true; data: unknown }
+  | { ok: true; data: unknown; serverRevision?: number }
   | { ok: false; reason: string; blockedByRule?: true; paused?: true; computerOffline?: true };
 
 export type T3ThreadReader = (
@@ -371,7 +371,7 @@ export function createT3ThreadReader(deps: {
           outcome =
             data === undefined
               ? { ok: false, reason: "The T3 server returned an error." }
-              : { ok: true, data };
+              : { ok: true, data, serverRevision: server.revision };
         }
       }
     } catch (error) {
@@ -440,6 +440,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
           deps.readThread,
           binding,
           observation.activeRunId ?? observation.latestRunId,
+          read.ok ? read.serverRevision : undefined,
         );
         if (complete) observation.messages = complete;
         else observation.messagesIncomplete = true;
@@ -541,6 +542,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
         observedBindingAt,
+        serverRevision: read.ok ? read.serverRevision : undefined,
       });
     } else if (unconfirmed || (!read.ok && read.paused)) {
       // A healthy empty read is not a refusal. Reconcile slowly until the first run or
@@ -575,6 +577,7 @@ async function readWakeMessages(
   read: T3ThreadReader,
   binding: T3ReadBinding & { messagePosition: number | null; messageId: string | null },
   observedRunId: string | null,
+  serverRevision: number | undefined,
 ) {
   let cursor = binding.messagePosition ?? -1;
   const items: NonNullable<z.infer<typeof T3ThreadReadResult>["items"]> = [];
@@ -582,7 +585,7 @@ async function readWakeMessages(
   let characters = 0;
   while (!signal.aborted) {
     const page = await read(binding, { afterPosition: cursor, signal });
-    if (!page.ok) return undefined;
+    if (!page.ok || page.serverRevision !== serverRevision) return undefined;
     const parsed = T3ThreadReadResult.safeParse(page.data);
     if (!parsed.success || !parsed.data.items) return undefined;
     const { thread, hasMore, nextPosition } = parsed.data;
@@ -601,6 +604,7 @@ async function readWakeMessages(
             item: { id: item.itemId, position: item.position, offset },
             signal,
           });
+          if (chunk.ok && chunk.serverRevision !== serverRevision) return undefined;
           const next = chunk.ok ? T3ThreadReadResult.safeParse(chunk.data) : undefined;
           const part = next?.success
             ? next.data.items?.find(({ itemId }) => itemId === item.itemId)

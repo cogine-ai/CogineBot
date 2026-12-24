@@ -298,43 +298,56 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(t.enqueued).toContainEqual(expect.objectContaining({ availableAt: due }));
   });
 
-  it("assembles full executor text from multiple pages and text offsets", async () => {
-    const reply = (position: number, text: string) => ({
-      position,
-      itemId: `item-${position}`,
-      messageId: `message-${position}`,
-      type: "assistant_message",
-      status: "completed",
-      createdBy: "assistant",
-      text,
-    });
-    const read = readResult({ status: "completed", activeRunId: null });
-    const t = await setup(async (_binding, page) => ({
-      ok: true,
-      data: !page
-        ? read
-        : page.item
-          ? { ...read, items: [reply(0, " tail")] }
-          : page.afterPosition === -1
-            ? {
-                ...read,
-                items: [
-                  { ...reply(0, "x".repeat(2400)), textTruncated: true, nextTextOffset: 2400 },
-                ],
-                hasMore: true,
-                nextPosition: 0,
-              }
-            : { ...read, items: [reply(7, "second page")] },
-    }));
-    await pollT3Thread(t.deps, t.bindingId);
-    const binding = await state(t.bindingId);
-    const wake = await prisma.run.findUniqueOrThrow({
-      where: { id: binding.wakeRunId! },
-      include: { task: true },
-    });
-    expect(wake.task.prompt).toContain(`${"x".repeat(2400)} tail`);
-    expect(wake.task.prompt).toContain("second page");
-  });
+  it.each(["same", "page", "chunk"])(
+    "keeps one MCP revision across wake reads (%s)",
+    async (changed) => {
+      const reply = (position: number, text: string) => ({
+        position,
+        itemId: `item-${position}`,
+        messageId: `message-${position}`,
+        type: "assistant_message",
+        status: "completed",
+        createdBy: "assistant",
+        text,
+      });
+      const read = readResult({ status: "completed", activeRunId: null });
+      const t = await setup(async (_binding, page) => ({
+        ok: true,
+        serverRevision:
+          (changed === "page" && page?.afterPosition === 0) || (changed === "chunk" && page?.item)
+            ? 8
+            : 7,
+        data: !page
+          ? read
+          : page.item
+            ? { ...read, items: [reply(0, " tail")] }
+            : page.afterPosition === -1
+              ? {
+                  ...read,
+                  items: [
+                    { ...reply(0, "x".repeat(2400)), textTruncated: true, nextTextOffset: 2400 },
+                  ],
+                  hasMore: true,
+                  nextPosition: 0,
+                }
+              : { ...read, items: [reply(7, "second page")] },
+      }));
+      await pollT3Thread(t.deps, t.bindingId);
+      const binding = await state(t.bindingId);
+      const wake = await prisma.run.findUniqueOrThrow({
+        where: { id: binding.wakeRunId! },
+        include: { task: true },
+      });
+      expect(wake.t3WakeServerRevision).toBe(7);
+      if (changed !== "same") {
+        expect(wake.task.prompt).not.toContain(" tail");
+        expect(wake.task.prompt).not.toContain("second page");
+        return;
+      }
+      expect(wake.task.prompt).toContain(`${"x".repeat(2400)} tail`);
+      expect(wake.task.prompt).toContain("second page");
+    },
+  );
 
   it("wakes the Bot when it gives up reading T3", async () => {
     const t = await setup(async () => ({ ok: false, reason: "Unavailable" }));
@@ -1060,7 +1073,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         },
       });
       const result = await read(binding);
-      expect(result).toEqual({ ok: true, data: readResult() });
+      expect(result).toEqual({ ok: true, data: readResult(), serverRevision: server.revision });
       expect(calls[0]).toMatchObject({
         tool: "mcp__t3__t3_thread_read",
         args: { threadId: "t3-a", environmentId: "mac" },

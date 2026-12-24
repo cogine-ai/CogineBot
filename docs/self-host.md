@@ -305,8 +305,11 @@ If it prints `rollback-writers=t3-control`, verify **both** cached API and worke
 images with `pnpm db:row-security verify --t3-control-rollback`. This includes
 the shared chat checks. The requirement covers prepared sessions, unexpired
 control reservations, unresolved send or stop receipts and pending empty Work
-Pool launches. Keep the five binding columns and the two MCP server policy
-columns in place. If a target reports missing T3 control migrations, leave both
+Pool launches. Keep the five binding columns, both MCP server policy columns
+and `runs.t3WakeServerRevision` in place. A late send can claim a retained
+report only when the report and the receipt identify the same connection.
+Reports that predate this field stay in the original chat.
+If a target reports missing T3 control migrations, leave both
 writers stopped and complete the migrations before retrying verification.
 If either image rejects the option, use a compatible pair.
 An earlier controller can lose the first message's recovery watch if the
