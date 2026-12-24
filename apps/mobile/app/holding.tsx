@@ -5,7 +5,6 @@ import type {
   HoldingListItem,
   ScratchpadItem,
 } from "@rakazo/contracts";
-import { latestAnswerableAskMessageId } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useCallback, useEffect } from "react";
 import { Text, View } from "react-native";
@@ -15,13 +14,13 @@ import { SessionRows } from "../components/session-rows";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "../components/thread/AskBlock";
 import { confirmAction, WorkScreen } from "../components/work-screen";
-import type { MobileBot, MobileSnapshot } from "../lib/api";
+import type { MobileBot } from "../lib/api";
 import { activityTitle, closedTitle } from "../lib/holding-activity";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
-import { inlineQuestions, requestedQuestion } from "../lib/workbench";
+import { inlineQuestions, readHoldingQuestion, requestedQuestion } from "../lib/workbench";
 
 type Timeline = {
   events: HoldingActivity[];
@@ -51,16 +50,18 @@ export default function Holding() {
           }),
         ]);
         const item = timeline && items.find((i) => i.id === itemId);
-        const snapshot = timeline?.waitingRunId
-          ? await call<MobileSnapshot>("threads/get", { botId })
-          : null;
-        const answerable = latestAnswerableAskMessageId(snapshot);
-        const question = snapshot?.messages.find(
-          (m) => m.id === answerable && m.runId === timeline?.waitingRunId,
-        );
+        const waitingRunId = timeline?.waitingRunId;
+        const question = waitingRunId
+          ? await readHoldingQuestion(
+              call,
+              botId,
+              waitingRunId,
+              waitingRunId === runId ? messageId : undefined,
+            )
+          : undefined;
         return { item, bots, timeline, question };
       },
-      [botId, itemId],
+      [botId, itemId, runId, messageId],
     ),
     workRefreshDelay,
   );

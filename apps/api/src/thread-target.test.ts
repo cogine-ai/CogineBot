@@ -377,7 +377,7 @@ describe("threadSnapshot", () => {
         }),
       }),
     );
-    expect(findFirstRun).toHaveBeenCalledWith(
+    expect(tx.run.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           botId: "bot-1",
@@ -396,7 +396,7 @@ describe("threadSnapshot", () => {
     expect(findManyEvents).not.toHaveBeenCalled();
   });
 
-  it("prefers a waiting peer ask over a concurrent user run", async () => {
+  it("keeps a peer ask primary over a running turn without hiding other waiting questions", async () => {
     const waitingPeer = {
       id: "run-peer-waiting",
       botId: "bot-1",
@@ -411,6 +411,13 @@ describe("threadSnapshot", () => {
       completedAt: null,
       createdAt: new Date("2026-08-23T00:00:02.000Z"),
     };
+    const earlier = {
+      ...waitingPeer,
+      id: "run-earlier",
+      trigger: "user",
+      createdAt: new Date("2026-08-23T00:00:01.000Z"),
+    };
+    const pool = { ...earlier, id: "run-pool", trigger: WORK_POOL_TRIGGER };
     const olderUser = {
       id: "run-user",
       botId: "bot-1",
@@ -438,7 +445,12 @@ describe("threadSnapshot", () => {
               },
               run: {
                 findFirst: botRunFindFirst([waitingPeer, olderUser]),
-                findMany: vi.fn().mockResolvedValue([]),
+                findMany: vi.fn(async ({ where }) => {
+                  if (where.trigger === WORK_POOL_TRIGGER) return [pool];
+                  return where.status?.in?.includes("waiting_input")
+                    ? [waitingPeer, earlier, pool]
+                    : [];
+                }),
               },
             }),
           ),
@@ -455,6 +467,11 @@ describe("threadSnapshot", () => {
     expect(snapshot.run).toEqual(
       expect.objectContaining({ id: "run-peer-waiting", status: "waiting_input" }),
     );
+    expect(snapshot.activeRuns?.map((run) => run.id)).toEqual([
+      waitingPeer.id,
+      earlier.id,
+      pool.id,
+    ]);
   });
 
   it.each(["waiting_input", "running"])(
@@ -487,7 +504,9 @@ describe("threadSnapshot", () => {
                 },
                 run: {
                   findFirst: botRunFindFirst([waitingTicket]),
-                  findMany: vi.fn().mockResolvedValue([]),
+                  findMany: vi.fn(async ({ where }) =>
+                    where.status?.in?.includes(status) && !where.trigger ? [waitingTicket] : [],
+                  ),
                 },
               }),
             ),

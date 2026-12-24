@@ -66,11 +66,14 @@ export async function reconcileWebsiteLoginAnswer(
   throw new WebsiteLoginAnswerUnconfirmed(check);
 }
 
-export function latestAnswerableAskMessageId(snapshot: AskSnapshot | null): string | null {
+export function latestAnswerableAskMessageId(
+  snapshot: AskSnapshot | null,
+  runId?: string,
+): string | null {
   if (!snapshot) return null;
   const waitingRunIds = new Set(
     (snapshot.activeRuns ?? (snapshot.run ? [snapshot.run] : []))
-      .filter((run) => run.status === "waiting_input")
+      .filter((run) => run.status === "waiting_input" && (runId === undefined || run.id === runId))
       .map((run) => run.id),
   );
   for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {

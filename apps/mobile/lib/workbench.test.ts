@@ -4,6 +4,7 @@ import {
   exchangeTarget,
   inlineQuestions,
   projectWorkbench,
+  readHoldingQuestion,
   readPendingCount,
   requestedQuestion,
 } from "./workbench";
@@ -68,6 +69,29 @@ describe("mobile workbench", () => {
     expect(data.paused).toHaveLength(0);
     expect(projectWorkbench({ ...work, questions: [] }).paused).toHaveLength(1);
     expect(inlineQuestions(question.blocks)).toHaveLength(2);
+  });
+
+  it("opens an older task question outside the recent chat page while a newer run waits", async () => {
+    const target = { id: "m", runId: "run", blocks: question.blocks, seq: 2 };
+    const recent = {
+      threadId: "thread",
+      olderCursor: 101,
+      activeRuns: ["run", "other"].map((id) => ({ id, status: "waiting_input" })),
+      messages: [{ ...target, id: "new", runId: "other", seq: 105 }],
+    };
+    const page = { threadId: "thread", messages: [target], olderCursor: null };
+    const call = vi.fn().mockResolvedValueOnce(recent).mockResolvedValueOnce(page);
+    expect(await readHoldingQuestion(call, "a", "run", "m")).toEqual(target);
+    expect(call).toHaveBeenNthCalledWith(2, "threads/messages", {
+      botId: "a",
+      around: { messageId: "m" },
+    });
+
+    call.mockResolvedValueOnce(recent).mockResolvedValueOnce({ ...page, threadId: "other" });
+    expect(await readHoldingQuestion(call, "a", "run", "m")).toBeUndefined();
+    call.mockClear().mockResolvedValueOnce({ ...recent, messages: [target, ...recent.messages] });
+    expect(await readHoldingQuestion(call, "a", "run", "m")).toEqual(target);
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it("returns expired or reassigned questions to the original chat", () => {

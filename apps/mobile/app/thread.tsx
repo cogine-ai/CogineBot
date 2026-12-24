@@ -3157,6 +3157,9 @@ function Thread({
     () => new Map((snap?.messages ?? []).map((message) => [message.id, message])),
     [snap?.messages],
   );
+  const linkedRunId = botId && messageId ? messagesById.get(messageId)?.runId : undefined;
+  const linkedAskMessageId =
+    linkedRunId && latestAnswerableAskMessageId(snap, linkedRunId) === messageId ? messageId : null;
   const pinnedTarget = pinnedAroundRef.current;
   const showPinnedPage = Boolean(
     jumpScrollTarget.current ||
@@ -3377,7 +3380,10 @@ function Thread({
           readOnly={readOnly}
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
-          canAnswer={!readOnly && message.id === answerableAskMessageId}
+          canAnswer={
+            !readOnly &&
+            (message.id === answerableAskMessageId || message.id === linkedAskMessageId)
+          }
           modelConnected={
             modelConnection?.scope === modelScope ? modelConnection.connected : undefined
           }
@@ -3420,6 +3426,7 @@ function Thread({
       onCall,
       canSpeak,
       answerableAskMessageId,
+      linkedAskMessageId,
       delegatedApprovals,
       answerDelegated,
       highlightedMessageId,

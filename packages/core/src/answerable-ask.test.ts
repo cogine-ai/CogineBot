@@ -134,6 +134,38 @@ describe("latestAnswerableAskMessageId", () => {
     ).toBe("ask-1");
   });
 
+  it("selects only the newest open question of a requested waiting run", () => {
+    const ask = (id: string, runId: string, status = "pending") => ({
+      id,
+      runId,
+      blocks: [{ kind: "ask", status }],
+    });
+    const run = { id: "first", status: "waiting_input" };
+    const snapshot = {
+      run,
+      activeRuns: [
+        run,
+        { id: "second", status: "waiting_input" },
+        { id: "finished", status: "completed" },
+      ],
+      messages: [
+        ask("outdated", "first"),
+        ask("target", "first"),
+        ask("answered", "first", "answered"),
+        ask("latest", "second"),
+        ask("stale", "finished"),
+      ],
+    };
+    expect(latestAnswerableAskMessageId(snapshot)).toBe("latest");
+    expect(latestAnswerableAskMessageId(snapshot, "first")).toBe("target");
+    expect(latestAnswerableAskMessageId(snapshot, "finished")).toBeNull();
+    expect(latestAnswerableAskMessageId(snapshot, "missing")).toBeNull();
+    expect(latestAnswerableAskMessageId({ ...snapshot, activeRuns: [] }, "first")).toBeNull();
+    expect(latestAnswerableAskMessageId({ run, messages: snapshot.messages }, "first")).toBe(
+      "target",
+    );
+  });
+
   it("ignores answered prompts and prompts from non-waiting runs", () => {
     expect(
       latestAnswerableAskMessageId({

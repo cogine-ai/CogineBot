@@ -1,6 +1,11 @@
 import type { BotExchange, BotWorkbench, MessageBlock } from "@rakazo/contracts";
 import { detectedTimezone } from "@rakazo/contracts";
-import { askUserBatchQuestions } from "@rakazo/core";
+import {
+  askUserBatchQuestions,
+  latestAnswerableAskMessageId,
+  openThreadWindow,
+} from "@rakazo/core";
+import type { MobileMessagePage, MobileSnapshot } from "./api";
 import type { WorkRequest } from "./use-work-resource";
 
 type Ask = Extract<MessageBlock, { kind: "ask" }>;
@@ -32,6 +37,28 @@ export function inlineQuestions(blocks: readonly MessageBlock[]) {
   const asks = blocks.filter((block) => block.kind === "ask");
   if (asks.some((ask) => ask.status === "answered" || protectedAction(ask))) return null;
   return asks.length === 1 ? asks : askUserBatchQuestions(blocks);
+}
+
+export async function readHoldingQuestion(
+  call: WorkRequest,
+  botId: string,
+  waitingRunId: string,
+  messageId?: string,
+) {
+  let snapshot = await call<MobileSnapshot>("threads/get", { botId });
+  if (
+    messageId &&
+    snapshot.olderCursor !== null &&
+    !snapshot.messages.some((m) => m.id === messageId)
+  ) {
+    const around = await call<MobileMessagePage>("threads/messages", {
+      botId,
+      around: { messageId },
+    });
+    snapshot = openThreadWindow(snapshot, around).snapshot;
+  }
+  const id = latestAnswerableAskMessageId(snapshot, waitingRunId);
+  return snapshot.messages.find((message) => message.id === id);
 }
 
 export function requestedQuestion(
