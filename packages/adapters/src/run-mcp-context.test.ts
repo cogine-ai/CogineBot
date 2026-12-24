@@ -26,6 +26,8 @@ type Server = {
   userId: string;
   spaceId: string;
   enabled: boolean;
+  botScope?: "all" | "selected";
+  assignments?: Array<{ botId: string }>;
   verbatimResults: boolean;
   allowAllTools: boolean;
   allowedTools: unknown;
@@ -38,6 +40,8 @@ function server(id: string, patch: Partial<Server> = {}): Server {
     userId: context.userId,
     spaceId: context.spaceId,
     enabled: true,
+    botScope: "all",
+    assignments: [],
     verbatimResults: true,
     allowAllTools: false,
     allowedTools: ["read"],
@@ -54,10 +58,17 @@ type Install = {
   status: string;
 };
 function fixture(rows: Server[], installs: Install[] = []) {
-  const matches = (row: Server, where: Record<string, unknown>) =>
-    Object.entries(where).every(
-      ([key, value]) => (row as unknown as Record<string, unknown>)[key] === value,
-    );
+  const matches = (row: Server, where: Record<string, unknown>): boolean =>
+    Object.entries(where).every(([key, value]) => {
+      if (key === "OR" && Array.isArray(value)) {
+        return value.some((clause) => matches(row, clause as Record<string, unknown>));
+      }
+      if (key === "assignments" && value && typeof value === "object" && "some" in value) {
+        const botId = (value as { some?: { botId?: string } }).some?.botId;
+        return Boolean(row.assignments?.some((assignment) => assignment.botId === botId));
+      }
+      return (row as unknown as Record<string, unknown>)[key] === value;
+    });
   const client = {
     mcpServer: {
       findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
@@ -106,8 +117,21 @@ describe("run MCP result context", () => {
       });
     }
     expect(f.client.mcpServer.findMany).toHaveBeenCalledWith({
-      where: { userId: "owner", spaceId: "space", enabled: true, verbatimResults: true },
-      select: selection,
+      where: {
+        userId: "owner",
+        spaceId: "space",
+        enabled: true,
+        verbatimResults: true,
+        OR: [
+          { botScope: "all" },
+          { botScope: "selected", assignments: { some: { botId: "future-bot" } } },
+        ],
+      },
+      select: {
+        ...selection,
+        botScope: true,
+        assignments: { where: { botId: "future-bot" }, select: { botId: true } },
+      },
     });
     expect(f.client.botMcpServer.findMany).not.toHaveBeenCalled();
     expect(f.client.botMcpServer.findFirst).not.toHaveBeenCalled();
@@ -172,7 +196,11 @@ describe("run MCP result context", () => {
       expect(restored).not.toBe(route);
       expect(f.client.mcpServer.findFirst).toHaveBeenCalledWith({
         where: { id: "research", userId: "owner", spaceId: "space", enabled: true },
-        select: selection,
+        select: {
+          ...selection,
+          botScope: true,
+          assignments: { where: { botId: "existing-bot" }, select: { botId: true } },
+        },
       });
       expect(f.client.botMcpServer.findFirst).not.toHaveBeenCalled();
     },

@@ -758,14 +758,14 @@ export async function recordT3ThreadBinding(
         return;
       return reportDisplaced(input.dispatch);
     }
-    const firstRequest =
-      !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
-        ? requestRunId
-        : undefined;
-    // A completed owner's watch has no live pointer to adopt. Preserve its cursor.
-    if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) {
-      return input.dispatch && reportDisplaced(input.dispatch);
+    const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
+    // A settled wake has no live pointer. Even a replay after the peer received
+    // its report must leave the owner's completed cursor intact.
+    if (request && sameRun && previous.terminalRunId === runId && !previous.wakeRunId) {
+      if (!requestRunId || !input.dispatch || previous.stoppedAt) return;
+      return reportDisplaced(input.dispatch);
     }
+    const firstRequest = !oldId && sameRun ? requestRunId : undefined;
     const linkEarlyWake = async () => {
       if (!firstRequest || !previous?.wakeRunId) return;
       await tx.run.updateMany({

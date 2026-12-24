@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import type { AgentRunRequest, ConnectorCall } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { BOT_MESSAGE_MAX_LENGTH, teammateResultPreview } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
@@ -734,7 +734,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     async function completedPeerSend(scenario: string) {
       const { f, peer, binding, deps, state, send } = await peerSends();
       const late = await send("first", peer.id);
-      await (await send("first"))();
+      if (scenario !== "early") await (await send("first"))();
       await applyT3Observation(deps, binding.id, {
         source: "push",
         status: "completed",
@@ -771,7 +771,15 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       return { f, peer, state, late, before, wake, reconciler };
     }
 
-    it.each(["settled", "replaced", "retry", "recalled", "no report", "deferred"] as const)(
+    it.each([
+      "settled",
+      "early",
+      "replaced",
+      "retry",
+      "recalled",
+      "no report",
+      "deferred",
+    ] as const)(
       "returns the matching completed wake to a late peer exactly once (%s)",
       async (scenario) => {
         const { f, peer, state, late, before, reconciler } = await completedPeerSend(scenario);
@@ -1002,6 +1010,51 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       });
       expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
       expect(await f.coderInbox()).toEqual([]);
+    });
+
+    it("honors a narrower Bot scope when a verification read reaches transport", async () => {
+      const { deps, binding, state } = await delayed();
+      const { spaceId, userId, botId, serverId, t3ThreadId } = binding;
+      await prisma.mcpServer.create({
+        data: {
+          id: serverId,
+          spaceId,
+          userId,
+          name: "Test T3",
+          slug: "t3",
+          transport: "http",
+          revision: 7,
+          enabled: true,
+          allowAllTools: true,
+        },
+      });
+      const dispatched = vi.fn();
+      const { verifySend } = createT3SessionController({
+        ...deps,
+        connector: {
+          async *execute(call: ConnectorCall) {
+            if (call.route?.resourceRevision === 7) {
+              await prisma.mcpServer.update({
+                where: { id: serverId },
+                data: { revision: 8, botScope: "selected", t3PolicyFrom: 7, t3PolicyThrough: 8 },
+              });
+            }
+            await call.beforeDispatch?.();
+            dispatched(call.route?.resourceRevision);
+            yield {
+              type: "result",
+              data: { thread: { threadId: t3ThreadId, status: "running", activeRunId: "next" } },
+            };
+          },
+        },
+      });
+      await reconcileT3Send(deps, await state(), verifySend);
+      expect(dispatched).not.toHaveBeenCalled();
+      expect(await state()).toMatchObject({ watching: false, pendingSend: { runId: "next" } });
+      await prisma.botMcpServer.create({ data: { spaceId, userId, botId, serverId } });
+      await reconcileT3Send(deps, await state(), verifySend);
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(8);
+      expect(await state()).toMatchObject({ watching: true, runId: "next", pendingSend: null });
     });
 
     it.each(["missing", "disabled", "replaced"])(

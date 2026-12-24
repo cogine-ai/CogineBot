@@ -9294,3 +9294,499 @@ msgstr "我的聊天"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "核对"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "App Secret"
+msgstr "App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Confirm disconnect"
+msgstr "确认断开"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark long connection configuration."
+msgstr "已保存飞书 / Lark 长连接配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connection mode"
+msgstr "接入方式"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not connect Feishu / Lark."
+msgstr "连接飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not disconnect Feishu / Lark."
+msgstr "断开飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Couldn't load Feishu / Lark settings."
+msgstr "无法加载飞书 / Lark 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Create a custom app in Feishu / Lark Open Platform, enable Bot capability, and copy its App ID and App Secret."
+msgstr "在飞书 / Lark 开放平台创建企业自建应用并开启机器人能力，复制 App ID 和 App Secret。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Disconnected Feishu / Lark."
+msgstr "已断开飞书 / Lark 连接。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key (optional)"
+msgstr "Encrypt Key（可选）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App ID."
+msgstr "请填写飞书 / Lark 的 App ID。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App Secret."
+msgstr "请填写飞书 / Lark 的 App Secret。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu"
+msgstr "飞书"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu (China)"
+msgstr "飞书（中国大陆）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu / Lark"
+msgstr "飞书 / Lark"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Lark (International)"
+msgstr "Lark（海外版）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved App Secret"
+msgstr "留空保持已保存的 App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Encrypt Key"
+msgstr "留空保持已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Verification Token"
+msgstr "留空保持已保存的 Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Loaded from environment variables. Save here to manage credentials in the app UI."
+msgstr "当前由环境变量加载；在此保存后即可直接在页面管理凭证。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Not configured"
+msgstr "未配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Region"
+msgstr "平台区域"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Required for Webhook mode"
+msgstr "Webhook 模式必填"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save & connect"
+msgstr "保存并连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save below, then link a bot under Chat apps and send the pairing code in a DM."
+msgstr "保存连接后，在下方「聊天应用」选择 Bot 关联，并在飞书私聊发送配对码即可在群里 @ 使用。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark Webhook configuration."
+msgstr "已保存飞书 / Lark Webhook 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, choose persistent long connection (recommended), add <0>im.message.receive_v1</0>, and publish a version."
+msgstr "在「事件与回调」选择使用长连接接收事件（推荐），添加 <0>im.message.receive_v1</0> 并发布版本。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token"
+msgstr "Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token is required for Webhook mode."
+msgstr "Webhook 模式必须填写 Verification Token。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verifying & connecting…"
+msgstr "正在校验并连接…"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Send this code in a direct message to the bot <0>{larkBotName}</0> within 10 minutes. You'll get a confirmation reply once linked."
+msgstr "请在 10 分钟内私聊机器人「<0>{larkBotName}</0>」发送以下配对码，关联成功后会收到确认回复："
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Configured"
+msgstr "已配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Long connection"
+msgstr "长连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connect your Feishu / Lark custom app via long connection."
+msgstr "填写飞书 / Lark 自建应用凭证，通过长连接快速接入。"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Declined"
+msgstr "已拒绝"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Left"
+msgstr "已退出"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "More collaboration"
+msgstr "更多协作"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "{0} members"
+msgstr "{0} 位成员"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Pairing another bot with the same chat account replaces its current link."
+msgstr "同一个聊天账号关联新 Bot 时，会替换该账号当前的绑定。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Removed saved settings. Using environment configuration."
+msgstr "已清除页面配置，当前改用环境变量配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Clear Encrypt Key"
+msgstr "清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Keep saved Encrypt Key"
+msgstr "保留已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key will be cleared on save"
+msgstr "保存后将清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Encrypt Key again, or clear it."
+msgstr "请重新填写 Encrypt Key，或点击「清除 Encrypt Key」。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr "在「事件与回调」填写请求地址 <0>{0}</0>，添加 <1>im.message.receive_v1</1> 并发布版本。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "图片生成"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "使用当前连接"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "所选生图连接当前不可用。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "无法保存生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "非生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "对话多模态 (/v1/chat/completions)"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load tools from server — edit tool names manually."
+msgstr "暂时无法从工具源拉取工具列表，可先手动输入工具名。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server connected, but it did not offer any tools."
+msgstr "工具源已连接，但当前未提供任何工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server is still installing — refresh once setup completes."
+msgstr "工具源仍在安装中，完成后请点击刷新。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server offers more than 500 tools. Turn on “Share all tools with this space” to expose all of them."
+msgstr "该工具源提供超过 500 个工具，如需全部开放请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Select at most {MAX_EXPLICIT_ALLOWED_TOOLS} individual tools, or turn on “Share all tools with this space”."
+msgstr "最多单独勾选 {MAX_EXPLICIT_ALLOWED_TOOLS} 个工具，如需更多请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not update approval rule"
+msgstr "无法更新审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load approval rules — refresh before changing per-tool approvals."
+msgstr "暂时无法加载审批规则，请刷新后再修改按工具审批设置。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading tools from server…"
+msgstr "正在从工具源拉取工具列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} tools available"
+msgstr "共 {0} 个可用工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{selectedOfferedCount} of {0} tools selected"
+msgstr "已选 {selectedOfferedCount} / {0} 个工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Use checklist"
+msgstr "切换勾选列表"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Edit manually"
+msgstr "手动编辑"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools…"
+msgstr "搜索工具…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools"
+msgstr "搜索工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Select all"
+msgstr "全选"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only only"
+msgstr "仅只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Tools set to Always allow can modify external data without asking for confirmation."
+msgstr "设为「总是允许」的写入工具将在不询问的情况下直接修改外部数据。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No matching tools."
+msgstr "没有匹配的工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Write"
+msgstr "写入"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only"
+msgstr "只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Approval rule for {0}"
+msgstr "{0} 的审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always ask"
+msgstr "每次询问"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always allow"
+msgstr "总是允许"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Not currently offered"
+msgstr "当前未提供"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Quick fill"
+msgstr "快速填充"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Feishu MCP"
+msgstr "飞书 MCP"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Add this server first, then click Connect OAuth on its card."
+msgstr "先添加此工具源，再在卡片上点击「连接 OAuth」完成授权。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Run the official Feishu MCP bridge on the API host (for Docker Compose, use a container-reachable address instead of 127.0.0.1):"
+msgstr "请在与 API 同一宿主机运行飞书官方 MCP 桥接服务（Docker Compose 部署请将 127.0.0.1 改为容器可达地址）："
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Public MCP endpoint — no credentials required."
+msgstr "公开 MCP 端点，无需填写凭证。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Connected · {0} tools"
+msgstr "已连接 · {0} 个工具"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Installing"
+msgstr "安装中"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Check"
+msgstr "检查连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Could not check MCP server"
+msgstr "无法检查 MCP 服务器连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Guidance changed · Review"
+msgstr "说明已变更 · 请复核"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server guidance enabled"
+msgstr "已启用服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Allow server instructions & workflows (Prompts / Resources)"
+msgstr "允许使用服务端说明与工作流（Prompts / Resources）"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Includes usage guide"
+msgstr "含使用说明"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 prompt"
+msgstr "1 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} prompts"
+msgstr "{0} 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 resource"
+msgstr "1 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} resources"
+msgstr "{0} 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Prompts:"
+msgstr "工作流："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Resources:"
+msgstr "资源："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server only provides tools."
+msgstr "此工具源仅提供工具，未提供额外说明或工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Refresh and connect to this server before enabling or re-approving server guidance."
+msgstr "请先刷新并连接该工具源，再启用或重新批准服务端说明与工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server instructions or workflows changed since you approved them. Reading is paused until you review and re-approve the updated version."
+msgstr "该工具源的说明或工作流内容在批准后发生了变化，已自动暂停读取。请核对以下内容并勾选确认后保存以恢复启用。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "I have reviewed the updated instructions and workflows"
+msgstr "我已核对更新后的服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Available to Bots"
+msgstr "可用 Bot 范围"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "All Bots"
+msgstr "全部 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Selected Bots"
+msgstr "仅指定 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading Bots…"
+msgstr "正在加载 Bot 列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No active Bots in this space."
+msgstr "当前空间暂无可用 Bot。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load Bots in this space."
+msgstr "无法加载当前空间的 Bot 列表。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No Bots selected — this server will not be visible to any Bot."
+msgstr "未选择任何 Bot，保存后此工具源将对所有 Bot 不可见。"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "App bundles · Channel, MCP & Skills"
+msgstr "应用能力中心 · 消息、MCP 工具与技能"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "{0} tools"
+msgstr "{0} 个工具"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "Needs review"
+msgstr "待复核"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging connected"
+msgstr "消息已连接"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} MCP tools"
+msgstr "{0} 个 MCP 工具"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP configured"
+msgstr "已配置 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "1 skill"
+msgstr "1 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} skills"
+msgstr "{0} 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging channel"
+msgstr "消息入口（IM 渠道）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Tools & permissions (MCP)"
+msgstr "操作工具与权限（MCP）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect {0} MCP"
+msgstr "接入 {0} MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP server URL"
+msgstr "MCP 服务地址"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect MCP"
+msgstr "一键接入 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Skills & workflows"
+msgstr "技能与工作流（Skills）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Install GitHub plugin"
+msgstr "安装 GitHub 技能插件"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "No skills installed for this app yet. Install a declarative GitHub plugin or create a skill to add reusable workflows."
+msgstr "暂未安装此应用的专属技能。可通过 GitHub 技能插件安全导入或新建技能来补充可复用工作流。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "1 Bot only"
+msgstr "仅 1 个 Bot 可用"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "{0} Bots only"
+msgstr "仅 {0} 个 Bot 可用"

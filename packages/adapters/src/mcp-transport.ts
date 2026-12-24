@@ -8,7 +8,15 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  CallToolResult,
+  GetPromptResult,
+  ListPromptsResult,
+  ListResourcesResult,
+  ListToolsResult,
+  ReadResourceResult,
+  ServerCapabilities,
+} from "@modelcontextprotocol/sdk/types.js";
 import { isLocalMcpHost } from "@rakazo/contracts";
 import { combineSignals, withRequestSignal } from "./connector-safety.js";
 import {
@@ -401,11 +409,92 @@ export class McpSession {
     await withRequestSignal(signal, (active) => this.client.ping({ signal: active }));
   }
 
+  getInstructions(): string | undefined {
+    return this.connected ? this.client.getInstructions() : undefined;
+  }
+
+  serverCapabilities(): ServerCapabilities | undefined {
+    return this.connected ? this.client.getServerCapabilities() : undefined;
+  }
+
   async listTools(options?: { signal?: AbortSignal }): Promise<ListToolsResult> {
     this.assertConnected();
     return options?.signal
       ? withRequestSignal(options.signal, (signal) => this.client.listTools({}, { signal }))
       : this.client.listTools({});
+  }
+
+  async listPrompts(options?: {
+    signal?: AbortSignal;
+    maxItems?: number;
+  }): Promise<ListPromptsResult> {
+    this.assertConnected();
+    const maxItems = Math.max(1, options?.maxItems ?? 50);
+    const maxPages = 10;
+    const prompts: ListPromptsResult["prompts"] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const res = options?.signal
+        ? await withRequestSignal(options.signal, (signal) =>
+            this.client.listPrompts(params, { signal }),
+          )
+        : await this.client.listPrompts(params);
+      if (Array.isArray(res.prompts)) prompts.push(...res.prompts);
+      if (prompts.length >= maxItems || !res.nextCursor || seenCursors.has(res.nextCursor)) {
+        return { ...res, prompts: prompts.slice(0, maxItems) };
+      }
+      seenCursors.add(res.nextCursor);
+      cursor = res.nextCursor;
+    }
+    return { prompts: prompts.slice(0, maxItems) };
+  }
+
+  async getPrompt(
+    name: string,
+    args?: Record<string, string>,
+    options?: { signal?: AbortSignal },
+  ): Promise<GetPromptResult> {
+    this.assertConnected();
+    const params = args && Object.keys(args).length > 0 ? { name, arguments: args } : { name };
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.getPrompt(params, { signal }))
+      : this.client.getPrompt(params);
+  }
+
+  async listResources(options?: {
+    signal?: AbortSignal;
+    maxItems?: number;
+  }): Promise<ListResourcesResult> {
+    this.assertConnected();
+    const maxItems = Math.max(1, options?.maxItems ?? 50);
+    const maxPages = 10;
+    const resources: ListResourcesResult["resources"] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const res = options?.signal
+        ? await withRequestSignal(options.signal, (signal) =>
+            this.client.listResources(params, { signal }),
+          )
+        : await this.client.listResources(params);
+      if (Array.isArray(res.resources)) resources.push(...res.resources);
+      if (resources.length >= maxItems || !res.nextCursor || seenCursors.has(res.nextCursor)) {
+        return { ...res, resources: resources.slice(0, maxItems) };
+      }
+      seenCursors.add(res.nextCursor);
+      cursor = res.nextCursor;
+    }
+    return { resources: resources.slice(0, maxItems) };
+  }
+
+  async readResource(uri: string, options?: { signal?: AbortSignal }): Promise<ReadResourceResult> {
+    this.assertConnected();
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.readResource({ uri }, { signal }))
+      : this.client.readResource({ uri });
   }
 
   async callTool(

@@ -922,6 +922,13 @@ export const ZH_MESSAGES: Record<string, string> = {
   "just now": "刚刚",
   "Keep memories": "保留记忆",
   "Keep tool results whole": "完整保留工具结果",
+  "Allow server instructions & workflows": "允许使用服务端说明与工作流",
+  "Server instructions & workflows are off. Open the web app to preview and enable them.":
+    "服务端说明与工作流当前未开启。请在网页端预览并启用。",
+  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
+    "服务端说明或工作流已变更，已暂停读取。请在网页端复核并重新批准，或关闭开关后保存。",
+  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
+    "已限制为仅部分 Bot 可用。请在网页端调整可见 Bot 范围。",
   Language: "语言",
   "Live update settings": "实时更新设置",
   "Live working status": "实时工作状态",
@@ -1159,6 +1166,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Add a voice provider in Voice settings.": "请先在语音设置中添加语音提供商。",
   Advanced: "高级",
   "Supports thinking": "支持思考",
+  "Supports image generation": "支持生图",
   "Reasoning effort": "推理强度",
   Default: "默认",
   "Maximum output tokens": "最大输出 token 数",
@@ -1768,4 +1776,11 @@ export const ZH_MESSAGES: Record<string, string> = {
     "我需要 T3 Code 来改你的代码。连上后我就接着做。",
   "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
     "我是 Chief。我可以拉来几个 Bot，和你一起做真正的工程活：\n\n**产品**：把你的想法写成需求说明。\n\n**开发**：通过这台电脑上的 T3 Code 写代码。\n\n**测试**：跑起来，告诉你哪里出了问题。\n\n告诉我你在做什么，我来把它们配好。",
+  "Image generation": "生图模型",
+  "Use current connection": "使用当前连接",
+  "Not an image model": "非生图模型",
+  "Images API (/v1/images)": "Images API (/v1/images)",
+  "Chat multimodal (/v1/chat/completions)": "对话多模态 (/v1/chat/completions)",
+  "Selected image connection is unavailable.": "所选生图连接不可用。",
+  "Could not save image model": "无法保存生图模型",
 };

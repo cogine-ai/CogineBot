@@ -12,6 +12,9 @@ const api = vi.hoisted(() => ({
   channels: vi.fn(),
   connections: vi.fn(),
   installations: vi.fn(),
+  larkGet: vi.fn(),
+  larkSave: vi.fn(),
+  larkRemove: vi.fn(),
   bots: vi.fn(),
   spaces: vi.fn(),
   unlink: vi.fn(),
@@ -33,6 +36,7 @@ vi.mock("../lib/rpc", () => ({
       get installations() {
         return { list: api.installations };
       },
+      lark: { get: api.larkGet, save: api.larkSave, remove: api.larkRemove },
       channels: { list: api.channels, respond: api.channelRespond, leave: api.channelLeave },
       connections: {
         list: api.connections,
@@ -49,6 +53,8 @@ vi.mock("@lingui/react/macro", () => ({
   Trans: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("@rakazo/ui-web", () => ({
+  BotAvatar: () => null,
+  DEFAULT_GROK_BOT_COLOR: "emerald",
   Button: ({
     variant: _variant,
     size: _size,
@@ -66,8 +72,31 @@ vi.mock("@rakazo/ui-web", () => ({
   AlertDialogFooter: () => null,
   AlertDialogHeader: () => null,
   AlertDialogTitle: () => null,
+  Field: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  FieldLabel: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  Input: (props: ComponentProps<"input">) => <input {...props} />,
   NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
   NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
+  Select: ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value: string | null;
+    onValueChange?: (value: string | null) => void;
+    children: ReactNode;
+  }) => (
+    <select value={value ?? ""} onChange={(e) => onValueChange?.(e.target.value || null)}>
+      <option value="">Choose a bot…</option>
+      {children}
+    </select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: ReactNode }) => children,
+  SelectItem: ({ value, children }: { value: string; children: ReactNode }) => (
+    <option value={value}>{children}</option>
+  ),
 }));
 vi.mock("./ExternalConversationSettings", () => ({ ExternalConversationSettings: () => null }));
 
@@ -110,6 +139,17 @@ beforeEach(() => {
   api.channels.mockResolvedValue([]);
   api.connections.mockResolvedValue([]);
   api.installations.mockResolvedValue({ available: false, workspaces: [] });
+  api.larkGet.mockResolvedValue({
+    configured: false,
+    source: "none",
+    appId: null,
+    botName: null,
+    domain: "feishu",
+    mode: "websocket",
+    hasVerificationToken: false,
+    hasEncryptKey: false,
+    canManage: false,
+  });
   api.bots.mockResolvedValue([
     { id: "bot-1", name: "Helper" },
     { id: "bot-2", name: "Other" },

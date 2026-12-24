@@ -46,17 +46,19 @@ function allowsTool(grant: ToolGrant, tool: string) {
   );
 }
 
-async function assignedToolAllowed(
+async function hasServerAssignment(
   db: Pick<PrismaClient, "botMcpServer">,
   binding: T3ControlBinding,
-  tool: string,
+  botScope: string,
 ) {
+  if (botScope === "all") return true;
+  if (botScope !== "selected") return false;
   const { botId, serverId, spaceId, userId } = binding;
-  const assignment = await db.botMcpServer?.findFirst({
+  const assignment = await db.botMcpServer.findFirst({
     where: { botId, serverId, spaceId, userId },
-    select: { allowAllTools: true, allowedTools: true },
+    select: { id: true },
   });
-  return !assignment || allowsTool(assignment, tool);
+  return Boolean(assignment);
 }
 
 export type T3ControlBinding = {
@@ -108,8 +110,11 @@ export function createT3SessionController(deps: {
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
 }): T3SessionController & { verifySend: T3SendVerifier } {
-  function enabledServer(binding: T3ControlBinding) {
-    return deps.prisma.mcpServer.findFirst({
+  function enabledServer(
+    binding: T3ControlBinding,
+    db: Pick<PrismaClient, "mcpServer"> = deps.prisma,
+  ) {
+    return db.mcpServer.findFirst({
       where: {
         id: binding.serverId,
         spaceId: binding.spaceId,
@@ -123,6 +128,7 @@ export function createT3SessionController(deps: {
         t3PolicyFrom: true,
         t3PolicyThrough: true,
         endpoint: true,
+        botScope: true,
         allowAllTools: true,
         allowedTools: true,
       },
@@ -157,7 +163,10 @@ export function createT3SessionController(deps: {
     )
       return;
     const check = async (db: Pick<PrismaClient, "actionApprovalRule" | "botMcpServer">) => {
-      if (server.endpoint !== cloudEndpoint && !(await assignedToolAllowed(db, binding, readTool)))
+      if (
+        server.endpoint !== cloudEndpoint &&
+        !(await hasServerAssignment(db, binding, server.botScope))
+      )
         throw new ActionRuleDispatchError("T3 session read is not assigned.");
       const current = (await db.actionApprovalRule.findMany({
         where: { spaceId: binding.spaceId, createdByUserId: binding.userId },
@@ -181,7 +190,14 @@ export function createT3SessionController(deps: {
       {
         serverRevision: server.revision,
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        beforeDispatch: (_, _route, tx) => check(tx ?? deps.prisma),
+        beforeDispatch: async (_, _route, tx) => {
+          const db = tx ?? deps.prisma;
+          // A scope edit can narrow an all-Bot server during session acquisition.
+          // Retry a stale read with the next verified revision.
+          if ((await enabledServer(binding, db))?.revision !== server.revision)
+            throw new Error("MCP server permissions or credentials changed; retry");
+          await check(db);
+        },
       },
     );
     if (!read.ok) {
@@ -320,11 +336,11 @@ export function createT3SessionController(deps: {
         };
       }
       computerId = bot.computerId;
-    } else if (!(await assignedToolAllowed(deps.prisma, binding, toolName))) {
+    } else if (!(await hasServerAssignment(deps.prisma, binding, server.botScope))) {
       return {
         ok: false,
         code: "FORBIDDEN",
-        message: `${toolName} is not enabled for this Bot's T3 assignment.`,
+        message: `${toolName} is not enabled for this Bot.`,
         preDispatch: true,
       };
     }

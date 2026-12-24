@@ -1008,6 +1008,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Submit: "Absenden",
   "Supports images": "Unterstützt Bilder",
   "Supports thinking": "Unterstützt Denkmodus",
+  "Supports image generation": "Unterstützt Bilderzeugung",
   "Switching…": "Wird gewechselt…",
   "The final page may not load. Paste its URL or code here.":
     "Die letzte Seite lädt womöglich nicht. Füge ihre URL oder ihren Code hier ein.",
@@ -1313,6 +1314,13 @@ export const DE_MESSAGES: Record<string, string> = {
     "Unterhaltung, Dateien und Routinen werden endgültig gelöscht. Was soll mit den Erinnerungen geschehen?",
   "Keep memories": "Erinnerungen behalten",
   "Keep tool results whole": "Tool-Ergebnisse vollständig behalten",
+  "Allow server instructions & workflows": "Server-Anweisungen & Workflows erlauben",
+  "Server instructions & workflows are off. Open the web app to preview and enable them.":
+    "Server-Anweisungen & Workflows sind deaktiviert. Öffnen Sie die Web-App zur Vorschau und Aktivierung.",
+  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
+    "Server-Anweisungen oder Workflows wurden geändert und das Lesen wurde pausiert. Öffnen Sie die Web-App zum Prüfen und erneuten Freigeben oder deaktivieren Sie diese Option und speichern Sie.",
+  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
+    "Auf ausgewählte Bots in diesem Space beschränkt. Öffnen Sie die Web-App, um die Bot-Sichtbarkeit zu bearbeiten.",
   // lib/computer.ts
   Asleep: "Im Ruhezustand",
   "Booting live desktop…": "Live-Desktop wird gestartet…",
@@ -1853,4 +1861,12 @@ export const DE_MESSAGES: Record<string, string> = {
     "Ich brauche T3 Code, um an deinem Code zu arbeiten. Verbinde es hier, dann mache ich weiter.",
   "I’m Chief. I can bring in bots that do real engineering work with you:\n\n**Product** turns your idea into a spec.\n\n**Coding** writes the code through T3 Code on this computer.\n\n**Testing** runs it and tells you what breaks.\n\nTell me what you’re building and I’ll set them up.":
     "Ich bin Chief. Ich kann Bots dazuholen, die mit dir Entwicklungsaufgaben übernehmen:\n\n**Produkt** macht aus deiner Idee eine Spezifikation.\n\n**Entwicklung** schreibt den Code mit T3 Code auf diesem Computer.\n\n**Tests** prüft, ob alles funktioniert, und meldet Fehler.\n\nSag mir, was du vorhast, und ich richte sie ein.",
+  "Image generation": "Bildgenerierung",
+  "Use current connection": "Aktuelle Verbindung verwenden",
+  "Not an image model": "Kein Bildmodell",
+  "Images API (/v1/images)": "Images API (/v1/images)",
+  "Chat multimodal (/v1/chat/completions)": "Chat multimodal (/v1/chat/completions)",
+  "Selected image connection is unavailable.":
+    "Die ausgewählte Bildverbindung ist nicht verfügbar.",
+  "Could not save image model": "Bildmodell konnte nicht gespeichert werden",
 };

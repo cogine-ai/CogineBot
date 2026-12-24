@@ -32,8 +32,8 @@ function makeDeps(
     denyRule?: boolean | "connector" | "connector-t3" | "require_approval";
     nonCloudServer?: boolean;
     serverAllowedTools?: string[];
-    botMcpAllowAll?: boolean;
-    botMcpAllowedTools?: string[];
+    botScope?: "all" | "selected";
+    botMcpAssigned?: boolean;
     executeResult?: unknown;
     stopped?: boolean;
     reconciliation?: unknown;
@@ -52,10 +52,9 @@ function makeDeps(
   const bindingUpdate = vi.fn().mockResolvedValue({ id: "bind-1" });
   const serverId = options.nonCloudServer ? "srv-remote-1" : identity.id;
   const serverSlug = options.nonCloudServer ? "remote-t3" : identity.slug;
-  const botMcpFindFirst = vi.fn().mockResolvedValue({
-    allowAllTools: options.botMcpAllowAll ?? false,
-    allowedTools: options.botMcpAllowedTools ?? ["t3_thread_read"],
-  });
+  const botMcpFindFirst = vi
+    .fn()
+    .mockResolvedValue(options.botMcpAssigned === false ? null : { id: "assign-1" });
   const readRules = vi.fn();
   const prisma = {
     bot: {
@@ -83,6 +82,7 @@ function makeDeps(
         revision: 1,
         ...options.policy,
         endpoint: options.nonCloudServer ? "https://t3.example.com/mcp" : cloudEndpoint,
+        botScope: options.botScope ?? "all",
         allowAllTools: false,
         allowedTools: options.serverAllowedTools ?? [
           "t3_thread_read",
@@ -284,8 +284,8 @@ describe("t3-session-control authorization & binding sync", () => {
 
     const nonCloudDenied = makeDeps({
       nonCloudServer: true,
-      botMcpAllowAll: false,
-      botMcpAllowedTools: ["t3_thread_read"],
+      botScope: "selected",
+      botMcpAssigned: false,
     });
     expect(
       await nonCloudDenied.controller.send(makeBinding({ serverId: "srv-remote-1" }), "hi"),
@@ -301,7 +301,7 @@ describe("t3-session-control authorization & binding sync", () => {
         spaceId: "space-1",
         userId: "user-1",
       },
-      select: { allowAllTools: true, allowedTools: true },
+      select: { id: true },
     });
   });
 
@@ -338,10 +338,12 @@ describe("t3-session-control authorization & binding sync", () => {
     async ({ accepted, blocked, pending, unverified, ...thread }) => {
       const deps = makeDeps({
         nonCloudServer: true,
-        botMcpAllowedTools: blocked ? ["t3_thread_send"] : ["t3_thread_read", "t3_thread_send"],
+        botScope: "selected",
         stopped: true,
         reconciliation: { thread: { threadId: "mcp:t1", status: "running", ...thread } },
       });
+      if (blocked)
+        deps.botMcpFindFirst.mockResolvedValueOnce({ id: "assign-1" }).mockResolvedValue(null);
       const result = await deps.controller.send(
         makeBinding({ serverId: "srv-remote-1" }),
         "Continue",
@@ -375,7 +377,6 @@ describe("t3-session-control authorization & binding sync", () => {
     const deps = makeDeps({
       nonCloudServer: true,
       serverAllowedTools: ["t3_thread_send"],
-      botMcpAllowedTools: ["t3_thread_send"],
       stopped: true,
     });
     expect(
@@ -386,6 +387,28 @@ describe("t3-session-control authorization & binding sync", () => {
       verificationPending: true,
     });
     expect(deps.executed.map((call) => call.route?.toolName)).toEqual(["t3_thread_send"]);
+    expectDeferredCheck(deps, true);
+  });
+
+  it("rejects a verification read if the Bot lost its assignment during acquisition", async () => {
+    const deps = makeDeps({
+      nonCloudServer: true,
+      stopped: true,
+      botScope: "selected",
+      reconciliation: { thread: { threadId: "mcp:t1", status: "running", activeRunId: "run-2" } },
+    });
+    deps.botMcpFindFirst
+      .mockResolvedValueOnce({ id: "assign-1" })
+      .mockResolvedValueOnce({ id: "assign-1" })
+      .mockResolvedValue(null);
+    expect(
+      await deps.controller.send(makeBinding({ serverId: "srv-remote-1" }), "Continue"),
+    ).toEqual({
+      ok: true,
+      status: "accepted",
+      verificationPending: true,
+    });
+    expect(deps.botMcpFindFirst).toHaveBeenCalledTimes(3);
     expectDeferredCheck(deps, true);
   });
 

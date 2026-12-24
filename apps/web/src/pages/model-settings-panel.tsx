@@ -89,7 +89,12 @@ export function ModelSettingsPanel({
       });
       return;
     }
-    void persist(request.settings, field === "images" || field === "reasoning" ? "section" : field);
+    void persist(
+      request.settings,
+      field === "images" || field === "reasoning" || field === "imageGeneration"
+        ? "section"
+        : field,
+    );
   }
 
   const labels = {
@@ -98,6 +103,12 @@ export function ModelSettingsPanel({
     images: t`Supports images`,
     maxImagesPerPrompt: t`Maximum images per request`,
     reasoning: t`Supports thinking`,
+    imageGeneration: t`Image generation`,
+  };
+  const imageGenerationOptions = {
+    off: t`Off`,
+    imagesApi: t`Images API (/v1/images)`,
+    chatCompletions: t`Chat multimodal (/v1/chat/completions)`,
   };
 
   return (
@@ -133,6 +144,7 @@ export function ModelSettingsPanel({
         <ModelSettingsFields
           fields={fields}
           labels={labels}
+          imageGenerationOptions={imageGenerationOptions}
           defaults={defaults}
           capabilities={capabilities}
           disabled={pending}
@@ -145,6 +157,9 @@ export function ModelSettingsPanel({
           }}
           onCommit={(field, value) => commit({ ...fields, [field]: value }, field)}
           onCapabilityChange={(field, value) => commit({ ...fields, [field]: value }, field)}
+          onImageGenerationChange={(value) =>
+            commit({ ...fields, imageGeneration: value }, "imageGeneration")
+          }
         />
         {Object.keys(overrides).length ? (
           <div className="flex min-h-[54px] items-center justify-between gap-3.5 py-1.5 text-[15px]">

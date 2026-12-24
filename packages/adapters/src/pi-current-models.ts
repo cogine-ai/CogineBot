@@ -139,6 +139,18 @@ export function supplementPiModels(models: MutableModels): MutableModels {
   );
   for (const { id, name, codexBase, gatewayBase, cost } of gpt62Models) {
     add(
+      "openai",
+      codexBase,
+      {
+        id,
+        name,
+        cost,
+        contextWindow: 272000,
+        thinkingLevelMap: terraApiThinkingLevels,
+      },
+      "last",
+    );
+    add(
       "openai-codex",
       codexBase,
       {

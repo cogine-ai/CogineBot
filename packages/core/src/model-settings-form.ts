@@ -1,4 +1,5 @@
 import type {
+  ImageGenerationProtocol,
   ModelCatalogEntry,
   ModelCredential,
   ModelSettings,
@@ -8,6 +9,7 @@ import {
   canonicalPiProviderId,
   DEFAULT_MODEL_CONTEXT_WINDOW,
   DEFAULT_MODEL_MAX_TOKENS,
+  ImageGenerationProtocolSchema,
   modelOutputLeavesInputRoom,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   parseModelContextWindow,
@@ -35,6 +37,7 @@ export type ModelSettingsFields = {
   images: boolean;
   maxImagesPerPrompt: string;
   reasoning: boolean;
+  imageGeneration?: "" | ImageGenerationProtocol;
 };
 
 /** A field whose number is out of range; each app words the message. */
@@ -146,6 +149,7 @@ export function modelSettingsFields(
     maxImagesPerPrompt:
       settings.maxImagesPerPrompt !== undefined ? String(settings.maxImagesPerPrompt) : "",
     reasoning: settings.reasoning ?? entry?.reasoning ?? false,
+    ...(settings.imageGeneration ? { imageGeneration: settings.imageGeneration } : {}),
   };
 }
 
@@ -183,6 +187,10 @@ export function modelSettingsRequest(input: {
   if (modelCapabilitiesConfigurable(provider, entry)) {
     settings.images = fields.images;
     settings.reasoning = fields.reasoning;
+    if (fields.imageGeneration) {
+      const parsed = ImageGenerationProtocolSchema.safeParse(fields.imageGeneration);
+      if (parsed.success) settings.imageGeneration = parsed.data;
+    }
   }
   // A subscription's reported capability can change without editing its saved image limit.
   if (

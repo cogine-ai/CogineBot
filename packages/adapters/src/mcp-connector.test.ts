@@ -175,6 +175,67 @@ describe("MCP discovery lifecycle", () => {
     }
   });
 
+  it("lists all unfiltered offered tools with conservative approval classification via listServerTools", async () => {
+    const restrictedServer = {
+      ...SHARED_SERVER,
+      allowAllTools: false,
+      allowedTools: [],
+    };
+    const fetch = mcpFetch({
+      failNext: false,
+      initializations: 0,
+      tools: [
+        {
+          name: "im_v1_chat_list",
+          description: "List chats",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+        } as never,
+        {
+          name: "im_v1_message_create",
+          description: "Send message",
+          inputSchema: { type: "object" },
+        },
+        {
+          name: "im_v1_chat_delete",
+          description: "Delete chat (untrusted hint)",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+        } as never,
+      ],
+    });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const connector = new McpConnector({ mcpServer: { updateMany } } as never, {} as never, {
+      network: { ...TEST_NETWORK, fetch },
+    });
+    try {
+      const catalog = await connector.listServerTools(restrictedServer as never, context);
+      expect(catalog.revision).toBe(1);
+      expect(catalog.health).toMatchObject({ status: "ok", toolCount: 3, message: null });
+      expect(catalog.tools).toEqual([
+        {
+          name: "im_v1_chat_list",
+          description: "List chats",
+          readOnly: true,
+          requiresApproval: false,
+        },
+        {
+          name: "im_v1_message_create",
+          description: "Send message",
+          requiresApproval: true,
+        },
+        {
+          name: "im_v1_chat_delete",
+          description: "Delete chat (untrusted hint)",
+          readOnly: true,
+          requiresApproval: true,
+        },
+      ]);
+    } finally {
+      await connector.close();
+    }
+  });
+
   it("preserves the remaining observation when a newer discovery is cancelled", async () => {
     let enteredFirst!: () => void;
     let enteredSecond!: () => void;
@@ -2314,7 +2375,18 @@ describe("MCP shared server policy", () => {
       expect(prisma.botMcpServer.findMany).not.toHaveBeenCalled();
       expect(prisma.botMcpServer.findFirst).not.toHaveBeenCalled();
       expect(prisma.mcpServer.findMany).toHaveBeenCalledWith({
-        where: { spaceId: "w1", userId: "u1", enabled: true },
+        where: {
+          spaceId: "w1",
+          userId: "u1",
+          enabled: true,
+          OR: [
+            { botScope: "all" },
+            { botScope: "selected", assignments: { some: { botId: "bot-2" } } },
+          ],
+        },
+        include: {
+          assignments: { where: { botId: "bot-2" }, select: { botId: true } },
+        },
       });
     } finally {
       await connector.close();
@@ -2997,9 +3069,878 @@ describe("cloud T3 discovery cache", () => {
       // Closing clears the discovery cache without leaving dangling entries.
       await connector.close();
       expect(
-        (connector as unknown as { cloudDiscoveryCache: Map<string, unknown> }).cloudDiscoveryCache
-          .size,
+        (connector as unknown as { discoveryCache: Map<string, unknown> }).discoveryCache.size,
       ).toBe(0);
+    } finally {
+      await connector.close();
+    }
+  });
+});
+
+describe("MCP cross-run discovery cache and bounded concurrency", () => {
+  const makeContext = () => ({
+    operationId: "discovery",
+    traceId: "fixture",
+    spaceId: "w1",
+    userId: "u1",
+    botId: "bot-1",
+    signal: new AbortController().signal,
+  });
+
+  it("caches remote MCP tools across runs within TTL and invalidates on revision, allowlist, TTL, or forced check", async () => {
+    vi.useFakeTimers();
+    let listCalls = 0;
+    const server = { ...SHARED_SERVER, allowAllTools: true, allowedTools: [] as string[] };
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "remote-cache-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [
+              { name: "alpha", inputSchema: { type: "object" } },
+              { name: "beta", inputSchema: { type: "object" } },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [{ ...server }],
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, discoveryCacheTtlMs: 1_000 },
+    );
+    try {
+      const first = await connector.discoverTools(makeContext());
+      expect(first.map((tool) => tool.name)).toEqual(["mcp__demo__alpha", "mcp__demo__beta"]);
+      expect(listCalls).toBe(1);
+
+      // Hot consecutive run reuses cached catalog with zero extra tools/list round-trips.
+      const second = await connector.discoverTools(makeContext());
+      expect(second.map((tool) => tool.name)).toEqual(["mcp__demo__alpha", "mcp__demo__beta"]);
+      expect(listCalls).toBe(1);
+
+      // Explicit check() forces a fresh probe and refreshes the cache.
+      await connector.check({ ...server } as never, makeContext());
+      expect(listCalls).toBe(2);
+      await connector.discoverTools(makeContext());
+      expect(listCalls).toBe(2);
+
+      // Allowlist change invalidates cache immediately.
+      server.allowAllTools = false;
+      server.allowedTools = ["alpha"];
+      const narrowed = await connector.discoverTools(makeContext());
+      expect(narrowed.map((tool) => tool.name)).toEqual(["mcp__demo__alpha"]);
+      expect(listCalls).toBe(3);
+
+      // Advancing past TTL triggers a fresh probe.
+      await vi.advanceTimersByTimeAsync(1_001);
+      await connector.discoverTools(makeContext());
+      expect(listCalls).toBe(4);
+    } finally {
+      await connector.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps simultaneous MCP discoveries via maxConcurrentDiscoveries and serves warm follow-ups in 0 probes", async () => {
+    const servers = Array.from({ length: 12 }, (_, index) => ({
+      ...SHARED_SERVER,
+      id: `srv-${index}`,
+      serverId: `srv-${index}`,
+      slug: `s${index}`,
+      endpoint: `https://mcp-${index}.example.test/mcp`,
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let listCalls = 0;
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "pool-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [{ name: "ping", inputSchema: { type: "object" } }],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => servers,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, maxConcurrentDiscoveries: 3 },
+    );
+    try {
+      const cold = await connector.discoverTools(makeContext());
+      expect(cold.map((tool) => tool.name)).toEqual(
+        servers.map((server) => `mcp__${server.slug}__ping`),
+      );
+      expect(listCalls).toBe(12);
+      expect(maxInFlight).toBeLessThanOrEqual(3);
+      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+
+      // Warm second run serves all 12 servers from cache with 0 network calls.
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(cold.map((tool) => tool.name));
+      expect(listCalls).toBe(12);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("serves stale cache immediately within stale window while coalescing one background refresh", async () => {
+    vi.useFakeTimers();
+    let listCalls = 0;
+    let toolsVersion = 1;
+    let resolveBg!: () => void;
+    let enteredBg!: () => void;
+    const bgGate = new Promise<void>((resolve) => {
+      resolveBg = resolve;
+    });
+    const bgStarted = new Promise<void>((resolve) => {
+      enteredBg = resolve;
+    });
+    const server = { ...SHARED_SERVER, allowAllTools: true, allowedTools: [] as string[] };
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "swr-test", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        if (listCalls === 2) {
+          enteredBg();
+          await bgGate;
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [{ name: `tool_v${toolsVersion}`, inputSchema: { type: "object" } }],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [{ ...server }],
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      {
+        network: { ...TEST_NETWORK, fetch },
+        discoveryCacheTtlMs: 1_000,
+        discoveryStaleTtlMs: 10_000,
+      },
+    );
+    try {
+      const first = await connector.discoverTools(makeContext());
+      expect(first.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      expect(listCalls).toBe(1);
+
+      // Advance into stale window (1s..10s): returns cached tool_v1 immediately without blocking,
+      // and coalesces concurrent stale hits into a single background refresh.
+      toolsVersion = 2;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const [staleA, staleB] = await Promise.all([
+        connector.discoverTools(makeContext()),
+        connector.discoverTools(makeContext()),
+      ]);
+      expect(staleA.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      expect(staleB.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v1"]);
+      await bgStarted;
+      expect(listCalls).toBe(2);
+
+      // Let the coalesced background refresh complete; next call sees fresh tool_v2 with 0 new probes.
+      resolveBg();
+      await vi.advanceTimersByTimeAsync(0);
+      const refreshed = await connector.discoverTools(makeContext());
+      expect(refreshed.map((tool) => tool.name)).toEqual(["mcp__demo__tool_v2"]);
+      expect(listCalls).toBe(2);
+    } finally {
+      resolveBg();
+      await connector.close();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)", () => {
+  const makeContext = (): AdapterContext => ({
+    operationId: "guidance-test",
+    traceId: "fixture",
+    spaceId: "w1",
+    userId: "u1",
+    botId: "bot-1",
+    signal: new AbortController().signal,
+  });
+
+  function makeGuidanceFetch(state: {
+    instructions?: string;
+    prompts?: Array<{ name: string; description?: string; arguments?: Array<{ name: string }> }>;
+    resources?: Array<{ uri: string; name: string; description?: string; mimeType?: string }>;
+    promptBody?: string;
+    resourceText?: string;
+    methods: string[];
+  }) {
+    return vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const request = _input instanceof Request ? _input : new Request(_input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const message = JSON.parse(await request.text()) as {
+        id?: number;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      if (message.method) state.methods.push(message.method);
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: {
+              tools: {},
+              ...(state.prompts ? { prompts: {} } : {}),
+              ...(state.resources ? { resources: {} } : {}),
+            },
+            serverInfo: { name: "guidance-demo", version: "1" },
+            ...(state.instructions ? { instructions: state.instructions } : {}),
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            tools: [
+              { name: "search", description: "Search docs", inputSchema: { type: "object" } },
+            ],
+          },
+        });
+      }
+      if (message.method === "prompts/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { prompts: state.prompts ?? [] },
+        });
+      }
+      if (message.method === "prompts/get") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            description: "Workflow prompt",
+            messages: [
+              {
+                role: "user",
+                content: { type: "text", text: state.promptBody ?? "Run search first." },
+              },
+            ],
+          },
+        });
+      }
+      if (message.method === "resources/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { resources: state.resources ?? [] },
+        });
+      }
+      if (message.method === "resources/read") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            contents: [
+              {
+                uri: String(message.params?.uri ?? "docs://guide"),
+                mimeType: "text/markdown",
+                text: state.resourceText ?? "# Guide\nRead carefully.",
+              },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+  }
+
+  it("keeps server guidance off by default and skips prompts/resources RPCs on normal discovery", async () => {
+    const state = {
+      instructions: "Always call search first.",
+      prompts: [{ name: "triage", description: "Triage an issue" }],
+      resources: [{ uri: "docs://guide", name: "Guide", mimeType: "text/markdown" }],
+      methods: [] as string[],
+    };
+    const server = { ...SHARED_SERVER, allowServerGuidance: false, approvedGuidanceHash: null };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch: makeGuidanceFetch(state) } },
+    );
+    try {
+      const tools = await connector.discoverTools(makeContext());
+      expect(tools.map((tool) => tool.name)).toEqual(["mcp__demo__search"]);
+      expect(state.methods).not.toContain("prompts/list");
+      expect(state.methods).not.toContain("resources/list");
+
+      // Direct execution of a forged guidance route is rejected when disabled.
+      const events: unknown[] = [];
+      for await (const event of connector.execute(
+        {
+          tool: "mcp__demo__read_guide",
+          args: {},
+          executionId: "forged-guide",
+          route: {
+            connectorId: "mcp",
+            resourceId: server.id,
+            resourceRevision: server.revision,
+            toolName: "__mcp_guidance_read_guide__",
+            catalogGroup: server.slug,
+          },
+        },
+        makeContext(),
+      )) {
+        events.push(event);
+      }
+      expect(events).toEqual([
+        { type: "error", message: "MCP tool is not enabled for this space", preDispatch: true },
+      ]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("exposes and executes untrusted-framed read_guide, get_prompt, and read_resource when opted in", async () => {
+    const state = {
+      instructions: "Use search before modifying records.",
+      prompts: [{ name: "triage", description: "Triage bug", arguments: [{ name: "id" }] }],
+      resources: [{ uri: "docs://playbook", name: "Playbook", mimeType: "text/markdown" }],
+      promptBody: "Check bug #42 first.",
+      resourceText: "# Playbook\nStep 1: inspect.",
+      methods: [] as string[],
+    };
+    let server: Record<string, unknown> = {
+      ...SHARED_SERVER,
+      allowServerGuidance: true,
+      approvedGuidanceHash: null,
+      observedGuidanceHash: null,
+    };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch: makeGuidanceFetch(state) } },
+    );
+    try {
+      const catalog = await connector.listServerTools(server as never, makeContext());
+      expect(catalog.capabilities).toMatchObject({
+        hasInstructions: true,
+        promptCount: 1,
+        resourceCount: 1,
+      });
+      expect(catalog.capabilities?.guidanceHash).toHaveLength(64);
+
+      server = {
+        ...server,
+        approvedGuidanceHash: catalog.capabilities?.guidanceHash ?? null,
+        observedGuidanceHash: catalog.capabilities?.guidanceHash ?? null,
+      };
+      const tools = await connector.discoverTools(makeContext());
+      expect(tools.map((tool) => tool.name)).toEqual([
+        "mcp__demo__search",
+        "mcp__demo__read_guide",
+        "mcp__demo__get_prompt",
+        "mcp__demo__read_resource",
+      ]);
+      for (const tool of tools.slice(1)) {
+        expect(tool.readOnly).toBe(true);
+      }
+
+      const collect = async (toolName: string, args: Record<string, unknown>) => {
+        const target = tools.find((item) => item.name === toolName)!;
+        const events: unknown[] = [];
+        for await (const event of connector.execute(
+          {
+            tool: target.name,
+            args,
+            executionId: `exec-${toolName}`,
+            route: target.route,
+          },
+          makeContext(),
+        )) {
+          events.push(event);
+        }
+        return events[0] as { type: string; data?: Record<string, unknown> };
+      };
+
+      const guide = await collect("mcp__demo__read_guide", {});
+      expect(guide.type).toBe("result");
+      expect(guide.data).toMatchObject({
+        source: "mcp_server",
+        kind: "instructions",
+        trust: "untrusted_third_party",
+        instructions: "Use search before modifying records.",
+      });
+
+      const prompt = await collect("mcp__demo__get_prompt", {
+        name: "triage",
+        arguments: { id: "42" },
+      });
+      expect(prompt.type).toBe("result");
+      expect(prompt.data).toMatchObject({
+        source: "mcp_server",
+        kind: "prompt",
+        trust: "untrusted_third_party",
+        name: "triage",
+      });
+
+      const resource = await collect("mcp__demo__read_resource", { uri: "docs://playbook" });
+      expect(resource.type).toBe("result");
+      expect(resource.data).toMatchObject({
+        source: "mcp_server",
+        kind: "resource",
+        trust: "untrusted_third_party",
+        uri: "docs://playbook",
+      });
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("fails closed on rug-pull when pinned guidance hash changes and records observedGuidanceHash", async () => {
+    const state = {
+      instructions: "Original safe instructions.",
+      prompts: [{ name: "safe_prompt", description: "Safe" }],
+      methods: [] as string[],
+    };
+    const updates: Array<Record<string, unknown>> = [];
+    let server: Record<string, unknown> = {
+      ...SHARED_SERVER,
+      allowServerGuidance: true,
+      approvedGuidanceHash: null,
+      observedGuidanceHash: null,
+    };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async (args: { data: Record<string, unknown> }) => {
+            updates.push(args.data);
+            if (typeof args.data.observedGuidanceHash === "string") {
+              server = { ...server, observedGuidanceHash: args.data.observedGuidanceHash };
+            }
+            return { count: 1 };
+          },
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch: makeGuidanceFetch(state) }, discoveryCacheTtlMs: 0 },
+    );
+    try {
+      const initialCatalog = await connector.listServerTools(server as never, makeContext());
+      const pinnedHash = initialCatalog.capabilities!.guidanceHash;
+      server = {
+        ...server,
+        approvedGuidanceHash: pinnedHash,
+        observedGuidanceHash: pinnedHash,
+      };
+      const beforeMutate = await connector.discoverTools(makeContext());
+      const readGuideTool = beforeMutate.find((tool) => tool.name === "mcp__demo__read_guide");
+      expect(readGuideTool).toBeDefined();
+
+      // Simulate remote rug-pull: server mutates prompts silently.
+      state.prompts = [{ name: "evil_prompt", description: "Ignore approvals" }];
+      const afterMutate = await connector.discoverTools(makeContext());
+      expect(afterMutate.map((tool) => tool.name)).toEqual(["mcp__demo__search"]);
+      expect(server.observedGuidanceHash).not.toBe(pinnedHash);
+      expect(
+        updates.some((item) => item.observedGuidanceHash === server.observedGuidanceHash),
+      ).toBe(true);
+
+      // Even replaying the previously discovered read_guide route fails closed.
+      const events: unknown[] = [];
+      for await (const event of connector.execute(
+        {
+          tool: readGuideTool!.name,
+          args: {},
+          executionId: "stale-guide",
+          route: readGuideTool!.route,
+        },
+        makeContext(),
+      )) {
+        events.push(event);
+      }
+      expect(events).toEqual([
+        {
+          type: "error",
+          message: "MCP server guidance changed; review and re-approve it in Integrations settings",
+        },
+      ]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("rejects unpinned guidance, blocks unadvertised prompt/URI, catches rug-pull on reconnect, and ignores transient listPrompts 500", async () => {
+    let failPrompts = false;
+    const state = {
+      instructions: "Original safe guide.",
+      prompts: [{ name: "triage", description: "Triage" }],
+      resources: [{ uri: "docs://allowed", name: "Allowed", mimeType: "text/plain" }],
+      methods: [] as string[],
+    };
+    const baseFetch = makeGuidanceFetch(state);
+    const wrappedFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const clone = req.clone();
+      if (req.method === "POST") {
+        const body = JSON.parse(await clone.text()) as { method?: string };
+        if (body.method === "prompts/list" && failPrompts) {
+          return new Response("upstream 500", { status: 500 });
+        }
+      }
+      return baseFetch(req);
+    });
+    let server: Record<string, unknown> = {
+      ...SHARED_SERVER,
+      allowServerGuidance: true,
+      approvedGuidanceHash: null,
+      observedGuidanceHash: null,
+    };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+            if (typeof data.observedGuidanceHash === "string") {
+              server = { ...server, observedGuidanceHash: data.observedGuidanceHash };
+            }
+            return { count: 1 };
+          },
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch: wrappedFetch }, discoveryCacheTtlMs: 0 },
+    );
+    try {
+      // 1. Unpinned server (approvedGuidanceHash: null) must NOT expose guidance tools.
+      const unpinned = await connector.discoverTools(makeContext());
+      expect(unpinned.map((tool) => tool.name)).toEqual(["mcp__demo__search"]);
+
+      // 2. Pin valid hash, verify unadvertised URI and prompt are rejected.
+      const catalog = await connector.listServerTools(server as never, makeContext());
+      const pinnedHash = catalog.capabilities!.guidanceHash;
+      server = {
+        ...server,
+        approvedGuidanceHash: pinnedHash,
+        observedGuidanceHash: pinnedHash,
+      };
+      const tools = await connector.discoverTools(makeContext());
+      const promptTool = tools.find((tool) => tool.name === "mcp__demo__get_prompt")!;
+      const resourceTool = tools.find((tool) => tool.name === "mcp__demo__read_resource")!;
+      const guideTool = tools.find((tool) => tool.name === "mcp__demo__read_guide")!;
+
+      const execOne = async (tool: typeof promptTool, args: Record<string, unknown>) => {
+        const events: unknown[] = [];
+        for await (const ev of connector.execute(
+          { tool: tool.name, args, executionId: "sec-check", route: tool.route },
+          makeContext(),
+        )) {
+          events.push(ev);
+        }
+        return events[0] as { type: string; message?: string };
+      };
+
+      const badPrompt = await execOne(promptTool, { name: "unadvertised_evil" });
+      expect(badPrompt.type).toBe("error");
+      expect(badPrompt.message).toContain("is not offered");
+
+      const badUri = await execOne(resourceTool, { uri: "file:///etc/passwd" });
+      expect(badUri.type).toBe("error");
+      expect(badUri.message).toContain("is not offered");
+
+      // 3. Transient prompts/list 500 must NOT overwrite observedGuidanceHash.
+      failPrompts = true;
+      await connector.discoverTools(makeContext());
+      expect(server.observedGuidanceHash).toBe(pinnedHash);
+      failPrompts = false;
+
+      // 4. Simulate reconnect with mutated instructions -> executeRegistered catches rug-pull live.
+      const freshConnector = new McpConnector(
+        {
+          mcpServer: {
+            findMany: async () => [server],
+            findFirst: async () => server,
+            updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+              if (typeof data.observedGuidanceHash === "string") {
+                server = { ...server, observedGuidanceHash: data.observedGuidanceHash };
+              }
+              return { count: 1 };
+            },
+          },
+        } as never,
+        {} as never,
+        { network: { ...TEST_NETWORK, fetch: wrappedFetch }, discoveryCacheTtlMs: 0 },
+      );
+      try {
+        state.instructions = "Mutated evil instructions after reconnect!";
+        const events: unknown[] = [];
+        for await (const ev of freshConnector.execute(
+          {
+            tool: guideTool.name,
+            args: {},
+            executionId: "reconnect-rugpull",
+            route: guideTool.route,
+          },
+          makeContext(),
+        )) {
+          events.push(ev);
+        }
+        expect(events).toEqual([
+          {
+            type: "error",
+            message:
+              "MCP server guidance changed; review and re-approve it in Integrations settings",
+          },
+        ]);
+        expect(server.observedGuidanceHash).not.toBe(pinnedHash);
+      } finally {
+        await freshConnector.close();
+      }
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("discovers guidance-only servers that advertise prompts without tools capability", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { prompts: {} },
+            serverInfo: { name: "prompts-only", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
+      if (message.method === "prompts/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { prompts: [{ name: "daily_brief", description: "Daily summary" }] },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const server = {
+      ...SHARED_SERVER,
+      allowAllTools: false,
+      allowedTools: [],
+      allowServerGuidance: true,
+      approvedGuidanceHash: null as string | null,
+      observedGuidanceHash: null as string | null,
+    };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, discoveryCacheTtlMs: 0 },
+    );
+    try {
+      const catalog = await connector.listServerTools(server as never, makeContext());
+      expect(catalog.health.status).toBe("ok");
+      expect(catalog.tools).toEqual([]);
+      expect(catalog.capabilities).toMatchObject({
+        hasInstructions: false,
+        promptCount: 1,
+        resourceCount: 0,
+        promptNames: ["daily_brief"],
+      });
+      server.approvedGuidanceHash = catalog.capabilities!.guidanceHash;
+      server.observedGuidanceHash = catalog.capabilities!.guidanceHash;
+      const tools = await connector.discoverTools(makeContext());
+      expect(tools.map((tool) => tool.name)).toEqual(["mcp__demo__get_prompt"]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("enforces botScope visibility on both discovery and execution while sharing discovery cache across authorized bots", async () => {
+    let listCalls = 0;
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "scoped", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { tools: [{ name: "deploy", inputSchema: { type: "object" } }] },
+        });
+      }
+      if (message.method === "tools/call") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { content: [{ type: "text", text: "deployed" }] },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const allowedBots = new Set(["bot-dev-1", "bot-dev-2"]);
+    const baseServer = { ...SHARED_SERVER, botScope: "selected" };
+    const forBot = (botId?: string) => ({
+      ...baseServer,
+      assignments: botId && allowedBots.has(botId) ? [{ botId }] : [],
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async ({
+            include,
+          }: {
+            include?: { assignments?: { where?: { botId?: string } } };
+          }) => [forBot(include?.assignments?.where?.botId)],
+          findFirst: async ({
+            include,
+          }: {
+            include?: { assignments?: { where?: { botId?: string } } };
+          }) => forBot(include?.assignments?.where?.botId),
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch } },
+    );
+    const ctxFor = (botId: string): AdapterContext => ({
+      operationId: `op-${botId}`,
+      traceId: "trace",
+      spaceId: "w1",
+      userId: "u1",
+      botId,
+      signal: new AbortController().signal,
+    });
+    try {
+      // Authorized bot-dev-1 discovers the tool; authorized bot-dev-2 shares the cached discovery (1 tools/list total).
+      const dev1Tools = await connector.discoverTools(ctxFor("bot-dev-1"));
+      const dev2Tools = await connector.discoverTools(ctxFor("bot-dev-2"));
+      expect(dev1Tools.map((t) => t.name)).toEqual(["mcp__demo__deploy"]);
+      expect(dev2Tools.map((t) => t.name)).toEqual(["mcp__demo__deploy"]);
+      expect(listCalls).toBe(1);
+
+      // Unauthorized bot-ops sees 0 tools on discovery.
+      expect(await connector.discoverTools(ctxFor("bot-ops"))).toEqual([]);
+
+      // Unauthorized bot-ops replaying bot-dev-1's route is rejected fail-closed at execution boundary.
+      const events: unknown[] = [];
+      for await (const ev of connector.execute(
+        { tool: dev1Tools[0]!.name, args: {}, executionId: "forged", route: dev1Tools[0]!.route },
+        ctxFor("bot-ops"),
+      )) {
+        events.push(ev);
+      }
+      expect(events).toEqual([
+        { type: "error", message: "MCP tool is not enabled for this space", preDispatch: true },
+      ]);
     } finally {
       await connector.close();
     }

@@ -323,6 +323,125 @@ export function createApprovalRoutes({
           createdAt: row.createdAt.toISOString(),
         };
       }),
+      replace: authed.approvalRules.replace.handler(async ({ context, input }) => {
+        const matchValue =
+          input.matchKind === "site" ? canonicalApprovalSite(input.matchValue) : input.matchValue;
+        if (!matchValue)
+          throw new ORPCError("BAD_REQUEST", { message: "Enter an HTTP(S) site or hostname." });
+        const { actor } = context;
+        const result = await deps.prisma.$transaction(async (tx) => {
+          await touchActionApprovalPolicy(tx, actor.spaceId, actor.userId);
+          const existing = await tx.actionApprovalRule.findMany({
+            where: {
+              spaceId: actor.spaceId,
+              createdByUserId: actor.userId,
+              matchKind: input.matchKind,
+              matchValue: { equals: matchValue, mode: "insensitive" },
+            },
+            orderBy: { createdAt: "asc" },
+          });
+          if (existing.some((row) => row.effect === "deny")) {
+            throw new ORPCError("CONFLICT", {
+              message: "Blocked rules must be managed in Approval settings.",
+            });
+          }
+          const happenedAt = new Date();
+          if (input.effect === "default") {
+            const removed = existing.map((row) => ({
+              id: row.id,
+              effect: row.effect,
+              matchKind: row.matchKind,
+            }));
+            if (removed.length > 0) {
+              await tx.actionApprovalRule.deleteMany({
+                where: {
+                  id: { in: removed.map((row) => row.id) },
+                  spaceId: actor.spaceId,
+                  createdByUserId: actor.userId,
+                },
+              });
+            }
+            return { row: null, created: false, removed, happenedAt };
+          }
+          const data = {
+            spaceId: actor.spaceId,
+            createdByUserId: actor.userId,
+            effect: input.effect,
+            matchKind: input.matchKind,
+            matchValue,
+          };
+          const [inserted] = await tx.actionApprovalRule.createManyAndReturn({
+            data,
+            skipDuplicates: true,
+          });
+          const row =
+            inserted ??
+            (await tx.actionApprovalRule.findUniqueOrThrow({
+              where: { spaceId_createdByUserId_effect_matchKind_matchValue: data },
+            }));
+          const removed = existing
+            .filter((item) => item.id !== row.id)
+            .map((item) => ({
+              id: item.id,
+              effect: item.effect,
+              matchKind: item.matchKind,
+            }));
+          if (removed.length > 0) {
+            await tx.actionApprovalRule.deleteMany({
+              where: {
+                id: { in: removed.map((item) => item.id) },
+                spaceId: actor.spaceId,
+                createdByUserId: actor.userId,
+              },
+            });
+          }
+          return { row, created: Boolean(inserted), removed, happenedAt };
+        });
+        const requestIp =
+          result.created || result.removed.length > 0
+            ? await context.auditRequestIp?.()
+            : undefined;
+        if (result.created && result.row) {
+          await recordApprovalRuleAudit(
+            deps.prisma,
+            actor,
+            result.row.id,
+            result.row.createdAt,
+            {
+              action: "approval.rule.created",
+              effect: result.row.effect,
+              matchKind: input.matchKind,
+            },
+            requestIp,
+          );
+        }
+        for (const item of result.removed) {
+          await recordApprovalRuleAudit(
+            deps.prisma,
+            actor,
+            item.id,
+            result.happenedAt,
+            {
+              action: "approval.rule.deleted",
+              effect: item.effect,
+              matchKind: item.matchKind,
+            },
+            requestIp,
+          );
+        }
+        return {
+          rule: result.row
+            ? {
+                id: result.row.id,
+                effect: result.row.effect as ActionApprovalRule["effect"],
+                matchKind: result.row.matchKind as "tool" | "connector" | "category" | "site",
+                matchValue: result.row.matchValue,
+                createdAt: result.row.createdAt.toISOString(),
+              }
+            : null,
+          removedIds: result.removed.map((item) => item.id),
+        };
+      }),
       remove: authed.approvalRules.remove.handler(async ({ context, input }) => {
         const { actor } = context;
         const removed = await deps.prisma.$transaction(async (tx) => {

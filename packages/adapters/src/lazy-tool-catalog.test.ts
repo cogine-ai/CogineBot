@@ -1,13 +1,16 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
+import { partitionTools } from "./builtin-tool-bridge.js";
 import { sanitizeConnectorError } from "./connector-safety.js";
 import {
   assertConnectorToolArgs,
   catalogEntries,
   catalogGroupLabel,
   DIRECT_TOOL_LIMIT,
+  DIRECT_TOOL_SCHEMA_MAX_BYTES,
   disambiguateInstalledToolNames,
   executeLazyCatalogControl,
+  fitsDirectToolBudget,
   formatNameIndexText,
   lazyCatalogTools,
   loadCatalogEntry,
@@ -155,6 +158,51 @@ describe("lazy tool catalog", () => {
     expect(lazyCatalogTools("connectors", "mcp", "MCP")[0]?.inputSchema).not.toMatchObject({
       required: expect.arrayContaining(["query"]),
     });
+  });
+
+  it("defers fat schemas exceeding DIRECT_TOOL_SCHEMA_MAX_BYTES even when tool count is <= DIRECT_TOOL_LIMIT", () => {
+    const fatTools = Array.from({ length: 19 }, (_, index) => ({
+      name: `mcp__feishu__tool_${index}`,
+      description: `Feishu tool ${index}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          payload: { type: "string", description: "x".repeat(4_000) },
+        },
+      },
+      route: {
+        connectorId: "mcp",
+        resourceId: "srv-1",
+        toolName: `tool_${index}`,
+        catalogGroup: "feishu",
+      },
+    }));
+    expect(fatTools.length).toBeLessThanOrEqual(DIRECT_TOOL_LIMIT);
+    expect(fitsDirectToolBudget(fatTools)).toBe(false);
+    const partitioned = partitionTools(fatTools);
+    expect(partitioned.deferred).toHaveLength(19);
+    expect(partitioned.listed.map((tool) => tool.name)).toEqual(["find_tool", "use_tool"]);
+
+    // Selecting only 4 compact tools keeps them within DIRECT_TOOL_SCHEMA_MAX_BYTES and direct.
+    const compactSelection = fatTools.slice(0, 4).map((tool) => ({
+      ...tool,
+      inputSchema: { type: "object", properties: { q: { type: "string" } } },
+    }));
+    expect(DIRECT_TOOL_SCHEMA_MAX_BYTES).toBeGreaterThan(0);
+    expect(fitsDirectToolBudget(compactSelection)).toBe(true);
+    const directPartitioned = partitionTools(compactSelection);
+    expect(directPartitioned.deferred).toHaveLength(0);
+    expect(directPartitioned.listed).toHaveLength(4);
+
+    // Empty arrays fit; circular/unserializable schemas fail closed into lazy deferral.
+    expect(fitsDirectToolBudget([])).toBe(true);
+    const circular: Record<string, unknown> = { type: "object" };
+    circular.self = circular;
+    expect(
+      fitsDirectToolBudget([
+        { name: "mcp__bad__circular", description: "", inputSchema: circular },
+      ]),
+    ).toBe(false);
   });
 
   it("embeds a compact name index in the search description when it fits", () => {

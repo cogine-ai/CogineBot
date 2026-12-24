@@ -128,6 +128,7 @@ export function selectBuiltinToolsForRun(options: {
   appConnectionsEnabled?: boolean;
   t3ConnectionEnabled?: boolean;
   t3ProjectInspectEnabled?: boolean;
+  imageGenerationEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
   /** A one-off check a Bot set for itself may set the next one. */
@@ -167,6 +168,7 @@ export function selectBuiltinToolsForRun(options: {
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (options.t3ProjectInspectEnabled || tool.name !== "t3_project_inspect") &&
+      (options.imageGenerationEnabled !== false || tool.name !== "generate_image") &&
       (!isBackgroundRunTrigger(options.trigger) ||
         (options.trigger === "tickets" &&
           ["message_user", "message_bot", "handoff_to_bot"].includes(tool.name)) ||
@@ -800,6 +802,7 @@ export async function resolveModelKey(
   thinkingLevels?: NonNullable<AgentRunRequest["model"]["thinkingLevel"]>[];
   acceptsImages?: boolean;
   maxImagesPerPrompt?: number;
+  storedSecret?: StoredModelSecret;
   oauth?: AgentModelOAuthCredential;
   persistOAuth?: (credential: AgentModelOAuthCredential) => Promise<void>;
   refreshOAuth?: NonNullable<AgentRunRequest["model"]["oauth"]>["refresh"];
@@ -962,6 +965,7 @@ export async function resolveModelKey(
               : undefined,
           acceptsImages,
           maxImagesPerPrompt: settings.maxImagesPerPrompt,
+          storedSecret: resolved.secret,
           oauth,
           persistOAuth: oauth
             ? persistRefreshedModelCredential(

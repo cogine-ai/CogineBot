@@ -1,6 +1,6 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
 import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
-import { DIRECT_TOOL_LIMIT, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
+import { fitsDirectToolBudget, isLazyCatalogControlRoute } from "./lazy-tool-catalog.js";
 import {
   buildCapabilityMap,
   buildRegistryEntries,
@@ -126,8 +126,8 @@ export function partitionTools(
     !isLazyCatalogControlRoute(tool.route) &&
     tool.name !== FIND_TOOL &&
     tool.name !== USE_TOOL;
-  const externalCount = tools.filter(isDeferrableExternal).length;
-  const deferExternal = externalCount > DIRECT_TOOL_LIMIT;
+  const deferrableExternal = tools.filter(isDeferrableExternal);
+  const deferExternal = !fitsDirectToolBudget(deferrableExternal);
   const shouldDefer = (tool: ConnectorTool) =>
     isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
   // Enforce the 100KB L2 schema ceiling ONCE at partition time for deferred external tools so
@@ -204,10 +204,127 @@ function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
   ];
 }
 
-/** Full definitions of the deferred tools named, browsed by group, or ranked by IDF query. */
-export function findTools(deferred: readonly ConnectorTool[], args: Record<string, unknown>) {
-  return queryToolRegistry(registryEntries(deferred), args, {
+export interface DiscoverableSkillSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly source: string;
+}
+
+export interface FindToolSkillMatch {
+  readonly skillId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly source: string;
+  readonly invoke: string;
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII and C1 controls in untrusted skill labels
+const SKILL_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+const MAX_BROWSE_SKILLS = 20;
+
+function sanitizeSkillLabel(value: string, maxChars: number): string {
+  const cleaned = value.replace(SKILL_CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(cleaned);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : cleaned;
+}
+
+function toSkillMatch(skill: DiscoverableSkillSummary): FindToolSkillMatch {
+  return {
+    skillId: skill.id,
+    name: sanitizeSkillLabel(skill.name, 80),
+    description: sanitizeSkillLabel(skill.description, 180),
+    source: skill.source,
+    invoke: `Call skill_read({ skillId: ${JSON.stringify(skill.id)} })`,
+  };
+}
+
+function buildSkillDiscoveryEntries(skills: readonly DiscoverableSkillSummary[]) {
+  const skillByWireName = new Map<string, DiscoverableSkillSummary>();
+  const pseudoTools: ConnectorTool[] = skills.map((skill, index) => {
+    const cleanName = sanitizeSkillLabel(skill.name, 80);
+    const cleanDesc = sanitizeSkillLabel(skill.description, 280);
+    const wireName = `skill__${index}__${cleanName}`;
+    skillByWireName.set(wireName, skill);
+    return {
+      name: wireName,
+      description: `${cleanName}: ${cleanDesc}`,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      readOnly: true,
+      route: {
+        connectorId: "skills",
+        toolName: cleanName,
+        catalogGroup: "skills",
+      },
+    };
+  });
+  return {
+    entries: buildRegistryEntries(pseudoTools, () => "skills"),
+    skillByWireName,
+  };
+}
+
+/** Full definitions of the deferred tools (and matching skills) named, browsed by group, or ranked by IDF query. */
+export function findTools(
+  deferred: readonly ConnectorTool[],
+  args: Record<string, unknown>,
+  skills?: readonly DiscoverableSkillSummary[],
+) {
+  const group = typeof args.group === "string" ? args.group.trim().toLowerCase() : "";
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const requestedNames = Array.isArray(args.names)
+    ? args.names.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
+    : [];
+
+  // Always evaluate deferred tools first so built-in skill_* tools remain discoverable.
+  const result = queryToolRegistry(registryEntries(deferred), args, {
     limit: FIND_TOOL_LIMIT,
     isTrustedTool: (name) => BUILTIN_AGENT_TOOL_NAMES.has(name),
   });
+
+  if (!skills?.length) return result;
+
+  // Browse group="skills" without query/names: attach bounded skill catalog alongside built-in skill tools.
+  if (group === "skills" && !query && requestedNames.length === 0) {
+    return {
+      ...result,
+      skills: skills.slice(0, MAX_BROWSE_SKILLS).map(toSkillMatch),
+      skillsTotalCount: skills.length,
+    };
+  }
+
+  // Search skills only on global query (no group) or group="skills" with query.
+  if (!query || (group && group !== "skills")) {
+    return result;
+  }
+
+  const { entries, skillByWireName } = buildSkillDiscoveryEntries(skills);
+  const skillSearch = queryToolRegistry(
+    entries,
+    { query },
+    {
+      limit: FIND_TOOL_LIMIT,
+      isTrustedTool: (name) => skillByWireName.get(name)?.source === "builtin",
+    },
+  );
+  const matchedSkills: FindToolSkillMatch[] = [];
+  const seenIds = new Set<string>();
+  const addSkill = (wireName: string) => {
+    const skill = skillByWireName.get(wireName);
+    if (!skill || seenIds.has(skill.id)) return;
+    seenIds.add(skill.id);
+    matchedSkills.push(toSkillMatch(skill));
+  };
+  for (const item of skillSearch.tools) addSkill(item.name);
+  for (const item of skillSearch.also_matched ?? []) {
+    if (matchedSkills.length >= FIND_TOOL_LIMIT) break;
+    addSkill(item.name);
+  }
+  if (matchedSkills.length === 0) return result;
+  return {
+    ...result,
+    skills: matchedSkills,
+  };
 }

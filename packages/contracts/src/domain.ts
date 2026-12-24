@@ -10,6 +10,7 @@ import {
 } from "./cloudflare-ai-gateway.js";
 import { ThreadMessageSchema } from "./events.js";
 import { Id, IsoDate, MemoryScope, RunStatus, SandboxKind } from "./ids.js";
+import { ImageGenerationProtocolSchema } from "./image-generation.js";
 import {
   McpHeadersSchema,
   McpRemoteEndpointSchema,
@@ -1000,6 +1001,38 @@ export const McpServerHealthSchema = z.object({
 });
 export type McpServerHealth = z.infer<typeof McpServerHealthSchema>;
 
+export const McpDiscoveredToolSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  readOnly: z.boolean().optional(),
+  destructive: z.boolean().optional(),
+  requiresApproval: z.boolean(),
+});
+export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
+
+export const McpServerCapabilitiesSchema = z.object({
+  hasInstructions: z.boolean(),
+  promptCount: z.number().int().nonnegative(),
+  resourceCount: z.number().int().nonnegative(),
+  guidanceHash: z.string().min(1).max(128),
+  guidanceChanged: z.boolean().optional(),
+  instructionsPreview: z.string().max(400).optional(),
+  promptNames: z.array(z.string().max(128)).max(20).optional(),
+  resourceUris: z.array(z.string().max(256)).max(20).optional(),
+});
+export type McpServerCapabilities = z.infer<typeof McpServerCapabilitiesSchema>;
+
+export const McpServerToolCatalogSchema = z.object({
+  revision: z.number().int().positive(),
+  health: McpServerHealthSchema,
+  tools: z.array(McpDiscoveredToolSchema),
+  capabilities: McpServerCapabilitiesSchema.optional(),
+});
+export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
+
+export const McpBotScopeSchema = z.enum(["all", "selected"]);
+export type McpBotScope = z.infer<typeof McpBotScopeSchema>;
+
 export const McpServerSchema = z.object({
   id: Id,
   spaceId: Id,
@@ -1018,6 +1051,10 @@ export const McpServerSchema = z.object({
   health: McpServerHealthSchema.optional(),
   enabled: z.boolean(),
   verbatimResults: z.boolean().default(false),
+  allowServerGuidance: z.boolean().default(false),
+  guidanceChanged: z.boolean().default(false),
+  botScope: McpBotScopeSchema.default("all"),
+  botIds: z.array(Id).default([]),
   allowAllTools: z.boolean(),
   allowedTools: z.array(z.string().min(1).max(200)),
   revision: z.number().int().positive(),
@@ -1240,6 +1277,35 @@ export const MessagingStatusSchema = z.object({
 });
 export type MessagingStatus = z.infer<typeof MessagingStatusSchema>;
 
+export const LarkMessagingDomainSchema = z.enum(["feishu", "lark"]);
+export type LarkMessagingDomain = z.infer<typeof LarkMessagingDomainSchema>;
+
+export const LarkMessagingModeSchema = z.enum(["websocket", "webhook"]);
+export type LarkMessagingMode = z.infer<typeof LarkMessagingModeSchema>;
+
+export const LarkMessagingConfigInputSchema = z.object({
+  appId: z.string().trim().min(1).max(128),
+  appSecret: z.string().trim().max(256).optional(),
+  domain: LarkMessagingDomainSchema.default("feishu"),
+  mode: LarkMessagingModeSchema.default("websocket"),
+  verificationToken: z.string().trim().max(256).optional(),
+  encryptKey: z.string().trim().max(256).optional(),
+});
+export type LarkMessagingConfigInput = z.infer<typeof LarkMessagingConfigInputSchema>;
+
+export const LarkMessagingConfigSummarySchema = z.object({
+  configured: z.boolean(),
+  source: z.enum(["db", "env", "none"]),
+  appId: z.string().nullable(),
+  botName: z.string().nullable(),
+  domain: LarkMessagingDomainSchema,
+  mode: LarkMessagingModeSchema,
+  hasVerificationToken: z.boolean(),
+  hasEncryptKey: z.boolean(),
+  canManage: z.boolean(),
+});
+export type LarkMessagingConfigSummary = z.infer<typeof LarkMessagingConfigSummarySchema>;
+
 export const MessagingChannelMembershipSchema = z.object({
   /** One row per linked identity: the same group can hold two of the caller's. */
   id: Id,
@@ -1408,6 +1474,7 @@ export const ModelSettingsSchema = z
     images: z.boolean().optional(),
     maxImagesPerPrompt: z.number().int().min(1).max(1000).optional(),
     reasoning: z.boolean().optional(),
+    imageGeneration: ImageGenerationProtocolSchema.optional(),
   })
   .refine((value) => modelOutputLeavesInputRoom(value.maxTokens, value.contextWindow), {
     message: "Maximum output tokens must leave room for input",
@@ -1481,7 +1548,7 @@ export const ModelCredentialSchema = z.object({
 export type ModelCredential = z.infer<typeof ModelCredentialSchema>;
 
 export const ModelCredentialReferenceSchema = z.object({
-  kind: z.enum(["bot", "routine", "backup", "space-default", "run", "steering"]),
+  kind: z.enum(["bot", "routine", "backup", "space-default", "image-default", "run", "steering"]),
   id: z.string(),
   name: z.string(),
   spaceId: Id,

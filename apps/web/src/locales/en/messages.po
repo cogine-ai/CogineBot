@@ -8850,3 +8850,31 @@ msgstr ""
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr ""
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "Image generation"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "Use current connection"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "Selected image connection is unavailable."
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "Could not save image model"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "Not an image model"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "Chat multimodal (/v1/chat/completions)"

@@ -319,6 +319,9 @@ model SpaceMember {
   approvalModelRevision Int              @default(0)
   approvalModelOverride Boolean?
   approvalModelScopeHistory Json @default("[]")
+  imageModelProvider String?
+  imageModelId String?
+  imageModelCredentialId String?
   aiDataConsents AiDataConsent[]
   backupModels SpaceBackupModel[]
 
@@ -1941,6 +1944,10 @@ model McpServer {
   enabled       Boolean           @default(true)
   allowAllTools Boolean           @default(false)
   verbatimResults Boolean         @default(false)
+  allowServerGuidance Boolean     @default(false)
+  approvedGuidanceHash String?
+  observedGuidanceHash String?
+  botScope      String            @default("all")
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
   /// Consecutive revisions that only changed tool sharing, never the connection.
@@ -1994,13 +2001,12 @@ model BotMcpServer {
   serverId      String
   server        McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
   userId        String
-  allowAllTools Boolean   @default(true)
-  allowedTools  Json      @default("[]")
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@unique([botId, serverId])
   @@index([spaceId, userId, botId])
+  @@index([spaceId, userId, serverId])
   @@map("bot_mcp_servers")
   @@schema("public")
 }

@@ -4,6 +4,7 @@ import {
   ATTACHMENT_MAX_COUNT,
   BotSecretName,
   botSecretDestinationSchema,
+  GenerateImageInputSchema,
   GenerateSecretInput,
   HISTORY_QUERIES_MAX_BYTES,
   HOLDING_STAGE_NOTE_MAX,
@@ -548,6 +549,12 @@ export const builtinAgentTools: ConnectorTool[] = [
     description:
       "Remove a saved credential for this bot and user, preventing future requests from using it.",
     inputSchema: z.toJSONSchema(z.object({ name: BotSecretName })),
+  },
+  {
+    name: "generate_image",
+    description:
+      'Generate or edit illustrations, photos, logos, icons, or UI mockups from a visual prompt, save as a versioned image artifact, and attach it to the chat (default attach: true). Do NOT use this for statistical charts or data plots from numbers or tables — use render_plot for charts. To edit or redesign an image attached by the user, pass references: [{"kind": "latest_attached"}]. To refine, recolor, or iterate on the most recent image in the conversation (including the last image you generated), pass references: [{"kind": "latest_thread_image"}] directly (no need to search history for artifactId); pass the same name if you want to create a new version (v2, v3) of that file. You can also reference a specific artifact via {"kind": "artifact", "artifactId": "..."}. Write a clear visual prompt covering subject, composition, style, lighting, and any exact text to render.',
+    inputSchema: z.toJSONSchema(GenerateImageInputSchema, { io: "input" }),
   },
   {
     name: "render_plot",

@@ -53,7 +53,9 @@ export async function recordMcpServerHealth(
   update: McpHealthUpdate,
   checkedAt: Date,
   force = false,
+  options?: { observedGuidanceHash?: string },
 ): Promise<void> {
+  const observedGuidanceHash = options?.observedGuidanceHash;
   const staleRevision: Prisma.McpServerWhereInput[] = [
     { healthRevision: null },
     { healthRevision: { not: server.revision } },
@@ -81,7 +83,9 @@ export async function recordMcpServerHealth(
             }
           : {}),
         AND: [
-          { OR: [...staleRevision, { healthCheckedAt: { lt: checkedAt } }] },
+          {
+            OR: [...staleRevision, { healthCheckedAt: { lt: checkedAt } }],
+          },
           ...(force
             ? []
             : [
@@ -90,6 +94,12 @@ export async function recordMcpServerHealth(
                     ...staleRevision,
                     { healthStatus: { not: update.status } },
                     { healthCheckedAt: { lte: new Date(checkedAt.getTime() - REWRITE_MS) } },
+                    ...(observedGuidanceHash !== undefined
+                      ? [
+                          { observedGuidanceHash: null },
+                          { observedGuidanceHash: { not: observedGuidanceHash } },
+                        ]
+                      : []),
                   ],
                 },
               ]),
@@ -102,6 +112,7 @@ export async function recordMcpServerHealth(
         healthCode: update.code,
         healthToolCount: update.toolCount,
         healthCheckedAt: checkedAt,
+        ...(observedGuidanceHash === undefined ? {} : { observedGuidanceHash }),
       },
     });
   } catch {

@@ -610,6 +610,13 @@ export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 export interface AgentRunRequest {
   /** Persistent Bot turns discover their local shell and file tools on demand. */
   deferComputerTools?: true;
+  /** Lightweight metadata for installed/builtin/user skills searchable via `find_tool`. */
+  availableSkills?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly source: string;
+  }>;
   /**
    * Per-turn volatile runtime context (e.g. teammate directory, open holdings, delegation waitset)
    * appended only to the final LLM turn message so systemPrompt & history keep prompt-cache prefix

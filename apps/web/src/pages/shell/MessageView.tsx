@@ -652,7 +652,7 @@ export const MessageView = memo(function MessageView({
     return (
       <div
         className={cn(
-          "relative",
+          "relative w-fit max-w-full has-[.rk-table-card]:w-full has-[[data-testid=message-chart-card]]:w-full has-[[data-testid=page-card]]:w-full [@media(hover:none)]:w-full",
           "flex flex-col gap-2.5",
           singleChat && ownMessage && "items-end",
           alignedBot && "items-start",
@@ -903,7 +903,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex w-full max-w-full flex-col ${ownMessage ? "items-end" : "items-start"}`}
+                className={`flex w-fit max-w-full flex-col ${ownMessage ? "items-end self-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">

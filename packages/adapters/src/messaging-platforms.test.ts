@@ -234,7 +234,7 @@ describe("messagingPlatformsFromEnv", () => {
       typing: false,
       files: true,
     });
-    expect(capabilities.lark).toEqual({ direct: true, groups: false, typing: false });
+    expect(capabilities.lark).toEqual({ direct: true, groups: true, typing: false });
   });
 });
 

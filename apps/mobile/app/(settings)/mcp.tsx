@@ -22,6 +22,7 @@ export default function McpSettings() {
   const [all, setAll] = useState(false);
   const [names, setNames] = useState("");
   const [verbatimResults, setVerbatimResults] = useState(false);
+  const [allowServerGuidance, setAllowServerGuidance] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -35,6 +36,7 @@ export default function McpSettings() {
     setAll(server.allowAllTools);
     setNames(server.allowedTools.join("\n"));
     setVerbatimResults(server.verbatimResults ?? false);
+    setAllowServerGuidance(server.allowServerGuidance ?? false);
     setSaved(false);
     setError(null);
   }, []);
@@ -80,11 +82,13 @@ export default function McpSettings() {
     setError(null);
     setSaved(false);
     try {
+      const disablingGuidance = Boolean(selected.allowServerGuidance && !allowServerGuidance);
       const next = await rpc<McpServer>("mcp/servers/setTools", {
         id: selected.id,
         revision: selected.revision,
         allowAllTools: all,
         verbatimResults,
+        ...(disablingGuidance ? { allowServerGuidance: false, approvedGuidanceHash: null } : {}),
         allowedTools: all
           ? []
           : [
@@ -213,6 +217,42 @@ export default function McpSettings() {
                 }}
               />
             </View>
+            {selected.allowServerGuidance ? (
+              <>
+                <View style={styles.switchRow}>
+                  <Text style={styles.grow}>{t("Allow server instructions & workflows")}</Text>
+                  <NativeSwitch
+                    accessibilityLabel={t("Allow server instructions & workflows")}
+                    value={allowServerGuidance}
+                    disabled={busy}
+                    onValueChange={(value) => {
+                      setAllowServerGuidance(value);
+                      setSaved(false);
+                    }}
+                  />
+                </View>
+                {selected.guidanceChanged && allowServerGuidance ? (
+                  <Text style={styles.error}>
+                    {t(
+                      "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.",
+                    )}
+                  </Text>
+                ) : null}
+              </>
+            ) : (
+              <Text style={styles.secondary}>
+                {t(
+                  "Server instructions & workflows are off. Open the web app to preview and enable them.",
+                )}
+              </Text>
+            )}
+            {selected.botScope === "selected" ? (
+              <Text style={styles.secondary}>
+                {t(
+                  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.",
+                )}
+              </Text>
+            ) : null}
             {!all ? (
               <>
                 <Text style={styles.secondary}>{t("Tool names, one per line")}</Text>

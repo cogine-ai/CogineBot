@@ -290,6 +290,7 @@ export function buildApprovalAskBlock(
 
 function describeApprovalAction(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "generate_secret") return "saving a new credential";
+  if (toolName === "generate_image") return "generating an image";
   if (toolName === "destination.write") {
     const collection = args.collection ? String(args.collection) : "records";
     const title = args.title ? ` "${String(args.title)}"` : "";

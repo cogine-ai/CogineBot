@@ -158,8 +158,20 @@ export function SlackWorkspaceSettings({
   }
 
   if (!api) return null;
+  if (
+    (!loaded || (!loaded.available && loaded.workspaces.length === 0)) &&
+    !error &&
+    !readFailed &&
+    !expired &&
+    !attempt
+  ) {
+    return null;
+  }
   return (
-    <section aria-label="Slack" className="space-y-3">
+    <section
+      aria-label="Slack"
+      className="space-y-3 rounded-2xl border border-border/80 bg-card px-4 py-3.5"
+    >
       <h3 className="text-sm font-semibold">Slack</h3>
       {!loaded?.available && loaded ? (
         <p className="text-sm text-muted-foreground">

@@ -117,9 +117,13 @@ import {
   HoldingActivitySchema,
   HoldingListItemSchema,
   IntegrationCatalogResultSchema,
+  LarkMessagingConfigInputSchema,
+  LarkMessagingConfigSummarySchema,
+  McpBotScopeSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
   McpServerSchema,
+  McpServerToolCatalogSchema,
   McpServerUpdateConfigInput,
   MemoryDocumentSchema,
   MemoryScopeSchema,
@@ -192,6 +196,10 @@ import {
 } from "./events.js";
 import { HistorySourceReferencesSchema, HistorySourceSchema } from "./history.js";
 import { Id, IsoDate } from "./ids.js";
+import {
+  SetSpaceImageModelInputSchema,
+  SpaceImageModelSettingsSchema,
+} from "./image-generation.js";
 import {
   IntegrationProviderConfigSchema,
   IntegrationSetupStateSchema,
@@ -576,6 +584,10 @@ export const appContract = {
       .output(ModelConnectResultSchema)
       .errors({ BAD_REQUEST: { data: ModelConnectInferenceRejectionSchema.optional() } }),
     saveModelSettings: oc.input(ModelSettingsSaveSchema).output(z.object({ ok: z.literal(true) })),
+    imageModelSettings: oc.output(SpaceImageModelSettingsSchema),
+    setImageModel: oc
+      .input(SetSpaceImageModelInputSchema)
+      .output(z.object({ ok: z.literal(true) })),
     probeOpenAiCompatible: oc
       .input(
         z.object({
@@ -1269,6 +1281,7 @@ export const appContract = {
         .input(z.object({ shareCodingTools: z.literal(true) }).optional())
         .output(z.object({ id: Id })),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
+      listTools: oc.input(z.object({ id: Id })).output(McpServerToolCatalogSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       setTools: oc
         .input(
@@ -1278,6 +1291,10 @@ export const appContract = {
             allowAllTools: z.boolean(),
             allowedTools: z.array(z.string().min(1).max(200)).max(500),
             verbatimResults: z.boolean().optional(),
+            allowServerGuidance: z.boolean().optional(),
+            approvedGuidanceHash: z.string().min(1).max(128).nullable().optional(),
+            botScope: McpBotScopeSchema.optional(),
+            botIds: z.array(Id).max(200).optional(),
           }),
         )
         .output(McpServerSchema),
@@ -1462,6 +1479,11 @@ export const appContract = {
   /** External messaging surface: link state, group channels, agent connections. */
   messaging: {
     status: oc.output(MessagingStatusSchema),
+    lark: {
+      get: oc.output(LarkMessagingConfigSummarySchema),
+      save: oc.input(LarkMessagingConfigInputSchema).output(LarkMessagingConfigSummarySchema),
+      remove: oc.output(LarkMessagingConfigSummarySchema),
+    },
     installations: {
       list: oc.output(
         z.object({
@@ -1564,6 +1586,21 @@ export const appContract = {
         }),
       )
       .output(ActionApprovalRuleSchema),
+    /** Atomically replace or clear all non-deny rules for a single target. */
+    replace: oc
+      .input(
+        z.object({
+          effect: z.enum(["default", "always_allow", "require_approval"]),
+          matchKind: z.enum(["tool", "connector", "category", "site"]),
+          matchValue: z.string().min(1),
+        }),
+      )
+      .output(
+        z.object({
+          rule: ActionApprovalRuleSchema.nullable(),
+          removedIds: z.array(Id),
+        }),
+      ),
     remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
   },
   autoReview: {

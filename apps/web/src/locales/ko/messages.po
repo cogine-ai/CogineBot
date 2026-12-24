@@ -8397,3 +8397,31 @@ msgstr "내 채팅"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "확인"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "이미지 생성"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "현재 연결 사용"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "선택한 이미지 연결을 사용할 수 없습니다."
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "이미지 모델을 저장할 수 없습니다"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "이미지 모델 아님"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "채팅 멀티모달 (/v1/chat/completions)"
