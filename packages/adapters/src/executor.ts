@@ -7685,17 +7685,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
-          const persistEffectResult = (result: unknown, outcome?: "result" | "error") =>
+          const persistEffectResult = (
+            result: unknown,
+            outcome?: "result" | "error",
+            replay?: { value: unknown; tx?: Prisma.TransactionClient },
+          ) =>
             applied
               ? completeEffect(
-                  deps,
+                  replay?.tx ? { prisma: replay.tx } : deps,
                   applied.effect.id,
                   claimedEffect
                     ? "executing"
                     : name === "connect_app" && applied.effect.status === "approved"
                       ? "approved"
                       : "intended",
-                  result,
+                  replay ? replay.value : result,
                   claimedApproval && run.origin === "bot_peer"
                     ? approvedActionReceipt(result, outcome)
                     : undefined,
@@ -11210,8 +11214,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
               return changed.count === 1 ? result : uncertainEffectResult(name);
             }
-            if (!(await persistEffectResult(result, connectorOutcome)))
-              return uncertainEffectResult(name);
             if (
               connectorOutcome === "result" &&
               !refused &&
@@ -11223,7 +11225,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               // Retry registration from the receipt. The remote operation already completed.
               const serverId = t3Route.resourceId;
               const requestRunId = (await servedRequestOnce())?.request.id;
-              const effectId = applied?.effect.id;
               const pendingResult = {
                 receipt: result,
                 verificationPending: true,
@@ -11235,22 +11236,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     prisma: deps.prisma,
                     jobs: deps.jobs,
                     events: deps.events,
-                    // Keep the raw receipt durable before registration. Commit the
-                    // replay result together with the worker's pending receipt.
-                    persistPending: effectId
-                      ? async (tx) => {
-                          await tx.externalEffect.update({
-                            where: {
-                              id: effectId,
-                              spaceId: run.spaceId,
-                              runId: run.id,
-                              status: "completed",
-                            },
-                            data: { result: pendingResult as Prisma.InputJsonValue },
-                            select: { id: true },
-                          });
-                        }
-                      : undefined,
+                    // A replay may promise a wake only once that watch is durable.
+                    persistReceipt: async (tx, status) => {
+                      const saved = await persistEffectResult(result, connectorOutcome, {
+                        tx,
+                        value: status === "pending" ? pendingResult : result,
+                      });
+                      if (!saved)
+                        throw new Error("The T3 receipt is no longer owned by this execution.");
+                    },
                     serverRevision:
                       typeof t3Route.resourceRevision === "number"
                         ? t3Route.resourceRevision
@@ -11282,14 +11276,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   },
                 ),
               ).catch(() => undefined);
+              const untracked = {
+                receipt: result,
+                note: "T3 accepted the call, but the platform could not register a wake for this thread.",
+              };
+              const recorded =
+                registered ||
+                (await persistEffectResult(result, connectorOutcome, { value: untracked }));
               if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
-              if (registered?.status === "pending") return pendingResult;
-              if (!registered) {
-                return {
-                  receipt: result,
-                  note: "T3 accepted the call, but the platform could not register a wake for this thread.",
-                };
-              }
+              if (!recorded) return uncertainEffectResult(name);
+              if (!registered) return untracked;
+              if (registered.status === "pending") return pendingResult;
+            } else if (!(await persistEffectResult(result, connectorOutcome))) {
+              return uncertainEffectResult(name);
             }
             if (
               connectorOutcome === "result" &&

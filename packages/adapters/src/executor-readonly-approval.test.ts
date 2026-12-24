@@ -12582,64 +12582,79 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.results).toEqual([receipt]);
   });
 
-  it("reports an accepted send awaiting verification without retrying it", async () => {
-    const f = fixture({ name: "mcp__t3__t3_thread_send" });
-    f.tool.route = {
-      connectorId: "mcp",
-      resourceId: "server-t3",
-      resourceRevision: 7,
-      toolName: "t3_thread_send",
-    };
-    const { spaceId, userId, botId, threadId } = f.runRecord;
-    const save = vi.fn().mockResolvedValue({ updatedAt: new Date(), nextCheckAt: new Date() });
-    const release = vi.fn().mockResolvedValue({ count: 1 });
-    Object.assign(f.prisma, {
-      $queryRaw: vi.fn().mockResolvedValue([]),
-      t3ThreadBinding: {
-        updateManyAndReturn: vi
-          .fn()
-          .mockResolvedValueOnce([])
-          .mockResolvedValueOnce([{ id: "binding", runId: "prior", controlSequence: 1 }]),
-        updateMany: release,
-        findUnique: vi.fn().mockResolvedValue({
-          id: "binding",
-          spaceId,
-          userId,
-          botId,
-          threadId,
-          environmentId: "mac",
-          runId: "prior",
-          controlSequence: 2,
-          appliedControlSequence: 2,
-          stoppedAt: new Date(),
-        }),
-        update: save,
-      },
-    });
-    f.execute.mockImplementationOnce(async function* (call) {
-      await call.beforeDispatch!();
-      yield { type: "result" as const, data: receipt };
-    });
-    f.setCalls([{ args: { threadId: "t3-1", message: "Continue" }, executionId: "call-1" }]);
-    await f.run();
-    expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ pendingSend: expect.objectContaining({ runId: "run-1" }) }),
-      }),
-    );
-    const pending = {
-      receipt,
-      verificationPending: true,
-      note: expect.stringContaining("Do not resend"),
-    };
-    expect(f.results).toEqual([pending]);
-    expect(save).toHaveBeenCalledBefore(release);
-    await f.run();
-    expect(f.execute).toHaveBeenCalledOnce();
-    expect(save).toHaveBeenCalledOnce();
-    expect(f.results).toEqual([pending, pending]);
-    expect(f.effects).toMatchObject([{ status: "completed", result: pending }]);
-  });
+  it.each(["registered", "pending", "untracked"])(
+    "replays a %s T3 send only after the registration attempt and never resends it",
+    async (status) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = {
+        connectorId: "mcp",
+        resourceId: "server-t3",
+        resourceRevision: 7,
+        toolName: "t3_thread_send",
+      };
+      const { spaceId, userId, botId, threadId } = f.runRecord;
+      const pending = status === "pending";
+      const completed: boolean[] = [];
+      const save = vi.fn(async () => {
+        completed.push(f.effects.some((e) => e.status === "completed"));
+        if (status === "untracked") throw new Error("Registration unavailable");
+        return { id: "binding", updatedAt: new Date(), nextCheckAt: new Date() };
+      });
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ id: "binding", runId: "prior", controlSequence: 1 }]),
+          updateMany: release,
+          findUnique: vi.fn().mockResolvedValue({
+            id: "binding",
+            spaceId,
+            userId,
+            botId,
+            threadId,
+            environmentId: "mac",
+            runId: "prior",
+            controlSequence: pending ? 2 : 1,
+            appliedControlSequence: pending ? 2 : 0,
+            stoppedAt: pending ? new Date() : null,
+          }),
+          update: save,
+          upsert: save,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        yield { type: "result" as const, data: receipt };
+      });
+      f.setCalls([{ args: { threadId: "t3-1", message: "Continue" }, executionId: "call-1" }]);
+      await f.run();
+      if (pending)
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              pendingSend: expect.objectContaining({ runId: "run-1" }),
+            }),
+          }),
+        );
+      const expected = pending
+        ? { receipt, verificationPending: true, note: expect.stringContaining("Do not resend") }
+        : status === "untracked"
+          ? { receipt, note: expect.stringContaining("could not register a wake") }
+          : receipt;
+      expect(f.results).toEqual([expected]);
+      expect(save).toHaveBeenCalledBefore(release);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      expect(completed).toEqual([false]);
+      expect(f.results).toEqual([expected, expected]);
+      expect(f.effects).toMatchObject([{ status: "completed", result: expected }]);
+    },
+  );
 
   it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");

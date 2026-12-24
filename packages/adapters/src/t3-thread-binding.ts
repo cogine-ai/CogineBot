@@ -479,7 +479,10 @@ export async function recordT3ThreadBinding(
   deps: Pick<T3WatchDeps, "prisma" | "jobs"> &
     Partial<Pick<T3WatchDeps, "events">> & {
       verifySend?: T3SendVerifier;
-      persistPending?: (tx: Prisma.TransactionClient) => Promise<void>;
+      persistReceipt?: (
+        tx: Prisma.TransactionClient,
+        status: T3Registration["status"],
+      ) => Promise<void>;
       serverRevision?: number;
     },
   input: T3BindingInput,
@@ -599,7 +602,7 @@ export async function recordT3ThreadBinding(
       select: { id: true, requestRunId: true, nextCheckAt: true },
     });
   const send = input.toolName === "t3_thread_send";
-  const committed = await deps.prisma.$transaction(async (tx) => {
+  const register = async (tx: Prisma.TransactionClient) => {
     // Owner sends and launches can also displace a deferred peer receipt.
     await lockSpaceLifecycle(tx, input.spaceId);
     const scope = {
@@ -690,10 +693,10 @@ export async function recordT3ThreadBinding(
             (environmentId && previous.environmentId !== environmentId)
           )
             return;
-          const defer = async (stopped: NonNullable<typeof previous>, verify?: T3SendVerifier) => {
-            if (!verify) await deps.persistPending?.(tx);
-            return { stopped, verify };
-          };
+          const defer = (stopped: NonNullable<typeof previous>, verify?: T3SendVerifier) => ({
+            stopped,
+            verify,
+          });
           if (previous.pendingSend) {
             // Two sends can describe the same successor. Adopt only its missing
             // return address, leaving the owner's cursor and retry schedule intact.
@@ -740,7 +743,36 @@ export async function recordT3ThreadBinding(
         }
         // A later dispatch can still win after lease expiry. Its watch cannot
         // acknowledge a displaced run, even if no peer return address is owed.
-        if (!runId || previous.runId !== runId) return;
+        if (!runId) return;
+        if (previous.runId !== runId) {
+          // Only a committed successor proves displacement. Its message stream
+          // cannot tell us which output belonged to the accepted predecessor.
+          if (
+            !send ||
+            !previous.runId ||
+            previous.appliedControlSequence <= input.dispatch.controlSequence ||
+            previous.workPoolRunId ||
+            input.workPoolRunId ||
+            input.workPoolWakeBindingId ||
+            (environmentId && previous.environmentId !== environmentId) ||
+            !(await lockReachableBinding(tx, scope))
+          )
+            return;
+          const clientNonce = `t3-unverified:${previous.id}:${input.dispatch.controlSequence}`;
+          const existing = await tx.message.findUnique({
+            where: { threadId_clientNonce: { threadId: scope.threadId, clientNonce } },
+            select: { id: true },
+          });
+          if (existing) return;
+          const notice = await postStallNoticeInTransaction(
+            tx,
+            scope,
+            "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
+            clientNonce,
+          );
+          const notices = await settleDisplacedRequest(tx, scope, requestRunId);
+          return { displaced: true, notices: [...notices, notice] };
+        }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
         if (requestRunId && requestRunId !== oldId) {
           // An owner can continue the peer's run before its receipt arrives.
@@ -844,6 +876,12 @@ export async function recordT3ThreadBinding(
       binding: result.binding,
       notices: notice ? [...result.notices, notice] : result.notices,
     };
+  };
+  const committed = await deps.prisma.$transaction(async (tx) => {
+    const registration = await register(tx);
+    if (registration && !("displaced" in registration))
+      await deps.persistReceipt?.(tx, "stopped" in registration ? "pending" : "registered");
+    return registration;
   });
   if (!committed) return;
   if ("stopped" in committed) {
@@ -853,6 +891,7 @@ export async function recordT3ThreadBinding(
     return { id: committed.stopped.id, status: "pending" };
   }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
+  if ("displaced" in committed) return;
   await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
   return { id: committed.binding.id, status: "registered" };
 }

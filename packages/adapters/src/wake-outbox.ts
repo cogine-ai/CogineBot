@@ -188,6 +188,7 @@ export async function postStallNoticeInTransaction(
   tx: Prisma.TransactionClient,
   target: WakeDeliveryTarget,
   text: string,
+  clientNonce?: string,
 ): Promise<{ threadId: string; seq: number }> {
   const blocks = [{ kind: "text" as const, text }];
   const message = await createThreadMessageInTransaction(tx, {
@@ -195,6 +196,7 @@ export async function postStallNoticeInTransaction(
     botId: target.botId,
     role: "bot",
     blocks,
+    clientNonce,
     markUnread: true,
   });
   const event = await appendEventInTransaction(tx, {

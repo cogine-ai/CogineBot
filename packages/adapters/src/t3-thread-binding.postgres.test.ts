@@ -494,7 +494,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const send = async (
           confirmActiveRun?: (runId: string) => Promise<boolean | undefined>,
           sourceRunId?: string,
-          persistPending?: (tx: Prisma.TransactionClient) => Promise<void>,
+          persistReceipt?: (tx: Prisma.TransactionClient) => Promise<void>,
         ) => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
@@ -505,7 +505,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
               {
                 ...t.deps,
                 verifySend: confirmActiveRun ? (_, runId) => confirmActiveRun(runId) : undefined,
-                persistPending,
+                persistReceipt,
                 serverRevision: 7,
               },
               {
@@ -830,6 +830,58 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           }),
         );
         expect((await t.wakes())[0]?.peerRequestRunId).toBe(peer.id);
+      });
+
+      it("records an expired send separately without attributing the successor to it", async () => {
+        const t = await prepare();
+        const scope = await t.state(t.id);
+        const dispatch = await beginT3Control(prisma, scope, "t3_thread_send");
+        expect(dispatch).toBeDefined();
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.id },
+          data: { controlLeaseUntil: new Date(0) },
+        });
+        await (await t.send())("newer");
+        const newer = await t.state(t.id);
+        const record = () =>
+          recordT3ThreadBinding(t.deps, {
+            spaceId: scope.spaceId,
+            botId: scope.botId,
+            userId: scope.userId,
+            threadId: scope.threadId,
+            serverId: scope.serverId,
+            dispatch,
+            toolName: "t3_thread_send",
+            args: { threadId: scope.t3ThreadId },
+            result: { runId: "older", messageId: "old-message" },
+          });
+        await Promise.all([record(), record()]);
+        expect(await t.state(t.id)).toEqual(newer);
+        expect(await t.wakes()).toEqual([]);
+        const messages = await prisma.message.findMany({
+          where: { threadId: scope.threadId, role: "bot" },
+          select: { blocks: true },
+        });
+        expect(messages).toHaveLength(1);
+        expect(JSON.stringify(messages)).toContain("earlier message");
+        expect(t.deps.events.notify).toHaveBeenCalledWith(scope.threadId, expect.any(Number));
+        await (await t.send())("later");
+        expect(await t.state(t.id)).toMatchObject({ runId: "later", watching: true });
+      });
+
+      it("rolls back a live binding if committing the tool receipt fails", async () => {
+        const t = await prepare();
+        const persist = vi
+          .fn()
+          .mockRejectedValueOnce(new Error("Replay write failed"))
+          .mockResolvedValue(undefined);
+        const send = await t.send(undefined, "bot-run", persist);
+        const before = await t.state(t.id);
+        await expect(send("accepted")).rejects.toThrow("Replay write failed");
+        expect(await t.state(t.id)).toEqual(before);
+        expect(await send("accepted")).toEqual({ id: t.id, status: "registered" });
+        expect(persist).toHaveBeenCalledTimes(2);
+        expect(await t.state(t.id)).toMatchObject({ runId: "accepted", watching: true });
       });
 
       it("commits a pending watch and the Bot replay result together", async () => {
