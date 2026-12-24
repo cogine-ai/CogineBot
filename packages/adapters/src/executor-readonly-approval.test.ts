@@ -12592,6 +12592,7 @@ describe("watching T3 threads after a launch or send", () => {
     };
     const { spaceId, userId, botId, threadId } = f.runRecord;
     const save = vi.fn().mockResolvedValue({ updatedAt: new Date(), nextCheckAt: new Date() });
+    const release = vi.fn().mockResolvedValue({ count: 1 });
     Object.assign(f.prisma, {
       $queryRaw: vi.fn().mockResolvedValue([]),
       t3ThreadBinding: {
@@ -12599,7 +12600,7 @@ describe("watching T3 threads after a launch or send", () => {
           .fn()
           .mockResolvedValueOnce([])
           .mockResolvedValueOnce([{ id: "binding", runId: "prior", controlSequence: 1 }]),
-        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        updateMany: release,
         findUnique: vi.fn().mockResolvedValue({
           id: "binding",
           spaceId,
@@ -12632,6 +12633,7 @@ describe("watching T3 threads after a launch or send", () => {
       note: expect.stringContaining("Do not resend"),
     };
     expect(f.results).toEqual([pending]);
+    expect(save).toHaveBeenCalledBefore(release);
     await f.run();
     expect(f.execute).toHaveBeenCalledOnce();
     expect(save).toHaveBeenCalledOnce();

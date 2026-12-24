@@ -11157,6 +11157,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }
             }
             connectorOutcome ??= "error";
+            const t3Route = dispatchCall.route;
+            const refused =
+              connectorOutcome === "result" &&
+              t3Route?.connectorId === "mcp" &&
+              (T3_BINDING_TOOLS.has(t3Route.toolName) || t3Route.toolName === T3_STOP_TOOL) &&
+              isT3ToolError(result);
             if (blockedAtDispatch) {
               // A retry may be blocked after a previous request already reached the provider.
               if (
@@ -11170,12 +11176,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, true);
                 if (blockedAtDispatch === "policy") return finishPolicyBlock();
               }
-            } else if (t3Dispatch && (connectorOutcome === "result" || rejectedBeforeDispatch)) {
-              await finishT3Control(
-                deps.prisma,
-                t3Dispatch,
-                connectorOutcome === "error" || isT3ToolError(result),
-              );
+            } else if (t3Dispatch && (refused || rejectedBeforeDispatch)) {
+              await finishT3Control(deps.prisma, t3Dispatch, true);
             }
             if (
               !blockedAtDispatch &&
@@ -11210,12 +11212,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             if (!(await persistEffectResult(result, connectorOutcome)))
               return uncertainEffectResult(name);
-            const t3Route = dispatchCall.route;
-            const refused =
-              connectorOutcome === "result" &&
-              t3Route?.connectorId === "mcp" &&
-              T3_BINDING_TOOLS.has(t3Route.toolName) &&
-              isT3ToolError(result);
             if (
               connectorOutcome === "result" &&
               !refused &&
@@ -11286,6 +11282,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   },
                 ),
               ).catch(() => undefined);
+              if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
               if (registered?.status === "pending") return pendingResult;
               if (!registered) {
                 return {
@@ -11296,6 +11293,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             if (
               connectorOutcome === "result" &&
+              !refused &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
@@ -11320,6 +11318,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
                 }),
               );
+              await finishT3Control(deps.prisma, t3Dispatch, false);
             }
             if (
               autoReviewAdmittedAt &&

@@ -9,6 +9,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
@@ -787,6 +788,52 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       });
       expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
       expect(await f.coderInbox()).toEqual([]);
+    });
+
+    it("ends tracking once after repeated policy denials without replaying or stopping the remote run", async () => {
+      const { f, deps, state, send } = await delayed();
+      const deny = async () => {
+        throw new ActionRuleDispatchError("T3 read denied");
+      };
+      const binding = await state();
+      await reconcileT3Send(deps, binding, deny);
+      await expect(send("later")).rejects.toThrow("in progress");
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      const retry = await state();
+      expect(retry).toMatchObject({ errorCount: 1, pendingSend: binding.pendingSend });
+      await reconcileT3Send(deps, retry, deny);
+      await reconcileT3Send(deps, retry, deny);
+      expect(await state()).toMatchObject({
+        status: "unverified",
+        pendingSend: null,
+        nextCheckAt: null,
+        watching: false,
+      });
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      const notices = await prisma.message.findMany({
+        where: { threadId: binding.threadId, role: "bot" },
+        select: { blocks: true },
+      });
+      expect(
+        notices.filter((m) => JSON.stringify(m.blocks).includes("Tracking stopped.")),
+      ).toHaveLength(1);
+      expect(f.deps.events.notify).toHaveBeenCalledWith(binding.threadId, expect.any(Number));
+      expect(await (await send("later"))()).toMatchObject({ status: "registered" });
+    });
+
+    it("restores verification after an inconclusive read breaks a series of policy denials", async () => {
+      const { f, deps, state } = await delayed();
+      const deny = async () => {
+        throw new ActionRuleDispatchError("T3 read denied");
+      };
+      await reconcileT3Send(deps, await state(), deny);
+      await reconcileT3Send(deps, await state(), async () => undefined);
+      await reconcileT3Send(deps, await state(), deny);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(await reconcileT3Send(deps, await state(), async () => true)).toMatchObject({
+        status: "registered",
+      });
+      expect(await state()).toMatchObject({ watching: true, pendingSend: null, errorCount: 0 });
     });
 
     it("carries the wait into a same-run owner send despite a stale verifier", async () => {

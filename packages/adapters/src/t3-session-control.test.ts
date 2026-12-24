@@ -31,6 +31,7 @@ function makeDeps(
     computerState?: string;
     denyRule?: boolean | "connector" | "connector-t3" | "require_approval";
     nonCloudServer?: boolean;
+    serverAllowedTools?: string[];
     botMcpAllowAll?: boolean;
     botMcpAllowedTools?: string[];
     executeResult?: unknown;
@@ -83,7 +84,11 @@ function makeDeps(
         ...options.policy,
         endpoint: options.nonCloudServer ? "https://t3.example.com/mcp" : cloudEndpoint,
         allowAllTools: false,
-        allowedTools: ["t3_thread_read", "t3_thread_send", "t3_thread_interrupt"],
+        allowedTools: options.serverAllowedTools ?? [
+          "t3_thread_read",
+          "t3_thread_send",
+          "t3_thread_interrupt",
+        ],
       }),
     },
     actionApprovalRule: {
@@ -115,6 +120,7 @@ function makeDeps(
           findUnique: vi.fn().mockResolvedValue({
             id: "bind-1",
             watching: false,
+            errorCount: 0,
             ...(options.stopped && {
               runId: "run-1",
               controlSequence: 2,
@@ -183,19 +189,24 @@ function makeDeps(
   };
 }
 
-function expectDeferredCheck(deps: ReturnType<typeof makeDeps>) {
+function expectDeferredCheck(deps: ReturnType<typeof makeDeps>, denied = false) {
   expect(deps.jobs.enqueue).toHaveBeenCalledWith(
     expect.objectContaining({
       name: "t3.thread.watch",
       availableAt: expect.any(Date),
     }),
   );
-  expect(deps.releaseWatch).toHaveBeenLastCalledWith(
+  expect(deps.releaseWatch).toHaveBeenNthCalledWith(
+    1,
     expect.objectContaining({
       where: expect.objectContaining({ watching: false, stoppedAt: expect.any(Date) }),
-      data: { nextCheckAt: expect.any(Date) },
+      data: { nextCheckAt: expect.any(Date), errorCount: denied ? 1 : 0 },
     }),
   );
+  expect(deps.releaseWatch).toHaveBeenNthCalledWith(2, {
+    where: { id: "bind-1", controlSequence: 1 },
+    data: { controlLeaseUntil: null },
+  });
 }
 
 describe("adaptive Cloud T3 polling schedule", () => {
@@ -343,9 +354,27 @@ describe("t3-session-control authorization & binding sync", () => {
           message: "T3 accepted the message. Check the session before sending again.",
         });
       expect(deps.jobs.enqueue).toHaveBeenCalledTimes(accepted || pending ? 1 : 0);
-      if (pending) expectDeferredCheck(deps);
+      if (pending) expectDeferredCheck(deps, blocked);
     },
   );
+
+  it("keeps a send pending without consulting a server that allows sends only", async () => {
+    const deps = makeDeps({
+      nonCloudServer: true,
+      serverAllowedTools: ["t3_thread_send"],
+      botMcpAllowedTools: ["t3_thread_send"],
+      stopped: true,
+    });
+    expect(
+      await deps.controller.send(makeBinding({ serverId: "srv-remote-1" }), "Continue"),
+    ).toEqual({
+      ok: true,
+      status: "accepted",
+      verificationPending: true,
+    });
+    expect(deps.executed.map((call) => call.route?.toolName)).toEqual(["t3_thread_send"]);
+    expectDeferredCheck(deps, true);
+  });
 
   it("rechecks the read policy at the transport boundary before restoring a stopped watch", async () => {
     const deps = makeDeps({
@@ -368,7 +397,7 @@ describe("t3-session-control authorization & binding sync", () => {
       verificationPending: true,
     });
     expect(deps.rules).toHaveBeenCalledTimes(3);
-    expectDeferredCheck(deps);
+    expectDeferredCheck(deps, true);
   });
 
   it("uses a new read deadline for a late send without ignoring caller cancellation", async () => {
@@ -408,6 +437,7 @@ describe("t3-session-control authorization & binding sync", () => {
       message: "Add /api/health endpoint",
     });
     expect(deps.reserveControl).toHaveBeenCalledBefore(deps.bindingUpsert);
+    expect(deps.bindingUpsert).toHaveBeenCalledBefore(deps.releaseWatch);
     expect(deps.bindingUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
         update: expect.objectContaining({ appliedControlSequence: 1, watching: true }),
@@ -590,5 +620,6 @@ describe("t3-session-control authorization & binding sync", () => {
       }),
     );
     expect(deps.bindingUpdate).toHaveBeenCalledTimes(1);
+    expect(deps.bindingUpdate).toHaveBeenCalledBefore(deps.releaseWatch);
   });
 });

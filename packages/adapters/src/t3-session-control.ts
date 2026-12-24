@@ -140,7 +140,8 @@ export function createT3SessionController(deps: {
     if (signal?.aborted) return;
     const server = await enabledServer(binding);
     if (!server || !matchesT3Connection(server, revision)) return false;
-    if (!allowsTool(server, readTool)) return;
+    if (!allowsTool(server, readTool))
+      throw new ActionRuleDispatchError("T3 session reads are disabled.");
     if (
       !(await deps.prisma.bot.findFirst({
         where: {
@@ -183,7 +184,10 @@ export function createT3SessionController(deps: {
         beforeDispatch: (_, _route, tx) => check(tx ?? deps.prisma),
       },
     );
-    if (!read.ok) return;
+    if (!read.ok) {
+      if (read.blockedByRule) throw new ActionRuleDispatchError(read.reason);
+      return;
+    }
     const parsed = T3ThreadReadResult.safeParse(read.data);
     if (!parsed.success) return;
     const { thread } = parsed.data;
@@ -421,8 +425,8 @@ export function createT3SessionController(deps: {
 
     preDispatch = preDispatch && result === undefined;
     const refused = isT3ToolError(result);
-    if (result || preDispatch) await finishT3Control(deps.prisma, dispatch, refused || preDispatch);
     if (errorMessage || !result || refused) {
+      if (refused || preDispatch) await finishT3Control(deps.prisma, dispatch, true);
       return {
         ok: false,
         code: "SERVICE_UNAVAILABLE",
@@ -431,6 +435,7 @@ export function createT3SessionController(deps: {
       };
     }
 
+    const release = () => finishT3Control(deps.prisma, dispatch, false);
     if (toolName === T3_SEND_TOOL) {
       let steerOwnerMessageId: string | undefined;
       if (
@@ -477,7 +482,7 @@ export function createT3SessionController(deps: {
           ...(binding.holdingId ? { holdingId: binding.holdingId } : {}),
           ...(steerOwnerMessageId ? { ownerMessageIds: [steerOwnerMessageId] } : {}),
         },
-      );
+      ).finally(release);
       if (!registered) {
         return {
           ok: false,
@@ -502,7 +507,7 @@ export function createT3SessionController(deps: {
         args,
         result,
       },
-    );
+    ).finally(release);
     if (!stopped)
       return {
         ok: false,

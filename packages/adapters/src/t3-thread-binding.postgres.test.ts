@@ -741,20 +741,23 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         },
       );
 
-      it("keeps an accepted successor pending when a repeated stop names its predecessor", async () => {
-        const t = await prepare();
-        await (await t.send())("prior");
-        const delayed = await t.send(async () => undefined);
-        await (await t.stop())("prior");
-        await delayed("actual");
-        const before = await t.state(t.id);
-        expect(await (await t.stop())("prior")).toBe(false);
-        expect(await t.state(t.id)).toMatchObject({
-          watching: false,
-          pendingSend: before.pendingSend,
-          nextCheckAt: before.nextCheckAt,
-        });
-      });
+      it.each(["prior", undefined])(
+        "keeps an accepted successor pending after a stop for %s",
+        async (stoppedRunId) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const delayed = await t.send(async () => undefined);
+          await (await t.stop())("prior");
+          await delayed("actual");
+          const before = await t.state(t.id);
+          expect(await (await t.stop())(stoppedRunId)).toBe(false);
+          expect(await t.state(t.id)).toMatchObject({
+            watching: false,
+            pendingSend: before.pendingSend,
+            nextCheckAt: before.nextCheckAt,
+          });
+        },
+      );
 
       it("retains an overtaking interrupt even when a later control was refused", async () => {
         const t = await prepare();
@@ -976,15 +979,18 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         expect(await t.state(t.id)).toEqual(current);
       });
 
-      it("reports failed registration instead of attaching a stale peer to different work", async () => {
-        const t = await prepare();
-        const peer = await t.send();
-        const owner = await t.send();
-        await owner("second");
-        const current = await t.finish();
-        expect(await peer("first", "older", "earlier-request")).toBeUndefined();
-        expect(await t.state(t.id)).toEqual(current);
-      });
+      it.each(["earlier-request", undefined])(
+        "does not report a watch for displaced work with request %s",
+        async (requestRunId) => {
+          const t = await prepare();
+          const peer = await t.send();
+          const owner = await t.send();
+          await owner("second");
+          const current = await t.finish();
+          expect(await peer("first", "older", requestRunId)).toBeUndefined();
+          expect(await t.state(t.id)).toEqual(current);
+        },
+      );
 
       it("declines a late peer handoff after the result was already delivered", async () => {
         const t = await prepare();

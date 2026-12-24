@@ -17,6 +17,7 @@ import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import { peerRequestWorkInFlight } from "./bot-messages.js";
 import { notifyCollaborationNotices } from "./collaboration-policy.js";
+import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import type { ContinuationTask } from "./continuation-context.js";
 import { CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import { DEFERRED_PEER_REQUEST } from "./peer-delegations.js";
@@ -46,6 +47,8 @@ import {
   NO_DELIVERY,
   workPoolExecutorOutcome,
 } from "./t3-wake-delivery.js";
+
+import { postStallNoticeInTransaction } from "./wake-outbox.js";
 
 export type T3WatchDeps = {
   prisma: PrismaClient;
@@ -208,9 +211,8 @@ export async function beginT3Control(
   throw new T3ControlBusyError();
 }
 
-// Release only after a definitive response. Keep the sequence for applying
-// receipts that can still be delayed by local work. An ambiguous transport
-// error leaves the lease to expire and recovery armed.
+// Release a successful control only after recording its receipt. A different
+// run must not win the handoff. Ambiguous failures leave the lease to expire.
 export async function finishT3Control(
   store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
   dispatch: T3ControlDispatch,
@@ -344,7 +346,7 @@ async function sameT3Connection(
   return !!server && matchesT3Connection(server, first) && matchesT3Connection(server, second);
 }
 
-/** Undefined means the provider could not be consulted. Never infer permission to read from a send. */
+/** A policy refusal throws ActionRuleDispatchError. An inconclusive read stays pending. */
 export type T3SendVerifier = (
   binding: T3ControlBinding,
   runId: string,
@@ -358,6 +360,7 @@ export async function reconcileT3Send(
   deps: Pick<T3WatchDeps, "prisma" | "jobs"> & Partial<Pick<T3WatchDeps, "events">>,
   binding: T3ControlBinding & {
     pendingSend: unknown;
+    errorCount: number;
     stoppedAt: Date | null;
     updatedAt: Date;
     controlSequence: number;
@@ -370,14 +373,21 @@ export async function reconcileT3Send(
   const { id, stoppedAt, updatedAt, controlSequence } = binding;
   const { runId, serverRevision, messageId, ownerMessageIds, requestRunId } = pending.data;
   // No database lock is held over the provider call. A later control always wins.
-  const confirmed = await verify(binding, runId, serverRevision).catch(() => undefined);
-  const nextCheckAt =
-    confirmed === false
-      ? null
-      : new Date(Date.now() + (confirmed ? T3_POLL_MS : T3_PUSH_RECONCILE_MS));
+  const outcome = await verify(binding, runId, serverRevision).catch((error: unknown) =>
+    error instanceof ActionRuleDispatchError ? ("denied" as const) : undefined,
+  );
+  // Allow one reconciliation interval for a grant to be restored. Transport
+  // failures and queued turns never count as policy denials.
+  const denied = outcome === "denied";
+  const confirmed = denied ? undefined : outcome;
+  const stopTracking = denied && binding.errorCount > 0;
+  const ended = confirmed === false || stopTracking;
+  const nextCheckAt = ended
+    ? null
+    : new Date(Date.now() + (confirmed ? T3_POLL_MS : T3_PUSH_RECONCILE_MS));
   const committed = await deps.prisma.$transaction(async (tx) => {
     // Serialize a discarded receipt with the peer's decision to defer its response.
-    if (requestRunId) await lockSpaceLifecycle(tx, binding.spaceId);
+    if (requestRunId || stopTracking) await lockSpaceLifecycle(tx, binding.spaceId);
     const updated = await tx.t3ThreadBinding.updateMany({
       where: {
         id,
@@ -390,7 +400,9 @@ export async function reconcileT3Send(
       },
       data: {
         nextCheckAt,
-        ...(confirmed !== undefined && { pendingSend: Prisma.DbNull }),
+        errorCount: denied ? binding.errorCount + 1 : 0,
+        ...(stopTracking && { status: "unverified" }),
+        ...((confirmed !== undefined || stopTracking) && { pendingSend: Prisma.DbNull }),
         ...(confirmed && {
           watching: true,
           stoppedAt: null,
@@ -399,7 +411,6 @@ export async function reconcileT3Send(
           terminalRunId: null,
           pendingKey: null,
           pendingRequestId: null,
-          errorCount: 0,
           ...NO_DELIVERY,
           ...(requestRunId && { requestRunId }),
           ...(messageId && { messageId, messagePosition: null }),
@@ -408,7 +419,15 @@ export async function reconcileT3Send(
       },
     });
     if (!updated.count) return;
-    return confirmed === false ? settleDisplacedRequest(tx, binding, requestRunId) : [];
+    if (!ended) return [];
+    const notices = await settleDisplacedRequest(tx, binding, requestRunId);
+    if (!stopTracking || !(await lockReachableBinding(tx, binding))) return notices;
+    const notice = await postStallNoticeInTransaction(
+      tx,
+      binding,
+      "T3 accepted the message, but read access is blocked. Tracking stopped. Check the session before sending again.",
+    );
+    return [...notices, notice];
   });
   if (!committed) {
     // A peer can add its return address during the read. Leave the newer row
@@ -437,7 +456,7 @@ export async function reconcileT3Send(
   }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed);
   await scheduleWatch(deps, id, nextCheckAt);
-  if (confirmed === false) return;
+  if (ended) return;
   return { id, status: confirmed ? "registered" : "pending" };
 }
 
@@ -695,14 +714,21 @@ export async function recordT3ThreadBinding(
           // Save first so the worker can finish if the caller disconnects.
           const saved = await tx.t3ThreadBinding.update({
             where: { id: previous.id },
-            data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
-            select: { updatedAt: true, nextCheckAt: true },
+            data: {
+              pendingSend,
+              errorCount: 0,
+              nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS),
+            },
+            select: { updatedAt: true, nextCheckAt: true, errorCount: true },
           });
           return defer(
             { ...previous, pendingSend, ...saved },
             previous.controlLeaseUntil ? undefined : deps.verifySend,
           );
         }
+        // A later dispatch can still win after lease expiry. Its watch cannot
+        // acknowledge a displaced run, even if no peer return address is owed.
+        if (!runId || previous.runId !== runId) return;
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
         if (requestRunId && requestRunId !== oldId) {
           // An owner can continue the peer's run before its receipt arrives.
@@ -1038,8 +1064,8 @@ export async function recordT3ThreadStop(
     const pending = binding.pendingSend
       ? pendingSendSchema.safeParse(binding.pendingSend).data
       : undefined;
-    // A repeated stop for the predecessor cannot discard a different accepted send.
-    if (stoppedRunId && binding.pendingSend && pending?.runId !== stoppedRunId) return;
+    // A stop without a matching run cannot retire the pending send or its peer wait.
+    if (binding.pendingSend && (!stoppedRunId || pending?.runId !== stoppedRunId)) return;
     if (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) {
       if (!input.dispatch || binding.workPoolRunId) return;
       // The remote run can advance before its send receipt is registered locally.
