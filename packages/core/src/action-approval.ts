@@ -569,6 +569,7 @@ export function isOrdinaryTextAnswerableAsk(
     kind?: unknown;
     status?: unknown;
   }>,
+  options?: { singlePendingAsk?: boolean },
 ): boolean {
   if (block.kind !== "ask" || block.status === "answered") return false;
   if (isApprovalAskBlock(block) || isSecretAskBlock(block)) return false;
@@ -592,7 +593,7 @@ export function isOrdinaryTextAnswerableAsk(
   ) {
     return false;
   }
-  if (allBlocks) {
+  if (allBlocks && options?.singlePendingAsk) {
     const pendingAsks = allBlocks.filter(
       (item) => item.kind === "ask" && item.status !== "answered",
     );

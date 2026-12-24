@@ -281,6 +281,7 @@ function formatActionNeededNotice(
         isOrdinaryTextAnswerableAsk(
           block as Parameters<typeof isOrdinaryTextAnswerableAsk>[0],
           typedBlocks,
+          { singlePendingAsk: true },
         );
       if (directReplyAllowed) {
         const rawActions = Array.isArray(block.actions)

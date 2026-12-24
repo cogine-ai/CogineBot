@@ -957,11 +957,18 @@ export async function findEligibleWaitingTextAsk(
     beforeMessageSeq?: number;
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
+    singlePendingAsk?: boolean;
   },
 ): Promise<{ messageId: string; pendingAsk: Extract<MessageBlock, { kind: "ask" }> } | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
-  if (!found || found.grouped || !isOrdinaryTextAnswerableAsk(found.pendingAsk, found.blocks))
+  if (
+    !found ||
+    found.grouped ||
+    !isOrdinaryTextAnswerableAsk(found.pendingAsk, found.blocks, {
+      singlePendingAsk: input.singlePendingAsk,
+    })
+  )
     return null;
   const matched = { messageId: found.messageId, pendingAsk: found.pendingAsk };
   if (input.replyToMessageId) return input.replyToMessageId === found.messageId ? matched : null;

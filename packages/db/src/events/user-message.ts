@@ -510,6 +510,7 @@ export async function sendUserMessage(
                 taskPrompt: input.prompt,
                 answerSourceMessageId: message.id,
                 beforeMessageSeq: message.seq,
+                singlePendingAsk: true,
               },
               (pendingAsk) => {
                 const resolved = rawText

@@ -297,7 +297,15 @@ describe("isOrdinaryTextAnswerableAsk", () => {
       { kind: "ask", text: "Q1?", actions: askUserActions(["A", "B"], false, 0) },
       { kind: "ask", text: "Q2?", actions: askUserActions(["C", "D"], false, 1) },
     ];
-    expect(isOrdinaryTextAnswerableAsk(grouped[0]!, grouped)).toBe(false);
+    expect(isOrdinaryTextAnswerableAsk(grouped[0]!, grouped, { singlePendingAsk: true })).toBe(
+      false,
+    );
+    const mixed: MessageBlock[] = [
+      { kind: "ask", text: "Ordinary?", status: "pending" },
+      { kind: "ask", text: "Secret?", status: "pending", input: "secret" },
+    ];
+    expect(isOrdinaryTextAnswerableAsk(mixed[0]!, mixed, { singlePendingAsk: true })).toBe(false);
+    expect(isOrdinaryTextAnswerableAsk(mixed[0]!, mixed)).toBe(true);
   });
 });
 
