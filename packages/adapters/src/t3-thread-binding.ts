@@ -327,7 +327,16 @@ async function linkPeerReport(
       },
       data: { peerRequestRunId: request.id },
     });
-    return attached.count === 1;
+    if (!attached.count) return false;
+    if (attempt.status !== "completed") {
+      // The successor cannot retry this report. Record the direct reply's fallback
+      // before the report can fail, even if the requesting turn is still running.
+      await tx.run.updateMany({
+        where: { id: request.id, peerOutcomeText: null },
+        data: { peerOutcomeText: "" },
+      });
+    }
+    return true;
   }
   return false;
 }
@@ -350,11 +359,19 @@ async function settleDisplacedRequest(
       origin: "bot_peer",
       ...DEFERRED_PEER_REQUEST,
     },
-    select: { id: true },
+    select: { peerOutcomeText: true },
   });
-  return deferred && !(await peerRequestWorkInFlight(tx, oldId))
-    ? settleCollaborationReturnInTransaction(tx, oldId)
-    : [];
+  if (!deferred || (await peerRequestWorkInFlight(tx, oldId))) return [];
+  if (deferred.peerOutcomeText === "") {
+    // The request deferred first. Let its ordinary delivery job consume the
+    // missing-report fallback using the same key as a direct reply.
+    await tx.run.updateMany({
+      where: { id: oldId, ...DEFERRED_PEER_REQUEST },
+      data: { botOutcomeReturnedAt: null },
+    });
+    return [];
+  }
+  return settleCollaborationReturnInTransaction(tx, oldId);
 }
 
 export async function reconcileDisplacedWake(
@@ -725,13 +742,9 @@ export async function recordT3ThreadBinding(
         : undefined;
     const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
     // Two requests can steer one run. Only the first registered recipient can
-    // receive its report, regardless of the order in which receipts arrive.
+    // receive its report, even after read failures have stopped the watch.
     const recipient =
-      pending && pending.runId === runId
-        ? pending.requestRunId
-        : sameRun && previous.watching
-          ? oldId
-          : undefined;
+      pending && pending.runId === runId ? pending.requestRunId : sameRun ? oldId : undefined;
     const claimedByOther = request && recipient && recipient !== request.id;
     // A pending or registered successor owns its own timeline. Report an accepted
     // send separately without changing that timeline or borrowing its output.

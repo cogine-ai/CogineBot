@@ -41,7 +41,13 @@ import {
   recordT3ThreadBinding,
   recordT3ThreadStop,
 } from "./t3-thread-binding.js";
-import { T3_WAKE_MAX_ATTEMPTS, t3WakeAttemptNonce, t3WakeNonce } from "./t3-thread-wake.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
+import {
+  T3_MAX_READ_ERRORS,
+  T3_WAKE_MAX_ATTEMPTS,
+  t3WakeAttemptNonce,
+  t3WakeNonce,
+} from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
 
@@ -978,7 +984,46 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
-    it("keeps a started report linked after its watch moves to another peer", async () => {
+    it("preserves both recipients when a shared run stops being readable before registration", async () => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      const other = await f.start((await f.request("Check the other change")).id);
+      await (await send("shared", other.id))();
+      await prisma.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { errorCount: T3_MAX_READ_ERRORS - 1, nextCheckAt: null },
+      });
+      await pollT3Thread(
+        { ...deps, readThread: async () => ({ ok: false, reason: "Timed out" }) },
+        binding.id,
+      );
+      const report = await f.finish((await state()).wakeRunId!);
+      await settleT3WakeDelivery(deps, binding.id);
+      const before = await state();
+      expect(before).toMatchObject({
+        watching: false,
+        status: "unverified",
+        requestRunId: other.id,
+      });
+      await Promise.all([late(), late()]);
+      for (const request of [peer, other]) {
+        await f.finish(request.id);
+        await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.", "status");
+      }
+      await returnDeferredPeerOutcome(f.deps, report, f.tester.bot, { outcome: null });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(2);
+      for (const request of [peer, other]) {
+        const entry = inbox.find(
+          ({ run }) => run.sourceMessage?.replyToMessageId === request.collaborationMessageId,
+        );
+        expect(entry?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      }
+      expect(await state()).toEqual(before);
+    });
+
+    async function displacedReport() {
       const { f, peer, binding, deps, state, send } = await peerSends();
       const server = await registerT3Server(binding);
       const late = await send("first", peer.id);
@@ -1002,6 +1047,59 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(await servedPeerRequest(prisma, wake, binding.id)).toBeUndefined();
       await Promise.all([late(), late()]);
       expect((await servedPeerRequest(prisma, wake, binding.id))?.request.id).toBe(peer.id);
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      return { f, peer, wake, recipient, state, before, reconciler };
+    }
+
+    it.each(["failed", "cancelled", "already deferred", "another task"] as const)(
+      "returns one outcome after a linked report fails (%s)",
+      async (scenario) => {
+        const { f, peer, wake, state, before, reconciler } = await displacedReport();
+        const other =
+          scenario === "another task" ? await f.binding(f.tester, { requestRunId: peer.id }) : null;
+        const finish = async () => {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        };
+        if (scenario === "already deferred") await finish();
+        await prisma.run.update({
+          where: { id: wake.id },
+          data: {
+            status: scenario === "cancelled" ? "cancelled" : "failed",
+            completedAt: new Date(),
+          },
+        });
+        await reconciler.reconcileOnce();
+        if (scenario !== "already deferred") await finish();
+        await reconciler.reconcileOnce();
+        if (other) {
+          expect(await f.coderInbox()).toEqual([]);
+          await prisma.t3ThreadBinding.update({
+            where: { id: other.id },
+            data: { watching: false },
+          });
+          const result = await f.startRun(f.tester, {
+            trigger: "cloud_agent",
+            peerRequestRunId: peer.id,
+          });
+          await f.finish(result.id);
+          await returnDeferredPeerOutcome(f.deps, result, f.tester.bot, {
+            outcome: { text: "Confirmed.", intent: "result" },
+          });
+        }
+        await reconciler.reconcileOnce();
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+        expect(inbox[0]?.received).toMatchObject(
+          other ? { text: "Confirmed." } : { intent: "result", outcomeUnknown: true },
+        );
+        expect(await state()).toEqual(before);
+      },
+    );
+
+    it("keeps a started report linked after its watch moves to another peer", async () => {
+      const { f, peer, wake, recipient, state, before, reconciler } = await displacedReport();
       await f.finish(peer.id);
       await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
       expect(await f.coderInbox()).toEqual([]);
@@ -1015,7 +1113,6 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         },
       });
       await f.finish(wake.id);
-      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
       await reconciler.reconcileOnce();
       await reconciler.reconcileOnce();
       const inbox = await f.coderInbox();
