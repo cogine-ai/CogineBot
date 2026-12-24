@@ -355,6 +355,31 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     expect(await state(t.bindingId)).toMatchObject({ watching: false, wakeKey: null });
   });
 
+  it("does not withdraw a real delivery failure when its binding has moved on", async () => {
+    const t = await setup(async () => ({ ok: true, data: readResult() }));
+    const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
+    const current = await dispatch(t.bindingId, 1, "running");
+    const where = { id: current.id };
+    await prisma.run.update({ where, data: { workPoolDeliveryOutcome: "failed" } });
+    const started = await recordT3ThreadBinding(t.deps, {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      serverId,
+      workPoolRunId: current.id,
+      sourceRunId: current.id,
+      toolName: "t3_thread_send",
+      args: { threadId: "next" },
+      result: { structuredContent: { threadId: "next", runId: "real" } },
+    });
+    expect(started?.id).toBeTruthy();
+    expect(await prisma.run.findUniqueOrThrow({ where })).toMatchObject({
+      workPoolDeliveryOutcome: "failed",
+      workPoolDeliveryText: null,
+    });
+  });
+
   it.each([
     { status: null, retry: false },
     { status: "idle", retry: false },
@@ -362,9 +387,11 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
     { status: "idle", retry: false, finalText: WORK_POOL_NO_WORK },
     { status: undefined, retry: false },
     { status: null, retry: true },
+    { status: "idle", retry: true, finalText: WORK_POOL_NO_WORK },
+    { status: "idle", retry: true, deliveryText: WORK_POOL_NO_WORK },
   ])(
     "counts only started Work Pool deliveries (status $status, retry $retry, case %#)",
-    async ({ status, retry, omitRunId, finalText }) => {
+    async ({ status, retry, omitRunId, finalText, deliveryText }) => {
       const t = await setup(async () => ({ ok: true, data: readResult() }));
       const { spaceId, userId, botId, threadId, serverId } = await state(t.bindingId);
       const current = await dispatch(t.bindingId, 1, "running");
@@ -387,9 +414,9 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         await prisma.t3ThreadBinding.count({ where: { spaceId, workPoolRunId: current.id } }),
       ).toBe(0);
       expect(t.enqueued).toHaveLength(0);
-      // A previous worker can show the failure as a fallback until a real delivery settles.
+      // A worker that only understands delivery outcomes must honor failure even for NO_WORK.
       expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
-        workPoolDeliveryOutcome: null,
+        workPoolDeliveryOutcome: "failed",
         workPoolDeliveryText: "Board task failed.",
         workPoolConclusionMessageId: null,
       });
@@ -407,7 +434,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
         expect(await prisma.run.findUniqueOrThrow({ where: { id: current.id } })).toMatchObject({
           workPoolDeliveryOutcome: null,
-          workPoolDeliveryText: "Board task failed.",
+          workPoolDeliveryText: null,
           workPoolConclusionMessageId: null,
         });
       }
@@ -437,11 +464,16 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         const { wakeRunId } = await state(retryId!);
         await prisma.run.update({
           where: { id: wakeRunId! },
-          data: { status: "completed", workPoolFinalText: "Delivered." },
+          data: { status: "completed", workPoolFinalText: deliveryText ?? "Delivered." },
         });
         await settleT3WakeDelivery(t.deps, retryId!);
       }
       const root = await prisma.run.findUniqueOrThrow({ where: { id: current.id } });
+      if (deliveryText === WORK_POOL_NO_WORK) {
+        expect(root.workPoolDeliveryOutcome).toBe("no_work");
+        expect(root.workPoolConclusionMessageId).toBeNull();
+        return;
+      }
       expect(root.workPoolDeliveryOutcome).toBe(retry ? "completed" : "failed");
       const notice = await prisma.message.findUniqueOrThrow({
         where: { id: root.workPoolConclusionMessageId! },

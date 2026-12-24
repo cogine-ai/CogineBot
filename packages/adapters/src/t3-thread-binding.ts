@@ -4,6 +4,7 @@ import { parseT3SessionLink, WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
+  EMPTY_WORK_POOL_LAUNCH,
   lockSpaceLifecycle,
   matchesT3Connection,
   Prisma,
@@ -11,7 +12,6 @@ import {
   runAsTenant,
   settleCollaborationReturnInTransaction,
   T3_FIRST_SEND_STATE,
-  WORK_POOL_FAILURE_NOTICE,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { z } from "zod";
@@ -323,7 +323,12 @@ export function isT3ToolError(result: unknown): boolean {
   );
 }
 
+// Bound the period a displaced receipt can reserve the session, including
+// when the provider keeps the turn queued or the transport never recovers.
+const SEND_VERIFICATION_MS = 15 * 60_000;
+
 const pendingSendSchema = z.object({
+  verifyUntil: z.number().int().optional(),
   runId: z.string().min(1).max(512),
   serverRevision: z.number().int(),
   requestRunId: z.string().optional(),
@@ -380,11 +385,15 @@ export async function reconcileT3Send(
   // failures and queued turns never count as policy denials.
   const denied = outcome === "denied";
   const confirmed = denied ? undefined : outcome;
-  const stopTracking = denied && binding.errorCount > 0;
+  const now = Date.now();
+  const deadline = pending.data.verifyUntil ?? stoppedAt.getTime() + SEND_VERIFICATION_MS;
+  // A definitive read still wins at the deadline. A timeout never cancels remote work.
+  const stopTracking =
+    confirmed === undefined && ((denied && binding.errorCount > 0) || now >= deadline);
   const ended = confirmed === false || stopTracking;
   const nextCheckAt = ended
     ? null
-    : new Date(Date.now() + (confirmed ? T3_POLL_MS : T3_PUSH_RECONCILE_MS));
+    : new Date(confirmed ? now + T3_POLL_MS : Math.min(now + T3_PUSH_RECONCILE_MS, deadline));
   const committed = await deps.prisma.$transaction(async (tx) => {
     // Serialize a discarded receipt with the peer's decision to defer its response.
     if (requestRunId || stopTracking) await lockSpaceLifecycle(tx, binding.spaceId);
@@ -425,7 +434,9 @@ export async function reconcileT3Send(
     const notice = await postStallNoticeInTransaction(
       tx,
       binding,
-      "T3 accepted the message, but read access is blocked. Tracking stopped. Check the session before sending again.",
+      denied
+        ? "T3 accepted the message, but read access is blocked. Tracking stopped. Check the session before sending again."
+        : "T3 accepted the message, but its outcome is unknown. Tracking stopped. Check the session before sending again.",
     );
     return [...notices, notice];
   });
@@ -705,6 +716,7 @@ export async function recordT3ThreadBinding(
             return defer({ ...previous, pendingSend, ...saved });
           }
           const pendingSend = {
+            verifyUntil: Date.now() + SEND_VERIFICATION_MS,
             runId,
             ...(requestRunId && { requestRunId }),
             serverRevision: deps.serverRevision,
@@ -794,19 +806,27 @@ export async function recordT3ThreadBinding(
         workPoolConclusionMessageId: null,
         status: { notIn: ["cancelled", "failed"] },
       },
-      select: { id: true },
+      select: { id: true, workPoolDeliveryOutcome: true },
     });
     if (!dispatch) return;
+    const unstarted = {
+      id: dispatch.id,
+      workPoolConclusionMessageId: null,
+      workPoolBindings: { none: {} },
+    };
     if (idle) {
       await tx.run.updateMany({
-        where: {
-          id: dispatch.id,
-          workPoolDeliveryOutcome: null,
-          workPoolBindings: { none: {} },
-        },
-        data: { workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE },
+        where: { ...unstarted, workPoolDeliveryOutcome: null, workPoolDeliveryText: null },
+        data: EMPTY_WORK_POOL_LAUNCH,
       });
       return;
+    }
+    // Withdraw only the placeholder in the same transaction as the first real binding.
+    if (dispatch.workPoolDeliveryOutcome === EMPTY_WORK_POOL_LAUNCH.workPoolDeliveryOutcome) {
+      await tx.run.updateMany({
+        where: { ...unstarted, ...EMPTY_WORK_POOL_LAUNCH },
+        data: { workPoolDeliveryOutcome: null, workPoolDeliveryText: null },
+      });
     }
     const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
     const notice =

@@ -54,9 +54,13 @@ export function workPoolItemLink(value: string): string | null {
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
-// Store only a fallback report until dispatch closes. Older finalizers can
-// still show the failure and replace it with any real delivery, even no work.
-export const WORK_POOL_FAILURE_NOTICE = "Board task failed.";
+const WORK_POOL_FAILURE_NOTICE = "Board task failed.";
+// Older workers already honor failed outcomes, including when the carrier says NO_WORK.
+// Only an unstarted dispatch carries both the failure and this placeholder text.
+export const EMPTY_WORK_POOL_LAUNCH = {
+  workPoolDeliveryOutcome: "failed",
+  workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE,
+} as const;
 
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
@@ -109,22 +113,10 @@ export async function writeWorkPoolConclusionInTransaction(
   });
   if (!run) return;
   const link = run.workPoolItemUrl && workPoolItemLink(run.workPoolItemUrl);
-  let delivered =
+  const delivered =
     delivery?.outcome === "completed" && delivery.finalText === WORK_POOL_NO_WORK
       ? "no_work"
       : delivery?.outcome;
-  if (
-    !delivery &&
-    run.workPoolDeliveryOutcome === null &&
-    run.workPoolDeliveryText === WORK_POOL_FAILURE_NOTICE &&
-    run.status === "completed" &&
-    !(await tx.t3ThreadBinding.findFirst({
-      where: { workPoolRunId: input.runId },
-      select: { id: true },
-    }))
-  ) {
-    delivered = "failed";
-  }
   // Record settlement before checking for siblings. Later deliveries can clear their own
   // wake state in any order, including while the dispatch's original run is still active.
   const deliveryOutcome = DELIVERY_OUTCOMES.findLast(

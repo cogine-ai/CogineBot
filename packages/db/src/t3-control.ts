@@ -2,7 +2,7 @@ import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
 import { runAsSystem } from "./row-security.js";
-import { WORK_POOL_FAILURE_NOTICE } from "./work-pool-conclusion.js";
+import { EMPTY_WORK_POOL_LAUNCH } from "./work-pool-conclusion.js";
 
 // A retry can still be the first run after an earlier send exhausted its reads.
 export const T3_FIRST_SEND_STATE = {
@@ -58,14 +58,13 @@ export async function requiresT3ControlRecovery(prisma: PrismaClient) {
       select: { id: true },
     });
     if (binding) return true;
-    // A previous finalizer can suppress the fallback when the carrier returns NO_WORK.
+    // An earlier launcher cannot withdraw the provisional failure on the first real delivery.
     const dispatch = await prisma.run.findFirst({
       where: {
         trigger: WORK_POOL_TRIGGER,
         origin: WORK_POOL_TRIGGER,
         status: { notIn: ["completed", "cancelled", "failed"] },
-        workPoolDeliveryOutcome: null,
-        workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE,
+        ...EMPTY_WORK_POOL_LAUNCH,
         workPoolConclusionMessageId: null,
       },
       select: { id: true },

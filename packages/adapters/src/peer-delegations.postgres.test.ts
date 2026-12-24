@@ -821,6 +821,61 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(await (await send("later"))()).toMatchObject({ status: "registered" });
     });
 
+    it.each(["queued", "unreachable", "confirmed"] as const)(
+      "bounds a pending send while honoring the final authorized read (%s)",
+      async (outcome) => {
+        const { f, deps, state, send } = await delayed();
+        const pending = await state();
+        const verify = vi.fn(async () => {
+          if (outcome === "unreachable") throw new Error("Timed out");
+          return undefined;
+        });
+        const registeredAt = Date.now();
+        const now = vi.spyOn(Date, "now");
+        try {
+          now.mockReturnValue(registeredAt + 14 * 60_000);
+          await reconcileT3Send(deps, pending, verify);
+          await expect(send("later")).rejects.toThrow("in progress");
+          expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+          const retry = await state();
+          expect(retry.errorCount).toBe(0);
+          now.mockReturnValue(registeredAt + 16 * 60_000);
+          if (outcome === "confirmed") {
+            await reconcileT3Send(deps, retry, async () => true);
+            expect(await state()).toMatchObject({
+              watching: true,
+              runId: "next",
+              pendingSend: null,
+            });
+            expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+            return;
+          }
+          await reconcileT3Send(deps, retry, verify);
+          await reconcileT3Send(deps, retry, verify);
+          expect(await state()).toMatchObject({
+            status: "unverified",
+            pendingSend: null,
+            nextCheckAt: null,
+            watching: false,
+          });
+          expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+          const notices = await prisma.message.findMany({
+            where: { threadId: pending.threadId, role: "bot" },
+            select: { blocks: true },
+          });
+          const warnings = notices.filter((m) =>
+            JSON.stringify(m.blocks).includes("Tracking stopped."),
+          );
+          expect(warnings).toHaveLength(1);
+          expect(JSON.stringify(warnings)).toContain("outcome is unknown");
+          expect(f.deps.events.notify).toHaveBeenCalledWith(pending.threadId, expect.any(Number));
+          expect(await (await send("later"))()).toMatchObject({ status: "registered" });
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
     it("restores verification after an inconclusive read breaks a series of policy denials", async () => {
       const { f, deps, state } = await delayed();
       const deny = async () => {
