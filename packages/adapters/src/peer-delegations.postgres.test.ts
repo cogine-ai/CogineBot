@@ -984,8 +984,48 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       }
       const before = await state();
       const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
-      return { f, peer, state, late, before, wake, reconciler };
+      return { f, peer, deps, state, late, before, wake, reconciler };
     }
+
+    it.each([true, false])(
+      "keeps an observed run separate when a newer send is refused (verified report: %s)",
+      async (verified) => {
+        const { f, peer, deps, state, late, wake, reconciler } = await completedPeerSend("early");
+        if (!verified) {
+          await prisma.run.update({ where: { id: wake }, data: { t3WakeServerRevision: null } });
+        }
+        const binding = await state();
+        const next = await beginT3Control(prisma, binding, "t3_thread_send");
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "running",
+            latestRunId: "external",
+            activeRunId: "external",
+            pending: null,
+            latestMessage: null,
+          },
+          { serverRevision: deps.serverRevision },
+        );
+        await finishT3Control(prisma, next!, true);
+        const before = await state();
+        expect(before).toMatchObject({ runId: "external", appliedControlSequence: 0 });
+        await Promise.all([late(), late()]);
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          ...(verified ? { text: "Verified the first run." } : { outcomeUnknown: true }),
+        });
+      },
+    );
 
     it.each([
       "settled",

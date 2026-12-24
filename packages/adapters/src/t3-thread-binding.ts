@@ -894,8 +894,12 @@ export async function recordT3ThreadBinding(
         // acknowledge a displaced run, even if no peer return address is owed.
         if (!runId) return;
         if (previous.runId !== runId) {
-          if (!previous.runId || previous.appliedControlSequence <= input.dispatch.controlSequence)
-            return;
+          const applied = previous.appliedControlSequence;
+          const sequence = input.dispatch.controlSequence;
+          if (!previous.runId || applied === sequence) return;
+          // A read can advance the watch while a newer control is still undecided.
+          // The waiting peer is owed a result even if that control is refused.
+          if (applied < sequence && !requestRunId) return;
           return reportDisplaced(input.dispatch);
         }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
