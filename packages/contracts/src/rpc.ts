@@ -1280,6 +1280,7 @@ export const appContract = {
       prepareLocalT3: oc
         .input(z.object({ shareCodingTools: z.literal(true) }).optional())
         .output(z.object({ id: Id })),
+      enableBuiltinFeishu: oc.output(McpServerSchema),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
       listTools: oc.input(z.object({ id: Id })).output(McpServerToolCatalogSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),

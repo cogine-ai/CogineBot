@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { McpServer, McpTransport } from "@rakazo/contracts";
-import { deriveMcpSlug } from "@rakazo/core";
+import { BUILTIN_FEISHU_MCP_COMMAND, deriveMcpSlug } from "@rakazo/core";
 import {
   Badge,
   Button,
@@ -545,6 +545,7 @@ export function McpServersOverlay({
               displayedServers.map((server) => {
                 const statusText = oauthStatusText(server);
                 const oauthAvailable = server.transport !== "stdio" || server.stdioOAuthConfigured;
+                const isBuiltinFeishu = server.command === BUILTIN_FEISHU_MCP_COMMAND;
                 return (
                   <Card
                     key={server.id}
@@ -588,11 +589,19 @@ export function McpServersOverlay({
                           ) : null}
                         </div>
                         <Badge variant="secondary" className="uppercase">
-                          {server.transport.replace("_", " ")}
+                          {isBuiltinFeishu ? (
+                            <Trans context="mcp">Built-in</Trans>
+                          ) : (
+                            server.transport.replace("_", " ")
+                          )}
                         </Badge>
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {server.endpoint ?? server.command ?? server.slug}
+                        {isBuiltinFeishu ? (
+                          <Trans>Managed by server · Built-in Feishu MCP</Trans>
+                        ) : (
+                          (server.endpoint ?? server.command ?? server.slug)
+                        )}
                       </p>
                       {server.health?.status === "error" && server.health.message ? (
                         <p className="mt-1 text-xs text-destructive">{server.health.message}</p>
