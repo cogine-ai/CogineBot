@@ -1,6 +1,7 @@
 import { I18nProvider } from "@lingui/react";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { Bot, Me, ModelCatalogEntry } from "@rakazo/contracts";
+import { readOutgoingDraftAnswer } from "@rakazo/contracts";
 import { defaultCronPreset } from "@rakazo/core";
 import { BotAvatar, Button } from "@rakazo/ui-web";
 import { ArrowUp, Bell, LayoutGrid, Monitor, PanelLeftClose, Plus, Search } from "lucide-react";
@@ -195,13 +196,21 @@ function ApprovalShot({
   variant,
   connectionLabel = "` Atlas `",
 }: {
-  variant: "default" | "site" | "routine" | "connection" | "shared-page";
+  variant: "default" | "site" | "routine" | "connection" | "shared-page" | "outgoing";
   connectionLabel?: string;
 }) {
   const [answer, setAnswer] = useState<string>();
+  const [draft, setDraft] = useState({
+    account: "Work",
+    to: "team@example.test",
+    subject: "Design review",
+    body: "Hi team,\n\nLet's review the new designs on Monday.",
+    revision: "a".repeat(64),
+  });
   const site = variant === "site" ? "example.com" : undefined;
   const allowAlways = variant === "default" || variant === "site";
   const text = {
+    outgoing: "Gmail",
     default: "Review before sending a reply from the demo inbox.",
     site: "Review before opening the report.",
     routine: "Allow this Routine to use these sites each time it runs?",
@@ -209,6 +218,7 @@ function ApprovalShot({
     "shared-page": "Update shared page “Weekly report <Beta>”?",
   }[variant];
   const detail = {
+    outgoing: undefined,
     default: "To: ada@example.test\nSubject: Re: Invoice 1042\n\nThanks, I will take a look.",
     site: "url: https://docs.example.com/report",
     routine: "example.net\nexample.org",
@@ -220,7 +230,12 @@ function ApprovalShot({
       <AskCard
         canAnswer
         onAnswer={async (value) => {
-          if (variant !== "default") setAnswer(value);
+          if (variant === "outgoing" && value !== "deny") {
+            const body = readOutgoingDraftAnswer(draft, value);
+            if (!body) throw new Error("Missing reviewed message");
+            setDraft({ ...draft, body });
+            setAnswer("allow");
+          } else if (variant !== "default") setAnswer(value);
         }}
         block={{
           kind: "ask",
@@ -229,6 +244,7 @@ function ApprovalShot({
           detail,
           site,
           ...(variant === "shared-page" ? { reviewMode: "screen" } : {}),
+          ...(variant === "outgoing" ? { reviewMode: "screen", outgoingDraft: draft } : {}),
           status: answer ? "answered" : "pending",
           answer,
           actions: [
@@ -546,6 +562,8 @@ void bootstrapI18n("en").then(() => {
       <RoutineShot />
     ) : view === "connection-approval" ? (
       <ApprovalShot variant="connection" />
+    ) : view === "outgoing-approval" ? (
+      <ApprovalShot variant="outgoing" />
     ) : view === "shared-page-approval" ? (
       <ApprovalShot variant="shared-page" />
     ) : view === "connection-approval-literal" ? (
