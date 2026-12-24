@@ -35,6 +35,9 @@ function fixture() {
     secretId: null,
     enabled: true,
     verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null as string | null,
+    observedGuidanceHash: null as string | null,
     allowAllTools: false,
     allowedTools: [] as string[],
     revision: 1,
@@ -254,6 +257,88 @@ describe("shared registered MCP settings", () => {
     expect(
       f.prisma.mcpServer.updateMany.mock.calls.every(([call]) => !("secretId" in call.data)),
     ).toBe(true);
+  });
+
+  it("pins and re-approves server guidance hashes and flags rug-pull drift", async () => {
+    const f = fixture();
+    expect((await f.client.mcp.servers.list())[0]).toMatchObject({
+      allowServerGuidance: false,
+      guidanceChanged: false,
+    });
+
+    // Reject enabling server guidance without a pinned hash or clearing hash while enabled.
+    await expect(
+      f.client.mcp.servers.setTools({
+        id: f.server.id,
+        revision: 1,
+        allowAllTools: false,
+        allowedTools: [],
+        allowServerGuidance: true,
+      }),
+    ).rejects.toThrow(/Refresh tools from the server/);
+
+    const hash1 = "1".repeat(64);
+    const enabled = await f.client.mcp.servers.setTools({
+      id: f.server.id,
+      revision: 1,
+      allowAllTools: false,
+      allowedTools: [],
+      allowServerGuidance: true,
+      approvedGuidanceHash: hash1,
+    });
+    expect(enabled).toMatchObject({
+      allowServerGuidance: true,
+      guidanceChanged: false,
+      revision: 2,
+    });
+    await expect(
+      f.client.mcp.servers.setTools({
+        id: f.server.id,
+        revision: 2,
+        allowAllTools: false,
+        allowedTools: [],
+        allowServerGuidance: true,
+        approvedGuidanceHash: null,
+      }),
+    ).rejects.toThrow(/cannot be cleared/);
+
+    // Simulate remote drift observed during background refresh.
+    const hash2 = "2".repeat(64);
+    f.server.observedGuidanceHash = hash2;
+    expect((await f.client.mcp.servers.list())[0]).toMatchObject({
+      allowServerGuidance: true,
+      guidanceChanged: true,
+    });
+
+    // Re-approving with the new hash clears guidanceChanged immediately.
+    const reapproved = await f.client.mcp.servers.setTools({
+      id: f.server.id,
+      revision: 2,
+      allowAllTools: false,
+      allowedTools: [],
+      allowServerGuidance: true,
+      approvedGuidanceHash: hash2,
+    });
+    expect(reapproved).toMatchObject({
+      allowServerGuidance: true,
+      guidanceChanged: false,
+      revision: 3,
+    });
+
+    // Turning off clears approvedGuidanceHash.
+    const disabled = await f.client.mcp.servers.setTools({
+      id: f.server.id,
+      revision: 3,
+      allowAllTools: false,
+      allowedTools: [],
+      allowServerGuidance: false,
+    });
+    expect(disabled).toMatchObject({
+      allowServerGuidance: false,
+      guidanceChanged: false,
+      revision: 4,
+    });
+    expect(f.server.approvedGuidanceHash).toBeNull();
   });
 
   it("cannot change retention with a stale revision or another user or Space", async () => {

@@ -572,6 +572,11 @@ export function McpServersOverlay({
                               <Trans>Installing</Trans>
                             </span>
                           ) : null}
+                          {server.guidanceChanged ? (
+                            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
+                              <Trans>Guidance changed · Review</Trans>
+                            </span>
+                          ) : null}
                         </div>
                         <Badge variant="secondary" className="uppercase">
                           {server.transport.replace("_", " ")}

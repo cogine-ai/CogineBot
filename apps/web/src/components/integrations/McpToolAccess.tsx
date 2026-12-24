@@ -1,5 +1,10 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { ActionApprovalRule, McpDiscoveredTool, McpServer } from "@rakazo/contracts";
+import type {
+  ActionApprovalRule,
+  McpDiscoveredTool,
+  McpServer,
+  McpServerCapabilities,
+} from "@rakazo/contracts";
 import {
   Button,
   Checkbox,
@@ -61,7 +66,9 @@ export function McpToolAccess({
             ? t`All tools shared in this space`
             : server.allowedTools.length
               ? t`${server.allowedTools.length} tools shared in this space`
-              : t`No tools shared in this space`}
+              : server.allowServerGuidance
+                ? t`Server guidance enabled`
+                : t`No tools shared in this space`}
         </span>
         <Button variant="outline" size="sm" onClick={() => setOpen((value) => !value)}>
           <Trans>Tool access</Trans>
@@ -98,6 +105,11 @@ function ToolAccessEditor({
   const [all, setAll] = useState(server.allowAllTools);
   const [names, setNames] = useState(server.allowedTools.join("\n"));
   const [verbatimResults, setVerbatimResults] = useState(server.verbatimResults ?? false);
+  const [allowServerGuidance, setAllowServerGuidance] = useState(
+    server.allowServerGuidance ?? false,
+  );
+  const [capabilities, setCapabilities] = useState<McpServerCapabilities | null>(null);
+  const [reapproveGuidance, setReapproveGuidance] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -165,20 +177,30 @@ function ToolAccessEditor({
       setDiscoveredRevision(catalog.revision);
       if (catalog.health.status === "ok" && catalog.tools.length > 0) {
         setDiscovered(catalog.tools);
+        setCapabilities(catalog.capabilities ?? null);
+        setReapproveGuidance(false);
         setDiscoveryNotice(null);
       } else if (catalog.health.status === "ok") {
         setDiscovered([]);
+        setCapabilities(catalog.capabilities ?? null);
+        setReapproveGuidance(false);
         setDiscoveryNotice(emptyNoticeRef.current);
       } else if (catalog.health.status === "installing") {
         setDiscovered([]);
+        setCapabilities(null);
+        setReapproveGuidance(false);
         setDiscoveryNotice(catalog.health.message || installingNoticeRef.current);
       } else {
         setDiscovered([]);
+        setCapabilities(null);
+        setReapproveGuidance(false);
         setDiscoveryNotice(catalog.health.message || fallbackNoticeRef.current);
       }
     } catch (reason) {
       if (signal.aborted || !scopeCurrentRef.current() || gen !== loadGen.current) return;
       setDiscovered([]);
+      setCapabilities(null);
+      setReapproveGuidance(false);
       setDiscoveryNotice(errorText(reason, fallbackNoticeRef.current));
     } finally {
       if (!signal.aborted && scopeCurrentRef.current() && gen === loadGen.current) {
@@ -286,21 +308,49 @@ function ToolAccessEditor({
     }
   }
 
+  const effectiveGuidanceChanged = Boolean(
+    allowServerGuidance && (server.guidanceChanged || capabilities?.guidanceChanged),
+  );
+  const guidanceNeedsLiveHash = Boolean(
+    allowServerGuidance &&
+      !capabilities?.guidanceHash &&
+      (!server.allowServerGuidance || effectiveGuidanceChanged),
+  );
   const revisionChanged =
     revision !== server.revision ||
     (discoveredRevision !== null && discoveredRevision !== revision);
   const selectedExceedsLimit = !all && selectedList.length > MAX_EXPLICIT_ALLOWED_TOOLS;
 
+  const guidanceDirty =
+    allowServerGuidance !== Boolean(server.allowServerGuidance) ||
+    (allowServerGuidance && reapproveGuidance);
+
   async function save() {
-    if (busy || revisionChanged || selectedExceedsLimit) return;
+    if (busy || revisionChanged || selectedExceedsLimit || guidanceNeedsLiveHash) return;
     setBusy(true);
     setError(null);
     try {
+      let approvedGuidanceHash: string | null | undefined;
+      if (guidanceDirty) {
+        if (!allowServerGuidance) {
+          approvedGuidanceHash = null;
+        } else if (capabilities?.guidanceHash) {
+          if (!server.allowServerGuidance || !effectiveGuidanceChanged || reapproveGuidance) {
+            approvedGuidanceHash = capabilities.guidanceHash;
+          }
+        }
+      }
       await rpcRef.current.mcp.servers.setTools({
         id: server.id,
         revision,
         allowAllTools: all,
         verbatimResults,
+        ...(guidanceDirty
+          ? {
+              allowServerGuidance,
+              ...(approvedGuidanceHash === undefined ? {} : { approvedGuidanceHash }),
+            }
+          : {}),
         allowedTools: all ? [] : parseToolNames(names),
       });
       await onSaved();
@@ -346,6 +396,107 @@ function ToolAccessEditor({
             <Trans>Share all tools with this space</Trans>
           </FieldLabel>
         </Field>
+        <div className="flex flex-col gap-1.5">
+          <Field orientation="horizontal">
+            <Switch
+              id={`mcp-guidance-${server.id}`}
+              checked={allowServerGuidance}
+              disabled={busy}
+              onCheckedChange={(checked) => {
+                setAllowServerGuidance(checked);
+                setReapproveGuidance(false);
+              }}
+            />
+            <FieldLabel htmlFor={`mcp-guidance-${server.id}`}>
+              <Trans>Allow server instructions & workflows (Prompts / Resources)</Trans>
+            </FieldLabel>
+          </Field>
+          {capabilities ? (
+            <p className="pl-1 text-xs text-muted-foreground">
+              {capabilities.hasInstructions ||
+              capabilities.promptCount > 0 ||
+              capabilities.resourceCount > 0 ? (
+                [
+                  capabilities.hasInstructions ? t`Includes usage guide` : null,
+                  capabilities.promptCount === 1
+                    ? t`1 prompt`
+                    : capabilities.promptCount > 1
+                      ? t`${capabilities.promptCount} prompts`
+                      : null,
+                  capabilities.resourceCount === 1
+                    ? t`1 resource`
+                    : capabilities.resourceCount > 1
+                      ? t`${capabilities.resourceCount} resources`
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              ) : (
+                <Trans>This server only provides tools.</Trans>
+              )}
+            </p>
+          ) : null}
+          {allowServerGuidance &&
+          capabilities &&
+          (capabilities.instructionsPreview ||
+            capabilities.promptNames?.length ||
+            capabilities.resourceUris?.length) ? (
+            <div className="space-y-1 rounded-lg border border-border bg-muted/35 px-2.5 py-2 text-xs text-muted-foreground">
+              {capabilities.instructionsPreview ? (
+                <p className="line-clamp-3 break-words text-foreground/90">
+                  {capabilities.instructionsPreview}
+                </p>
+              ) : null}
+              {capabilities.promptNames?.length ? (
+                <p className="break-words font-mono text-[11px]">
+                  <Trans>Prompts:</Trans> {capabilities.promptNames.join(", ")}
+                </p>
+              ) : null}
+              {capabilities.resourceUris?.length ? (
+                <p className="break-words font-mono text-[11px]">
+                  <Trans>Resources:</Trans> {capabilities.resourceUris.join(", ")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {guidanceNeedsLiveHash ? (
+            <p role="status" className="pl-1 text-xs text-warning">
+              <Trans>
+                Refresh and connect to this server before enabling or re-approving server guidance.
+              </Trans>
+            </p>
+          ) : null}
+          {effectiveGuidanceChanged ? (
+            <div
+              role="status"
+              className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-warning"
+            >
+              <p>
+                <Trans>
+                  Server instructions or workflows changed since you approved them. Reading is
+                  paused until you review and re-approve the updated version.
+                </Trans>
+              </p>
+              {capabilities?.guidanceHash ? (
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id={`mcp-guidance-reapprove-${server.id}`}
+                    className="mt-0.5"
+                    checked={reapproveGuidance}
+                    disabled={busy}
+                    onCheckedChange={(value) => setReapproveGuidance(Boolean(value))}
+                  />
+                  <label
+                    htmlFor={`mcp-guidance-reapprove-${server.id}`}
+                    className="cursor-pointer font-medium text-foreground"
+                  >
+                    <Trans>I have reviewed the updated instructions and workflows</Trans>
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
 
         {hasListTools && server.enabled ? (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -626,7 +777,7 @@ function ToolAccessEditor({
         </p>
       ) : null}
       <Button
-        disabled={busy || revisionChanged || selectedExceedsLimit}
+        disabled={busy || revisionChanged || selectedExceedsLimit || guidanceNeedsLiveHash}
         onClick={() => void save()}
       >
         <Trans>Save tool access</Trans>

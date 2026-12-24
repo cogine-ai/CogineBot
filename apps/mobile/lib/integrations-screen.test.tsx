@@ -1058,6 +1058,48 @@ it("ignores a late native preference save response after the actor scope changes
   ).toBe(true);
 });
 
+it("surfaces paused server guidance on mobile and lets the user disable it cleanly", async () => {
+  const server = {
+    id: "server-a",
+    name: "Fixture",
+    revision: 2,
+    allowAllTools: false,
+    allowedTools: [],
+    verbatimResults: false,
+    allowServerGuidance: true,
+    guidanceChanged: true,
+  };
+  state.rpc.mockImplementation((procedure: string) =>
+    procedure === "mcp/servers/setTools"
+      ? Promise.resolve({
+          ...server,
+          revision: 3,
+          allowServerGuidance: false,
+          guidanceChanged: false,
+        })
+      : Promise.resolve([server]),
+  );
+  await render(<McpSettings />);
+  await selectMcpServer();
+  expect(container.textContent).toContain("Server instructions or workflows changed");
+  await act(async () =>
+    container
+      .querySelector<HTMLInputElement>('input[aria-label="Allow server instructions & workflows"]')
+      ?.click(),
+  );
+  await press("Save tool access");
+  expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
+    id: "server-a",
+    revision: 2,
+    allowAllTools: false,
+    allowedTools: [],
+    verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
+  });
+  expect(container.textContent).toContain("Tool access saved.");
+});
+
 it("a Native route hint selects the exact live Native app without starting account authorization", async () => {
   state.params = { app: "google-calendar", botId: "card-bot" };
   await render();

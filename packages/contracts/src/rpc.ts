@@ -1290,6 +1290,8 @@ export const appContract = {
             allowAllTools: z.boolean(),
             allowedTools: z.array(z.string().min(1).max(200)).max(500),
             verbatimResults: z.boolean().optional(),
+            allowServerGuidance: z.boolean().optional(),
+            approvedGuidanceHash: z.string().min(1).max(128).nullable().optional(),
           }),
         )
         .output(McpServerSchema),

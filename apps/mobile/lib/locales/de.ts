@@ -1244,6 +1244,11 @@ export const DE_MESSAGES: Record<string, string> = {
     "Unterhaltung, Dateien und Routinen werden endgültig gelöscht. Was soll mit den Erinnerungen geschehen?",
   "Keep memories": "Erinnerungen behalten",
   "Keep tool results whole": "Tool-Ergebnisse vollständig behalten",
+  "Allow server instructions & workflows": "Server-Anweisungen & Workflows erlauben",
+  "Server instructions & workflows are off. Open the web app to preview and enable them.":
+    "Server-Anweisungen & Workflows sind deaktiviert. Öffnen Sie die Web-App zur Vorschau und Aktivierung.",
+  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
+    "Server-Anweisungen oder Workflows wurden geändert und das Lesen wurde pausiert. Öffnen Sie die Web-App zum Prüfen und erneuten Freigeben oder deaktivieren Sie diese Option und speichern Sie.",
   // lib/computer.ts
   Asleep: "Im Ruhezustand",
   "Booting live desktop…": "Live-Desktop wird gestartet…",

@@ -6,6 +6,7 @@ import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import {
   assertSafeRemoteUrl,
   buildMcpCredentialBlob,
+  isGuidanceChanged,
   lacksProviderAuthorization,
   mcpServerHealthDto,
   needsMcpOAuthClient,
@@ -83,6 +84,30 @@ const localT3CodingTools = [
   "t3_thread_launch",
   "t3_thread_send",
 ];
+
+function canonicalSecretMaterialJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return JSON.stringify(value ?? null);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalSecretMaterialJson(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSecretMaterialJson(v)}`)
+    .join(",")}}`;
+}
+
+function secretMaterialChanged(
+  existingMaterial: McpSecretMaterial,
+  nextMaterial: McpSecretMaterial,
+): boolean {
+  return (
+    canonicalSecretMaterialJson(existingMaterial) !== canonicalSecretMaterialJson(nextMaterial)
+  );
+}
 
 function localT3Available(actor: Actor, deps: RouterDeps) {
   const origin = new URL(deps.env.webOrigin);
@@ -258,6 +283,9 @@ function mcpServerDto(
     secretId: string | null;
     enabled: boolean;
     verbatimResults?: boolean;
+    allowServerGuidance?: boolean;
+    approvedGuidanceHash?: string | null;
+    observedGuidanceHash?: string | null;
     allowAllTools: boolean;
     allowedTools: unknown;
     revision: number;
@@ -300,6 +328,8 @@ function mcpServerDto(
     health: mcpServerHealthDto(row),
     enabled: row.enabled,
     verbatimResults: row.verbatimResults ?? false,
+    allowServerGuidance: row.allowServerGuidance ?? false,
+    guidanceChanged: isGuidanceChanged(row),
     allowAllTools: row.allowAllTools,
     allowedTools: mcpToolNames(row.allowedTools),
     revision: row.revision,
@@ -335,8 +365,13 @@ async function assertMcpStdioMaterial(
   }
 }
 
-function hasMcpTools(row: { allowAllTools: boolean; allowedTools: unknown }): boolean {
+function hasMcpTools(row: {
+  allowAllTools: boolean;
+  allowedTools: unknown;
+  allowServerGuidance?: boolean;
+}): boolean {
   return (
+    Boolean(row.allowServerGuidance) ||
     row.allowAllTools ||
     (Array.isArray(row.allowedTools) && row.allowedTools.some((name) => typeof name === "string"))
   );
@@ -719,6 +754,23 @@ export function createMcpRoutes({
               });
               if (!existing) throw new IsolationError();
               await lockActivePluginChild(tx, existing, context.actor);
+              const nextAllowServerGuidance =
+                input.allowServerGuidance ?? existing.allowServerGuidance;
+              if (nextAllowServerGuidance && input.approvedGuidanceHash === null) {
+                throw new ORPCError("BAD_REQUEST", {
+                  message:
+                    "approvedGuidanceHash cannot be cleared while server guidance is enabled",
+                });
+              }
+              const nextApprovedGuidanceHash = !nextAllowServerGuidance
+                ? null
+                : (input.approvedGuidanceHash ?? existing.approvedGuidanceHash);
+              if (nextAllowServerGuidance && !nextApprovedGuidanceHash) {
+                throw new ORPCError("BAD_REQUEST", {
+                  message:
+                    "Refresh tools from the server before enabling server instructions & workflows",
+                });
+              }
               const updated = await tx.mcpServer.updateMany({
                 where: {
                   id: existing.id,
@@ -732,6 +784,13 @@ export function createMcpRoutes({
                   ...(input.verbatimResults === undefined
                     ? {}
                     : { verbatimResults: input.verbatimResults }),
+                  allowServerGuidance: nextAllowServerGuidance,
+                  approvedGuidanceHash: nextApprovedGuidanceHash,
+                  ...(nextAllowServerGuidance && input.approvedGuidanceHash
+                    ? { observedGuidanceHash: input.approvedGuidanceHash }
+                    : !nextAllowServerGuidance
+                      ? { observedGuidanceHash: null }
+                      : {}),
                   revision: { increment: 1 },
                 },
               });
@@ -759,6 +818,8 @@ export function createMcpRoutes({
               const after = new Set(mcpToolNames(row.allowedTools));
               const policyChanged =
                 existing.allowAllTools !== row.allowAllTools ||
+                existing.allowServerGuidance !== row.allowServerGuidance ||
+                existing.approvedGuidanceHash !== row.approvedGuidanceHash ||
                 (!row.allowAllTools &&
                   (before.size !== after.size || [...before].some((name) => !after.has(name))));
               return {
@@ -1166,6 +1227,17 @@ export function createMcpRoutes({
                                     : current.headers) as Prisma.InputJsonValue,
                               }),
                         enabled: config.enabled,
+                        ...(replaceCredentials ||
+                        endpointChanged ||
+                        (clearAllStdioCredentials && Boolean(existing.secretId)) ||
+                        (update.action === "store" &&
+                          secretMaterialChanged(existingMaterial, nextMaterial))
+                          ? {
+                              allowServerGuidance: false,
+                              approvedGuidanceHash: null,
+                              observedGuidanceHash: null,
+                            }
+                          : {}),
                         ...(replaceCredentials ? { allowAllTools: false, allowedTools: [] } : {}),
                         ...(clearFailure || config.verbatimResults === undefined
                           ? {}
