@@ -191,7 +191,11 @@ export async function loadWaitingAnswer(
       sourceMessageId: source.id,
       promptContext,
       ownerWords:
-        index === 0 && source.authorUserId === run.userId ? textBlocks(source.blocks) : undefined,
+        index === 0 &&
+        source.authorUserId === run.userId &&
+        !source.clientNonce?.startsWith("messaging:")
+          ? textBlocks(source.blocks)
+          : undefined,
     };
   }
 }

@@ -514,6 +514,20 @@ describe("run destination trust", () => {
       includesPage: true,
       ownerWords: raw,
     });
+    // External IM DM answers (messaging:* clientNonce) must NEVER be promoted into ownerWords.
+    findMany.mockResolvedValueOnce([{ payload: ordinary }]);
+    findFirst.mockResolvedValueOnce({
+      id: "page-answer",
+      threadId: run.threadId,
+      role: "user",
+      authorUserId: run.userId,
+      clientNonce: "messaging:feishu:msg-1",
+      blocks: [{ kind: "text", pageContext: page, text: withPageReplyContext(raw, page) }],
+    } as never);
+    await expect(loadWaitingAnswer(prisma, run)).resolves.toMatchObject({
+      includesPage: true,
+      ownerWords: undefined,
+    });
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { threadId: run.threadId, id: "page-answer" } }),
     );

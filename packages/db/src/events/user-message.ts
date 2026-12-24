@@ -8,6 +8,7 @@ import {
   messageBypassesQuotaWait,
   messageBypassesTakeoverWait,
   messagingChannelId,
+  resolveMessagingAskReply,
   STEERING_CONTINUATION_PROMPT,
   THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
@@ -23,6 +24,7 @@ import { lockBotCreationIntro } from "../repos.js";
 import { reserveRunProgressResetInTransaction } from "../run-progress.js";
 import { IsolationError } from "../scope.js";
 import { withTransactionRetry } from "../transaction-retry.js";
+import { answerWaitingRunWithTextInTransaction } from "./run-input.js";
 import { appendEventInTransaction, notifyRealtime } from "./stream.js";
 
 export interface ClaimSteeringInput {
@@ -301,10 +303,23 @@ export async function sendUserMessage(
     const run =
       created ??
       (message.runId ? await prisma.run.findUnique({ where: { id: message.runId } }) : null);
+    let answeredTaskId: string | null = null;
+    if (!created && run && typeof prisma.event?.findFirst === "function") {
+      const answered = await prisma.event.findFirst({
+        where: {
+          threadId: input.threadId,
+          runId: run.id,
+          type: "thread.message.updated",
+          payload: { path: ["answerSourceMessageId"], equals: message.id },
+        },
+        select: { id: true },
+      });
+      if (answered) answeredTaskId = run.taskId;
+    }
     return {
       messageId: message.id,
       seq: message.seq,
-      taskId: created?.taskId ?? null,
+      taskId: created?.taskId ?? answeredTaskId,
       runId: run?.id ?? null,
     };
   };
@@ -347,12 +362,14 @@ export async function sendUserMessage(
         )
           throw new IsolationError("Messaging owner is unavailable.");
         // Preserve receipt → Thread order, then take Bot after Thread as settings do.
+        // Lock threads FOR UPDATE upfront so an in-transaction waiting_input answer never
+        // needs to upgrade FOR NO KEY UPDATE after taking FOR SHARE on identity/bot/member rows.
         const [thread] = await tx.$queryRaw<{ id: string }[]>`
           SELECT id FROM threads WHERE id = ${input.threadId}
             AND "spaceId" = ${input.spaceId} AND "botId" = ${input.botId}
             AND "userId" = ${input.userId} AND "groupId" IS NULL
             AND "externalConversationId" IS NULL
-          FOR NO KEY UPDATE
+          FOR UPDATE
         `;
         if (!thread) throw new MessagingRouteAlreadyChosen();
         const [identity] = await tx.$queryRaw<{ id: string }[]>`
@@ -410,6 +427,7 @@ export async function sendUserMessage(
         null;
       let task = null;
       let run = null;
+      let answeredTaskId: string | null = null;
       if (createRun && !busy) {
         task = await tx.task.create({
           data: {
@@ -456,32 +474,101 @@ export async function sendUserMessage(
           await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
         }
       } else if (createRun && busy) {
-        const held = busy.status === "waiting_limit" || !isConversationalRun(busy.trigger);
-        await tx.steeringMessage.create({
-          data: {
-            messageId: message.id,
-            botId: input.botId,
-            userId: input.userId,
-            // Keep messaging on the hold so the later run is mirrored back to that app.
-            runId: held ? null : busy.id,
-            ...(held && input.trigger === "messaging" ? { originTrigger: "messaging" } : {}),
-            ...(input.modelPin
-              ? {
-                  modelProvider: input.modelPin.modelProvider,
-                  modelId: input.modelPin.modelId,
-                  modelCredentialId: input.modelPin.modelCredentialId ?? null,
-                  thinkingLevel: input.modelPin.thinkingLevel,
-                }
-              : {}),
-          },
-        });
-        if (busy.status === "waiting_takeover" || (busy.status === "queued" && !held)) {
-          await tx.run.updateMany({
-            where: { id: busy.id, status: busy.status },
-            data: { wakeAt: new Date() },
+        let answeredWaitingRun = false;
+        if (
+          input.messagingOwnerIdentityId &&
+          input.trigger === "messaging" &&
+          busy.status === "waiting_input" &&
+          busy.trigger === "messaging"
+        ) {
+          const busyOrigin = await tx.run.findUnique({
+            where: { id: busy.id },
+            select: { sourceMessage: { select: { blocks: true } } },
           });
+          const busyIsGroupChannelRun =
+            Array.isArray(busyOrigin?.sourceMessage?.blocks) &&
+            (busyOrigin.sourceMessage.blocks as MessageBlock[]).some(
+              (block) => block.kind === "channel_message",
+            );
+          const rawText = input.blocks
+            .filter(
+              (block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text",
+            )
+            .map((block) => block.text)
+            .join("\n")
+            .trim();
+          const fallbackAnswer = rawText || blocksToAgentHistoryText(input.blocks).trim();
+          if (!busyIsGroupChannelRun && fallbackAnswer) {
+            const answered = await answerWaitingRunWithTextInTransaction(
+              tx,
+              {
+                spaceId: input.spaceId,
+                threadId: input.threadId,
+                runId: busy.id,
+                answeredByUserId: input.userId,
+                answer: fallbackAnswer,
+                taskPrompt: input.prompt,
+                answerSourceMessageId: message.id,
+                beforeMessageSeq: message.seq,
+                singlePendingAsk: true,
+              },
+              (pendingAsk) => {
+                const resolved = rawText
+                  ? resolveMessagingAskReply(rawText, pendingAsk.actions)
+                  : { answer: fallbackAnswer };
+                return {
+                  answer: resolved.answer,
+                  choiceAnswer: resolved.choiceAnswer,
+                  taskPrompt: input.prompt,
+                };
+              },
+            );
+            if (answered) {
+              answeredWaitingRun = true;
+              answeredTaskId = busy.taskId;
+              // Mirror attached images/files via steering so the resumed turn inspects them.
+              if (input.blocks.some((block) => block.kind !== "text")) {
+                await tx.steeringMessage.create({
+                  data: {
+                    messageId: message.id,
+                    botId: input.botId,
+                    userId: input.userId,
+                    runId: busy.id,
+                  },
+                });
+              }
+              await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+            }
+          }
         }
-        await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+        if (!answeredWaitingRun) {
+          const held = busy.status === "waiting_limit" || !isConversationalRun(busy.trigger);
+          await tx.steeringMessage.create({
+            data: {
+              messageId: message.id,
+              botId: input.botId,
+              userId: input.userId,
+              // Keep messaging on the hold so the later run is mirrored back to that app.
+              runId: held ? null : busy.id,
+              ...(held && input.trigger === "messaging" ? { originTrigger: "messaging" } : {}),
+              ...(input.modelPin
+                ? {
+                    modelProvider: input.modelPin.modelProvider,
+                    modelId: input.modelPin.modelId,
+                    modelCredentialId: input.modelPin.modelCredentialId ?? null,
+                    thinkingLevel: input.modelPin.thinkingLevel,
+                  }
+                : {}),
+            },
+          });
+          if (busy.status === "waiting_takeover" || (busy.status === "queued" && !held)) {
+            await tx.run.updateMany({
+              where: { id: busy.id, status: busy.status },
+              data: { wakeAt: new Date() },
+            });
+          }
+          await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+        }
       }
       const event = await appendEventInTransaction(tx, {
         spaceId: input.spaceId,
@@ -499,7 +586,7 @@ export async function sendUserMessage(
           callId: callIdFromClientNonce(message.clientNonce),
         },
       });
-      return { message, task, run, busy, event };
+      return { message, task, run, busy, answeredTaskId, event };
     });
   const committed = await commit().catch(async (error) => {
     const winner = await replay();
@@ -514,7 +601,7 @@ export async function sendUserMessage(
   return {
     messageId: committed.message.id,
     seq: committed.message.seq,
-    taskId: committed.task?.id ?? null,
+    taskId: committed.task?.id ?? committed.answeredTaskId ?? null,
     runId: committed.run?.id ?? committed.busy?.id ?? null,
   };
 }

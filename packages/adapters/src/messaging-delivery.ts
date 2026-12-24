@@ -11,7 +11,9 @@ import type {
 import { messagingDeliverJob, runContinueJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import {
+  askUserSelectionMode,
   botMessageHopExhausted,
+  isOrdinaryTextAnswerableAsk,
   nextBotMessageHop,
   projectExternalPageMessages,
 } from "@rakazo/core";
@@ -208,12 +210,18 @@ async function mirrorRun(
             where: { runId: run.id, role: "bot" },
             orderBy: { seq: "asc" },
           });
-          await enqueueActionNeededNotices(deps, messages, run.status, {
-            kind: "dm",
-            identityId: ownerIdentity.id,
-            threadId: ownerIdentity.dmThreadId ?? undefined,
-            provider: ownerIdentity.provider,
-          });
+          await enqueueActionNeededNotices(
+            deps,
+            messages,
+            run.status,
+            {
+              kind: "dm",
+              identityId: ownerIdentity.id,
+              threadId: ownerIdentity.dmThreadId ?? undefined,
+              provider: ownerIdentity.provider,
+            },
+            { allowDirectReply: false },
+          );
         }
       }
       return;
@@ -244,26 +252,76 @@ async function mirrorRun(
   };
   await enqueueReplyParts(deps, projectExternalPageMessages(messages), dmRoute);
   if (run.trigger === "messaging") {
-    await enqueueActionNeededNotices(deps, messages, run.status, dmRoute);
+    await enqueueActionNeededNotices(deps, messages, run.status, dmRoute, {
+      allowDirectReply: true,
+    });
   }
 }
 
-function formatActionNeededNotice(blocks: unknown, runStatus: string): string | null {
+const MAX_IM_ASK_OPTIONS = 8;
+const MAX_IM_ASK_OPTION_LENGTH = 60;
+
+function formatActionNeededNotice(
+  blocks: unknown,
+  runStatus: string,
+  options?: { allowDirectReply?: boolean },
+): string | null {
   if (!Array.isArray(blocks)) return null;
-  for (const raw of blocks) {
-    if (!raw || typeof raw !== "object") continue;
-    const block = raw as Record<string, unknown>;
+  const typedBlocks = blocks.filter(
+    (item): item is Record<string, unknown> => Boolean(item) && typeof item === "object",
+  );
+  for (const block of typedBlocks) {
     if (runStatus === "waiting_input" && block.kind === "ask" && block.status !== "answered") {
       const headline =
         typeof block.text === "string" && block.text.trim()
           ? block.text.trim().replace(/\s+/g, " ").slice(0, 160)
           : "Confirmation required";
+      const directReplyAllowed =
+        options?.allowDirectReply === true &&
+        isOrdinaryTextAnswerableAsk(
+          block as Parameters<typeof isOrdinaryTextAnswerableAsk>[0],
+          typedBlocks,
+          { singlePendingAsk: true },
+        );
+      if (directReplyAllowed) {
+        const rawActions = Array.isArray(block.actions)
+          ? block.actions.filter(
+              (action): action is { id: string; label: string } =>
+                Boolean(action) &&
+                typeof action === "object" &&
+                typeof (action as { id?: unknown }).id === "string" &&
+                typeof (action as { label?: unknown }).label === "string",
+            )
+          : [];
+        if (rawActions.length > 0) {
+          const displayed = rawActions.slice(0, MAX_IM_ASK_OPTIONS).map((action, index) => {
+            const normalizedLabel = action.label
+              .trim()
+              .replace(/\s+/g, " ")
+              .slice(0, MAX_IM_ASK_OPTION_LENGTH);
+            const fallbackId = action.id
+              .trim()
+              .replace(/\s+/g, " ")
+              .slice(0, MAX_IM_ASK_OPTION_LENGTH);
+            return `${index + 1}. ${normalizedLabel || fallbackId}`;
+          });
+          if (rawActions.length > MAX_IM_ASK_OPTIONS) displayed.push("...");
+          const multi = askUserSelectionMode(rawActions) === "multiple";
+          return multi
+            ? `Question from CogineBot: ${headline}\n${displayed.join("\n")}\nReply with option number(s) or your answer here, or reply CANCEL to stop.`
+            : `Question from CogineBot: ${headline}\n${displayed.join("\n")}\nReply with an option number or your answer here, or reply CANCEL to stop.`;
+        }
+        return `Question from CogineBot: ${headline}\nReply directly here to answer, or reply CANCEL to stop.`;
+      }
       const isSensitive =
         block.input === "secret" ||
         Boolean(block.loginFields) ||
         Boolean(block.loginRequestEffectId) ||
+        Boolean(block.loginBotName) ||
+        block.loginExpectedRevision !== undefined ||
         Boolean(block.credential) ||
         Boolean(block.purpose) ||
+        Boolean(block.outgoingDraft) ||
         block.reviewMode === "screen" ||
         Boolean(block.botSettings);
       // Never copy block.detail over external messaging (it may carry endpoints, credentials,
@@ -296,9 +354,10 @@ async function enqueueActionNeededNotices(
   messages: ReadonlyArray<{ id: string; blocks: unknown; createdAt?: Date }>,
   runStatus: string,
   route: Route,
+  options?: { allowDirectReply?: boolean },
 ) {
   for (const message of messages) {
-    const notice = formatActionNeededNotice(message.blocks, runStatus);
+    const notice = formatActionNeededNotice(message.blocks, runStatus, options);
     if (!notice) continue;
     // Omit sourceMessageId so ask:<id> never collides with enqueueReplyParts's partIndex=0
     // or delivery receipt aggregation on messages that have both text and an ask card.

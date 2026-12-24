@@ -248,3 +248,63 @@ export function resolveAskChoice(
   const lower = trimmed.toLowerCase();
   return actions.find((action) => action.label.trim().toLowerCase() === lower);
 }
+
+/**
+ * Resolve a verified owner's plain-text IM reply to an ordinary `ask_user` card.
+ * Maps 1-based option indices ("1", or "1, 2" for multi-select) onto the card's actions
+ * while leaving free-text answers intact.
+ */
+export function resolveMessagingAskReply(
+  rawReply: string,
+  actions?: readonly AskAction[],
+): { answer: string; choiceAnswer?: string } {
+  const trimmed = rawReply.trim();
+  if (!trimmed || !actions?.length) {
+    return { answer: trimmed };
+  }
+  if (askUserSelectionMode(actions) === "multiple") {
+    const tokens = trimmed.split(/[\s,，、;；]+/).filter(Boolean);
+    if (tokens.length > 0 && tokens.every((token) => /^[1-9]\d*$/.test(token))) {
+      const seen = new Set<number>();
+      const selected: AskAction[] = [];
+      let valid = true;
+      for (const token of tokens) {
+        const index = Number(token);
+        if (index < 1 || index > actions.length || seen.has(index)) {
+          valid = false;
+          break;
+        }
+        seen.add(index);
+        selected.push(actions[index - 1]!);
+      }
+      if (valid && selected.length > 0) {
+        return {
+          answer: selected.map((action) => action.label.trim() || action.id).join(", "),
+          choiceAnswer: multipleAskChoiceAnswer(actions, new Set(selected.map(({ id }) => id))),
+        };
+      }
+    }
+    return { answer: trimmed };
+  }
+  if (/^[1-9]\d*$/.test(trimmed)) {
+    const index = Number(trimmed);
+    if (index >= 1 && index <= actions.length) {
+      const matched = actions[index - 1]!;
+      return {
+        answer: matched.label.trim() || trimmed,
+        choiceAnswer: matched.id,
+      };
+    }
+  }
+  const matched = resolveAskChoice(trimmed, actions);
+  if (matched) {
+    return {
+      answer: matched.label.trim() || trimmed,
+      choiceAnswer: matched.id,
+    };
+  }
+  return {
+    answer: trimmed,
+    choiceAnswer: trimmed,
+  };
+}
