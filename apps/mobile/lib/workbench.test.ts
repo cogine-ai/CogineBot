@@ -82,6 +82,10 @@ describe("mobile workbench", () => {
     const page = { threadId: "thread", messages: [target], olderCursor: null };
     const call = vi.fn().mockResolvedValueOnce(recent).mockResolvedValueOnce(page);
     expect(await readHoldingQuestion(call, "a", "run", "m")).toEqual(target);
+    expect(call).toHaveBeenNthCalledWith(1, "threads/get", {
+      botId: "a",
+      includeWaitingQuestions: true,
+    });
     expect(call).toHaveBeenNthCalledWith(2, "threads/messages", {
       botId: "a",
       around: { messageId: "m" },

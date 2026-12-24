@@ -1,5 +1,4 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   answerableAskMessageIds,
@@ -136,7 +135,7 @@ describe("answerable questions", () => {
     ).toBe("ask-1");
   });
 
-  it("keeps the primary Bot question active when an older run asks later", () => {
+  it("keeps the requested question independent of transcript order and page boundaries", () => {
     const primary = { id: "newer", status: "waiting_input" };
     const older = { id: "older", status: "waiting_input" };
     const blocks = [{ kind: "ask", status: "pending" }];
@@ -146,20 +145,11 @@ describe("answerable questions", () => {
     ];
     const direct = { botId: "bot", run: primary, activeRuns: [primary, older], messages };
     expect(latestAnswerableAskMessageId({ ...direct, activeRuns: undefined })).toBe("primary-ask");
-    expect(latestAnswerableAskMessageId(direct)).toBe("primary-ask");
+    expect(latestAnswerableAskMessageId(direct, primary.id)).toBe("primary-ask");
     expect(latestAnswerableAskMessageId(direct, older.id)).toBe("later-ask");
     const otherPage = { ...direct, messages: messages.slice(1) };
     expect(latestAnswerableAskMessageId(otherPage)).toBe("later-ask");
     expect(latestAnswerableAskMessageId(otherPage, primary.id)).toBeNull();
-    expect(latestAnswerableAskMessageId({ ...direct, botId: undefined, groupId: "group" })).toBe(
-      "later-ask",
-    );
-    expect(
-      latestAnswerableAskMessageId({
-        ...direct,
-        activeRuns: [primary, { ...older, trigger: WORK_POOL_TRIGGER }],
-      }),
-    ).toBe("later-ask");
   });
 
   function concurrentQuestions() {

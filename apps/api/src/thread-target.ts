@@ -478,7 +478,13 @@ export async function threadHead(prisma: PrismaClient, target: ThreadTarget) {
 export async function threadSnapshot(
   deps: { prisma: PrismaClient; sandbox?: SandboxProvider },
   target: ThreadTarget,
-  includeRunActivity = false,
+  {
+    includeRunActivity,
+    includeWaitingQuestions,
+  }: {
+    includeRunActivity?: boolean;
+    includeWaitingQuestions?: boolean;
+  } = {},
 ): Promise<ThreadSnapshot> {
   const eventTypes = [
     "thread.progress",
@@ -554,6 +560,8 @@ export async function threadSnapshot(
                   threadId: target.threadId,
                   status: { in: ["waiting_input", "waiting_takeover"] },
                 },
+                // Single-prompt clients use activeRuns to choose their answer target.
+                take: includeWaitingQuestions ? undefined : 1,
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
               }),
               tx.run.findFirst({

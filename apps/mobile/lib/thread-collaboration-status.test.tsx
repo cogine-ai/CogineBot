@@ -512,6 +512,7 @@ it("keeps the second bot's rows in inverted list order when the first snapshot r
   expect(state.rpc).toHaveBeenCalledWith("threads/get", {
     botId: "bot-a",
     includeRunActivity: true,
+    includeWaitingQuestions: true,
   });
   state.params.botId = "bot-b";
   await act(async () => root.render(<ThreadRoute />));

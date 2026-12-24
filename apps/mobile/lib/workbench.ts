@@ -45,7 +45,10 @@ export async function readHoldingQuestion(
   waitingRunId: string,
   messageId?: string,
 ) {
-  let snapshot = await call<MobileSnapshot>("threads/get", { botId });
+  let snapshot = await call<MobileSnapshot>("threads/get", {
+    botId,
+    includeWaitingQuestions: true,
+  });
   if (
     messageId &&
     snapshot.olderCursor !== null &&

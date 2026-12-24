@@ -1876,7 +1876,9 @@ function Thread({
     };
     const generation = ++refreshGeneration.current;
     const next = await rpc<MobileSnapshot>("threads/get", {
-      ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+      ...(targetGroupId
+        ? { groupId: targetGroupId }
+        : { botId: targetBotId!, includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     if (
@@ -1940,6 +1942,7 @@ function Thread({
     if (!scope || !isIntegrationsScopeCurrent(scope)) return;
     const snap = await rpc<MobileSnapshot>("threads/get", {
       ...threadTarget,
+      ...(!target.groupId && { includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch); the
@@ -2239,7 +2242,7 @@ function Thread({
       // Pending search jumps load the around-page separately; avoid replacing it with latest.
       const next = messageId
         ? await rpc<MobileSnapshot>("threads/get", {
-            ...(groupId ? { groupId } : { botId: botId! }),
+            ...(groupId ? { groupId } : { botId: botId!, includeWaitingQuestions: true }),
             includeRunActivity: true,
           }).catch((err: unknown) => {
             setError(errorText(err));

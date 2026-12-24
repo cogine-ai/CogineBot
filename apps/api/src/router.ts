@@ -589,7 +589,8 @@ export function createRouter(deps: RouterDeps) {
       const [thread, routines] = active
         ? await Promise.all([
             resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: "any" }).then(
-              (target) => threadSnapshot(deps, target, input.includeRunActivity),
+              (target) =>
+                threadSnapshot(deps, target, { includeRunActivity: input.includeRunActivity }),
             ),
             active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
           ])
