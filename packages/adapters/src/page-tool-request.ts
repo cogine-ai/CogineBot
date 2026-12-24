@@ -19,6 +19,7 @@ const pageSourceString = z
 const blank = z.string().refine((text) => text.trim().length === 0 && pageUnicode(text));
 const requestSchema = z.strictObject({
   help: z.boolean().nullish(),
+  list: z.boolean().nullish(),
   pageId: z.union([PageInputIdSchema.refine(pageUnicode), blank]).nullish(),
   title: pageSourceString.nullish(),
   source: pageSourceString.nullish(),
@@ -53,7 +54,7 @@ export function preparePageToolRequest(
   const checked = requestSchema.safeParse(args);
   if (!checked.success)
     return reject("Invalid Page arguments. Check the field types and the Page source size.");
-  const { help, pageId, source, edits, title } = checked.data;
+  const { help, list, pageId, source, edits, title } = checked.data;
   if (containsSecret([pageId, source, edits], secrets)) {
     return { ok: false, result: pageToolSecretError() };
   }
@@ -66,10 +67,17 @@ export function preparePageToolRequest(
         .replace(/[\uD800-\uDBFF]$/u, "")
     : title;
   const prepared = safeTitle === title ? args : { ...args, title: safeTitle };
+  if (help && list) return reject("Send either help or list, not both.");
   if (help) return { ok: true, args: prepared, mode: "help" };
 
   const writingSource = Boolean(source?.trim());
   const writingEdits = Array.isArray(edits) && edits.length > 0;
+  if (list) {
+    if (pageId?.trim() || writingSource || writingEdits || titleValue) {
+      return reject("Send list by itself to list existing pages.");
+    }
+    return { ok: true, args: prepared, mode: "read" };
+  }
   if (writingSource && writingEdits) return reject("Send either source or edits, not both.");
   if (!pageId?.trim()) {
     if (writingEdits) return reject("edits need the pageId of the page to change.");

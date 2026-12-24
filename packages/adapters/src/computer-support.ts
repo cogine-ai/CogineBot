@@ -82,12 +82,43 @@ export function teamBotWorkspaceDirectory(botId: string): string {
   return path.posix.join("bots", normalizeWorkspacePath(botId));
 }
 
+/**
+ * Extract and validate the relative path inside a Docker isolated project workspace
+ * (`project://...` or `/workspace/...`, including collapsed leading slashes like `//workspace/...`).
+ * Returns `null` when the input is not a project workspace path, and throws if the suffix escapes.
+ */
+export function normalizeProjectWorkspacePath(value: string): string | null {
+  if (value.startsWith("project://")) {
+    return normalizeWorkspacePath(value.slice("project://".length));
+  }
+  const portable = value.replace(/\\/g, "/").replace(/^\/+/, "/");
+  if (portable === "/workspace" || portable.startsWith("/workspace/")) {
+    return normalizeWorkspacePath(portable.slice("/workspace".length));
+  }
+  return null;
+}
+
+export function isDockerWorkspaceAliasPath(value: string): boolean {
+  if (value.startsWith("project://")) return false;
+  const portable = value.replace(/\\/g, "/").replace(/^\/+/, "/");
+  return portable === "/workspace" || portable.startsWith("/workspace/");
+}
+
+export function isProjectWorkspacePath(value: string): boolean {
+  return value.startsWith("project://") || isDockerWorkspaceAliasPath(value);
+}
+
 export function resolveBotWorkspacePath(
   scope: ComputerMode,
   botId: string,
   requestedPath: string,
 ): string {
-  if (scope !== "team" || requestedPath.startsWith("project://")) return requestedPath;
+  if (isProjectWorkspacePath(requestedPath)) {
+    // Validate traversal segments (e.g. `/workspace/../...` or `project://../...`) at the boundary.
+    normalizeProjectWorkspacePath(requestedPath);
+    return requestedPath;
+  }
+  if (scope !== "team") return requestedPath;
   const explicitRootPath = stripVirtualWorkspaceRoot(requestedPath);
   const normalized = normalizeWorkspacePath(explicitRootPath ?? requestedPath);
   if (explicitRootPath !== null || isTeamRootPath(normalized)) return normalized;

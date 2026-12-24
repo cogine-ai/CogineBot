@@ -2,10 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BILLING_BREAKER_WINDOW_MS,
   BOT_MESSAGE_MAX_PER_AUTONOMOUS_RUN,
+  BOT_MESSAGE_SPACE_DAILY_UNATTENDED_BUDGET,
+  BOT_MESSAGE_SPACE_DAILY_UNATTENDED_WINDOW_MS,
   BOT_MESSAGE_SPACE_ROLLING_LIMIT,
+  BOT_MESSAGE_SPACE_ROLLING_WINDOW_MS,
   BOT_MESSAGE_SPACE_UNATTENDED_BUDGET,
+  BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS,
   checkBotMessageGuardrails,
   formatBillingPauseNotice,
+  HUMAN_BOT_MESSAGE_TRIGGERS,
   hasRecentSpaceBillingExhaustion,
   isBillingExhaustedError,
 } from "./bot-message-guardrails.js";
@@ -104,26 +109,40 @@ describe("checkBotMessageGuardrails", () => {
     latestUserRunAt?: Date | null;
     rollingCount?: number;
     unattendedCount?: number;
+    dailyUnattendedCount?: number;
   }) {
+    const rollingWindowStart = now.getTime() - BOT_MESSAGE_SPACE_ROLLING_WINDOW_MS;
+    const dailyWindowFloor = now.getTime() - BOT_MESSAGE_SPACE_DAILY_UNATTENDED_WINDOW_MS;
     const findFirst = vi
       .fn()
-      .mockImplementation(async (args: { where?: { status?: string; trigger?: string } }) => {
-        if (args.where?.status === "completed") return options.recoveryRun ?? null;
-        if (args.where?.trigger === "user") {
-          return options.latestUserRunAt ? { createdAt: options.latestUserRunAt } : null;
-        }
-        return null;
-      });
+      .mockImplementation(
+        async (args: {
+          where?: { status?: string; trigger?: string | { in?: string[] }; OR?: unknown[] };
+        }) => {
+          if (args.where?.status === "completed") return options.recoveryRun ?? null;
+          if (args.where?.OR || args.where?.trigger) {
+            return options.latestUserRunAt ? { createdAt: options.latestUserRunAt } : null;
+          }
+          return null;
+        },
+      );
     const count = vi
       .fn()
       .mockImplementation(async (args: { where?: { createdAt?: { gte?: Date } } }) => {
-        if (
-          options.latestUserRunAt &&
-          args.where?.createdAt?.gte?.getTime() === options.latestUserRunAt.getTime()
-        ) {
-          return options.unattendedCount ?? 0;
+        const gteMs = args.where?.createdAt?.gte?.getTime();
+        if (gteMs === rollingWindowStart) {
+          return options.rollingCount ?? 0;
         }
-        return options.rollingCount ?? 0;
+        if (
+          gteMs !== undefined &&
+          (gteMs === dailyWindowFloor ||
+            (options.latestUserRunAt &&
+              gteMs === options.latestUserRunAt.getTime() &&
+              gteMs < now.getTime() - BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS))
+        ) {
+          return options.dailyUnattendedCount ?? options.unattendedCount ?? 0;
+        }
+        return options.unattendedCount ?? options.rollingCount ?? 0;
       });
     return {
       run: {
@@ -253,6 +272,133 @@ describe("checkBotMessageGuardrails", () => {
       },
     );
     expect(blockedRolling).toMatchObject({ allowed: false, reason: "space_budget" });
+  });
+
+  it("counts owner web/voice/DM anchors, slides after 60m, clamps skew, and enforces 24h ceiling", async () => {
+    // 1. Queries owner web/voice triggers plus direct owner IM ("messaging" without ExternalMessage).
+    const recentTx = mockTx({
+      latestUserRunAt: new Date(now.getTime() - 10 * 60_000),
+      rollingCount: 2,
+      unattendedCount: 2,
+    });
+    await expect(
+      checkBotMessageGuardrails(recentTx as never, {
+        spaceId: "space-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        trigger: "routine",
+        returnsToSender: false,
+        now,
+      }),
+    ).resolves.toEqual({ allowed: true });
+    expect(recentTx.run.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          origin: "human",
+          OR: [
+            { trigger: { in: [...HUMAN_BOT_MESSAGE_TRIGGERS] } },
+            { trigger: "messaging", externalMessage: { is: null } },
+          ],
+        }),
+      }),
+    );
+
+    // 2. When the last human message was hours ago, the hourly window slides to now - 60m
+    //    so 24/7 routines do not permanently deadlock.
+    const oldHumanRunAt = new Date(now.getTime() - 5 * 60 * 60_000);
+    const slidingTx = mockTx({
+      latestUserRunAt: oldHumanRunAt,
+      rollingCount: 4,
+      unattendedCount: 6,
+      dailyUnattendedCount: 40,
+    });
+    await expect(
+      checkBotMessageGuardrails(slidingTx as never, {
+        spaceId: "space-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        trigger: "routine",
+        returnsToSender: false,
+        now,
+      }),
+    ).resolves.toEqual({ allowed: true });
+    const expectedWindowFloor = new Date(now.getTime() - BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS);
+    expect(slidingTx.run.count).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { gte: expectedWindowFloor },
+        }),
+      }),
+    );
+
+    // 3. A runaway burst inside the 60-minute sliding window is still blocked.
+    const blockedSliding = await checkBotMessageGuardrails(
+      mockTx({
+        latestUserRunAt: oldHumanRunAt,
+        rollingCount: 10,
+        unattendedCount: BOT_MESSAGE_SPACE_UNATTENDED_BUDGET,
+      }) as never,
+      {
+        spaceId: "space-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        trigger: "routine",
+        returnsToSender: false,
+        now,
+      },
+    );
+    expect(blockedSliding).toMatchObject({
+      allowed: false,
+      reason: "space_budget",
+      error: expect.stringContaining("in the last 60 minutes"),
+    });
+
+    // 4. A multi-hour unattended runaway loop is capped by the 24-hour ceiling.
+    const blockedDaily = await checkBotMessageGuardrails(
+      mockTx({
+        latestUserRunAt: oldHumanRunAt,
+        rollingCount: 2,
+        unattendedCount: 5,
+        dailyUnattendedCount: BOT_MESSAGE_SPACE_DAILY_UNATTENDED_BUDGET,
+      }) as never,
+      {
+        spaceId: "space-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        trigger: "routine",
+        returnsToSender: false,
+        now,
+      },
+    );
+    expect(blockedDaily).toMatchObject({
+      allowed: false,
+      reason: "space_budget",
+      error: expect.stringContaining("24-hour unattended"),
+    });
+
+    // 5. Future latestHumanRun timestamps (clock skew) are clamped to `now`.
+    const skewedTx = mockTx({
+      latestUserRunAt: new Date(now.getTime() + 5 * 60_000),
+      rollingCount: 0,
+      unattendedCount: 0,
+    });
+    await checkBotMessageGuardrails(skewedTx as never, {
+      spaceId: "space-1",
+      threadId: "thread-1",
+      runId: "run-1",
+      trigger: "routine",
+      returnsToSender: false,
+      now,
+    });
+    expect(skewedTx.run.count).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { gte: now },
+        }),
+      }),
+    );
   });
 });
 

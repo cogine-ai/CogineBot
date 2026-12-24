@@ -22,6 +22,7 @@ import {
   expireComputerControl,
   hasActiveComputerControl,
   isComputerScreenUnavailable,
+  isDockerWorkspaceAliasPath,
   isSandboxGoneError,
   isSandboxUnsafeStop,
   LocalAgentHomeStore,
@@ -960,6 +961,11 @@ export function createComputerRoutes({
         const ref = toComputerRef(computer);
         await ensureComputerWorkspaceLayout(deps.sandbox, ref, computerMode, bot.id, ctx);
         entries = await deps.sandbox.listFiles(ref, storedPath, ctx);
+      } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+        throw new ORPCError("NOT_FOUND", {
+          message:
+            "Project files under /workspace are only available while the computer is running.",
+        });
       } else {
         entries = await deps.home.list(computer.homeKey, storedPath, ctx);
       }
@@ -991,6 +997,11 @@ export function createComputerRoutes({
           maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
         });
         content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } else if (bot.computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+        throw new ORPCError("NOT_FOUND", {
+          message:
+            "Project files under /workspace are only available while the computer is running.",
+        });
       } else {
         try {
           content = await deps.home.readFile(bot.computer.homeKey, storedPath, ctx, {
@@ -1027,6 +1038,11 @@ export function createComputerRoutes({
           await keepComputerAwake(deps, computer.id);
           bytes = await deps.sandbox.readFile(toComputerRef(computer), storedPath, ctx, {
             maxBytes: ATTACHMENT_MAX_BYTES,
+          });
+        } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+          throw new ORPCError("NOT_FOUND", {
+            message:
+              "Project files under /workspace are only available while the computer is running.",
           });
         } else if (deps.home instanceof LocalAgentHomeStore) {
           bytes = await deps.home.readFileBytes(computer.homeKey, storedPath, ATTACHMENT_MAX_BYTES);
