@@ -33,6 +33,7 @@ import {
   boundedComputerActions,
   clampRounded,
   computerObservation,
+  normalizeProjectWorkspacePath,
   normalizeWorkspacePath,
 } from "./computer-support.js";
 import { sandboxCommandArgv } from "./sandbox-command-environment.js";
@@ -866,11 +867,9 @@ function requestDeadline(timeoutMs: number, message: string) {
 }
 
 function dockerFileLocation(value: string) {
-  if (value.startsWith("project://")) {
-    return {
-      route: "project-files",
-      path: normalizeWorkspacePath(value.slice("project://".length)),
-    };
+  const projectPath = normalizeProjectWorkspacePath(value);
+  if (projectPath !== null) {
+    return { route: "project-files", path: projectPath };
   }
   return { route: "files", path: normalizeWorkspacePath(value) };
 }

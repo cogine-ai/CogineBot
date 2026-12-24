@@ -11,7 +11,11 @@ import {
 } from "@rakazo/core";
 import { messageBot } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
-import { normalizeWorkspacePath, resolveBotWorkspacePath } from "./computer-support.js";
+import {
+  isDockerWorkspaceAliasPath,
+  normalizeWorkspacePath,
+  resolveBotWorkspacePath,
+} from "./computer-support.js";
 import type { ExecutorDeps } from "./executor.js";
 import { handoffToGroupBot } from "./group-handoff.js";
 import { attachWorkspaceFileToThread, readWorkspaceFile as readFile } from "./thread-artifacts.js";
@@ -108,10 +112,16 @@ async function prepareSentFiles(
     !target.computerSwitching &&
     target.computerId === bot.computerId;
   // Project paths belong to the sender's isolated workspace, even on a shared computer.
-  const pathsToCopy = sharesComputer
-    ? paths.filter((path) => path.startsWith("project://"))
-    : paths;
-  const pathsToShare = sharesComputer ? paths.filter((path) => !path.startsWith("project://")) : [];
+  // Only Docker computers mount `/workspace` as an isolated per-bot project directory.
+  const hasWorkspaceAlias =
+    sharesComputer && paths.some((path) => isDockerWorkspaceAliasPath(path));
+  const sharedComputerIsDocker = hasWorkspaceAlias
+    ? (await ctx.computer.get().catch(() => undefined))?.kind === "docker"
+    : false;
+  const isIsolatedProjectPath = (path: string) =>
+    path.startsWith("project://") || (sharedComputerIsDocker && isDockerWorkspaceAliasPath(path));
+  const pathsToCopy = sharesComputer ? paths.filter(isIsolatedProjectPath) : paths;
+  const pathsToShare = sharesComputer ? paths.filter((path) => !isIsolatedProjectPath(path)) : [];
   const shared = pathsToShare.length ? await sharedFiles(ctx, pathsToShare) : { sharedPaths: [] };
   if ("error" in shared) return shared;
   const delivered = deliveredMessage(ctx, call.args.message, shared.sharedPaths);

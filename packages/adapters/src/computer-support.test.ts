@@ -8,11 +8,24 @@ import {
 } from "./computer-support.js";
 
 describe("Team Computer bot folders", () => {
-  it("round-trips a listed project URI into the same file on a Team Computer", () => {
+  it("round-trips a listed project URI and preserves /workspace paths while rejecting traversal", () => {
     const file = "project://attachments/chart.csv";
     const listed = displayBotWorkspacePath("team", "bot-1", "project://attachments", file);
     expect(listed).toBe(file);
     expect(resolveBotWorkspacePath("team", "bot-1", listed)).toBe(file);
+    expect(resolveBotWorkspacePath("team", "bot-1", "/workspace")).toBe("/workspace");
+    expect(resolveBotWorkspacePath("team", "bot-1", "/workspace/notes.md")).toBe(
+      "/workspace/notes.md",
+    );
+    expect(resolveBotWorkspacePath("team", "bot-1", "//workspace/notes.md")).toBe(
+      "//workspace/notes.md",
+    );
+    expect(() =>
+      resolveBotWorkspacePath("team", "bot-1", "/workspace/../bots/bot-2/secret.txt"),
+    ).toThrow(/escapes the computer workspace/);
+    expect(() => resolveBotWorkspacePath("team", "bot-1", "project://../secret.txt")).toThrow(
+      /escapes the computer workspace/,
+    );
   });
 
   it("uses the bot folder for relative paths and cwd", () => {
@@ -67,6 +80,9 @@ describe("resolveBotUploadPath", () => {
     expect(resolveBotUploadPath("team", "bot-1", "notes.txt")).toBe("bots/bot-1/notes.txt");
     expect(resolveBotUploadPath("team", "bot-1", "shared/brief.md")).toBe("shared/brief.md");
     expect(() => resolveBotUploadPath("team", "bot-1", "bots/bot-2/secret.txt")).toThrow(
+      /escapes the bot workspace/,
+    );
+    expect(() => resolveBotUploadPath("team", "bot-1", "/workspace/secret.txt")).toThrow(
       /escapes the bot workspace/,
     );
   });

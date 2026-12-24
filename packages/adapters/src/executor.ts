@@ -7186,8 +7186,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               pageMode === "read" &&
               result &&
               typeof result === "object" &&
-              "source" in result &&
-              typeof result.source === "string"
+              (("source" in result && typeof result.source === "string") ||
+                ("pages" in result && Array.isArray(result.pages) && result.pages.length > 0))
             )
               trust.state.tainted = true;
             return redactConnectorPayload(result, runSecrets);
