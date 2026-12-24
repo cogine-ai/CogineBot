@@ -28,6 +28,7 @@ export async function findPendingAsk(
       return {
         messageId: message.id,
         pendingAsk,
+        blocks: parsed.data,
         grouped: Boolean(askUserBatchQuestions(parsed.data)),
       };
   }

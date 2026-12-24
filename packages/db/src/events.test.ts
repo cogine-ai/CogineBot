@@ -3762,6 +3762,519 @@ describe("sendUserMessage", () => {
       });
     },
   );
+
+  it("answers an ordinary waiting_input ask_user card from a verified owner IM DM and resumes the run", async () => {
+    const pendingAskMessage = {
+      id: "msg-ask-1",
+      seq: 3,
+      role: "bot",
+      blocks: [
+        {
+          kind: "ask",
+          status: "pending",
+          text: "Which approach should I use?",
+          actions: [
+            { id: "choice-1", label: "Plan A" },
+            { id: "choice-2", label: "Plan B" },
+          ],
+        },
+      ],
+      replyToMessageId: null,
+    };
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "row-1" }]),
+      messagingOutbound: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      thread: {
+        update: vi
+          .fn()
+          .mockResolvedValueOnce({ nextMessageSeq: 5 })
+          .mockResolvedValueOnce({ nextEventSeq: 10 })
+          .mockResolvedValueOnce({ nextEventSeq: 11 }),
+      },
+      message: {
+        create: vi.fn().mockResolvedValue({ id: "msg-user-4", seq: 4 }),
+        update: vi.fn().mockResolvedValue({}),
+        findMany: vi.fn().mockResolvedValue([pendingAskMessage]),
+        findFirst: vi.fn().mockResolvedValue(pendingAskMessage),
+      },
+      run: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: "run-wait", taskId: "task-wait", trigger: "messaging", status: "waiting_input" },
+          ]),
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ sourceMessage: { blocks: [{ kind: "text", text: "start" }] } }),
+        findFirst: vi.fn().mockResolvedValue({
+          botId: "bot-1",
+          userId: "user-1",
+          origin: "human",
+          workPoolScope: null,
+          parentRunId: null,
+          memberGrant: null,
+          collaborationMessageId: null,
+          collaborationSourceBotId: null,
+          collaborationSourceSpaceId: null,
+          checkpoint: null,
+          quotaWait: false,
+          trigger: "messaging",
+          holdingId: null,
+          peerRequestRunId: null,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      task: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      steeringMessage: { create: vi.fn() },
+      event: {
+        create: vi.fn(async ({ data }: { data: { seq: number; type: string } }) => ({
+          ...event(data.seq),
+          type: data.type,
+        })),
+      },
+    };
+    const prisma = {
+      message: { findUnique: vi.fn().mockResolvedValue(null) },
+      $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+    } as unknown as PrismaClient;
+
+    await expect(
+      sendUserMessage(prisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [{ kind: "text", text: "2" }],
+        prompt: '{"provider":"feishu","text":"2"}',
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:m-2",
+        messagingReceiptKey: "inbound:feishu:m-2",
+        messagingOwnerIdentityId: "mi-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-user-4",
+      seq: 4,
+      taskId: "task-wait",
+      runId: "run-wait",
+    });
+
+    expect(tx.steeringMessage.create).not.toHaveBeenCalled();
+    expect(tx.task.updateMany).toHaveBeenCalledWith({
+      where: { runs: { some: { id: "run-wait" } } },
+      data: { prompt: expect.stringContaining("Selected choice choice-2: Plan B") },
+    });
+    expect(tx.message.update).toHaveBeenCalledWith({
+      where: { id: "msg-ask-1" },
+      data: {
+        blocks: [
+          expect.objectContaining({
+            kind: "ask",
+            status: "answered",
+            answer: "choice-2",
+          }),
+        ],
+      },
+    });
+    expect(tx.message.update).toHaveBeenCalledWith({
+      where: { id: "msg-user-4" },
+      data: { runId: "run-wait" },
+    });
+  });
+
+  it("refuses to answer approval, secret, or group channel_message waiting runs from IM DM and falls back to steering", async () => {
+    for (const scenario of ["approval", "secret", "group_channel"] as const) {
+      const pendingBlock =
+        scenario === "approval"
+          ? {
+              kind: "ask",
+              status: "pending",
+              text: "Approve email send?",
+              approvalEffectId: "eff-1",
+              actions: [
+                { id: "allow", label: "Allow" },
+                { id: "deny", label: "Deny" },
+              ],
+            }
+          : scenario === "secret"
+            ? { kind: "ask", status: "pending", text: "Enter API key", input: "secret" }
+            : { kind: "ask", status: "pending", text: "Which option?" };
+      const pendingAskMessage = {
+        id: "msg-ask-1",
+        seq: 3,
+        role: "bot",
+        blocks: [pendingBlock],
+        replyToMessageId: null,
+      };
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([{ id: "row-1" }]),
+        messagingOutbound: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        thread: {
+          update: vi
+            .fn()
+            .mockResolvedValueOnce({ nextMessageSeq: 5 })
+            .mockResolvedValueOnce({ nextEventSeq: 10 }),
+        },
+        message: {
+          create: vi.fn().mockResolvedValue({ id: "msg-user-4", seq: 4 }),
+          update: vi.fn().mockResolvedValue({}),
+          findMany: vi.fn().mockResolvedValue([pendingAskMessage]),
+          findFirst: vi.fn().mockResolvedValue(pendingAskMessage),
+        },
+        run: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: "run-wait",
+              taskId: "task-wait",
+              trigger: "messaging",
+              status: "waiting_input",
+            },
+          ]),
+          findUnique: vi.fn().mockResolvedValue({
+            sourceMessage: {
+              blocks:
+                scenario === "group_channel"
+                  ? [{ kind: "channel_message", channelId: "ch-1", text: "group" }]
+                  : [{ kind: "text", text: "dm" }],
+            },
+          }),
+          updateMany: vi.fn(),
+        },
+        task: { updateMany: vi.fn() },
+        steeringMessage: { create: vi.fn() },
+        event: {
+          create: vi.fn(async ({ data }: { data: { seq: number; type: string } }) => ({
+            ...event(data.seq),
+            type: data.type,
+          })),
+        },
+      };
+      const prisma = {
+        message: { findUnique: vi.fn().mockResolvedValue(null) },
+        $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      } as unknown as PrismaClient;
+
+      await expect(
+        sendUserMessage(prisma, {
+          spaceId: "workspace-1",
+          threadId: "thread-1",
+          botId: "bot-1",
+          userId: "user-1",
+          blocks: [{ kind: "text", text: "allow" }],
+          prompt: '{"provider":"feishu","text":"allow"}',
+          trigger: "messaging",
+          clientNonce: `messaging:feishu:${scenario}`,
+          messagingReceiptKey: `inbound:feishu:${scenario}`,
+          messagingOwnerIdentityId: "mi-1",
+        }),
+      ).resolves.toEqual({
+        messageId: "msg-user-4",
+        seq: 4,
+        taskId: null,
+        runId: "run-wait",
+      });
+
+      expect(tx.task.updateMany).not.toHaveBeenCalled();
+      expect(tx.steeringMessage.create).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("answers multi-select asks with canonical choice IDs, supports attachment-only answers, refuses in-app user waiting runs, and replays accurately via durable update events", async () => {
+    // 1. Multi-select IM DM answer ("1, 3") stores canonical choice-multiple IDs and restores unredacted checkpoint labels.
+    const multiAskMsg = {
+      id: "msg-multi-1",
+      seq: 3,
+      role: "bot",
+      blocks: [
+        {
+          kind: "ask",
+          status: "pending",
+          text: "Pick environments",
+          actions: [
+            { id: "choice-multiple-1", label: "Staging" },
+            { id: "choice-multiple-2", label: "QA" },
+            { id: "choice-multiple-3", label: "Prod" },
+          ],
+        },
+      ],
+      replyToMessageId: null,
+    };
+    const multiTx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "row-1" }]),
+      messagingOutbound: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      thread: {
+        update: vi
+          .fn()
+          .mockResolvedValueOnce({ nextMessageSeq: 5 })
+          .mockResolvedValueOnce({ nextEventSeq: 10 })
+          .mockResolvedValueOnce({ nextEventSeq: 11 }),
+      },
+      message: {
+        create: vi.fn().mockResolvedValue({ id: "msg-user-4", seq: 4 }),
+        update: vi.fn().mockResolvedValue({}),
+        findMany: vi.fn().mockResolvedValue([multiAskMsg]),
+        findFirst: vi.fn().mockResolvedValue(multiAskMsg),
+      },
+      run: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: "run-wait", taskId: "task-wait", trigger: "messaging", status: "waiting_input" },
+          ]),
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ sourceMessage: { blocks: [{ kind: "text", text: "dm" }] } }),
+        findFirst: vi.fn().mockResolvedValue({
+          botId: "bot-1",
+          userId: "user-1",
+          origin: "human",
+          workPoolScope: null,
+          parentRunId: null,
+          memberGrant: null,
+          collaborationMessageId: null,
+          collaborationSourceBotId: null,
+          collaborationSourceSpaceId: null,
+          checkpoint: JSON.stringify({
+            kind: "choice_ask_v1",
+            actions: [
+              { id: "choice-multiple-1", label: "Staging (full)" },
+              { id: "choice-multiple-2", label: "QA" },
+              { id: "choice-multiple-3", label: "Prod (full)" },
+            ],
+          }),
+          quotaWait: false,
+          trigger: "messaging",
+          holdingId: null,
+          peerRequestRunId: null,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      task: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      steeringMessage: { create: vi.fn() },
+      event: {
+        create: vi.fn(async ({ data }: { data: { seq: number; type: string } }) => ({
+          ...event(data.seq),
+          type: data.type,
+        })),
+      },
+    };
+    const multiPrisma = {
+      message: { findUnique: vi.fn().mockResolvedValue(null) },
+      $transaction: vi.fn(async (callback: (client: typeof multiTx) => unknown) =>
+        callback(multiTx),
+      ),
+    } as unknown as PrismaClient;
+
+    await expect(
+      sendUserMessage(multiPrisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [{ kind: "text", text: "1, 3" }],
+        prompt: '{"provider":"feishu","text":"1, 3"}',
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:multi-1",
+        messagingReceiptKey: "inbound:feishu:multi-1",
+        messagingOwnerIdentityId: "mi-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-user-4",
+      seq: 4,
+      taskId: "task-wait",
+      runId: "run-wait",
+    });
+
+    expect(multiTx.message.update).toHaveBeenCalledWith({
+      where: { id: "msg-multi-1" },
+      data: {
+        blocks: [
+          expect.objectContaining({
+            kind: "ask",
+            status: "answered",
+            answer: "choice-multiple-1,choice-multiple-3",
+          }),
+        ],
+      },
+    });
+    expect(multiTx.task.updateMany).toHaveBeenCalledWith({
+      where: { runs: { some: { id: "run-wait" } } },
+      data: {
+        prompt: expect.stringContaining('Selected choices: ["Staging (full)","Prod (full)"]'),
+      },
+    });
+
+    // 2. Attachment-only IM DM answer resumes the run AND adds a steeringMessage for the image.
+    const freeAskMsg = {
+      id: "msg-free-1",
+      seq: 3,
+      role: "bot",
+      blocks: [{ kind: "ask", status: "pending", text: "Share the screenshot" }],
+      replyToMessageId: null,
+    };
+    const attachTx = {
+      ...multiTx,
+      thread: {
+        update: vi
+          .fn()
+          .mockResolvedValueOnce({ nextMessageSeq: 5 })
+          .mockResolvedValueOnce({ nextEventSeq: 10 })
+          .mockResolvedValueOnce({ nextEventSeq: 11 }),
+      },
+      message: {
+        create: vi.fn().mockResolvedValue({ id: "msg-img-4", seq: 4 }),
+        update: vi.fn().mockResolvedValue({}),
+        findMany: vi.fn().mockResolvedValue([freeAskMsg]),
+        findFirst: vi.fn().mockResolvedValue(freeAskMsg),
+      },
+      steeringMessage: { create: vi.fn() },
+    };
+    const attachPrisma = {
+      message: { findUnique: vi.fn().mockResolvedValue(null) },
+      $transaction: vi.fn(async (callback: (client: typeof attachTx) => unknown) =>
+        callback(attachTx),
+      ),
+    } as unknown as PrismaClient;
+
+    await expect(
+      sendUserMessage(attachPrisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [
+          {
+            kind: "image",
+            artifactId: "art-1",
+            name: "screen.png",
+            mimeType: "image/png",
+          },
+        ],
+        prompt: '{"provider":"feishu","text":"[image: screen.png]"}',
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:img-1",
+        messagingReceiptKey: "inbound:feishu:img-1",
+        messagingOwnerIdentityId: "mi-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-img-4",
+      seq: 4,
+      taskId: "task-wait",
+      runId: "run-wait",
+    });
+    expect(attachTx.steeringMessage.create).toHaveBeenCalledOnce();
+
+    // 3. In-app `user` waiting run is NOT answered from IM DM (falls back to steering).
+    const inAppTx = {
+      ...multiTx,
+      thread: {
+        update: vi
+          .fn()
+          .mockResolvedValueOnce({ nextMessageSeq: 5 })
+          .mockResolvedValueOnce({ nextEventSeq: 10 }),
+      },
+      run: {
+        ...multiTx.run,
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: "run-inapp", taskId: "task-inapp", trigger: "user", status: "waiting_input" },
+          ]),
+      },
+      task: { updateMany: vi.fn() },
+      steeringMessage: { create: vi.fn() },
+    };
+    const inAppPrisma = {
+      message: { findUnique: vi.fn().mockResolvedValue(null) },
+      $transaction: vi.fn(async (callback: (client: typeof inAppTx) => unknown) =>
+        callback(inAppTx),
+      ),
+    } as unknown as PrismaClient;
+
+    await expect(
+      sendUserMessage(inAppPrisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [{ kind: "text", text: "yes" }],
+        prompt: '{"provider":"feishu","text":"yes"}',
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:inapp-1",
+        messagingReceiptKey: "inbound:feishu:inapp-1",
+        messagingOwnerIdentityId: "mi-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-user-4",
+      seq: 4,
+      taskId: null,
+      runId: "run-inapp",
+    });
+    expect(inAppTx.task.updateMany).not.toHaveBeenCalled();
+    expect(inAppTx.steeringMessage.create).toHaveBeenCalledOnce();
+
+    // 4. replay() distinguishes answered replies (including attachment answers) from steered/cancelled replies via durable event.
+    const answeredReplayPrisma = {
+      message: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "msg-img-4",
+          seq: 4,
+          runId: "run-wait",
+          sourceRuns: [],
+        }),
+      },
+      run: { findUnique: vi.fn().mockResolvedValue({ id: "run-wait", taskId: "task-wait" }) },
+      event: { findFirst: vi.fn().mockResolvedValue({ id: "ev-updated" }) },
+    } as unknown as PrismaClient;
+    await expect(
+      sendUserMessage(answeredReplayPrisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [{ kind: "text", text: "1" }],
+        prompt: "1",
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:img-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-img-4",
+      seq: 4,
+      taskId: "task-wait",
+      runId: "run-wait",
+    });
+
+    const steeredReplayPrisma = {
+      message: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "msg-steered-5",
+          seq: 5,
+          runId: "run-wait",
+          sourceRuns: [],
+        }),
+      },
+      run: { findUnique: vi.fn().mockResolvedValue({ id: "run-wait", taskId: "task-wait" }) },
+      event: { findFirst: vi.fn().mockResolvedValue(null) },
+    } as unknown as PrismaClient;
+    await expect(
+      sendUserMessage(steeredReplayPrisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        botId: "bot-1",
+        userId: "user-1",
+        blocks: [{ kind: "text", text: "steered" }],
+        prompt: "steered",
+        trigger: "messaging",
+        clientNonce: "messaging:feishu:steered-1",
+      }),
+    ).resolves.toEqual({
+      messageId: "msg-steered-5",
+      seq: 5,
+      taskId: null,
+      runId: "run-wait",
+    });
+  });
 });
 
 describe("claimSteering", () => {

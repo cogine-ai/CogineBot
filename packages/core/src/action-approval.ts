@@ -538,3 +538,65 @@ export function isApprovalAskBlock(block: {
     [...actionIds].every((id) => id === "allow" || id === "always" || id === "deny")
   );
 }
+
+/**
+ * True only for ordinary non-approval, non-secret, single-question `ask` cards that can safely be
+ * answered with plain text (including from verified owner IM DMs). Fails closed on any approval,
+ * secret, login, site-scoped, settings, outgoing-draft, screen-review, or multi-question card.
+ */
+export function isOrdinaryTextAnswerableAsk(
+  block: {
+    kind: string;
+    status?: string;
+    input?: string;
+    approvalEffectId?: string;
+    approvalReason?: unknown;
+    approvalScope?: unknown;
+    approvalDetails?: unknown;
+    reviewMode?: string;
+    botSettings?: unknown;
+    loginFields?: unknown;
+    loginRequestEffectId?: unknown;
+    loginBotName?: unknown;
+    loginExpectedRevision?: unknown;
+    credential?: unknown;
+    purpose?: unknown;
+    outgoingDraft?: unknown;
+    site?: unknown;
+    actions?: Array<{ id: string; label: string; outcome?: unknown }>;
+  },
+  allBlocks?: ReadonlyArray<{
+    kind?: unknown;
+    status?: unknown;
+  }>,
+): boolean {
+  if (block.kind !== "ask" || block.status === "answered") return false;
+  if (isApprovalAskBlock(block) || isSecretAskBlock(block)) return false;
+  if (
+    (block.input !== undefined && block.input !== "text") ||
+    block.approvalEffectId ||
+    block.approvalReason ||
+    block.approvalScope ||
+    block.approvalDetails ||
+    block.reviewMode ||
+    block.botSettings ||
+    block.loginFields ||
+    block.loginRequestEffectId ||
+    block.loginBotName ||
+    block.loginExpectedRevision !== undefined ||
+    block.credential ||
+    block.purpose ||
+    block.outgoingDraft ||
+    block.site ||
+    block.actions?.some((action) => Boolean(action.outcome))
+  ) {
+    return false;
+  }
+  if (allBlocks) {
+    const pendingAsks = allBlocks.filter(
+      (item) => item.kind === "ask" && item.status !== "answered",
+    );
+    if (pendingAsks.length > 1) return false;
+  }
+  return true;
+}

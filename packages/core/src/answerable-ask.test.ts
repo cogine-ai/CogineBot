@@ -1,5 +1,6 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { isOrdinaryTextAnswerableAsk } from "./action-approval.js";
 import {
   answerableAskMessageIds,
   askUserActions,
@@ -10,6 +11,7 @@ import {
   resolveAskChoice,
   resolveAskUserBatchAnswer,
   resolveAskUserCardAnswer,
+  resolveMessagingAskReply,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "./answerable-ask.js";
@@ -242,5 +244,92 @@ describe("resolveAskChoice", () => {
 
   it("leaves unmatched free-text as a custom answer", () => {
     expect(resolveAskChoice("Toronto", actions)).toBeUndefined();
+  });
+});
+
+describe("isOrdinaryTextAnswerableAsk", () => {
+  it("allows ordinary pending free-text and single/multi choice ask cards", () => {
+    expect(isOrdinaryTextAnswerableAsk({ kind: "ask", status: "pending" })).toBe(true);
+    expect(
+      isOrdinaryTextAnswerableAsk({
+        kind: "ask",
+        status: "pending",
+        actions: askUserActions(["Option A", "Option B"], false),
+      }),
+    ).toBe(true);
+    expect(
+      isOrdinaryTextAnswerableAsk({
+        kind: "ask",
+        status: "pending",
+        actions: askUserActions(["Option A", "Option B"], true),
+      }),
+    ).toBe(true);
+  });
+
+  it("fails closed on approval, secret, login, site, settings, outgoingDraft, reviewMode, answered, and multi-question cards", () => {
+    const blocked = [
+      { kind: "ask", status: "answered" },
+      { kind: "text" },
+      { kind: "ask", status: "pending", approvalEffectId: "eff-1" },
+      {
+        kind: "ask",
+        status: "pending",
+        approvalEffectId: "eff-1",
+        actions: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Deny" },
+        ],
+      },
+      { kind: "ask", status: "pending", input: "secret" },
+      { kind: "ask", status: "pending", reviewMode: "screen" },
+      { kind: "ask", status: "pending", botSettings: { kind: "identity" } },
+      { kind: "ask", status: "pending", loginFields: [{ name: "username" }] },
+      { kind: "ask", status: "pending", loginRequestEffectId: "eff-login" },
+      { kind: "ask", status: "pending", credential: { auth: { type: "api_key" } } },
+      { kind: "ask", status: "pending", purpose: "connect" },
+      { kind: "ask", status: "pending", outgoingDraft: { body: "hi" } },
+      { kind: "ask", status: "pending", site: "example.com" },
+    ];
+    for (const card of blocked) {
+      expect(isOrdinaryTextAnswerableAsk(card)).toBe(false);
+    }
+    const grouped: MessageBlock[] = [
+      { kind: "ask", text: "Q1?", actions: askUserActions(["A", "B"], false, 0) },
+      { kind: "ask", text: "Q2?", actions: askUserActions(["C", "D"], false, 1) },
+    ];
+    expect(isOrdinaryTextAnswerableAsk(grouped[0]!, grouped)).toBe(false);
+  });
+});
+
+describe("resolveMessagingAskReply", () => {
+  it("maps 1-based numbers and labels on single-select choices to choiceAnswer ids", () => {
+    const actions = askUserActions(["Plan A", "Plan B"], false);
+    expect(resolveMessagingAskReply("2", actions)).toEqual({
+      answer: "Plan B",
+      choiceAnswer: "choice-2",
+    });
+    expect(resolveMessagingAskReply("plan a", actions)).toEqual({
+      answer: "Plan A",
+      choiceAnswer: "choice-1",
+    });
+    expect(resolveMessagingAskReply("custom idea", actions)).toEqual({
+      answer: "custom idea",
+      choiceAnswer: "custom idea",
+    });
+  });
+
+  it("expands 1-based option numbers for multi-select cards into canonical choice IDs and leaves invalid/free text intact", () => {
+    const actions = askUserActions(["Alpha", "Beta", "Gamma"], true);
+    expect(resolveMessagingAskReply("1, 3", actions)).toEqual({
+      answer: "Alpha, Gamma",
+      choiceAnswer: "choice-multiple-1,choice-multiple-3",
+    });
+    expect(resolveMessagingAskReply("2、1", actions)).toEqual({
+      answer: "Beta, Alpha",
+      choiceAnswer: "choice-multiple-1,choice-multiple-2",
+    });
+    expect(resolveMessagingAskReply("1 1", actions)).toEqual({ answer: "1 1" });
+    expect(resolveMessagingAskReply("4", actions)).toEqual({ answer: "4" });
+    expect(resolveMessagingAskReply("All of them", actions)).toEqual({ answer: "All of them" });
   });
 });

@@ -28,6 +28,7 @@ import {
   formatBotSecretHttpApprovalDetail,
   isApprovalAskBlock,
   isCallClientNonce,
+  isOrdinaryTextAnswerableAsk,
   isSecretAskBlock,
   messageReaction,
   readBotSecretHttpEffect,
@@ -325,8 +326,15 @@ async function commitAnswerRunInput(
   const batchAnswer = batch && fromCard ? resolveAskUserBatchAnswer(input.answer, batch) : null;
   if (batch && (!batchAnswer || batch.some(({ status }) => status === "answered"))) return null;
   const cardAnswer =
-    choiceAsk && !batch && fromCard
-      ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+    choiceAsk && !batch
+      ? fromCard
+        ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+        : input.choiceAnswer
+          ? (() => {
+              const resolved = resolveAskUserCardAnswer(input.choiceAnswer, pendingAsk.actions);
+              return resolved?.kind === "multiple" ? resolved : undefined;
+            })()
+          : undefined
       : undefined;
   if (cardAnswer?.kind === "invalid") return null;
   const selectedChoice =
@@ -670,6 +678,7 @@ async function commitAnswerRunInput(
     } else if (cardAnswer?.kind === "multiple") {
       const labels = cardAnswer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint));
       prompt = `Selected choices: ${JSON.stringify(labels)}`;
+      if (!fromCard && input.taskPrompt !== undefined) prompt += `\n\n${input.taskPrompt}`;
     } else if (selectedChoice) {
       prompt = `Selected choice ${selectedChoice.id}: ${resumeChoiceLabel(selectedChoice, run.checkpoint)}`;
       if (input.choiceAnswer !== undefined && input.taskPrompt !== undefined)
@@ -934,7 +943,7 @@ export async function answerDelegatedApproval(
 }
 
 /** Read-only eligibility for a targeted or immediately preceding ordinary question. */
-export async function eligibleWaitingTextAnswer(
+export async function findEligibleWaitingTextAsk(
   tx: Prisma.TransactionClient,
   input: {
     spaceId: string;
@@ -949,19 +958,14 @@ export async function eligibleWaitingTextAnswer(
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
   },
-): Promise<string | null> {
+): Promise<{ messageId: string; pendingAsk: Extract<MessageBlock, { kind: "ask" }> } | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
-  if (
-    !found ||
-    found.grouped ||
-    isApprovalAskBlock(found.pendingAsk) ||
-    isSecretAskBlock(found.pendingAsk)
-  )
+  if (!found || found.grouped || !isOrdinaryTextAnswerableAsk(found.pendingAsk, found.blocks))
     return null;
-  if (input.replyToMessageId)
-    return input.replyToMessageId === found.messageId ? found.messageId : null;
-  if (input.targetsWaitingRun) return found.messageId;
+  const matched = { messageId: found.messageId, pendingAsk: found.pendingAsk };
+  if (input.replyToMessageId) return input.replyToMessageId === found.messageId ? matched : null;
+  if (input.targetsWaitingRun) return matched;
   let beforeSeq = input.beforeMessageSeq;
   while (true) {
     const latest = await tx.message.findFirst({
@@ -974,20 +978,41 @@ export async function eligibleWaitingTextAnswer(
     });
     if (!latest) return null;
     if (!messageReaction({ ...latest, blocks: latest.blocks as MessageBlock[] }))
-      return latest.id === found.messageId ? found.messageId : null;
+      return latest.id === found.messageId ? matched : null;
     beforeSeq = latest.seq;
   }
+}
+
+/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
+export async function eligibleWaitingTextAnswer(
+  tx: Prisma.TransactionClient,
+  input: Parameters<typeof findEligibleWaitingTextAsk>[1],
+): Promise<string | null> {
+  const found = await findEligibleWaitingTextAsk(tx, input);
+  return found?.messageId ?? null;
 }
 
 /** Commit only ordinary answers that pass the read-only composer eligibility check. */
 export async function answerWaitingRunWithTextInTransaction(
   tx: Prisma.TransactionClient,
-  input: Parameters<typeof eligibleWaitingTextAnswer>[1],
+  input: Parameters<typeof findEligibleWaitingTextAsk>[1],
+  resolveAnswer?: (pendingAsk: Extract<MessageBlock, { kind: "ask" }>) => {
+    answer: string;
+    choiceAnswer?: string;
+    taskPrompt?: string;
+  },
 ): Promise<{ threadId: string; seq: number } | null> {
-  const messageId = await eligibleWaitingTextAnswer(tx, input);
-  return messageId
-    ? commitAnswerRunInput(tx, { ...input, messageId, answer: input.answer.trim() })
-    : null;
+  const found = await findEligibleWaitingTextAsk(tx, input);
+  if (!found) return null;
+  const resolved = resolveAnswer ? resolveAnswer(found.pendingAsk) : undefined;
+  const answer = (resolved?.answer ?? input.answer).trim();
+  if (!answer) return null;
+  return commitAnswerRunInput(tx, {
+    ...input,
+    ...(resolved ? { choiceAnswer: resolved.choiceAnswer, taskPrompt: resolved.taskPrompt } : {}),
+    messageId: found.messageId,
+    answer,
+  });
 }
 
 async function bindScriptedPause(

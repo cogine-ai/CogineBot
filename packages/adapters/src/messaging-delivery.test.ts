@@ -1456,4 +1456,100 @@ describe("mirrorMessagingOutbound waiting_input notices", () => {
     });
     expect(String(deps.rows[0]!.body)).not.toContain("CANCEL");
   });
+
+  it("formats ordinary DM ask_user questions and numbered choices as directly replyable while keeping grouped and group-channel asks in-app only", async () => {
+    const deps = createDeps({
+      run: { ...messagingRun, status: "waiting_input" },
+      messages: [
+        {
+          id: "m-free",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "What repo branch should I target?",
+              detail: "internal detail must never leak",
+            },
+          ],
+        },
+        {
+          id: "m-choice",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Pick a rollout mode",
+              actions: [
+                { id: "choice-1", label: "Canary\n10%" },
+                { id: "choice-2", label: "Full rollout" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "m-batch",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Question 1",
+              actions: [
+                { id: "ask-batch-1-choice-1", label: "A" },
+                { id: "ask-batch-1-choice-2", label: "B" },
+              ],
+            },
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Question 2",
+              actions: [
+                { id: "ask-batch-2-choice-1", label: "C" },
+                { id: "ask-batch-2-choice-2", label: "D" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-1");
+    expect(deps.rows).toHaveLength(3);
+    expect(String(deps.rows[0]!.body)).toContain("Reply directly here to answer");
+    expect(String(deps.rows[0]!.body)).not.toContain("internal detail");
+    expect(String(deps.rows[1]!.body)).toContain("1. Canary 10%");
+    expect(String(deps.rows[1]!.body)).toContain("2. Full rollout");
+    expect(String(deps.rows[1]!.body)).toContain("Reply with an option number");
+    expect(String(deps.rows[2]!.body)).toContain("Open CogineBot to review");
+
+    const groupDeps = createDeps({
+      run: {
+        ...messagingRun,
+        status: "waiting_input",
+        sourceMessage: {
+          blocks: [
+            {
+              kind: "channel_message",
+              channelId: "ch-1",
+              provider: "sendblue",
+              groupThreadId: "sendblue:group-1",
+              sender: "+1555",
+              text: "@bot help",
+            },
+          ],
+        },
+      },
+      messages: [
+        {
+          id: "m-group-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Which environment?" }],
+        },
+      ],
+    });
+    (groupDeps.prisma as unknown as Record<string, unknown>).messagingChannel = {
+      findUnique: vi.fn(async () => null),
+    };
+    await mirrorMessagingOutbound(groupDeps, "run-1");
+    const dmNotice = groupDeps.rows.find((row) => row.idempotencyKey === "ask:m-group-ask");
+    expect(String(dmNotice?.body)).toContain("Open CogineBot to review");
+    expect(String(dmNotice?.body)).not.toContain("Reply directly here");
+  });
 });
