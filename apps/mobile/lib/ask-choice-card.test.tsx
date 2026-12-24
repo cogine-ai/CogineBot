@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AskBatchCard, ChoiceAskCard } from "../components/thread/AskBlock";
+import { AskBatchCard, ChoiceAskCard, pendingChoiceMode } from "../components/thread/AskBlock";
 
 vi.mock("@expo/ui", () => ({
   Host: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -32,6 +32,27 @@ vi.mock("@expo/ui", () => ({
 }));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
+  ActivityIndicator: () => null,
+  Pressable: ({
+    children,
+    disabled,
+    accessibilityState,
+    onPress,
+  }: {
+    children: ReactNode;
+    disabled: boolean;
+    accessibilityState?: { selected?: boolean };
+    onPress: () => void;
+  }) => (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={accessibilityState?.selected}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  ),
   StyleSheet: { create: (styles: object) => styles },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -64,6 +85,7 @@ vi.mock("./native", () => ({
 vi.mock("../components/AskActions", () => ({ AskActions: () => null }));
 vi.mock("../components/approval-details", () => ({ ApprovalDetails: () => null }));
 vi.mock("../components/website-login-sheet", () => ({ WebsiteLoginSheet: () => null }));
+vi.mock("@react-native-vector-icons/ionicons", () => ({ default: () => null }));
 vi.mock("../components/native-action-button", () => ({
   NativeActionButton: ({
     label,
@@ -121,6 +143,82 @@ function button(label: string) {
   if (!match) throw new Error(`Missing button: ${label}`);
   return match;
 }
+
+it("only stretches pending ordinary choices", () => {
+  const ask = {
+    kind: "ask" as const,
+    text: "When?",
+    actions: askUserActions(["Monday", "Tuesday"], false),
+  };
+  expect(pendingChoiceMode(ask)).toBe("single");
+  expect(pendingChoiceMode({ ...ask, status: "answered" })).toBeNull();
+  expect(pendingChoiceMode({ ...ask, approvalEffectId: "effect" })).toBeNull();
+  expect(pendingChoiceMode({ ...ask, input: "secret" })).toBeNull();
+  expect(pendingChoiceMode({ kind: "text", text: "Hi" })).toBeNull();
+});
+
+it("sends a short choice from the row immediately and locks all choices while submitting", async () => {
+  const onAnswer = await renderCard(false);
+  let done!: () => void;
+  onAnswer.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      done = resolve;
+    }),
+  );
+  await act(async () => button("Seoul").click());
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("choice-2");
+  expect(button("Seoul").disabled).toBe(true);
+  expect(button("Toronto").disabled).toBe(true);
+  expect(button("Other, I’ll answer").disabled).toBe(true);
+  await act(async () => done());
+  expect(button("Berlin").disabled).toBe(false);
+});
+
+it("marks the chosen row in a batch and waits for confirmation", async () => {
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(
+      <AskBatchCard
+        questions={[
+          { kind: "ask", text: "City?", actions: askUserActions(["Berlin", "Seoul"], false, 0) },
+          { kind: "ask", text: "Day?", actions: askUserActions(["Monday", "Friday"], false, 1) },
+        ]}
+        canAnswer
+        onAnswer={onAnswer}
+        actionProps={{}}
+      />,
+    ),
+  );
+  await act(async () => button("Berlin").click());
+  await act(async () => button("Seoul").click());
+  expect(button("Berlin").getAttribute("aria-pressed")).toBe("false");
+  expect(button("Seoul").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Confirm").disabled).toBe(true);
+  await act(async () => button("Friday").click());
+  expect(onAnswer).not.toHaveBeenCalled();
+  await act(async () => button("Confirm").click());
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify(["ask-batch-1-choice-2", "ask-batch-2-choice-2"]),
+  );
+});
+
+it("keeps the custom editor compact and restores checked options on cancel", async () => {
+  const onAnswer = await renderCard(true);
+  await act(async () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Berlin"]')!.click(),
+  );
+  await act(async () => button("Other, I’ll answer").click());
+  expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(container.querySelector('input[aria-label="Answer"]')).toBe(document.activeElement);
+  await act(async () => button("Cancel").click());
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Berlin"]')?.checked).toBe(
+    true,
+  );
+  expect(container.querySelector('input[aria-label="Answer"]')).toBeNull();
+  expect(onAnswer).not.toHaveBeenCalled();
+  await act(async () => button("Confirm").click());
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("choice-multiple-1");
+});
 
 it("confirms all checked choices in card order", async () => {
   const onAnswer = await renderCard(true);
