@@ -270,7 +270,7 @@ async function lockProviderConnectionScope(
 }
 
 const MCP_TELEMETRY_WINDOW_MS = 24 * 60 * 60_000;
-const MCP_TELEMETRY_MAX_ROWS = 2_000;
+const MCP_TELEMETRY_PAGE_SIZE = 1_000;
 const SYNTHETIC_MCP_TOOLS = new Set(["unavailable", "discovery"]);
 
 function isFailedMcpEffectResult(status: string, result: unknown): boolean {
@@ -283,60 +283,44 @@ function isFailedMcpEffectResult(status: string, result: unknown): boolean {
   return typeof record.error === "string" && record.error.trim().length > 0;
 }
 
+type McpTelemetryAccumulator = {
+  calls24h: number;
+  succeeded24h: number;
+  failed24h: number;
+  latencySamples: number;
+  totalLatencyMs: number;
+  lastCalledAt: string | null;
+};
+
+type McpTelemetrySqlRow = {
+  kind: string;
+  calls: number;
+  failed: number;
+  latency_samples: number;
+  total_latency_ms: number;
+  last_called_at: Date | string | null;
+};
+
 export async function loadMcpServerTelemetry24h(
-  prisma: Pick<PrismaClient, "externalEffect">,
+  prisma: Partial<Pick<PrismaClient, "externalEffect" | "$queryRaw">>,
   spaceId: string,
   userId: string,
   slugs: readonly string[],
   now: Date = new Date(),
 ): Promise<Map<string, NonNullable<McpServer["telemetry"]>>> {
   const result = new Map<string, NonNullable<McpServer["telemetry"]>>();
-  if (slugs.length === 0 || typeof prisma.externalEffect?.findMany !== "function") {
-    return result;
-  }
+  if (slugs.length === 0) return result;
   const since = new Date(now.getTime() - MCP_TELEMETRY_WINDOW_MS);
-  // Exclude "denied" (never dispatched to the MCP server) and in-flight ("intended"/"executing").
-  // Include "uncertain" so real transport/timeout failures are surfaced.
-  const rows = await prisma.externalEffect.findMany({
-    where: {
-      spaceId,
-      kind: { startsWith: "mcp__" },
-      createdAt: { gte: since },
-      status: { in: ["completed", "uncertain"] },
-      run: { userId },
-    },
-    orderBy: [{ createdAt: "desc" }],
-    take: MCP_TELEMETRY_MAX_ROWS,
-    select: {
-      kind: true,
-      status: true,
-      result: true,
-      reviewDecision: true,
-      approvalReceipt: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  });
   // Match longest slugs first so prefixes or slugs containing underscores resolve unambiguously.
   const orderedPrefixes = [...new Set(slugs)]
     .sort((a, b) => b.length - a.length)
     .map((slug) => ({ slug, prefix: `mcp__${slug}__` }));
-  const accumulators = new Map<
-    string,
-    {
-      calls24h: number;
-      succeeded24h: number;
-      failed24h: number;
-      latencySamples: number;
-      totalLatencyMs: number;
-      lastCalledAt: string | null;
-    }
-  >();
-  for (const row of rows) {
-    const matched = orderedPrefixes.find((entry) => row.kind.startsWith(entry.prefix));
-    if (!matched) continue;
-    const toolName = row.kind.slice(matched.prefix.length);
-    if (SYNTHETIC_MCP_TOOLS.has(toolName)) continue;
+  const accumulators = new Map<string, McpTelemetryAccumulator>();
+  const getAccumulator = (kind: string): McpTelemetryAccumulator | null => {
+    const matched = orderedPrefixes.find((entry) => kind.startsWith(entry.prefix));
+    if (!matched) return null;
+    const toolName = kind.slice(matched.prefix.length);
+    if (SYNTHETIC_MCP_TOOLS.has(toolName)) return null;
     let acc = accumulators.get(matched.slug);
     if (!acc) {
       acc = {
@@ -349,19 +333,114 @@ export async function loadMcpServerTelemetry24h(
       };
       accumulators.set(matched.slug, acc);
     }
-    acc.calls24h += 1;
-    if (isFailedMcpEffectResult(row.status, row.result)) acc.failed24h += 1;
-    else acc.succeeded24h += 1;
-    // Approval-gated calls include human wait time between createdAt and updatedAt,
-    // so exclude them from average MCP execution latency.
-    const waitedForApproval = row.approvalReceipt !== null || row.reviewDecision === "ask";
-    if (!waitedForApproval) {
-      acc.latencySamples += 1;
-      acc.totalLatencyMs += Math.max(0, row.updatedAt.getTime() - row.createdAt.getTime());
+    return acc;
+  };
+
+  if (typeof prisma.$queryRaw === "function") {
+    // Aggregate the entire 24h window in Postgres so high-volume servers never truncate
+    // other servers' telemetry and full JSON `result` payloads stay out of Node memory.
+    const grouped = await prisma.$queryRaw<McpTelemetrySqlRow[]>`
+      SELECT e.kind,
+        COUNT(*)::int AS calls,
+        COUNT(*) FILTER (
+          WHERE e.status = 'uncertain'
+            OR (
+              e.status = 'completed'
+              AND jsonb_typeof(e.result) = 'object'
+              AND (
+                e.result->>'isError' = 'true'
+                OR (
+                  jsonb_typeof(e.result->'error') = 'string'
+                  AND length(btrim(e.result->>'error')) > 0
+                )
+              )
+            )
+        )::int AS failed,
+        COUNT(*) FILTER (
+          WHERE e."approvalReceipt" IS NULL AND COALESCE(e."reviewDecision", '') <> 'ask'
+        )::int AS latency_samples,
+        COALESCE(
+          SUM(GREATEST(0, EXTRACT(EPOCH FROM (e."updatedAt" - e."createdAt")) * 1000))
+            FILTER (
+              WHERE e."approvalReceipt" IS NULL AND COALESCE(e."reviewDecision", '') <> 'ask'
+            ),
+          0
+        )::double precision AS total_latency_ms,
+        MAX(e."createdAt") AS last_called_at
+      FROM public.external_effects e
+      JOIN public.runs r ON r.id = e."runId"
+      WHERE e."spaceId" = ${spaceId}
+        AND r."userId" = ${userId}
+        AND e.kind LIKE 'mcp\\_\\_%' ESCAPE '\\'
+        AND e."createdAt" >= ${since}
+        AND e.status IN ('completed', 'uncertain')
+      GROUP BY e.kind
+    `;
+    for (const row of grouped) {
+      const acc = getAccumulator(row.kind);
+      if (!acc) continue;
+      const calls = Number(row.calls) || 0;
+      const failed = Math.min(calls, Math.max(0, Number(row.failed) || 0));
+      acc.calls24h += calls;
+      acc.failed24h += failed;
+      acc.succeeded24h += calls - failed;
+      acc.latencySamples += Math.max(0, Number(row.latency_samples) || 0);
+      acc.totalLatencyMs += Math.max(0, Number(row.total_latency_ms) || 0);
+      if (row.last_called_at) {
+        const iso =
+          row.last_called_at instanceof Date
+            ? row.last_called_at.toISOString()
+            : new Date(row.last_called_at).toISOString();
+        if (!acc.lastCalledAt || iso > acc.lastCalledAt) acc.lastCalledAt = iso;
+      }
     }
-    const iso = row.createdAt.toISOString();
-    if (!acc.lastCalledAt || iso > acc.lastCalledAt) acc.lastCalledAt = iso;
+  } else if (typeof prisma.externalEffect?.findMany === "function") {
+    // Cursor-paginate through the full 24h window when $queryRaw is unavailable (unit mocks).
+    let cursorId: string | undefined;
+    for (;;) {
+      const rows = await prisma.externalEffect.findMany({
+        where: {
+          spaceId,
+          kind: { startsWith: "mcp__" },
+          createdAt: { gte: since },
+          status: { in: ["completed", "uncertain"] },
+          run: { userId },
+        },
+        orderBy: [{ id: "asc" }],
+        take: MCP_TELEMETRY_PAGE_SIZE,
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+        select: {
+          id: true,
+          kind: true,
+          status: true,
+          result: true,
+          reviewDecision: true,
+          approvalReceipt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+      for (const row of rows) {
+        const acc = getAccumulator(row.kind);
+        if (!acc) continue;
+        acc.calls24h += 1;
+        if (isFailedMcpEffectResult(row.status, row.result)) acc.failed24h += 1;
+        else acc.succeeded24h += 1;
+        const waitedForApproval = row.approvalReceipt !== null || row.reviewDecision === "ask";
+        if (!waitedForApproval) {
+          acc.latencySamples += 1;
+          acc.totalLatencyMs += Math.max(0, row.updatedAt.getTime() - row.createdAt.getTime());
+        }
+        const iso = row.createdAt.toISOString();
+        if (!acc.lastCalledAt || iso > acc.lastCalledAt) acc.lastCalledAt = iso;
+      }
+      if (rows.length < MCP_TELEMETRY_PAGE_SIZE) break;
+      const nextCursor = rows[rows.length - 1]?.id;
+      if (!nextCursor || nextCursor === cursorId) break;
+      cursorId = nextCursor;
+    }
   }
+
   for (const [slug, acc] of accumulators) {
     result.set(slug, {
       calls24h: acc.calls24h,
