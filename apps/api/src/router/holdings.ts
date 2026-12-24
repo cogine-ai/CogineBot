@@ -10,7 +10,7 @@ import {
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
-import { ChangeLatch, IsolationError, Prisma, threadTopic } from "@rakazo/db";
+import { ChangeLatch, Prisma, threadTopic } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { RouterBindings } from "./context.js";
 import { SESSION_RECHECK_MS } from "./shared.js";
@@ -397,7 +397,7 @@ export function createHoldingRoutes({
           lastLookAt: true,
         },
       });
-      if (input.itemId && !rows.length) throw new IsolationError();
+      if (input.itemId && !rows.length) throw new ORPCError("NOT_FOUND");
       const holdingId = { in: rows.map((row) => row.id) };
       const [runs, bindings] = rows.length
         ? await Promise.all([

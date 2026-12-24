@@ -35,6 +35,7 @@ import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
 import { SectionNamePrompt } from "../components/section-name-prompt";
+import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkingIndicator } from "../components/WorkingIndicator";
 import { adoptDeviceTimezone } from "../lib/account-timezone";
 import {
@@ -90,6 +91,7 @@ import {
   captureMobileScope,
   isMobileScopeCurrent,
   isMobileSessionCurrent,
+  mobileScopeKey,
   subscribeMobileScope,
 } from "../lib/mobile-scope";
 import { native, useThemedStyles } from "../lib/native";
@@ -107,7 +109,10 @@ import {
   subscribeSessionGeneration,
 } from "../lib/session";
 import { spaceRequestContext } from "../lib/space-request-context";
+import type { WorkRequest } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 import { errorText } from "../lib/user-error";
+import { readPendingCount } from "../lib/workbench";
 
 const FALLBACK_COLOR = botColors[3];
 
@@ -200,6 +205,8 @@ function Home() {
     spaces,
   });
   inboxState.current = { spaceId: me?.spaceId ?? null, bots, groups, botSections, spaces };
+  // A repeat selection or a failed switch can invalidate reads without changing the Space ID.
+  const workbenchScope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
   const [activityMode, setActivityMode] = useState(false);
   const [activity, setActivity] = useState<{ active: RunActivityRow[]; recent: RunActivityRow[] }>({
     active: [],
@@ -1457,6 +1464,13 @@ function Home() {
                 <Chevron />
               </Pressable>
             ) : null}
+            {activityMode &&
+            me &&
+            !loadFailure &&
+            !spaceRecoveryId &&
+            selectedSpaceId() === me.spaceId ? (
+              <WorkbenchEntry key={workbenchScope} refreshing={refreshing} disabled={spaceBusy} />
+            ) : null}
             {activityMode && (activity.active.length > 0 || activity.recent.length > 0) ? (
               <ActivitySection activity={activity} bots={bots} />
             ) : null}
@@ -1550,6 +1564,43 @@ function Home() {
           }}
         />
       ) : null}
+    </View>
+  );
+}
+
+function WorkbenchEntry({ refreshing, disabled }: { refreshing: boolean; disabled: boolean }) {
+  const { t } = useI18n();
+  const router = useRouter();
+  // The activity feed also refreshes while visible, but omits some background runs.
+  const read = useCallback(
+    async (call: WorkRequest) => (disabled ? undefined : readPendingCount(call)),
+    [disabled],
+  );
+  const { data, refresh, valid, stale, loading } = useWorkResource(read, workRefreshDelay);
+  const count = disabled || stale || loading ? undefined : data;
+  useEffect(() => {
+    if (refreshing && !disabled) refresh();
+  }, [refreshing, disabled, refresh]);
+  const detail =
+    count === undefined
+      ? undefined
+      : count
+        ? t("Waiting for you · {count}", { count })
+        : t("All caught up");
+  return (
+    <View style={{ marginHorizontal: 16, marginVertical: 8 }}>
+      <SettingsGroup>
+        <SettingsRow
+          accessibilityRole="button"
+          disabled={disabled || !valid}
+          title={t("Bot workbench")}
+          accessibilityLabel={[t("Bot workbench"), detail].filter(Boolean).join(", ")}
+          detail={detail}
+          leading={<NativeSymbol ios="checklist" android="list-outline" size={22} />}
+          chevron="right"
+          onPress={() => router.push("/workbench")}
+        />
+      </SettingsGroup>
     </View>
   );
 }

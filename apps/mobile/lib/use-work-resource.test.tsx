@@ -129,6 +129,19 @@ it("keeps a rejected edit on screen with the server error", async () => {
   expect(resource.data).toBe("original");
 });
 
+it("refreshes a conflict even if a fast response batches both busy updates", async () => {
+  await act(async () => root.render(<Screen />));
+  scope.rpc.mockResolvedValue("already answered");
+  const write = vi
+    .fn()
+    .mockRejectedValue(Object.assign(new Error("Already handled"), { status: 409 }));
+  const success = vi.fn();
+  await act(async () => resource.mutate(write, success));
+  expect(resource.data).toBe("already answered");
+  expect(success).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a write in the Space loaded before the first local selection", async () => {
   scope.spaceId = null;
   let current = "first";
@@ -172,8 +185,10 @@ it("recovers visible work after a network failure and resumes its normal cadence
   scope.rpc.mockRejectedValueOnce(new Error("Network request failed")).mockResolvedValue("new");
   await advance(workRefreshDelay());
   expect(resource.data).toBe("original");
+  expect(resource.stale).toBe(true);
   await advance(5000);
   expect(resource.data).toBe("new");
+  expect(resource.stale).toBe(false);
   expect(resource.error).toBe("");
   await advance(workRefreshDelay());
   expect(scope.rpc).toHaveBeenCalledTimes(4);
@@ -221,4 +236,130 @@ it("refreshes visible work and cancels polling when navigation hides it", async 
     await vi.advanceTimersByTimeAsync(workRefreshDelay() * 2);
   });
   expect(scope.rpc).toHaveBeenCalledTimes(2);
+});
+
+const subscribe = vi.fn();
+const liveOptions = { subscribe };
+function LiveWork() {
+  resource = useWorkResource(read, liveOptions);
+  return null;
+}
+
+it("coalesces the opening refresh and folds a burst into one trailing read", async () => {
+  let invalidate!: () => void;
+  subscribe.mockReset().mockImplementation((_context, refresh) => {
+    invalidate = refresh;
+    refresh();
+    return new Promise(() => {});
+  });
+  await act(async () => root.render(<LiveWork />));
+  expect(resource.data).toBe("original");
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  const [context, , signal] = subscribe.mock.calls[0]!;
+  expect(context.headers["x-rakazo-space-id"]).toBe("one");
+  expect(scope.rpc).toHaveBeenCalledTimes(1);
+  let finish!: () => void;
+  scope.rpc
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((done) => {
+          finish = done;
+        }),
+    )
+    .mockResolvedValue("last");
+  await act(async () => {
+    invalidate();
+    invalidate();
+    invalidate();
+  });
+  expect(scope.rpc).toHaveBeenCalledTimes(2);
+  await act(async () => finish());
+  expect(scope.rpc).toHaveBeenCalledTimes(3);
+  expect(resource.data).toBe("last");
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  scope.focused = false;
+  await act(async () => root.render(<LiveWork />));
+  expect(signal.aborted).toBe(true);
+  await act(async () => invalidate());
+  expect(scope.rpc).toHaveBeenCalledTimes(3);
+  scope.focused = true;
+  await act(async () => root.render(<LiveWork />));
+  expect(scope.rpc).toHaveBeenCalledTimes(4);
+  expect(subscribe).toHaveBeenCalledTimes(2);
+  scope.version++;
+  await act(async () => root.render(<LiveWork />));
+  expect(resource.data).toBeUndefined();
+  expect(subscribe.mock.calls[1]![2].aborted).toBe(true);
+});
+
+it("resynchronizes after a dropped stream and clears work on permission loss", async () => {
+  vi.useFakeTimers();
+  subscribe
+    .mockReset()
+    .mockRejectedValueOnce(new Error("Network request failed"))
+    .mockResolvedValueOnce("denied");
+  await act(async () => root.render(<LiveWork />));
+  expect(resource.data).toBe("original");
+  await advance(5000);
+  expect(subscribe).toHaveBeenCalledTimes(2);
+  expect(resource.data).toBeUndefined();
+  expect(resource.error).not.toBe("");
+  await advance(60_000);
+  expect(subscribe).toHaveBeenCalledTimes(2);
+});
+
+it("stops a live stream after a rejected read and starts a fresh one on retry", async () => {
+  vi.useFakeTimers();
+  subscribe.mockReset().mockImplementation(() => new Promise(() => {}));
+  scope.rpc.mockRejectedValueOnce(new Error("Forbidden"));
+  await act(async () => root.render(<LiveWork />));
+  expect(resource.data).toBeUndefined();
+  expect(resource.error).not.toBe("");
+  expect(subscribe.mock.calls[0]![2].aborted).toBe(true);
+  await advance(60_000);
+  expect(scope.rpc).toHaveBeenCalledTimes(1);
+  await act(async () => resource.refresh());
+  expect(resource.data).toBe("original");
+  expect(subscribe).toHaveBeenCalledTimes(2);
+});
+
+it("stops claiming the inbox is clear when a live snapshot cannot be refreshed", async () => {
+  vi.useFakeTimers();
+  subscribe.mockReset().mockImplementation((_context, invalidate) => {
+    invalidate();
+    return new Promise(() => {});
+  });
+  await act(async () => root.render(<LiveWork />));
+  const invalidate = subscribe.mock.calls[0]![1];
+  scope.rpc
+    .mockRejectedValueOnce(new Error("Network request failed"))
+    .mockResolvedValue("recovered");
+  await act(async () => invalidate());
+  expect(resource.error).not.toBe("");
+  expect(resource.data).toBeUndefined();
+  await advance(5000);
+  expect(resource.data).toBe("recovered");
+  expect(resource.error).toBe("");
+});
+
+it("shows a pull indicator only for an explicit refresh, never on return to a list", async () => {
+  await act(async () => root.render(<Screen />));
+  scope.focused = false;
+  await act(async () => root.render(<Screen />));
+  let finish!: () => void;
+  const delay = () =>
+    new Promise<void>((done) => {
+      finish = done;
+    });
+  scope.rpc.mockImplementationOnce(delay);
+  scope.focused = true;
+  await act(async () => root.render(<Screen />));
+  expect(resource.loading).toBe(true);
+  expect(resource.refreshing).toBe(false);
+  await act(async () => finish());
+  scope.rpc.mockImplementationOnce(delay);
+  await act(async () => resource.refresh());
+  expect(resource.refreshing).toBe(true);
+  await act(async () => finish());
+  expect(resource.refreshing).toBe(false);
 });
