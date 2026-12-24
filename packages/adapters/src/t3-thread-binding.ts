@@ -654,9 +654,48 @@ export async function recordT3ThreadBinding(
       (await sameT3Connection(tx, input, pending.serverRevision, deps.serverRevision))
         ? pending
         : undefined;
+    // A pending or registered successor owns its own timeline. Report an accepted
+    // send separately without changing that timeline or borrowing its output.
+    const reportDisplaced = async (dispatch: T3ControlDispatch) => {
+      if (
+        !send ||
+        !runId ||
+        !previous ||
+        previous.id !== dispatch.id ||
+        previous.workPoolRunId ||
+        input.workPoolRunId ||
+        input.workPoolWakeBindingId ||
+        (environmentId && previous.environmentId !== environmentId) ||
+        !(await lockReachableBinding(tx, scope))
+      )
+        return;
+      const clientNonce = `t3-unverified:${previous.id}:${dispatch.controlSequence}`;
+      const existing = await tx.message.findUnique({
+        where: { threadId_clientNonce: { threadId: scope.threadId, clientNonce } },
+        select: { id: true },
+      });
+      if (existing) return;
+      const notice = await postStallNoticeInTransaction(
+        tx,
+        scope,
+        "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
+        clientNonce,
+      );
+      const notices = await settleDisplacedRequest(tx, scope, requestRunId);
+      return { displaced: true, notices: [...notices, notice] };
+    };
     // A control dispatched before the pending receipt was saved can still finish late.
-    // Only a receipt for that same run and connection can take over its watch.
-    if (previous?.pendingSend && !samePending) return;
+    if (previous?.pendingSend && !samePending) {
+      if (
+        !pending ||
+        !input.dispatch ||
+        pending.runId === runId ||
+        previous.runId === runId ||
+        previous.interruptedRunId === runId
+      )
+        return;
+      return reportDisplaced(input.dispatch);
+    }
     const firstRequest =
       !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
         ? requestRunId
@@ -746,33 +785,9 @@ export async function recordT3ThreadBinding(
         // acknowledge a displaced run, even if no peer return address is owed.
         if (!runId) return;
         if (previous.runId !== runId) {
-          // Only a committed successor proves displacement. Its message stream
-          // cannot tell us which output belonged to the accepted predecessor.
-          if (
-            !send ||
-            !previous.runId ||
-            previous.appliedControlSequence <= input.dispatch.controlSequence ||
-            previous.workPoolRunId ||
-            input.workPoolRunId ||
-            input.workPoolWakeBindingId ||
-            (environmentId && previous.environmentId !== environmentId) ||
-            !(await lockReachableBinding(tx, scope))
-          )
+          if (!previous.runId || previous.appliedControlSequence <= input.dispatch.controlSequence)
             return;
-          const clientNonce = `t3-unverified:${previous.id}:${input.dispatch.controlSequence}`;
-          const existing = await tx.message.findUnique({
-            where: { threadId_clientNonce: { threadId: scope.threadId, clientNonce } },
-            select: { id: true },
-          });
-          if (existing) return;
-          const notice = await postStallNoticeInTransaction(
-            tx,
-            scope,
-            "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
-            clientNonce,
-          );
-          const notices = await settleDisplacedRequest(tx, scope, requestRunId);
-          return { displaced: true, notices: [...notices, notice] };
+          return reportDisplaced(input.dispatch);
         }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
         if (requestRunId && requestRunId !== oldId) {

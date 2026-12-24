@@ -11276,16 +11276,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   },
                 ),
               ).catch(() => undefined);
-              const untracked = {
+              let fallback: unknown = {
                 receipt: result,
                 note: "T3 accepted the call, but the platform could not register a wake for this thread.",
               };
               const recorded =
                 registered ||
-                (await persistEffectResult(result, connectorOutcome, { value: untracked }));
-              if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
+                (await persistEffectResult(result, connectorOutcome, { value: fallback }).catch(
+                  () => false,
+                ));
               if (!recorded) {
-                // A lost transaction reply can hide a committed watch and its replay receipt.
+                // Either write may have committed before its reply was lost. Keep the lease
+                // until expiry if we cannot confirm a durable receipt.
                 const saved =
                   applied &&
                   (await deps.prisma.externalEffect
@@ -11294,9 +11296,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       select: { status: true, result: true },
                     })
                     .catch(() => null));
-                return saved?.status === "completed" ? saved.result : uncertainEffectResult(name);
+                if (saved?.status !== "completed") return uncertainEffectResult(name);
+                fallback = saved.result;
               }
-              if (!registered) return untracked;
+              if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
+              if (!registered) return fallback;
               if (registered.status === "pending") return pendingResult;
             } else if (!(await persistEffectResult(result, connectorOutcome))) {
               return uncertainEffectResult(name);

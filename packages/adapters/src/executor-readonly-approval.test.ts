@@ -12682,6 +12682,45 @@ describe("watching T3 threads after a launch or send", () => {
     },
   );
 
+  it.each([true, false])(
+    "checks the untracked T3 receipt after a write error (committed: %s)",
+    async (committed) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]),
+          updateMany: release,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        const update = f.prisma.externalEffect.updateMany.getMockImplementation()!;
+        f.prisma.externalEffect.updateMany.mockImplementationOnce(async (input) => {
+          if (committed) await update(input);
+          throw new Error("Receipt write not acknowledged");
+        });
+        yield { type: "result" as const, data: receipt };
+      });
+      // A receipt for a different thread cannot be watched.
+      f.setCalls([
+        { args: { threadId: "another-thread", message: "Continue" }, executionId: "call-1" },
+      ]);
+      await f.run();
+      const expected = committed
+        ? { receipt, note: expect.stringContaining("could not register a wake") }
+        : expect.objectContaining({ uncertain: true });
+      expect(f.results).toEqual([expected]);
+      expect(release).toHaveBeenCalledTimes(committed ? 1 : 0);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.results).toEqual([expected, expected]);
+    },
+  );
+
   it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
     expect(calls).toHaveLength(1);

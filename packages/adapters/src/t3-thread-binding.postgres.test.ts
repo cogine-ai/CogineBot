@@ -832,42 +832,65 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         expect((await t.wakes())[0]?.peerRequestRunId).toBe(peer.id);
       });
 
-      it("records an expired send separately without attributing the successor to it", async () => {
+      it("does not report an interrupted send as displaced by a pending successor", async () => {
         const t = await prepare();
-        const scope = await t.state(t.id);
-        const dispatch = await beginT3Control(prisma, scope, "t3_thread_send");
-        expect(dispatch).toBeDefined();
-        await prisma.t3ThreadBinding.update({
-          where: { id: t.id },
-          data: { controlLeaseUntil: new Date(0) },
-        });
-        await (await t.send())("newer");
-        const newer = await t.state(t.id);
-        const record = () =>
-          recordT3ThreadBinding(t.deps, {
-            spaceId: scope.spaceId,
-            botId: scope.botId,
-            userId: scope.userId,
-            threadId: scope.threadId,
-            serverId: scope.serverId,
-            dispatch,
-            toolName: "t3_thread_send",
-            args: { threadId: scope.t3ThreadId },
-            result: { runId: "older", messageId: "old-message" },
-          });
-        await Promise.all([record(), record()]);
-        expect(await t.state(t.id)).toEqual(newer);
-        expect(await t.wakes()).toEqual([]);
-        const messages = await prisma.message.findMany({
-          where: { threadId: scope.threadId, role: "bot" },
-          select: { blocks: true },
-        });
-        expect(messages).toHaveLength(1);
-        expect(JSON.stringify(messages)).toContain("earlier message");
-        expect(t.deps.events.notify).toHaveBeenCalledWith(scope.threadId, expect.any(Number));
-        await (await t.send())("later");
-        expect(await t.state(t.id)).toMatchObject({ runId: "later", watching: true });
+        const late = await t.send(async () => undefined);
+        const successor = await t.send(async () => undefined);
+        expect(await (await t.stop())("prior")).toBe(true);
+        expect(await successor("next")).toMatchObject({ status: "pending" });
+        const pending = await t.state(t.id);
+        expect(await late("prior")).toBeUndefined();
+        expect(await t.state(t.id)).toEqual(pending);
+        expect(
+          await prisma.message.count({ where: { threadId: pending.threadId, role: "bot" } }),
+        ).toBe(0);
       });
+
+      it.each(["registered", "pending"])(
+        "reports displacement by a %s send once",
+        async (status) => {
+          const t = await prepare();
+          const scope = await t.state(t.id);
+          const dispatch = await beginT3Control(prisma, scope, "t3_thread_send");
+          expect(dispatch).toBeDefined();
+          await prisma.t3ThreadBinding.update({
+            where: { id: t.id },
+            data: { controlLeaseUntil: new Date(0) },
+          });
+          const successor = await t.send(async () => undefined);
+          if (status === "pending") await (await t.stop())("prior");
+          expect(await successor("newer")).toMatchObject({ status });
+          const newer = await t.state(t.id);
+          const record = () =>
+            recordT3ThreadBinding(t.deps, {
+              spaceId: scope.spaceId,
+              botId: scope.botId,
+              userId: scope.userId,
+              threadId: scope.threadId,
+              serverId: scope.serverId,
+              dispatch,
+              toolName: "t3_thread_send",
+              args: { threadId: scope.t3ThreadId },
+              result: { runId: "older", messageId: "old-message" },
+            });
+          await Promise.all([record(), record()]);
+          expect(await t.state(t.id)).toEqual(newer);
+          expect(await t.wakes()).toEqual([]);
+          const messages = await prisma.message.findMany({
+            where: { threadId: scope.threadId, role: "bot" },
+            select: { blocks: true },
+          });
+          expect(messages).toHaveLength(1);
+          expect(JSON.stringify(messages)).toContain("earlier message");
+          expect(t.deps.events.notify).toHaveBeenCalledWith(scope.threadId, expect.any(Number));
+          if (status === "pending") {
+            await expect(t.send()).rejects.toThrow("A T3 request is in progress");
+            expect(await (await t.stop())("newer")).toBe(true);
+          }
+          await (await t.send())("later");
+          expect(await t.state(t.id)).toMatchObject({ runId: "later", watching: true });
+        },
+      );
 
       it("rolls back a live binding if committing the tool receipt fails", async () => {
         const t = await prepare();
@@ -2231,6 +2254,12 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         messagePosition: null,
         messageId: "m-sent",
       });
+      // The first status read need not include the sent message or any activity.
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        read([], { latestRunId: "run-2", activeRunId: "run-2" }),
+      );
       await applyT3Observation(
         t.deps,
         bindingId,

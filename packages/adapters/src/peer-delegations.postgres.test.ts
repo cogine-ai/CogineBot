@@ -731,13 +731,27 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       return { f, peer, binding, deps, scope, state, send, stop };
     }
 
-    it.each(["active", "orphaned", "waiting elsewhere"])(
-      "keeps an accepted predecessor separate from its successor for a request that is %s",
-      async (phase) => {
-        const { f, peer, state, send } = await peerSends();
+    it.each([
+      ["active", "registered"],
+      ["orphaned", "registered"],
+      ["waiting elsewhere", "registered"],
+      ["active", "pending"],
+      ["orphaned", "pending"],
+      ["waiting elsewhere", "pending"],
+    ] as const)(
+      "keeps a request that is %s separate from a %s successor",
+      async (phase, status) => {
+        const { f, peer, state, send, stop } = await peerSends();
         const late = await send("earlier", peer.id);
-        await (await send("successor"))();
+        const successor = await send("successor");
+        if (status === "pending") expect(await stop("prior")).toBe(true);
+        expect(await successor()).toMatchObject({ status });
         const current = await state();
+        expect(current).toMatchObject(
+          status === "pending"
+            ? { runId: "prior", pendingSend: { runId: "successor" }, watching: false }
+            : { runId: "successor", requestRunId: null, watching: true },
+        );
         if (phase !== "active") {
           const other = await f.binding(f.tester, {
             requestRunId: peer.id,
@@ -753,9 +767,10 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
               data: { watching: false, requestRunId: null },
             });
         }
+        f.deps.events.notify.mockClear();
         expect(await late()).toBeUndefined();
         expect(await state()).toEqual(current);
-        expect(current).toMatchObject({ runId: "successor", requestRunId: null, watching: true });
+        expect(f.deps.events.notify).toHaveBeenCalledWith(f.tester.thread.id, expect.any(Number));
         if (phase === "active") {
           await f.finish(peer.id);
           await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "");
@@ -817,7 +832,12 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         expect(registered).toBeUndefined();
         expect(await state()).toEqual(pending);
         expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
-        expect(f.deps.events.notify).not.toHaveBeenCalled();
+        if (tool === "send") {
+          expect(f.deps.events.notify).toHaveBeenCalledExactlyOnceWith(
+            f.tester.thread.id,
+            expect.any(Number),
+          );
+        } else expect(f.deps.events.notify).not.toHaveBeenCalled();
       },
     );
 
