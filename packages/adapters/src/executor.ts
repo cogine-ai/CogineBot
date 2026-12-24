@@ -13174,8 +13174,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         const computerBusy = setupError instanceof ComputerBusyError;
         const retryForever = computerBusy || isDatabaseUnavailable(setupError);
+        const recoveryRequired = setupError instanceof ComputerRecoveryRequiredError;
         const providerOutage =
-          setupError instanceof ComputerRecoveryRequiredError ||
+          recoveryRequired ||
           setupError instanceof SandboxUnavailableError ||
           setupError instanceof SandboxUnresponsiveError;
         const setupFailureMessage =
@@ -13194,19 +13195,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
         if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
-            retryRoutine: true,
-            failureNotice: "I couldn't run this routine because the computer is unavailable.",
+            retryRoutine: !recoveryRequired,
+            failureNotice: recoveryRequired
+              ? "I couldn't run this routine because the computer needs recovery before it can be started."
+              : "I couldn't run this routine because the computer is unavailable.",
             unstartedComputerToolId,
             unstartedComputerEffectId,
           });
           return;
         }
-        if (
-          providerOutage &&
-          openedModelStream &&
-          !heldForTakeover &&
-          (run.trigger === "user" || run.trigger === "follow_up")
-        ) {
+        const conversationalTrigger =
+          run.trigger === "user" ||
+          run.trigger === "follow_up" ||
+          run.trigger === "bot_message" ||
+          run.trigger === "messaging";
+        if (recoveryRequired && !heldForTakeover) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            ...((openedModelStream && conversationalTrigger) || run.trigger === "messaging"
+              ? {
+                  partialText:
+                    "I couldn't start the computer. Please try again when it's available.",
+                }
+              : {}),
+          });
+          return;
+        }
+        if (providerOutage && openedModelStream && !heldForTakeover && conversationalTrigger) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
             partialText: "I couldn't start the computer. Please try again when it's available.",
           });
