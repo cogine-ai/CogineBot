@@ -2505,6 +2505,22 @@ msgid "Denied"
 msgstr "已拒绝"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "发给"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "主题"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "批准并发送"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "已批准"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "拒绝"
 

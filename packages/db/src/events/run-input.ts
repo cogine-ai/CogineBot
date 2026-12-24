@@ -3,12 +3,14 @@ import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type {
   BotSecretDestination,
   MessageBlock,
+  OutgoingDraft,
   SharedPageUpdateRequest,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
   loginCardAnswer,
   MessageBlock as MessageBlockSchema,
+  readOutgoingDraftAnswer,
   runQuotaWaitStateSchema,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
   SharedPageUpdateRequestSchema,
@@ -191,6 +193,12 @@ export type ResolveApprovalBatch = (
   context: ApprovalBatchResolutionContext,
 ) => ConnectorBatchActionNames | undefined | Promise<ConnectorBatchActionNames | undefined>;
 
+export type EditOutgoingDraft = (
+  effect: { id: string; request: unknown },
+  draft: OutgoingDraft,
+  body: string,
+) => unknown[] | undefined;
+
 function matchesSharedPageApprovalCard(
   card: Extract<MessageBlock, { kind: "ask" }>,
   request: SharedPageUpdateRequest,
@@ -208,7 +216,13 @@ async function commitAnswerRunInput(
   tx: Prisma.TransactionClient,
   input: AnswerRunInput,
   runSecretWriter?: RunSecretWriter,
-  resolveApprovalBatch?: ResolveApprovalBatch,
+  {
+    resolveApprovalBatch,
+    editOutgoingDraft,
+  }: {
+    resolveApprovalBatch?: ResolveApprovalBatch;
+    editOutgoingDraft?: EditOutgoingDraft;
+  } = {},
   delegation?: { effectId: string; nonceDigest: string },
 ): Promise<{
   threadId: string;
@@ -232,6 +246,7 @@ async function commitAnswerRunInput(
       origin: true,
       workPoolScope: true,
       parentRunId: true,
+      memberGrant: true,
       collaborationMessageId: true,
       collaborationSourceBotId: true,
       collaborationSourceSpaceId: true,
@@ -268,6 +283,45 @@ async function commitAnswerRunInput(
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
   const batch = askUserBatchQuestions(parsed.data);
   const fromCard = !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce);
+  const draft = pendingAsk.outgoingDraft;
+  let editedRequest: unknown[] | undefined;
+  let editedBody: string | undefined;
+  if (draft) {
+    if (
+      !approvalAsk ||
+      pendingAsk.reviewMode !== "screen" ||
+      pendingAsk.status !== "pending" ||
+      !fromCard ||
+      delegation ||
+      run.origin !== "human" ||
+      run.parentRunId ||
+      run.memberGrant ||
+      input.answeredByUserId !== run.userId ||
+      !["user", "follow_up"].includes(run.trigger) ||
+      !(await tx.thread.findFirst({
+        where: {
+          id: input.threadId,
+          spaceId: input.spaceId,
+          userId: run.userId,
+          botId: run.botId,
+          bot: { userId: run.userId, OR: [{ teamAccessKey: null }, { sharedChat: false }] },
+          groupId: null,
+          externalConversationId: null,
+          memberBotId: null,
+          teamBotId: null,
+          memberGrant: null,
+        },
+        select: { id: true },
+      }))
+    )
+      return null;
+    if (input.answer !== "deny") {
+      editedBody = readOutgoingDraftAnswer(draft, input.answer);
+      if (!editedBody) return null;
+      // The card stores the reviewed body. Approval history records only the decision.
+      input = { ...input, answer: "allow" };
+    }
+  }
   const batchAnswer = batch && fromCard ? resolveAskUserBatchAnswer(input.answer, batch) : null;
   if (batch && (!batchAnswer || batch.some(({ status }) => status === "answered"))) return null;
   const cardAnswer =
@@ -342,7 +396,19 @@ async function commitAnswerRunInput(
         delegation
       )
         return null;
-      if (authenticated) {
+      if (draft) {
+        if (
+          authenticated ||
+          sharedPageRequest ||
+          pendingAsk.botSettings ||
+          pendingAsk.approvalScope
+        )
+          return null;
+        if (editedBody !== undefined) {
+          editedRequest = editOutgoingDraft?.(approvalEffect, draft, editedBody);
+          if (!editedRequest) return null;
+        }
+      } else if (authenticated) {
         if (input.answer === "allow") {
           const bound = readBotSecretHttpEffect(request);
           const detail = bound && formatBotSecretHttpApprovalDetail(bound.args);
@@ -508,9 +574,16 @@ async function commitAnswerRunInput(
             }))),
       );
     await tx.externalEffect.update({
-      where: { id: approvalEffect.id },
+      where: {
+        id: approvalEffect.id,
+        ...(draft && {
+          status: "intended",
+          request: { equals: approvalEffect.request as Prisma.InputJsonValue },
+        }),
+      },
       data: {
         status: allowed ? "approved" : "denied",
+        ...(editedRequest && { request: editedRequest as Prisma.InputJsonArray }),
         ...(delegation ? { delegatedApprovalNonce: delegation.nonceDigest } : {}),
         ...(requiresPeerApprovalRecheck ? { requiresPeerApprovalRecheck } : {}),
       },
@@ -615,6 +688,8 @@ async function commitAnswerRunInput(
           ...block,
           status: "answered" as const,
           answer: batchAnswer?.[index]?.recorded ?? recordedAnswer,
+          ...(draft &&
+            editedBody !== undefined && { outgoingDraft: { ...draft, body: editedBody } }),
         }
       : block,
   );
@@ -751,10 +826,11 @@ export async function answerRunInput(
   realtime?: RealtimeFanout,
   runSecretWriter?: RunSecretWriter,
   resolveApprovalBatch?: ResolveApprovalBatch,
+  editOutgoingDraft?: EditOutgoingDraft,
 ): Promise<boolean> {
   const commit = (writer = runSecretWriter) =>
     prisma.$transaction(async (tx: Prisma.TransactionClient) =>
-      commitAnswerRunInput(tx, input, writer, resolveApprovalBatch),
+      commitAnswerRunInput(tx, input, writer, { resolveApprovalBatch, editOutgoingDraft }),
     );
   const committed = runSecretWriter?.withPrepared
     ? await runSecretWriter.withPrepared(prisma, input, commit)
@@ -837,7 +913,7 @@ export async function answerDelegatedApproval(
             answer: input.action,
           },
           undefined,
-          resolveApprovalBatch,
+          { resolveApprovalBatch },
           { effectId: input.effectId, nonceDigest },
         )) ?? "conflict"
       );

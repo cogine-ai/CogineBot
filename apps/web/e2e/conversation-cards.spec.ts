@@ -27,6 +27,31 @@ async function cardScreenshot(card: Locator, info: TestInfo, name: string) {
   await info.attach(name, { path, contentType: "image/png" });
 }
 
+test("an outgoing approval lets the owner review and edit only the body", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/e2e/fixtures/marketing-shots.html?view=outgoing-approval");
+  const card = page.getByTestId("message-ask-card");
+  const body = card.getByRole("textbox", { name: "Message" });
+  const send = card.getByRole("button", { name: "Approve and send" });
+  await expect(card).toContainText("team@example.test");
+  await expect(card).toContainText("Design review");
+  await expect(card.getByRole("textbox")).toHaveCount(1);
+  await expect(card.getByRole("button")).toHaveCount(2);
+  await expect(body).toHaveValue(/Monday/);
+  await body.fill("  ");
+  await expect(send).toBeDisabled();
+  const revised = "Hi team,\n\nLet's review the new designs on Tuesday at 10.";
+  await body.fill(revised);
+  await cardScreenshot(card, testInfo, "b-outgoing-approval-edit");
+  await send.click();
+  await expect(card.getByText("Approved", { exact: true })).toBeVisible();
+  expect(await card.locator("p").textContent()).toBe(revised);
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await expect(card.getByRole("button")).toHaveCount(0);
+  await cardScreenshot(card, testInfo, "b-outgoing-approval-reviewed");
+});
+
 async function seedCards(
   thread: ThreadSnapshot,
   group: ThreadSnapshot,

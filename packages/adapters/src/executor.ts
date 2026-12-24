@@ -227,6 +227,7 @@ import {
   buildApprovalAskBlock,
   formatRoutineSiteApprovalDetail,
   MAX_FETCH_URL_LENGTH,
+  RULE_APPROVAL_REASON,
 } from "./approval-ask.js";
 import type { BoundApprovalRoute } from "./approval-effect.js";
 import {
@@ -7537,7 +7538,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               batch?.complete !== false
             ) {
               if (approvalResolved.source === "require_approval")
-                detailReason = "A rule requires confirmation for this action.";
+                detailReason = RULE_APPROVAL_REASON;
               else if (siteGate === "new") approvalReason = "new_website";
               else if (connectorReadGated)
                 detailReason =
@@ -7565,6 +7566,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       }
                     : undefined,
                 reviewReason: detailReason,
+                draftRequest:
+                  directOwnedChat &&
+                  bot.userId === run.userId &&
+                  !(bot.teamAccessKey && bot.sharedChat) &&
+                  !scripted &&
+                  !run.parentRunId &&
+                  run.origin === "human" &&
+                  !run.memberGrant &&
+                  !thread.memberBotId &&
+                  !thread.teamBotId
+                    ? request
+                    : undefined,
                 routineSiteDetail,
                 batch:
                   batch && persistedArgs
@@ -7610,7 +7623,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               approvalDisplayError = credentialBinding
                 ? "The authenticated request cannot be shown in full for approval."
                 : BOT_SECRET_HTTP_APPROVAL_CHANGED;
-            } else if (ordinary && !block.approvalDetails) {
+            } else if (ordinary && !block.approvalDetails && !block.outgoingDraft) {
               approvalDisplayError = "The request cannot be shown in full for approval.";
             }
             if (approvalDisplayError) {

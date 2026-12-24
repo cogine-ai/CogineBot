@@ -60,6 +60,7 @@ import {
   destroyBot,
   EmailEmulator,
   ExpoPushProvider,
+  editOutgoingDraft,
   endSessionPushToken,
   GitHubWorkPool,
   GraphileJobPublisher,
@@ -323,6 +324,7 @@ async function buildApp(
   const events = createThreadEvents(prisma, realtime, {
     runSecretWriter: createRunSecretWriter(secrets),
     resolveApprovalBatch: connectorBatchApprovalFromEffect,
+    editOutgoingDraft,
   });
   const ticketBoardEnabled = env.ticketBoardEnabled;
   const boardEvents = createBoardEvents(realtime);
