@@ -1290,11 +1290,7 @@ export class McpConnector implements ConnectorProvider {
       const { session, stdio } = acquired;
       material = entry.material;
       let verifiedGuidance = isGuidanceCall ? this.sessionGuidance.get(acquired) : undefined;
-      if (
-        isGuidanceCall &&
-        (!verifiedGuidance ||
-          isGuidancePinnedMismatch(server.approvedGuidanceHash, verifiedGuidance.hash))
-      ) {
+      if (isGuidanceCall) {
         const liveSnapshot = await this.probeSessionGuidance(acquired, context.signal);
         if (!liveSnapshot) {
           yield { type: "error", message: "Could not verify MCP server guidance; retry" };

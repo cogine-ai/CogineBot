@@ -85,6 +85,30 @@ const localT3CodingTools = [
   "t3_thread_send",
 ];
 
+function canonicalSecretMaterialJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return JSON.stringify(value ?? null);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalSecretMaterialJson(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSecretMaterialJson(v)}`)
+    .join(",")}}`;
+}
+
+function secretMaterialChanged(
+  existingMaterial: McpSecretMaterial,
+  nextMaterial: McpSecretMaterial,
+): boolean {
+  return (
+    canonicalSecretMaterialJson(existingMaterial) !== canonicalSecretMaterialJson(nextMaterial)
+  );
+}
+
 function localT3Available(actor: Actor, deps: RouterDeps) {
   const origin = new URL(deps.env.webOrigin);
   // A container's loopback cannot reach applications running on the host.
@@ -1203,7 +1227,10 @@ export function createMcpRoutes({
                                     : current.headers) as Prisma.InputJsonValue,
                               }),
                         enabled: config.enabled,
-                        ...(replaceCredentials || endpointChanged
+                        ...(replaceCredentials ||
+                        endpointChanged ||
+                        (update.action === "store" &&
+                          secretMaterialChanged(existingMaterial, nextMaterial))
                           ? {
                               allowServerGuidance: false,
                               approvedGuidanceHash: null,

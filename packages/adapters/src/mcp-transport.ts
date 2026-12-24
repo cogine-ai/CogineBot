@@ -424,11 +424,31 @@ export class McpSession {
       : this.client.listTools({});
   }
 
-  async listPrompts(options?: { signal?: AbortSignal }): Promise<ListPromptsResult> {
+  async listPrompts(options?: {
+    signal?: AbortSignal;
+    maxItems?: number;
+  }): Promise<ListPromptsResult> {
     this.assertConnected();
-    return options?.signal
-      ? withRequestSignal(options.signal, (signal) => this.client.listPrompts({}, { signal }))
-      : this.client.listPrompts({});
+    const maxItems = Math.max(1, options?.maxItems ?? 50);
+    const maxPages = 10;
+    const prompts: ListPromptsResult["prompts"] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const res = options?.signal
+        ? await withRequestSignal(options.signal, (signal) =>
+            this.client.listPrompts(params, { signal }),
+          )
+        : await this.client.listPrompts(params);
+      if (Array.isArray(res.prompts)) prompts.push(...res.prompts);
+      if (prompts.length >= maxItems || !res.nextCursor || seenCursors.has(res.nextCursor)) {
+        return { ...res, prompts: prompts.slice(0, maxItems) };
+      }
+      seenCursors.add(res.nextCursor);
+      cursor = res.nextCursor;
+    }
+    return { prompts: prompts.slice(0, maxItems) };
   }
 
   async getPrompt(
@@ -443,11 +463,31 @@ export class McpSession {
       : this.client.getPrompt(params);
   }
 
-  async listResources(options?: { signal?: AbortSignal }): Promise<ListResourcesResult> {
+  async listResources(options?: {
+    signal?: AbortSignal;
+    maxItems?: number;
+  }): Promise<ListResourcesResult> {
     this.assertConnected();
-    return options?.signal
-      ? withRequestSignal(options.signal, (signal) => this.client.listResources({}, { signal }))
-      : this.client.listResources({});
+    const maxItems = Math.max(1, options?.maxItems ?? 50);
+    const maxPages = 10;
+    const resources: ListResourcesResult["resources"] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page += 1) {
+      const params = cursor ? { cursor } : {};
+      const res = options?.signal
+        ? await withRequestSignal(options.signal, (signal) =>
+            this.client.listResources(params, { signal }),
+          )
+        : await this.client.listResources(params);
+      if (Array.isArray(res.resources)) resources.push(...res.resources);
+      if (resources.length >= maxItems || !res.nextCursor || seenCursors.has(res.nextCursor)) {
+        return { ...res, resources: resources.slice(0, maxItems) };
+      }
+      seenCursors.add(res.nextCursor);
+      cursor = res.nextCursor;
+    }
+    return { resources: resources.slice(0, maxItems) };
   }
 
   async readResource(uri: string, options?: { signal?: AbortSignal }): Promise<ReadResourceResult> {

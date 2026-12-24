@@ -84,16 +84,7 @@ export async function recordMcpServerHealth(
           : {}),
         AND: [
           {
-            OR: [
-              ...staleRevision,
-              { healthCheckedAt: { lt: checkedAt } },
-              ...(observedGuidanceHash !== undefined
-                ? [
-                    { observedGuidanceHash: null },
-                    { observedGuidanceHash: { not: observedGuidanceHash } },
-                  ]
-                : []),
-            ],
+            OR: [...staleRevision, { healthCheckedAt: { lt: checkedAt } }],
           },
           ...(force
             ? []

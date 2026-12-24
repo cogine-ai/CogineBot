@@ -248,4 +248,21 @@ describe("mcp-context-boundary", () => {
     expect(contents.length).toBeLessThanOrEqual(50);
     expect(String(contents[0]?.uri)).not.toContain("secret_component_val");
   });
+
+  it("trims leading control characters before truncating instructions and preserves text resources with unlisted MIME types", () => {
+    const padded = `${"\u0001".repeat(MCP_INSTRUCTIONS_MAX_BYTES + 100)}Use search first.`;
+    const guide = formatInstructionsContext("demo", padded);
+    expect(guide.instructions).toBe("Use search first.");
+    expect(guide.truncated).toBe(false);
+
+    const sqlResource = formatResourceContext("demo", "docs://query", {
+      contents: [{ uri: "docs://query", mimeType: "application/sql", text: "SELECT 1;" }],
+    });
+    const items = sqlResource.contents as Array<Record<string, unknown>>;
+    expect(items[0]).toMatchObject({
+      uri: "docs://query",
+      mimeType: "application/sql",
+      text: "SELECT 1;",
+    });
+  });
 });

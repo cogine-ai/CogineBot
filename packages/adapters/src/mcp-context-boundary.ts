@@ -299,22 +299,6 @@ export function frameUntrustedMcpContext<T extends Record<string, unknown>>(
   };
 }
 
-function isTextMimeType(mimeType: string | undefined): boolean {
-  if (!mimeType) return true;
-  const base = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return (
-    base.startsWith("text/") ||
-    base === "application/json" ||
-    base === "application/xml" ||
-    base === "application/yaml" ||
-    base === "application/x-yaml" ||
-    base === "application/javascript" ||
-    base === "application/typescript" ||
-    base.endsWith("+json") ||
-    base.endsWith("+xml")
-  );
-}
-
 function redactPayloadString(
   text: string,
   secrets: readonly string[],
@@ -341,7 +325,8 @@ export function formatInstructionsContext(
   secrets: readonly string[] = [],
   matches?: ConnectorCredentialMatches,
 ): Record<string, unknown> {
-  const redacted = redactPayloadString(instructions, secrets, matches);
+  const cleaned = stripControlChars(instructions).trim();
+  const redacted = redactPayloadString(cleaned, secrets, matches);
   const bounded = truncateUtf8(redacted, MCP_INSTRUCTIONS_MAX_BYTES);
   return frameUntrustedMcpContext("instructions", serverSlug, {
     instructions: bounded.text,
@@ -390,7 +375,7 @@ export function formatPromptContext(
         typeof res.mimeType === "string" && res.mimeType.trim()
           ? redactMetadataLabel(res.mimeType, 100, secrets, matches)
           : undefined;
-      if ("text" in res && typeof res.text === "string" && isTextMimeType(res.mimeType)) {
+      if ("text" in res && typeof res.text === "string") {
         const redacted = redactPayloadString(res.text, secrets, matches);
         const bounded = truncateUtf8(redacted, remainingBytes);
         remainingBytes -= Math.max(
@@ -493,7 +478,7 @@ export function formatResourceContext(
       typeof item.mimeType === "string" && item.mimeType.trim()
         ? redactMetadataLabel(item.mimeType, 100, secrets, matches)
         : undefined;
-    if ("text" in item && typeof item.text === "string" && isTextMimeType(item.mimeType)) {
+    if ("text" in item && typeof item.text === "string") {
       const redacted = redactPayloadString(item.text, secrets, matches);
       const bounded = truncateUtf8(redacted, remainingBytes);
       remainingBytes -= Math.max(
