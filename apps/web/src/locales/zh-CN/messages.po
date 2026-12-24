@@ -9719,6 +9719,70 @@ msgstr "无法加载当前空间的 Bot 列表。"
 msgid "No Bots selected — this server will not be visible to any Bot."
 msgstr "未选择任何 Bot，保存后此工具源将对所有 Bot 不可见。"
 
+#: src/pages/PluginsOverlay.tsx
+msgid "App bundles · Channel, MCP & Skills"
+msgstr "应用能力中心 · 消息、MCP 工具与技能"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "{0} tools"
+msgstr "{0} 个工具"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "Needs review"
+msgstr "待复核"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging connected"
+msgstr "消息已连接"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} MCP tools"
+msgstr "{0} 个 MCP 工具"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP configured"
+msgstr "已配置 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "1 skill"
+msgstr "1 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} skills"
+msgstr "{0} 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging channel"
+msgstr "消息入口（IM 渠道）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Tools & permissions (MCP)"
+msgstr "操作工具与权限（MCP）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect {0} MCP"
+msgstr "接入 {0} MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP server URL"
+msgstr "MCP 服务地址"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect MCP"
+msgstr "一键接入 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Skills & workflows"
+msgstr "技能与工作流（Skills）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Install GitHub plugin"
+msgstr "安装 GitHub 技能插件"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "No skills installed for this app yet. Install a declarative GitHub plugin or create a skill to add reusable workflows."
+msgstr "暂未安装此应用的专属技能。可通过 GitHub 技能插件安全导入或新建技能来补充可复用工作流。"
+
 #: src/pages/McpServersOverlay.tsx
 msgid "1 Bot only"
 msgstr "仅 1 个 Bot 可用"
