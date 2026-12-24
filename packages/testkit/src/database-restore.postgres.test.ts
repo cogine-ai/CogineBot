@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { BackgroundJobHandlers } from "@rakazo/adapter-kit";
 import { messagingDeliverJob } from "@rakazo/adapter-kit";
 import { EncryptedSecretStore, withSecretPersistence } from "@rakazo/adapters";
@@ -259,22 +260,22 @@ postgres("custom archive recovery into a different cluster and database identity
   }
 
   async function verify(urls = [targetRuntimeUrl]) {
-    const observerUrl = new URL(target.url);
-    const database = isolatedTarget(target.url).database;
-    observerUrl.pathname = "/postgres";
-    observerUrl.searchParams.delete("dbname");
-    observerUrl.searchParams.delete("database");
-    // A closed client socket can still be visible while PostgreSQL removes the backend.
-    await clientWork(observerUrl.toString(), (observer) =>
-      vi.waitFor(async () => {
-        const { rows } = await observer.query(
-          "SELECT pid FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'",
-          [database],
-        );
-        expect(rows).toEqual([]);
-      }),
-    );
-    return verifyDatabaseRestore(target.url, urls);
+    // A recently closed fixture client can still have a PostgreSQL backend. A separate
+    // idle check races the verifier, so wait on its own writer check instead.
+    const deadline = Date.now() + 1000;
+    for (;;) {
+      try {
+        return await verifyDatabaseRestore(target.url, urls);
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          error.message !== "Stop database writers before verifying the restored database" ||
+          Date.now() >= deadline
+        )
+          throw error;
+        await delay(50);
+      }
+    }
   }
 
   async function restoreTarget() {
