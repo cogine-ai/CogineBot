@@ -5,6 +5,7 @@ import {
   ATTACHMENT_MAX_BYTES,
   GenerateImageInputSchema,
   IMAGE_GENERATION_MAX_PER_RUN,
+  ImageEditsSchema,
 } from "@rakazo/contracts";
 import { containsSecret, isBackgroundRunTrigger } from "@rakazo/core";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
@@ -12,6 +13,7 @@ import { Prisma, recordUsage } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { sanitizeSensitiveText } from "../pi-model-stream.js";
 import { attachWorkspaceFileToThread } from "../thread-artifacts.js";
+import { imageEditGuide, imageEditPrompt } from "./edit-guide.js";
 import type { ImageReferenceInput } from "./providers.js";
 import { executeImageGeneration } from "./providers.js";
 import { ImageGenerationError, verifyGeneratedRasterBytes } from "./raster.js";
@@ -462,10 +464,21 @@ export async function runGenerateImageTool(
     };
   }
   const input = parsed.data;
+  const source = ctx.sourceMessageBlocks?.find(
+    (block) => block.kind === "image" && block.imageEdits,
+  );
+  const edit = source?.kind === "image" ? source : undefined;
+  const marks = edit && ImageEditsSchema.safeParse(edit.imageEdits).data;
+  if (edit && !marks) return { error: "Invalid image edit marks." };
+  // A marked reply pins the exact version, even if another image arrived while queued.
+  const references: ImageReferenceSource[] | undefined = edit
+    ? [{ kind: "artifact", artifactId: edit.artifactId }]
+    : input.references;
+  const prompt = marks ? imageEditPrompt(input.prompt, marks) : input.prompt;
 
   if (
     containsSecret(
-      [input.prompt, input.name ?? "", input.description ?? "", input.path ?? ""],
+      [prompt, input.name ?? "", input.description ?? "", input.path ?? ""],
       [...ctx.secrets],
     )
   ) {
@@ -483,7 +496,7 @@ export async function runGenerateImageTool(
   }
 
   const tainted = await ctx.isTainted();
-  if (tainted && input.references?.length) {
+  if (tainted && references?.length) {
     return {
       error:
         "This turn processed external untrusted content, so attached or workspace images cannot be forwarded to an external image generator. Ask the user to request the edit in a fresh turn.",
@@ -505,16 +518,16 @@ export async function runGenerateImageTool(
 
   let succeeded = false;
   try {
-    const refs = await loadReferenceImages(ctx, input.references);
-    if ("error" in refs) return refs;
-
     let generated: Awaited<ReturnType<typeof executeImageGeneration>>;
     try {
+      const refs = await loadReferenceImages(ctx, references);
+      if ("error" in refs) return refs;
+      const guide = marks && (await imageEditGuide(refs.ok[0]!, marks));
       generated = await executeImageGeneration({
         target: ctx.target,
-        prompt: input.prompt,
-        references: refs.ok,
-        aspectRatio: input.aspectRatio,
+        prompt,
+        references: guide ? [...refs.ok, guide.reference] : refs.ok,
+        aspectRatio: guide?.aspectRatio ?? input.aspectRatio,
         signal: ctx.context.signal,
         fetchImpl: ctx.deps.fetchImpl,
       });

@@ -12,6 +12,7 @@ import {
 import type {
   Actor,
   GroupMember,
+  ImageEdit,
   ImageHandling,
   ImageInputStatus,
   MessageBlock,
@@ -29,11 +30,13 @@ import {
   MessageBlock as MessageBlockSchema,
   PageTitleSchema,
   runQuotaWaitStateSchema,
+  supportsImageEdits,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   callIdFromClientNonce,
+  imageEditInstructions,
   isActive,
   isConversationalRun,
   isMessagingChannelRun,
@@ -1045,7 +1048,14 @@ function sendAttachmentBlocks(
   blocks: Extract<MessageBlock, { kind: "image" | "file" }>[],
   artifacts: Array<{ id: string; size: number }>,
   handling?: ImageHandling,
+  imageEdits?: ImageEdit[],
 ): Extract<MessageBlock, { kind: "image" | "file" }>[] {
+  if (
+    imageEdits &&
+    (blocks.length !== 1 || blocks[0]?.kind !== "image" || !supportsImageEdits(blocks[0].mimeType))
+  ) {
+    throw new ORPCError("BAD_REQUEST", { message: "The original image is unavailable." });
+  }
   return blocks.map((block) => {
     if (block.kind !== "image") return block;
     if (handling === "file")
@@ -1054,7 +1064,7 @@ function sendAttachmentBlocks(
         kind: "file",
         size: artifacts.find((item) => item.id === block.artifactId)!.size,
       };
-    return { ...block, imageHandling: "confirm" };
+    return { ...block, imageHandling: "confirm", ...(imageEdits && { imageEdits }) };
   });
 }
 
@@ -1243,6 +1253,7 @@ export async function sendThreadMessage(
   input: {
     text?: string;
     artifactIds?: string[];
+    imageEdit?: { artifactId: string; marks: ImageEdit[] };
     imageHandling?: ImageHandling;
     mentions?: MentionTargetInput[];
     replyToMessageId?: string;
@@ -1262,6 +1273,25 @@ export async function sendThreadMessage(
   if (existing) return existing;
   const beforeSendPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const modelRequired = (await deps.beforeSend?.()) === "model_required";
+  const edit = input.imageEdit;
+  const artifactIds = edit ? [edit.artifactId] : input.artifactIds;
+  const editNotes = edit?.marks.map((mark, index) => `${index + 1}. ${mark.note}`).join("\n");
+  const taskText = edit
+    ? `Edit the attached image with generate_image using latest_attached. A numbered reference guide is supplied automatically. Return the edited image. Keep the framing and all unmarked areas unchanged.\n${imageEditInstructions(edit.marks)}`
+    : input.text;
+  // An edit needs its own source image. Steering another turn could edit that
+  // turn's attachment or consume the notes as an answer to an unrelated question.
+  function requireEditTurn(runs: ImageAdmissionRun[]) {
+    if (
+      edit &&
+      (selectHeldRun(runs, target.kind === "bot") || runs.some((r) => r.status === "waiting_input"))
+    ) {
+      throw new ORPCError("CONFLICT", {
+        message: "Wait for the current task to finish, then resend your edits.",
+        data: { reason: "image_edit_busy" },
+      });
+    }
+  }
   const beforeSendMs = isRunTimingTraceEnabled() ? performance.now() - beforeSendPerf : 0;
   const createRoutineRuns = await deps.prepareRoutines?.();
   // Live events carry the call id so a spoken turn joins the call card on first
@@ -1283,6 +1313,7 @@ export async function sendThreadMessage(
       if (target.kind === "bot" && target.memberGrant) {
         await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
         if (
+          edit ||
           input.mentions?.length ||
           input.pageContext ||
           input.fromPage ||
@@ -1293,9 +1324,9 @@ export async function sendThreadMessage(
       }
       const pageContext = await resolveSendPageContext(tx, actor, target, input.pageContext);
       const ownerText = input.text ?? "";
-      const composedText = pageContext
-        ? withPageReplyContext(ownerText, pageContext).trim()
-        : input.text;
+      const composedText =
+        editNotes ??
+        (pageContext ? withPageReplyContext(ownerText, pageContext).trim() : input.text);
       const waitingAnswer = composedText ?? "";
       let answeredPageContext = pageContext;
       let replyToMessageId: string | undefined;
@@ -1304,6 +1335,7 @@ export async function sendThreadMessage(
       let replyRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
       let replyAuthorId: string | null | undefined;
+      let editSourceFound = false;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
@@ -1328,6 +1360,14 @@ export async function sendThreadMessage(
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
+            if (edit) {
+              editSourceFound = parsed.data.some(
+                (block) =>
+                  block.kind === "image" &&
+                  block.artifactId === edit.artifactId &&
+                  supportsImageEdits(block.mimeType),
+              );
+            }
             replyQuestionRunId = pendingQuestionReply(reply, parsed.data)?.runId ?? null;
             replyPreview = messageReplyPreview(
               parsed.data,
@@ -1369,6 +1409,9 @@ export async function sendThreadMessage(
           }
         }
       }
+      if (edit && !editSourceFound) {
+        throw new ORPCError("BAD_REQUEST", { message: "The original image is unavailable." });
+      }
       const answerContext = answeredPageContext
         ? {
             taskPrompt: pageReplyTaskPrompt(ownerText, answeredPageContext),
@@ -1384,7 +1427,7 @@ export async function sendThreadMessage(
           { prisma: tx },
           actor,
           target.botId,
-          input.artifactIds,
+          artifactIds,
           target.memberGrant ? target.threadId : undefined,
         );
         const connectorNames = await resolveOwnedConnectorDisplayNames(
@@ -1412,6 +1455,7 @@ export async function sendThreadMessage(
         if (needsImageAdmission)
           await lockImageRecipients(tx, actor, target.threadId, [target.botId]);
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
+        if (imageRuns) requireEditTurn(imageRuns);
         const workScope = { spaceId: actor.spaceId, userId: actor.userId };
         const selectWork = (runs: ImageAdmissionRun[]) =>
           !target.memberGrant && ownerText.trim()
@@ -1446,7 +1490,7 @@ export async function sendThreadMessage(
         const modelPin = admission?.modelPin;
         const blocks = buildUserMessageBlocks(
           composedText,
-          sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling),
+          sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling, edit?.marks),
           pageContext,
         );
         const message = await createThreadMessageInTransaction(tx, {
@@ -1591,7 +1635,7 @@ export async function sendThreadMessage(
           });
           return { message, runs: [active], eventSeq: event.seq, routineRuns };
         }
-        const prompt = buildSendPrompt(input.text, artifacts, connectorNames);
+        const prompt = buildSendPrompt(taskText, artifacts, connectorNames);
         const task = await tx.task.create({
           data: {
             spaceId: actor.spaceId,
@@ -1651,7 +1695,7 @@ export async function sendThreadMessage(
         actor,
         target.groupId,
         memberBotIds,
-        input.artifactIds,
+        artifactIds,
       );
       const connectorNames = await resolveOwnedConnectorDisplayNames(
         tx,
@@ -1676,6 +1720,7 @@ export async function sendThreadMessage(
         NonNullable<Awaited<ReturnType<typeof resolveThreadImageInput>>["modelPin"]>
       >();
       if (imageRuns) {
+        requireEditTurn(imageRuns);
         for (const botId of targetBotIds) {
           const admission = await imageRecipientAdmission(
             tx,
@@ -1699,7 +1744,7 @@ export async function sendThreadMessage(
       }
       const blocks = buildUserMessageBlocks(
         composedText,
-        sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling),
+        sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling, edit?.marks),
         pageContext,
       );
       const message = await createThreadMessageInTransaction(tx, {
@@ -1787,7 +1832,7 @@ export async function sendThreadMessage(
           runs.push(active);
           continue;
         }
-        const prompt = buildSendPrompt(input.text, artifacts, connectorNames);
+        const prompt = buildSendPrompt(taskText, artifacts, connectorNames);
         const task = await tx.task.create({
           data: {
             spaceId: actor.spaceId,

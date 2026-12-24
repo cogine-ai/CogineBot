@@ -5088,6 +5088,14 @@ export function ShellPage() {
     if (!id) return;
     await refreshThreadRef.current(id);
   }, []);
+  const imageEditSent = useCallback(
+    (seq: number) => {
+      if (!draftScopeKey || draftScopeKeyRef.current !== draftScopeKey) return;
+      setSentMessageScroll({ scope: draftScopeKey, seq });
+      void refreshActiveThread().catch(() => undefined);
+    },
+    [draftScopeKey, refreshActiveThread],
+  );
   // Teach chrome needs skills applied before this resolves — refreshThread only
   // kicks skills.list off in the background, so Stop teaching would never mount
   // if that background call failed or lagged behind local recovery.
@@ -7572,6 +7580,7 @@ export function ShellPage() {
               peerBot={resolveTranscriptBot}
               mentionTargets={composerMentionTargets}
               onRefresh={refreshActiveThread}
+              onImageEditSent={imageEditSent}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
               modelConnected={

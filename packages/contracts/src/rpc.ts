@@ -196,6 +196,7 @@ import {
 } from "./events.js";
 import { HistorySourceReferencesSchema, HistorySourceSchema } from "./history.js";
 import { Id, IsoDate } from "./ids.js";
+import { ImageEditsSchema } from "./image-edits.js";
 import {
   SetSpaceImageModelInputSchema,
   SpaceImageModelSettingsSchema,
@@ -314,6 +315,8 @@ const threadSendFields = threadTarget.safeExtend({
   memberGrant: Id.optional(),
   text: z.string().optional(),
   artifactIds: z.array(Id).max(ATTACHMENT_MAX_COUNT).optional(),
+  // Old servers must reject an unknown edit rather than sending a bare image.
+  imageEdit: z.strictObject({ artifactId: Id, marks: ImageEditsSchema }).optional(),
   imageHandling: z.enum(["confirm", "file"]).optional(),
   /** Bare bot ids (legacy) or typed mention chips from the composer. */
   mentions: z
@@ -331,7 +334,26 @@ const threadSendFields = threadTarget.safeExtend({
 const threadSendInput = threadSendFields.superRefine((input, ctx) => {
   const text = input.text?.trim() ?? "";
   const artifactIds = input.artifactIds ?? [];
-  if (!text && artifactIds.length === 0) {
+  if (
+    input.imageEdit &&
+    (artifactIds.length ||
+      !input.replyToMessageId ||
+      !input.clientNonce ||
+      input.imageHandling !== "confirm" ||
+      text ||
+      input.mentions?.length ||
+      input.replyQuote ||
+      input.fromPage ||
+      input.pageContext ||
+      input.memberGrant)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Image edits require a single image reply.",
+      path: ["imageEdit"],
+    });
+  }
+  if (!input.imageEdit && !text && artifactIds.length === 0) {
     ctx.addIssue({
       code: "custom",
       message: "Provide text or at least one attachment",
@@ -371,6 +393,7 @@ const threadSendResult = z.union([
   threadSendReceipt.extend({ taskId: Id, runId: Id }),
   threadSendReceipt.extend({ modelRequired: z.literal(true) }),
 ]);
+export type ThreadSendResult = z.infer<typeof threadSendResult>;
 
 const spaceName = z.string().trim().min(1).max(60);
 
@@ -836,6 +859,7 @@ export const appContract = {
     sendWithRoutines: oc
       .input(
         threadSendInput.safeExtend({
+          imageEdit: z.never().optional(),
           artifactIds: z.array(Id).min(1).max(ATTACHMENT_MAX_COUNT),
           clientNonce: threadSendFields.shape.clientNonce.unwrap(),
           routineIds: z.array(Id).min(1).max(64),

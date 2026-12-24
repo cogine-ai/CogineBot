@@ -650,6 +650,7 @@ function MessageBubbleContent({
             attachment.artifactId && isInlineImageMimeType(attachment.mimeType) ? (
               <InlineImageAttachment
                 key={attachment.artifactId}
+                marks={attachment.imageEdits}
                 threadTarget={artifactTarget}
                 artifactId={attachment.artifactId}
                 name={attachment.name ?? t("Image")}
@@ -661,6 +662,8 @@ function MessageBubbleContent({
                 pressableProps={actionProps}
                 onOpen={() =>
                   onPreviewImage({
+                    messageId: message.id.includes(":") ? undefined : message.id,
+                    marks: attachment.imageEdits,
                     artifactId: attachment.artifactId!,
                     name: attachment.name ?? t("Image"),
                     mimeType: attachment.mimeType ?? "image/png",
