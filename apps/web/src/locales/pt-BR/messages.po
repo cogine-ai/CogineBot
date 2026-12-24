@@ -8496,3 +8496,47 @@ msgstr "Aguarde a conclusão da tarefa atual e envie as alterações novamente."
 #: src/pages/shell/ImageEditor.tsx
 msgid "What should change?"
 msgstr "O que deve mudar?"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "Selecionar e perguntar"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "Capturar tela"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "Abrir captura de tela"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "Você também pode colar uma captura de tela aqui."
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "Selecionar uma área"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "Clique ou arraste para selecionar uma área"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "Pergunte sobre a seleção"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "Abra uma captura de tela em PNG, JPEG ou WebP."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "Captura de tela indisponível. Abra uma captura salva."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "Selecione uma área menor."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "Aguarde o fim da resposta atual."

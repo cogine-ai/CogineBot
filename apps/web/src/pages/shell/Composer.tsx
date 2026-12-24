@@ -53,6 +53,7 @@ import { ComposerReplyPreview } from "./chat-context";
 import { ImageInputChoice } from "./image-input-choice";
 import { previewMessageText } from "./MessageView";
 import { MentionIdentity } from "./mention-display";
+import { PointAndAsk } from "./PointAndAsk";
 
 export type PendingAttachment = PendingComposerAttachment;
 
@@ -71,6 +72,8 @@ export const Composer = memo(function Composer({
   historyMessages,
   onLoadOlderHistory,
   artifactTarget,
+  screenQuestionTarget,
+  onScreenQuestionSent,
   activeName,
   running,
   disabled,
@@ -113,6 +116,8 @@ export const Composer = memo(function Composer({
   historyMessages?: readonly ThreadMessage[];
   onLoadOlderHistory?: () => Promise<readonly ThreadMessage[] | undefined>;
   activeName?: string;
+  screenQuestionTarget?: { botId: string; threadId: string; name: string };
+  onScreenQuestionSent?: (seq: number) => void;
   running: boolean;
   disabled?: boolean;
   disconnected?: boolean;
@@ -904,19 +909,31 @@ export const Composer = memo(function Composer({
             className="hidden"
             onChange={(event) => void onAttachmentPick(event.target.files)}
           />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t`Attach file`}
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
+          <div
             className={cn(
-              "col-start-1 size-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "col-start-1 flex items-center gap-0.5",
               expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
             )}
           >
-            <Plus size={16} strokeWidth={2} />
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t`Attach file`}
+              disabled={disabled}
+              onClick={() => fileInputRef.current?.click()}
+              className="size-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Plus size={16} strokeWidth={2} />
+            </Button>
+            {screenQuestionTarget && onScreenQuestionSent && (
+              <PointAndAsk
+                key={screenQuestionTarget.threadId}
+                {...screenQuestionTarget}
+                disabled={Boolean(disabled || sending || running || disconnected)}
+                onSent={onScreenQuestionSent}
+              />
+            )}
+          </div>
           <div
             className={cn(
               "flex min-w-0 items-center gap-x-2 gap-y-1.5",

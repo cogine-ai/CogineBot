@@ -9928,3 +9928,47 @@ msgstr "请等当前任务完成后再发送修改。"
 #: src/pages/shell/ImageEditor.tsx
 msgid "What should change?"
 msgstr "这里想怎么改？"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "圈屏提问"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "截取屏幕"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "打开截图"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "也可以直接在这里粘贴截图。"
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "选择区域"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "点击或拖动，选出想问的区域"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "想问选区里的什么？"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "请打开 PNG、JPEG 或 WebP 格式的截图。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "无法截取屏幕，请打开已有截图。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "请缩小选区。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "请等当前回复结束后再提问。"

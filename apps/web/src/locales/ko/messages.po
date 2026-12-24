@@ -8496,3 +8496,47 @@ msgstr "현재 작업이 끝난 후 수정 요청을 다시 보내세요."
 #: src/pages/shell/ImageEditor.tsx
 msgid "What should change?"
 msgstr "무엇을 바꿀까요?"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "영역 지정 후 질문"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "화면 캡처"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "스크린샷 열기"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "여기에 스크린샷을 붙여넣을 수도 있습니다."
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "영역 선택"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "클릭하거나 드래그해 영역을 선택하세요"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "선택한 영역에 대해 질문하세요"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "PNG, JPEG 또는 WebP 스크린샷을 여세요."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "화면을 캡처할 수 없습니다. 저장된 스크린샷을 여세요."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "더 작은 영역을 선택하세요."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "현재 답변이 끝날 때까지 기다려 주세요."

@@ -8949,3 +8949,47 @@ msgstr "Wait for the current task to finish, then resend your edits."
 #: src/pages/shell/ImageEditor.tsx
 msgid "What should change?"
 msgstr "What should change?"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "Point and Ask"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "Capture screen"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "Open screenshot"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "You can also paste a screenshot here."
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "Select a region"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "Click or drag to select a region"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "Ask about the selection"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "Open a PNG, JPEG or WebP screenshot."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "Screen capture unavailable. Open a screenshot instead."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "Select a smaller region."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "Wait for the current reply to finish."

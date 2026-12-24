@@ -1691,6 +1691,19 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       send: newWork.threads.send.handler(({ context, input }) =>
         sendComposerMessage(context.actor, input),
       ),
+      askAboutScreen: newWork.threads.askAboutScreen.handler(({ context, input }) =>
+        sendComposerMessage(context.actor, {
+          botId: input.botId,
+          text: input.question,
+          imageHandling: "confirm",
+          clientNonce: `screen:${input.clientNonce}`,
+          screenSelection: {
+            threadId: input.threadId,
+            contentBase64: input.contentBase64,
+            store: deps.artifacts,
+          },
+        }),
+      ),
       sendWithRoutines: newWork.threads.sendWithRoutines.handler(({ context, input }) => {
         const { actor } = context;
         return sendComposerMessage(actor, input, async () => {

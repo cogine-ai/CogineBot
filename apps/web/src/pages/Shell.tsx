@@ -5088,7 +5088,7 @@ export function ShellPage() {
     if (!id) return;
     await refreshThreadRef.current(id);
   }, []);
-  const imageEditSent = useCallback(
+  const imageMessageSent = useCallback(
     (seq: number) => {
       if (!draftScopeKey || draftScopeKeyRef.current !== draftScopeKey) return;
       setSentMessageScroll({ scope: draftScopeKey, seq });
@@ -7580,7 +7580,7 @@ export function ShellPage() {
               peerBot={resolveTranscriptBot}
               mentionTargets={composerMentionTargets}
               onRefresh={refreshActiveThread}
-              onImageEditSent={imageEditSent}
+              onImageEditSent={imageMessageSent}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
               modelConnected={
@@ -7633,6 +7633,21 @@ export function ShellPage() {
               }
               running={composerRunning}
               disconnected={threadDisconnected}
+              screenQuestionTarget={
+                !inNewChat &&
+                !inGroup &&
+                !peerFullPage &&
+                !cachedTranscript &&
+                active &&
+                active.chatAccess?.kind !== "member" &&
+                activeSnapshot?.botId === active.id &&
+                activeSnapshot.threadId &&
+                !activeSnapshot.memberGrant &&
+                !activeSnapshot.sharedChat
+                  ? { botId: active.id, threadId: activeSnapshot.threadId, name: active.name }
+                  : undefined
+              }
+              onScreenQuestionSent={imageMessageSent}
               disabled={
                 !draftScopeKey ||
                 Boolean(recordingSkill) ||
