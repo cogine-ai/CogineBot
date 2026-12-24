@@ -1,6 +1,6 @@
 import { createLogger, createTestSink, getLogger, installLogger } from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import { InfisicalSecretStore } from "./infisical-secret-store.js";
 import { allowlistDrift, McpConnector } from "./mcp-connector.js";
 import type { McpOAuthBroker, OAuthMaterial } from "./mcp-oauth.js";
@@ -2591,19 +2591,19 @@ describe("plugin MCP dispatch settlement", () => {
       const respond = mcpFetch(state);
       vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
         const response = await respond(input, init);
-        if (state.calls.length) throw new Error("Lost receipt");
+        if (state.calls.length) {
+          order.push("sent");
+          throw new Error("Lost receipt");
+        }
         return response;
       });
       const connector = new McpConnector(prisma as never, {} as never, { network: TEST_NETWORK });
       const beforeDispatch = Object.assign(
         async () => {
-          order.push("transport");
+          if (!ready) throw new Error("Recovery is unavailable");
+          order.push("committed");
         },
         {
-          [prepareManagedDispatch]: async () => {
-            if (!ready) throw new Error("Recovery is unavailable");
-            order.push("committed");
-          },
           [dispatchTransaction]: async () => {
             order.push("checked");
           },
@@ -2635,14 +2635,19 @@ describe("plugin MCP dispatch settlement", () => {
         ))
           events.push(event);
         expect(events).toMatchObject([{ type: "error" }]);
+        expect(order.slice(0, 2)).toEqual(["begin", "checked"]);
+        expect(order).toContain("rollback");
         if (!ready) {
-          expect(order).toEqual([]);
+          expect(order).not.toContain("committed");
           expect(events[0]).toHaveProperty("preDispatch", true);
           expect(state.calls).toHaveLength(0);
         } else {
-          expect(order.slice(0, 3)).toEqual(["committed", "begin", "checked"]);
-          expect(order).toContain("rollback");
-          expect(order).toContain("transport");
+          expect(order.filter((step) => step !== "rollback")).toEqual([
+            "begin",
+            "checked",
+            "committed",
+            "sent",
+          ]);
           expect(state.calls).toEqual(["t3_thread_send"]);
           expect(events[0]).not.toHaveProperty("preDispatch");
         }
@@ -2743,8 +2748,10 @@ describe("plugin MCP dispatch settlement", () => {
       if (!approvalActive) throw new Error("Approval revoked");
       delayDns = withdrawal === "approval at DNS";
     });
+    const prepare = vi.fn();
     const checkAtWire = vi.fn(async () => {
       if (!approvalActive) throw new Error("Approval revoked");
+      prepare();
     });
     const beforeDispatch = Object.assign(checkAtWire, {
       [dispatchTransaction]: checkInTransaction,
@@ -2772,8 +2779,7 @@ describe("plugin MCP dispatch settlement", () => {
     const first = execute("admitted");
     try {
       await dispatched;
-      const guarded = withdrawal !== "plugin lock";
-      const second = execute("queued", guarded);
+      const second = execute("queued", true);
       await queuedAdmission;
       if (withdrawal === "approval at lock") approvalActive = false;
       if (withdrawal === "plugin lock") active = false;
@@ -2784,7 +2790,8 @@ describe("plugin MCP dispatch settlement", () => {
         releaseDns();
       }
       expect(await second).toMatchObject([{ type: "error", preDispatch: true }]);
-      expect(checkInTransaction).toHaveBeenCalledTimes(guarded ? 1 : 0);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(checkInTransaction).toHaveBeenCalledTimes(withdrawal === "plugin lock" ? 0 : 1);
       expect(checkAtWire).toHaveBeenCalledTimes(withdrawal === "approval at DNS" ? 1 : 0);
       finish();
       expect(await first).toMatchObject([{ type: "result" }]);

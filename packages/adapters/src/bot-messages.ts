@@ -557,10 +557,19 @@ export async function messageBot(
               ? { in: ["completed", "failed", "cancelled"] }
               : "running",
           },
-          select: { id: true, trigger: true },
+          select: { id: true, trigger: true, collaborationStatus: true, origin: true },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
+
+        // A recall can settle the original request while its automatic reply is queued.
+        if (
+          returnsToSender &&
+          senderStillRunning.origin === "bot_peer" &&
+          senderStillRunning.collaborationStatus === "completed" &&
+          requestContexts.length === 1
+        )
+          return { ok: true as const, replayed: true as const, alreadyAnswered: true };
 
         const guardrail = await checkBotMessageGuardrails(tx, {
           spaceId: run.spaceId,
@@ -889,6 +898,7 @@ export async function returnBotMessageOutcome(
       status: true,
       workPoolReportStatus: true,
       peerRequestRunId: true,
+      peerOutcomeText: true,
     },
   });
   if (current?.collaborationStatus === "policy_disabled") {
@@ -901,7 +911,10 @@ export async function returnBotMessageOutcome(
     return true;
   };
   const report = workPoolReportNote(current?.workPoolReportStatus);
-  const outcomeText = text.trim();
+  // A displaced T3 receipt leaves an explicit empty outcome for this request.
+  // Its original transcript may only say that work was dispatched.
+  const missing = current?.origin === "bot_peer" && current.peerOutcomeText === "";
+  const outcomeText = missing ? "" : text.trim();
   if (current?.origin === "external_agent") return finish();
   const sourceRun = {
     ...run,
@@ -952,7 +965,7 @@ export async function returnBotMessageOutcome(
       {
         bot_id: source.fromBotId,
         message,
-        intent: alreadyReturned && report ? "status" : intent,
+        intent: alreadyReturned && report ? "status" : missing ? "result" : intent,
         deliveryKey:
           sources.length === 1
             ? `auto-outcome:${run.id}`

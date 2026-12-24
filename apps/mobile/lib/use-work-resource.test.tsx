@@ -140,6 +140,21 @@ it("keeps a write in the Space loaded before the first local selection", async (
   expect(write?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("first");
 });
 
+it("pins only the first verified Space when two initial lookups disagree", async () => {
+  scope.spaceId = null;
+  scope.focused = false;
+  await act(async () => root.render(<Screen />));
+  scope.rpc.mockResolvedValueOnce({ spaceId: "one" }).mockResolvedValueOnce({ spaceId: "two" });
+  const first = resource.request();
+  const second = resource.request();
+  await expect(first).resolves.toBeTypeOf("function");
+  await expect(second).rejects.toThrow();
+  const next = await resource.request();
+  await next("holdings/list");
+  expect(scope.rpc).toHaveBeenCalledTimes(3);
+  expect(scope.rpc.mock.calls[2]![2].requestContext.headers["x-rakazo-space-id"]).toBe("one");
+});
+
 function Work() {
   resource = useWorkResource(read, workRefreshDelay);
   return null;

@@ -37,7 +37,7 @@ import {
 } from "./cloud-t3-mcp.js";
 import { composioToolBatch } from "./composio-batch.js";
 import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
-import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import type { ConnectorCredentialMatches, ConnectorPayloadFormat } from "./connector-safety.js";
 import {
   combineSignals,
@@ -960,8 +960,6 @@ export class McpConnector implements ConnectorProvider {
       };
       if (server.installId) {
         try {
-          // The invocation may outlive a rolled-back admission transaction.
-          await guard?.[prepareManagedDispatch]?.();
           await this.prisma.$transaction(async (tx) => {
             await lockPluginInstall(tx, server.installId!);
             await assertManagedPluginActive(tx, server.installId!, context);
@@ -985,8 +983,8 @@ export class McpConnector implements ConnectorProvider {
             ) {
               throw new Error("MCP server permissions or credentials changed; retry");
             }
-            // Start the SDK invocation under the plugin lock. The remote POST
-            // rechecks separately after DNS; do not await it or OAuth here.
+            // Installed plugins are remote only. Start the SDK call under the lock,
+            // then let the POST recheck and persist recovery independently after DNS.
             const checkInTransaction = guard?.[dispatchTransaction];
             if (checkInTransaction) await checkInTransaction(tx);
             else if (guard) await guard();
@@ -1399,6 +1397,7 @@ export class McpConnector implements ConnectorProvider {
           context.signal,
         );
       } else if (server.transport === "stdio") {
+        if (server.installId) throw new Error("Plugin MCP servers require a remote endpoint");
         if (!this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
         const command = server.command?.trim() ?? "";
         const allowedCommands = this.options.allowedCommands ?? [];

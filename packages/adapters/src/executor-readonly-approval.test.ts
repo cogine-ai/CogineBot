@@ -60,7 +60,7 @@ import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import * as ComputerWorkspaceModule from "./computer-workspace.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
 import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
-import { dispatchTransaction, prepareManagedDispatch } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import { DestinationEmulator } from "./destination-emulator.js";
 import type { ExecutorDeps } from "./executor.js";
 import {
@@ -12382,7 +12382,7 @@ describe("watching T3 threads after a launch or send", () => {
       preDispatch: true,
       uncertain: false,
       managed: "rollback",
-      released: true,
+      released: false,
     },
     {
       toolName: "t3_thread_send",
@@ -12413,10 +12413,9 @@ describe("watching T3 threads after a launch or send", () => {
       f.execute.mockImplementationOnce(async function* (call) {
         const check = call.beforeDispatch as ConnectorDispatchCheck;
         if (managed) {
-          await check[prepareManagedDispatch]?.();
-          expect(reserve).toHaveBeenCalledOnce();
           const tx = { actionApprovalRule: f.prisma.actionApprovalRule };
           await check[dispatchTransaction]!(tx as unknown as DbModule.Prisma.TransactionClient);
+          expect(reserve).not.toHaveBeenCalled();
         }
         if (managed !== "rollback") await check();
         yield {
@@ -12434,7 +12433,7 @@ describe("watching T3 threads after a launch or send", () => {
         },
       ]);
       await f.run();
-      expect(reserve).toHaveBeenCalledOnce();
+      expect(reserve).toHaveBeenCalledTimes(managed === "rollback" ? 0 : 1);
       expect(release).toHaveBeenCalledTimes(released ? 1 : 0);
       if (released)
         expect(release).toHaveBeenCalledWith({

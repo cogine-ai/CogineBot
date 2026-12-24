@@ -681,8 +681,15 @@ export async function recordT3ThreadBinding(
         "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
         clientNonce,
       );
-      const notices = await settleDisplacedRequest(tx, scope, requestRunId);
-      return { displaced: true, notices: [...notices, notice] };
+      // An orphaned request already deferred its reply. Return it to the ordinary
+      // outcome reconciler, without replaying the Bot's earlier progress as a result.
+      if (requestRunId && !(await peerRequestWorkInFlight(tx, requestRunId))) {
+        await tx.run.updateMany({
+          where: { ...scope, id: requestRunId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
+          data: { botOutcomeReturnedAt: null, peerOutcomeText: "" },
+        });
+      }
+      return { displaced: true, notices: [notice] };
     };
     // A control dispatched before the pending receipt was saved can still finish late.
     if (previous?.pendingSend && !samePending) {

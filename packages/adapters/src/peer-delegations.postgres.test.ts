@@ -734,9 +734,11 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     it.each([
       ["active", "registered"],
       ["orphaned", "registered"],
+      ["recalled", "registered"],
       ["waiting elsewhere", "registered"],
       ["active", "pending"],
       ["orphaned", "pending"],
+      ["recalled", "pending"],
       ["waiting elsewhere", "pending"],
     ] as const)(
       "keeps a request that is %s separate from a %s successor",
@@ -761,11 +763,22 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           await f.finish(peer.id);
           await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
           expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
-          if (phase === "orphaned")
+          if (phase === "orphaned" || phase === "recalled") {
+            await prisma.message.create({
+              data: {
+                threadId: peer.threadId,
+                runId: peer.id,
+                seq: 701,
+                role: "bot",
+                clientNonce: "user-progress:dispatched",
+                blocks: [{ kind: "text", text: "Dispatched." }],
+              },
+            });
             await prisma.t3ThreadBinding.update({
               where: { id: other.id },
               data: { watching: false, requestRunId: null },
             });
+          }
         }
         f.deps.events.notify.mockClear();
         expect(await late()).toBeUndefined();
@@ -774,9 +787,30 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         if (phase === "active") {
           await f.finish(peer.id);
           await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "");
-          expect((await f.coderInbox())[0]?.received).toMatchObject({ outcomeUnknown: true });
-        } else {
+        }
+        if (phase === "recalled") {
+          expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject(
+            {
+              ok: true,
+              recalled: "detached",
+            },
+          );
+        }
+        const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+        await reconciler.reconcileOnce();
+        await late();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(current);
+        if (phase === "waiting elsewhere" || phase === "recalled")
           expect(await f.coderInbox()).toEqual([]);
+        else {
+          const inbox = await f.coderInbox();
+          expect(inbox).toHaveLength(1);
+          expect(inbox[0]?.received).toMatchObject({
+            intent: "result",
+            outcomeUnknown: true,
+            text: expect.stringContaining("outcome is unknown"),
+          });
         }
         expect((await f.receipt()).block).toMatchObject({
           deliveryStatus: phase === "waiting elsewhere" ? "waiting_peer" : "completed",

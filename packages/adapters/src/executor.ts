@@ -398,11 +398,7 @@ import {
   refreshRunConnectorContext,
   selectExplicitConnectorAccounts,
 } from "./connector-account-binding.js";
-import {
-  ActionRuleDispatchError,
-  dispatchTransaction,
-  prepareManagedDispatch,
-} from "./connector-dispatch.js";
+import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import { redactConnectorPayload, sanitizeConnectorError } from "./connector-safety.js";
 import { formatContinuationInstruction } from "./continuation-context.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
@@ -11060,7 +11056,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               )
                 return;
               context.signal.throwIfAborted();
-              // Recovery must commit independently before a managed plugin starts its call.
+              // Commit recovery after admission, before the tool request leaves the transport.
               t3Dispatch ??= await beginT3Control(
                 deps.prisma,
                 {
@@ -11113,7 +11109,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
             };
             const beforeDispatch = Object.assign(() => verifyDispatch(), {
-              [prepareManagedDispatch]: reserveT3Control,
               [dispatchTransaction]: verifyDispatch,
             });
             let result: unknown = { error: `unknown tool ${name}` };
