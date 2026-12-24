@@ -1017,6 +1017,8 @@ model Run {
   botOutcomeReturnedAt DateTime?
   /// Terminal report for this continuation, available to the parent request before delivery.
   peerOutcomeText      String?
+  /// MCP revision that supplied this T3 wake. Older reports without provenance cannot be reassigned.
+  t3WakeServerRevision Int?
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?
@@ -1059,6 +1061,7 @@ model Run {
   @@index([trigger, status, messagingMirroredAt, updatedAt])
   @@index([trigger, status, teamChatMirroredAt, updatedAt])
   @@index([spaceId, botId])
+  @@index([spaceId, trigger, createdAt])
   @@index([sourceMessageId])
   @@index([collaborationSourceSpaceId, collaborationStatus])
   @@index([spaceId, origin, status, startedAt])
@@ -1193,6 +1196,16 @@ model T3ThreadBinding {
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
   toolIds          String[]  @default([])
+  /// Order of local sends and interrupts admitted before connector dispatch.
+  controlSequence        Int @default(0)
+  /// Exclusive dispatch until the connector replies. Expiry allows recovery after a crash.
+  controlLeaseUntil      DateTime?
+  /// Last successful receipt applied. A rejected dispatch must not supersede earlier work.
+  appliedControlSequence Int @default(0)
+  /// Receipt identifiers awaiting an authorized read after a stop. The message is never replayed.
+  pendingSend      Json?
+  /// A thread interrupt named a different run. Only that run's interruption is acknowledged.
+  interruptedRunId String?
   /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.
   stoppedAt        DateTime?
   /// Event whose delivery to the Bot is not yet confirmed (`terminal:<run>`, `pending:<request>` or `check:<run>`). Cleared once the run carrying it completes.
@@ -1259,6 +1272,7 @@ model ExternalEffect {
 
   @@unique([idempotencyKey])
   @@index([runId, status])
+  @@index([spaceId, createdAt])
   @@map("external_effects")
   @@schema("public")
 }
@@ -1940,6 +1954,9 @@ model McpServer {
   botScope      String            @default("all")
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
+  /// Consecutive revisions that only changed tool sharing, never the connection.
+  t3PolicyFrom  Int?
+  t3PolicyThrough Int?
   healthRevision Int?
   healthStatus String @default("unknown")
   healthMessage String?

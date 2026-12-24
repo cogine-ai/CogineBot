@@ -65,6 +65,7 @@ import {
 import { useHeaderHeight } from "expo-router/react-navigation";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -117,6 +118,7 @@ import { ThreadComposer } from "../components/thread-composer";
 import { TimeSeparator } from "../components/time-separator";
 import { VoiceChatCard } from "../components/VoiceChatCard";
 import { WorkingIndicator } from "../components/WorkingIndicator";
+import { WorkProgress } from "../components/work-progress";
 import type {
   MobileBot,
   MobileGroup,
@@ -163,6 +165,7 @@ import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { available as dictationAvailable } from "../lib/dictation";
 import { cancelFocusPrompt, focusPromptThreadActive } from "../lib/focus-prompt";
 import { dateLocaleForUi, t, useI18n } from "../lib/i18n";
+import { ImagePreviewContext } from "../lib/image-preview";
 import { integrationsCacheScope, isIntegrationsScopeCurrent } from "../lib/integrations-cache";
 import { KeyboardScrollBack } from "../lib/keyboard-scroll-back";
 import { saveLastBotId } from "../lib/last-bot";
@@ -634,6 +637,7 @@ function Thread({
   profileScope: MobileScope | null;
 }) {
   const focused = useIsFocused();
+  const imagePreview = useContext(ImagePreviewContext);
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const styles = useThemedStyles(createThreadHeaderStyles);
@@ -643,7 +647,7 @@ function Thread({
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
   const nativeHeaderHeight = useHeaderHeight();
-  const headerHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
+  const overlayHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const {
@@ -1188,6 +1192,8 @@ function Thread({
   const currentBot = botId ? mentionBots.find((bot) => bot.id === botId) : undefined;
   const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
   const canManageBot = !memberChat && Boolean(botId && (currentBot || snap?.botId === botId));
+  const showWork = !!botId && !groupId && !readOnly && canManageBot && !!snap && !showingSaved;
+  const headerHeight = showWork ? 0 : overlayHeight;
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
@@ -2640,10 +2646,14 @@ function Thread({
     setReplyTarget(null);
     setReplyQuote(null);
     setAttachmentNotice(null);
+    scrollAfterSend();
+    await deliver(attempt);
+  }
+
+  function scrollAfterSend() {
     if (jumpScrollTarget.current || pinnedAroundRef.current) showLatest();
     performScroll(scrollBehavior.current.jumpToLatest());
     publishThreadScrollState(scrollBehavior.current.state());
-    await deliver(attempt);
   }
 
   async function deliver(attempt: SendAttempt, force = false) {
@@ -3266,11 +3276,26 @@ function Thread({
     openBot,
     openComputer,
     previewMarkdown: setMarkdownPreview,
-    previewImage: (target) =>
+    previewImage: ({ messageId, marks, ...target }) => {
+      const previewKey = newClientNonce();
+      const origin = activeThreadKey.current;
+      if (imagePreview)
+        imagePreview.current = {
+          key: previewKey,
+          artifactId: target.artifactId,
+          marks,
+          messageId: readOnly || showingSaved || memberChat ? undefined : messageId,
+          onSent: () => {
+            if (activeThreadKey.current !== origin || !isCurrentTarget(botId, groupId)) return;
+            scrollAfterSend();
+            void refresh().catch(() => undefined);
+          },
+        };
       router.push({
         pathname: "/image",
-        params: { ...target, ...(groupId ? { groupId } : { botId }) },
-      }),
+        params: { ...target, ...(groupId ? { groupId } : { botId }), previewKey },
+      });
+    },
     jump: (messageId) => {
       void applyMessageJump({ botId, groupId, messageId }).catch(() => undefined);
     },
@@ -3533,6 +3558,11 @@ function Thread({
       keyboardVerticalOffset={Platform.OS === "android" ? nativeHeaderHeight : 0}
       style={{ flex: 1, backgroundColor: tokens.background, paddingHorizontal: 20 }}
     >
+      {showWork ? (
+        <View style={{ paddingTop: overlayHeight }}>
+          <WorkProgress botId={botId} />
+        </View>
+      ) : null}
       {error && error !== "platform_model_forbidden" ? (
         <Text style={{ color: tokens.mutedForeground, marginTop: headerHeight + 28 }}>
           {showingSaved ? t("Couldn't refresh — showing the last loaded messages.") : error}

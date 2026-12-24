@@ -1001,6 +1001,15 @@ export const McpServerHealthSchema = z.object({
 });
 export type McpServerHealth = z.infer<typeof McpServerHealthSchema>;
 
+export const McpServerTelemetrySchema = z.object({
+  calls24h: z.number().int().nonnegative(),
+  succeeded24h: z.number().int().nonnegative(),
+  failed24h: z.number().int().nonnegative(),
+  avgLatencyMs: z.number().int().nonnegative().nullable(),
+  lastCalledAt: z.string().nullable(),
+});
+export type McpServerTelemetry = z.infer<typeof McpServerTelemetrySchema>;
+
 export const McpDiscoveredToolSchema = z.object({
   name: z.string(),
   description: z.string(),
@@ -1049,6 +1058,7 @@ export const McpServerSchema = z.object({
   oauthStatus: z.enum(["none", "connected", "reconnect", "unknown"]),
   stdioOAuthConfigured: z.boolean().optional(),
   health: McpServerHealthSchema.optional(),
+  telemetry: McpServerTelemetrySchema.optional(),
   enabled: z.boolean(),
   verbatimResults: z.boolean().default(false),
   allowServerGuidance: z.boolean().default(false),

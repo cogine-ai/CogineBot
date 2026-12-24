@@ -54,7 +54,7 @@ async function runRoutine(
     setupFailures?: number;
     onRunStarted?: () => void;
     modelId?: string;
-    trigger?: "user" | "bot_message";
+    trigger?: "user" | "bot_message" | "messaging";
     runtimeError?: Error;
     notifyOnFinish?: boolean;
     secrets?: string[];
@@ -527,6 +527,51 @@ describe("run computer provisioning", () => {
       );
     },
   );
+
+  it.each([
+    ["bot_message", () => new ComputerRecoveryRequiredError()],
+    ["bot_message", () => new SandboxUnavailableError()],
+    ["messaging", () => new ComputerRecoveryRequiredError()],
+    ["messaging", () => new SandboxUnavailableError()],
+  ] as const)(
+    "fails fast for %s triggers when computer start requires recovery or fails after opening model stream",
+    async (trigger, failure) => {
+      provisionComputer.mockRejectedValueOnce(failure());
+      const run = await runRoutine([{ name: "list_files", args: { path: "" } }], {
+        trigger,
+        onRunStarted: vi.fn(),
+      });
+      expect(run.runtimeRun).toHaveBeenCalledOnce();
+      expect(run.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          outcome: "failed",
+          partialText: "I couldn't start the computer. Please try again when it's available.",
+        }),
+      );
+      expect(run.enqueue).not.toHaveBeenCalledWith(
+        expect.objectContaining({ name: "run.continue" }),
+      );
+    },
+  );
+
+  it("does not schedule futile routine retries when the computer needs recovery", async () => {
+    provisionComputer.mockRejectedValueOnce(new ComputerRecoveryRequiredError());
+    const f = await runRoutine([{ name: "read_file", args: { path: "report.txt" } }], {
+      onRunStarted: vi.fn(),
+    });
+    expect(f.runtimeRun).toHaveBeenCalledOnce();
+    expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        outcome: "failed",
+        unstartedComputerToolId: "exec-0",
+        failureNotice:
+          "I couldn't run this routine because the computer needs recovery before it can be started.",
+      }),
+    );
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("retryRoutine", true);
+    expect(f.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
+    expect(f.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "routine.retry" }));
+  });
 
   it("preserves a provider start limit as safe computer retry advice", async () => {
     const failure = new SandboxRateLimitError({

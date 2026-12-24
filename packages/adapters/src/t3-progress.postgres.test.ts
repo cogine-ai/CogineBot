@@ -291,7 +291,7 @@ describePostgres(
       };
       const events = createThreadEvents(prisma);
 
-      const bindingId = await recordT3ThreadBinding(
+      const registration = await recordT3ThreadBinding(
         { prisma, jobs, events },
         {
           spaceId: id,
@@ -308,6 +308,7 @@ describePostgres(
           },
         },
       );
+      const bindingId = registration?.id;
       expect(bindingId).toBeTruthy();
       await prisma.t3ThreadBinding.update({
         where: { id: bindingId! },

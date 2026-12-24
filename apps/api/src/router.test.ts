@@ -1159,6 +1159,44 @@ describe("platform model target send authorization", () => {
     },
   );
 
+  it.each(["screen question", "image edit"])(
+    "rejects %s requests without a model before accepting the attachment",
+    async (kind) => {
+      const f = targetSendFixture("missing-secret");
+      const deps = {
+        ...f.deps,
+        env: { ...f.deps.env, platformModelAllowlist: [], deploymentModelConfigured: false },
+      };
+      const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+      const send =
+        kind === "screen question"
+          ? client.threads.askAboutScreen({
+              botId: f.bot.id,
+              threadId: f.bot.thread.id,
+              question: "What is this?",
+              contentBase64:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              clientNonce: "screen-crop",
+            })
+          : client.threads.send({
+              botId: f.bot.id,
+              replyToMessageId: "original",
+              imageHandling: "confirm",
+              imageEdit: {
+                artifactId: "original-image",
+                marks: [{ kind: "pin", points: [{ x: 200, y: 300 }], note: "Make it larger" }],
+              },
+              clientNonce: "marked-image",
+            });
+      await expect(send).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Connect a model to start a run.",
+      });
+      expect(f.createMessage).not.toHaveBeenCalled();
+      expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
   it("accepts the message and posts model guidance when there is no deployment model", async () => {
     const f = targetSendFixture("missing-secret");
     const deps = {

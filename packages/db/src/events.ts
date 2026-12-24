@@ -9,6 +9,7 @@ import type { FinalizeRunInput, FinalizeRunResult } from "./events/finalize.js";
 import { finalizeRun } from "./events/finalize.js";
 import type {
   AnswerRunInput,
+  EditOutgoingDraft,
   FinalizeComputerControlReleaseInput,
   FinalizeComputerControlReleaseResult,
   PauseRunForInput,
@@ -175,6 +176,7 @@ export function createThreadEvents(
     catchUpMs?: number;
     runSecretWriter?: RunSecretWriter;
     resolveApprovalBatch?: ResolveApprovalBatch;
+    editOutgoingDraft?: EditOutgoingDraft;
   } = {},
 ): ThreadEvents {
   return {
@@ -187,6 +189,7 @@ export function createThreadEvents(
         realtime,
         options.runSecretWriter,
         options.resolveApprovalBatch,
+        options.editOutgoingDraft,
       ),
     append: (input) => appendEvent(prisma, input, realtime),
     claimSteering: (input) => claimSteering(prisma, input),

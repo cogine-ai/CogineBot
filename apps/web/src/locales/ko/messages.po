@@ -2427,6 +2427,22 @@ msgid "Denied"
 msgstr "거부됨"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "받는 사람"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "제목"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "승인 후 보내기"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "승인됨"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "거부"
 
@@ -8425,6 +8441,61 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "채팅 멀티모달 (/v1/chat/completions)"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "사각형"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "수정 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "수정 요청을 보내지 못했습니다. 다시 시도하세요."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "그리기"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "이미지 편집"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "수정 사항"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "영역 표시"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "이미지에 표시한 후 각 수정 사항을 설명하세요."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "핀 놓기"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "수정 {0} 삭제"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "수정 요청 보내기"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "현재 작업이 끝난 후 수정 요청을 다시 보내세요."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "무엇을 바꿀까요?"
 
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Point and Ask"

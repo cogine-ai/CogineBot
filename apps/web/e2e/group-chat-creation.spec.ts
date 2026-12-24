@@ -682,6 +682,51 @@ for (const entry of ["sidebar", "settings", "archive"] as const) {
   });
 }
 
+test("closing a draft skips the archived Bot while its reorder receipt is pending", async ({
+  page,
+}, testInfo) => {
+  const { chiefId, partnerId } = await openCompanions(page, "pending-order");
+  const composer = await selectRecipients(page, [chiefId, partnerId]);
+  const draft = "Save the current research notes.";
+  await composer.fill(draft);
+  const sidebar = page.getByTestId("bots-sidebar");
+  const committed = Promise.withResolvers<boolean>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/rpc/bots/reorder",
+    async (route) => {
+      const saved = await route.fetch();
+      committed.resolve(saved.ok());
+      await release.promise;
+      await route.fulfill({ response: saved });
+    },
+    { times: 1 },
+  );
+  const receipt = page.waitForResponse("**/rpc/bots/reorder");
+  try {
+    await sidebar.locator(`[data-roster-bot-id="${partnerId}"]`).focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    expect(await committed.promise).toBe(true);
+    await rpc(page, "bots/archive", { botId: chiefId });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(sidebar.locator(`[data-roster-bot-id="${chiefId}"]`)).toHaveCount(0);
+    await expect(page.getByTestId(`recipient-chip-${chiefId}`)).toHaveCount(0);
+    await expect(page.getByTestId(`recipient-chip-${partnerId}`)).toBeVisible();
+    await expect(composer).toHaveValue(draft);
+    await captureScreenshot(page, testInfo, "pending-reorder-current-recipients");
+    await page.getByTestId("chat-close").click();
+    await expect(page).toHaveURL(new RegExp(`/app/${partnerId}$`));
+    await expect(
+      page.getByRole("combobox", { name: "Message Researcher", exact: true }),
+    ).toBeVisible();
+    await captureScreenshot(page, testInfo, "pending-reorder-active-chat");
+  } finally {
+    release.resolve();
+  }
+  expect((await receipt).ok()).toBe(true);
+  await expect(page).toHaveURL(new RegExp(`/app/${partnerId}$`));
+});
+
 test("archiving a recipient keeps the draft and creates the group with its current companions", async ({
   page,
 }, testInfo) => {

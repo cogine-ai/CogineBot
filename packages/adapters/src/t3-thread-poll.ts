@@ -7,8 +7,8 @@ import type {
 } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import type { T3SessionInput } from "@rakazo/contracts";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { z } from "zod";
 import {
@@ -17,14 +17,18 @@ import {
   cloudEndpoint,
   cloudIdentity,
   cloudModeSetting,
+  eligibleCloudComputer,
 } from "./cloud-t3-mcp.js";
 import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { ActionRuleDispatchError, dispatchTransaction } from "./connector-dispatch.js";
 import type { T3ProgressState } from "./t3-progress.js";
 import { extractT3ProgressSnapshot, feedT3ProgressSignal } from "./t3-progress.js";
+import type { T3SendVerifier } from "./t3-thread-binding.js";
 import {
   applyT3Observation,
+  emptyT3Watch,
   observesDifferentWorkPoolRun,
+  reconcileT3Send,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import {
@@ -208,8 +212,8 @@ export type T3ReadDispatchCheck = (
 ) => Promise<void>;
 
 type T3ThreadReadOutcome =
-  | { ok: true; data: unknown }
-  | { ok: false; reason: string; blockedByRule?: true; paused?: true };
+  | { ok: true; data: unknown; serverRevision?: number }
+  | { ok: false; reason: string; blockedByRule?: true; paused?: true; computerOffline?: true };
 
 export type T3ThreadReader = (
   binding: T3ReadBinding,
@@ -249,10 +253,44 @@ export function createT3ThreadReader(deps: {
         return { ok: false, paused: true, reason: "Cloud T3 is disabled." };
       const bot = await deps.prisma.bot.findFirst({
         where: { id: binding.botId, userId: binding.userId, spaceId: binding.spaceId },
-        select: { computerId: true },
+        select: {
+          computerId: true,
+          ...(page && {
+            archivedAt: true,
+            computerSwitching: true,
+            deletionPending: true,
+            computer: {
+              select: {
+                state: true,
+                kind: true,
+                scope: true,
+                homeKey: true,
+                spaceId: true,
+                userId: true,
+                controlHolder: true,
+                stopRequestedAt: true,
+              },
+            },
+          }),
+        },
       });
       if (!bot?.computerId || cloudIdentity(binding.botId, bot.computerId).id !== server.id)
         return { ok: false, reason: "The dedicated T3 computer changed." };
+      // A session preview must not wake a computer or retry a known power state.
+      if (
+        page &&
+        bot.computer &&
+        (bot.computer.state === "suspended" || bot.computer.state === "stopped")
+      ) {
+        if (
+          bot.archivedAt ||
+          bot.computerSwitching ||
+          bot.deletionPending ||
+          !eligibleCloudComputer(bot.computer, binding)
+        )
+          return { ok: false, reason: "The dedicated T3 computer is unavailable." };
+        return { ok: false, computerOffline: true, reason: "Computer is not running." };
+      }
       computerId = bot.computerId;
     }
     const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -333,7 +371,7 @@ export function createT3ThreadReader(deps: {
           outcome =
             data === undefined
               ? { ok: false, reason: "The T3 server returned an error." }
-              : { ok: true, data };
+              : { ok: true, data, serverRevision: server.revision };
         }
       }
     } catch (error) {
@@ -348,6 +386,7 @@ export type T3PollDeps = {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "append" | "notify">;
   readThread: T3ThreadReader;
+  verifySend?: T3SendVerifier;
   /** True while the push stream is delivering changes, so reads only reconcile. */
   pushHealthy?: () => boolean;
   /** Optional post-completion deterministic verification & bounded auto-retry hook for Cloud T3. */
@@ -362,8 +401,19 @@ export type T3PollDeps = {
  */
 export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise<void> {
   const binding = await deps.prisma.t3ThreadBinding.findUnique({ where: { id: bindingId } });
-  if (!binding?.watching) return;
+  if (!binding) return;
   const now = Date.now();
+  if (!binding.watching) {
+    if (
+      deps.verifySend &&
+      binding.nextCheckAt &&
+      binding.nextCheckAt.getTime() <= now + 1000 &&
+      (!binding.controlLeaseUntil || binding.controlLeaseUntil.getTime() <= now)
+    ) {
+      await reconcileT3Send(deps, binding, deps.verifySend);
+    }
+    return;
+  }
   if (binding.nextCheckAt && binding.nextCheckAt.getTime() > now + 1000) {
     // Woken early, for instance by a replaced job; the row says when the next look is due.
     await deps.jobs
@@ -380,7 +430,9 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
           ...(binding.workPoolRunId && binding.runId && { workPoolT3RunId: binding.runId }),
         })
       : undefined;
-    if (observation && !observesDifferentWorkPoolRun(binding, observation)) {
+    const unconfirmed =
+      !binding.workPoolRunId && observation && emptyT3Watch(binding, observation) === "unconfirmed";
+    if (observation && !observesDifferentWorkPoolRun(binding, observation) && !unconfirmed) {
       const plannedWake = decideT3Wake(binding, observation).wake;
       let observedBindingAt = binding.updatedAt;
       if (plannedWake) {
@@ -388,6 +440,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
           deps.readThread,
           binding,
           observation.activeRunId ?? observation.latestRunId,
+          read.ok ? read.serverRevision : undefined,
         );
         if (complete) observation.messages = complete;
         else observation.messagesIncomplete = true;
@@ -489,13 +542,15 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
       await applyT3Observation(deps, bindingId, observation, {
         pushHealthy: deps.pushHealthy?.() ?? false,
         observedBindingAt,
+        serverRevision: read.ok ? read.serverRevision : undefined,
       });
-    } else if (!read.ok && read.paused) {
-      // An operator pause is not a failed read. Retain the watch and its idle hold.
-      const nextCheckAt = new Date(now + BASE_BACKOFF_MS);
+    } else if (unconfirmed || (!read.ok && read.paused)) {
+      // A healthy empty read is not a refusal. Reconcile slowly until the first run or
+      // an explicit stop, without consuming the budget for consecutive read failures.
+      const nextCheckAt = new Date(now + (unconfirmed ? MAX_BACKOFF_MS : BASE_BACKOFF_MS));
       const updated = await deps.prisma.t3ThreadBinding.updateMany({
         where: { id: bindingId, watching: true, updatedAt: binding.updatedAt },
-        data: { nextCheckAt },
+        data: { nextCheckAt, ...(unconfirmed && { errorCount: 0 }) },
       });
       if (updated.count)
         await deps.jobs
@@ -522,6 +577,7 @@ async function readWakeMessages(
   read: T3ThreadReader,
   binding: T3ReadBinding & { messagePosition: number | null; messageId: string | null },
   observedRunId: string | null,
+  serverRevision: number | undefined,
 ) {
   let cursor = binding.messagePosition ?? -1;
   const items: NonNullable<z.infer<typeof T3ThreadReadResult>["items"]> = [];
@@ -529,7 +585,7 @@ async function readWakeMessages(
   let characters = 0;
   while (!signal.aborted) {
     const page = await read(binding, { afterPosition: cursor, signal });
-    if (!page.ok) return undefined;
+    if (!page.ok || page.serverRevision !== serverRevision) return undefined;
     const parsed = T3ThreadReadResult.safeParse(page.data);
     if (!parsed.success || !parsed.data.items) return undefined;
     const { thread, hasMore, nextPosition } = parsed.data;
@@ -548,6 +604,7 @@ async function readWakeMessages(
             item: { id: item.itemId, position: item.position, offset },
             signal,
           });
+          if (chunk.ok && chunk.serverRevision !== serverRevision) return undefined;
           const next = chunk.ok ? T3ThreadReadResult.safeParse(chunk.data) : undefined;
           const part = next?.success
             ? next.data.items?.find(({ itemId }) => itemId === item.itemId)
@@ -602,13 +659,16 @@ async function recordFailedRead(
     const abandon =
       giveUp && !terminalWake && !(current.terminalRunId && isT3TerminalStatus(current.status));
     const reachable = abandon && (await lockReachableBinding(tx, current));
-    const wakeKey = `unreadable:${current.runId ?? "unknown"}`;
+    // Before the first run, each send can independently exhaust its recovery.
+    const wakeKey = `unreadable:${current.runId ?? `unknown:${current.controlSequence}`}`;
     const wakeRunId = reachable
       ? await createT3WakeRun(
           tx,
           current,
           t3WakeNonce(bindingId, wakeKey),
-          `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
+          !current.runId && current.controlSequence > current.appliedControlSequence
+            ? `T3 never confirmed a run on thread ${current.t3ThreadId}. The watch stopped. Its outcome is unknown.`
+            : `T3 thread ${JSON.stringify(current.title || current.t3ThreadId)} (${current.t3ThreadId}) could no longer be read. The watch stopped after repeated read failures. Its outcome is unknown.`,
         )
       : undefined;
     const nextCheckAt = !giveUp
@@ -679,7 +739,10 @@ export async function reconcileT3ThreadWatches(
 ): Promise<void> {
   const due = await runAsSystem("find T3 thread watches that are due", () =>
     deps.prisma.t3ThreadBinding.findMany({
-      where: { watching: true, nextCheckAt: { lte: new Date(Date.now() - 30_000) } },
+      where: {
+        OR: [{ watching: true }, { pendingSend: { not: Prisma.DbNull }, stoppedAt: { not: null } }],
+        nextCheckAt: { lte: new Date(Date.now() - 30_000) },
+      },
       orderBy: { nextCheckAt: "asc" },
       take: 100,
       select: { id: true },

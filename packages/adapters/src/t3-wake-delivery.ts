@@ -125,6 +125,7 @@ export async function createT3WakeRun(
   binding: DeliveryBinding,
   clientNonce: string,
   prompt: string,
+  serverRevision?: number | null,
 ): Promise<string | undefined> {
   return createOutboxWakeRun(tx, {
     ...binding,
@@ -132,6 +133,7 @@ export async function createT3WakeRun(
     prompt,
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     peerRequestRunId: binding.requestRunId,
+    t3WakeServerRevision: serverRevision,
     ownerMessageIds: binding.ownerMessageIds,
     holdingId: binding.holdingId,
     ...(binding.workPoolRunId
@@ -248,6 +250,7 @@ export async function settleT3WakeDelivery(
             status: true,
             error: true,
             workPoolFinalText: true,
+            t3WakeServerRevision: true,
             completedAt: true,
             updatedAt: true,
             task: { select: { prompt: true } },
@@ -322,7 +325,13 @@ export async function settleT3WakeDelivery(
     const attempt = binding.wakeAttempts + 1;
     const nonce = t3WakeAttemptNonce(binding.id, key, attempt);
     const prompt = await redeliveryPrompt(tx, binding, key, carrier.task.prompt);
-    const wakeRunId = await createT3WakeRun(tx, binding, nonce, prompt);
+    const wakeRunId = await createT3WakeRun(
+      tx,
+      binding,
+      nonce,
+      prompt,
+      carrier.t3WakeServerRevision,
+    );
     const retry =
       wakeRunId ??
       (

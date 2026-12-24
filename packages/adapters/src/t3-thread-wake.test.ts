@@ -873,6 +873,16 @@ describe("executor messages", () => {
     expect(plan.patch).toEqual({ messagePosition: 8, messageId: "m-8" });
   });
 
+  it("preserves a send boundary across running reads that omit the sent message", () => {
+    const sent = { messagePosition: null, messageId: "m-sent" };
+    const summary = readT3ThreadObservation({
+      source: "read",
+      read: { thread: { threadId: "t", status: "running", activeRunId: "run-1" } },
+    })!;
+    expect(decideT3Messages(sent, summary, idle)).toEqual({ patch: sent });
+    expect(decideT3Messages(sent, read([say(7, "New output")]), idle)).toEqual({ patch: sent });
+  });
+
   it("counts what follows the Bot's own message after it sent the executor back", () => {
     const plan = decideT3Messages(
       { messagePosition: null, messageId: "m-sent" },

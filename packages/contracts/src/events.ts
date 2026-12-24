@@ -3,7 +3,9 @@ import { botSecretDestinationSchema, LoginFieldLabels } from "./bot-secrets.js";
 import { BotSettingsCardSchema } from "./bot-settings.js";
 import { HistorySourceReferencesSchema } from "./history.js";
 import { Id } from "./ids.js";
+import { ImageEditsSchema } from "./image-edits.js";
 import { McpTransportSchema } from "./mcp.js";
+import { OutgoingDraft } from "./outgoing-draft.js";
 import { PAGE_TITLE_MAX_LENGTH, PageTextContextSchema, PageVersionSchema } from "./pages.js";
 
 export const ProductEventType = z.enum([
@@ -117,6 +119,7 @@ const AskMessageBlock = z.object({
   detail: z.string().optional(),
   /** Full displayable arguments for this approval effect. The client reveals them on demand. */
   approvalDetails: z.string().optional(),
+  outgoingDraft: OutgoingDraft.optional(),
   /** This approval requires the full detail to be available on screen. */
   reviewMode: z.literal("screen").optional(),
   input: z.enum(["text", "secret"]).optional(),
@@ -293,6 +296,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("image"),
+    imageEdits: ImageEditsSchema.optional(),
     imageHandling: z.literal("confirm").optional(),
     artifactId: Id,
     mimeType: z.string(),

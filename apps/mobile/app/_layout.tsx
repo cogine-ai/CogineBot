@@ -10,7 +10,7 @@ import * as ScreenOrientation from "expo-screen-orientation";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -35,6 +35,8 @@ import { loadAppearancePreference, mobileTokens } from "../lib/appearance";
 import { replaceWithSignIn } from "../lib/auth-routing";
 import { loadAvatarStyle } from "../lib/avatar-style";
 import { bootstrapI18n, useI18n } from "../lib/i18n";
+import type { ImagePreview } from "../lib/image-preview";
+import { ImagePreviewContext } from "../lib/image-preview";
 import { loadLinkFavicon } from "../lib/link-favicons";
 import {
   configureForegroundNotifications,
@@ -72,6 +74,7 @@ function ChatContentProviders({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  const imagePreview = useRef<ImagePreview | null>(null);
   const endpoint = useSyncExternalStore(subscribeApiBase, currentApiBase, currentApiBase);
   const linkFavicons = useMemo<LinkFavicons>(
     () => ({ endpoint, load: (origin) => loadLinkFavicon(origin, endpoint), globe: <LinkGlobe /> }),
@@ -85,7 +88,9 @@ function ChatContentProviders({
       <RemoteImagesContext.Provider value={loadRemoteImages}>
         <LinkFaviconsContext.Provider value={linkFavicons}>
           <MermaidDiagramContext.Provider value={MermaidDiagram}>
-            {children}
+            <ImagePreviewContext.Provider value={imagePreview}>
+              {children}
+            </ImagePreviewContext.Provider>
           </MermaidDiagramContext.Provider>
         </LinkFaviconsContext.Provider>
       </RemoteImagesContext.Provider>
@@ -269,6 +274,15 @@ export default function Layout() {
                     options={glassHeaderOptions(t("Chat settings"))}
                   />
                   <Stack.Screen name="bot-profile" options={glassHeaderOptions(t("Profile"))} />
+                  <Stack.Screen
+                    name="peer-chat"
+                    options={glassHeaderOptions(t("Collaboration chat"))}
+                  />
+                  <Stack.Screen name="on-hand" options={glassHeaderOptions(t("On hand"))} />
+                  <Stack.Screen name="holding" options={glassHeaderOptions(t("Task details"))} />
+                  <Stack.Screen name="t3-session" options={glassHeaderOptions(t("T3 session"))} />
+                  <Stack.Screen name="board" options={glassHeaderOptions(t("Task board"))} />
+                  <Stack.Screen name="ticket" options={glassHeaderOptions(t("Ticket"))} />
                   <Stack.Screen name="thread" options={{ title: t("Thread") }} />
                   <Stack.Screen name="routine" options={glassHeaderOptions(t("Routine"))} />
                   <Stack.Screen name="computer" options={{ title: t("Computer") }} />

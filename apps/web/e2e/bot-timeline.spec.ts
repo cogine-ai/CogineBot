@@ -67,6 +67,7 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     const title = "Review checkout retry";
     const initialStage = "I’m checking the checkout retry with a clean cart.";
     const nextStage = "The retry is ready for a second review.";
+    const unverified = "The checkout retry could not be verified.";
     await page.clock.install({ time: at(44) });
     const {
       item,
@@ -168,7 +169,9 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
           kind: "bot_message_received",
           fromBotId: peerId,
           fromBotName: "Chief",
-          text: "The retry now stops after checkout completes.",
+          text: unverified,
+          intent: "result",
+          outcomeUnknown: true,
         },
       ]);
       const lastText = await add(
@@ -277,6 +280,9 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await toggle.click();
     await expect(chip(secondSend.id)).toBeVisible();
 
+    const unknown = transcript.getByRole("button", { name: "Message from Chief. Result unknown" });
+    await expect(unknown).toBeVisible();
+    await expect(transcript.getByText(unverified)).toHaveCount(0);
     await expect(chip(firstSend.id)).toHaveAccessibleName("Messaged Chief. Replied 13:18");
     await expect(chip(secondSend.id)).toHaveAccessibleName("Messaged Chief. Waiting for reply");
     await expect(chip(thirdSend.id)).toHaveAccessibleName("Messaged Chief. Done");
@@ -305,9 +311,17 @@ test("a Bot conversation groups runs, scopes receipts, and keeps failures", asyn
     await expect(transcript.getByText(/Worked for|Woke as planned/)).toHaveCount(0);
     await expect(transcript.getByText("Private exchange body in the side panel.")).toHaveCount(0);
     await captureScreenshot(page, testInfo, "bot-timeline-working");
+    await unknown.click();
+    const exchange = page.getByTestId("peer-conversation-view");
+    await expect(exchange.getByText(unverified)).toBeVisible();
+    await expect(transcript.getByText(unverified)).toHaveCount(0);
+    await expect(unknown).toBeInViewport();
+    await captureScreenshot(page, testInfo, "peer-result-unknown");
+    await unknown.click();
+    await expect(exchange).toHaveCount(0);
 
     await chip(secondSend.id).click();
-    await expect(page.getByTestId("peer-conversation-view")).toBeVisible();
+    await expect(exchange).toBeVisible();
     await captureScreenshot(page, testInfo, "bot-timeline-peer-panel");
     await chip(secondSend.id).click();
 

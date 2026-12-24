@@ -5,6 +5,7 @@ import sharp from "sharp";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { findTools, partitionTools } from "../builtin-tool-bridge.js";
 import { selectBuiltinToolsForRun } from "../executor/model-request.js";
+import { imageEditGuide, imageEditPrompt } from "./edit-guide.js";
 import {
   executeImageGeneration,
   imageEffectClientNonce,
@@ -623,6 +624,38 @@ describe("provider adapters and boundary verification", () => {
   });
 });
 
+describe("image edit references", () => {
+  it("uses the displayed orientation of phone photos without baking notes into the guide", async () => {
+    const bytes = await sharp(samplePngBytes).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+    const original = { bytes, mimeType: "image/jpeg" as const };
+    const pin = { kind: "pin" as const, points: [{ x: 750, y: 250 }], note: "A" };
+    const { reference, aspectRatio } = await imageEditGuide(original, [pin]);
+    expect(aspectRatio).toBe("3:4");
+    expect(reference.bytes).toEqual(
+      (await imageEditGuide(original, [{ ...pin, note: "<not-an-svg-element>" }])).reference.bytes,
+    );
+    const { data, info } = await sharp(reference.bytes)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect(info.width / info.height).toBeCloseTo(0.75);
+    const blackRing = ((info.height / 4) * info.width + (3 * info.width) / 4 - 12) * 3;
+    expect([...data.slice(blackRing, blackRing + 3)]).toEqual([0, 0, 0]);
+  });
+  it("describes the whole area of a closed stroke, even if its endpoints meet", () => {
+    const start = { x: 250, y: 450 };
+    expect(
+      imageEditPrompt("Edit", [
+        {
+          kind: "stroke",
+          points: [start, { x: 500, y: 200 }, { x: 700, y: 600 }, start],
+          note: "Clear the center",
+        },
+      ]),
+    ).toContain("1. stroke bounds (250,200) to (700,600): Clear the center");
+  });
+});
+
 describe("runGenerateImageTool security, versioning, budget, and crash recovery", () => {
   function makeMockStore() {
     const blobs = new Map<string, Uint8Array>();
@@ -646,6 +679,134 @@ describe("runGenerateImageTool security, versioning, budget, and crash recovery"
     };
     return { artifacts, blobs };
   }
+
+  it("sends the explicitly marked original and a separate numbered guide, even if a newer image arrived", async () => {
+    const { artifacts, blobs } = makeMockStore();
+    blobs.set("old", samplePngBytes);
+    const lookup = vi.fn().mockResolvedValue({
+      id: "old",
+      version: 1,
+      name: "old.png",
+      mimeType: "image/png",
+      storageKey: "old",
+      size: samplePngBytes.length,
+      userId: "user",
+    });
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      artifact: {
+        findFirst: lookup,
+        create: vi.fn().mockResolvedValue({
+          id: "new-version",
+          version: 2,
+          name: "old.png",
+          mimeType: "image/png",
+        }),
+      },
+      externalEffect: { count: vi.fn().mockResolvedValue(0) },
+      message: {
+        findMany: vi.fn().mockResolvedValue([{ blocks: [{ kind: "image", artifactId: "new" }] }]),
+      },
+      usageRecord: { createMany: vi.fn().mockResolvedValue({ count: 1 }), create: vi.fn() },
+    };
+    const calls: FormData[] = [];
+    const target = resolveImageTargetFromSecret({
+      provider: "openai",
+      credentialId: "key",
+      apiKey: "test",
+    })!;
+    const ctx = {
+      deps: {
+        artifacts,
+        prisma: {
+          ...tx,
+          $transaction: vi.fn(async (work: (db: typeof tx) => Promise<unknown>) => work(tx)),
+        } as never,
+        fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          calls.push(init?.body as FormData);
+          return Response.json({ data: [{ b64_json: samplePngBase64 }] });
+        }) as typeof fetch,
+      },
+      run: { id: "edit", spaceId: "space", userId: "user", threadId: "chat", trigger: "user" },
+      target,
+      bot: { id: "bot" },
+      thread: { groupId: null },
+      sourceMessageBlocks: [
+        {
+          kind: "image" as const,
+          artifactId: "old",
+          name: "old.png",
+          mimeType: "image/png",
+          imageEdits: [
+            {
+              kind: "box" as const,
+              points: [
+                { x: 250, y: 250 },
+                { x: 750, y: 750 },
+              ],
+              note: "Only change the middle",
+            },
+          ],
+        },
+      ],
+      secrets: [],
+      isTainted: async () => false,
+      claimedApproval: false,
+      executionId: "one",
+      lease: { owner: "worker", fence: 1 },
+      context: {
+        operationId: "op",
+        traceId: "tr",
+        spaceId: "space",
+        userId: "user",
+        botId: "bot",
+        signal: new AbortController().signal,
+      },
+    };
+    const args = {
+      prompt: "Rework this",
+      name: "old.png",
+      references: [{ kind: "latest_thread_image" }],
+    };
+    const result = await runGenerateImageTool(ctx, args);
+    expect(result).toMatchObject({
+      ok: true,
+      version: 2,
+      attached: true,
+      artifactId: "new-version",
+    });
+    expect(tx.artifact.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ rootArtifactId: "old", version: 2 }),
+    });
+    expect(blobs.get("old")).toEqual(samplePngBytes);
+    expect(blobs.size).toBe(2);
+    expect(tx.message.findMany).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "old" }) }),
+    );
+    expect(calls).toHaveLength(1);
+    const images = calls[0]!.getAll("image[]") as File[];
+    expect(images).toHaveLength(2);
+    expect(new Uint8Array(await images[0]!.arrayBuffer())).toEqual(samplePngBytes);
+    const guide = sharp(Buffer.from(await images[1]!.arrayBuffer()));
+    const { data, info } = await guide.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect(info.width / info.height).toBeCloseTo(4 / 3);
+    const edge = (Math.round(info.height / 2) * info.width + Math.round(info.width / 4)) * 3;
+    expect([...data.slice(edge, edge + 3)]).not.toEqual([31, 77, 59]);
+    expect([...data.slice(0, 3)]).toEqual([31, 77, 59]);
+    expect(calls[0]!.get("prompt")).toContain("Only change the middle");
+    expect(calls[0]!.get("size")).toBe("1536x1024");
+    expect(
+      await runGenerateImageTool(
+        { ...ctx, isTainted: async () => true },
+        { prompt: "no reference" },
+      ),
+    ).toMatchObject({ error: expect.stringMatching(/untrusted/i) });
+    expect(
+      await runGenerateImageTool({ ...ctx, secrets: ["Only change the middle"] }, args),
+    ).toMatchObject({ error: expect.stringMatching(/protected credential/i) });
+    expect(calls).toHaveLength(1);
+  });
 
   it("blocks secret exfiltration, blocks tainted reference forwarding, enforces 4-image cap, and recovers committed receipts", async () => {
     const { artifacts } = makeMockStore();

@@ -74,6 +74,7 @@ export async function createOutboxWakeRun(
     origin?: string;
     holdingId?: string | null;
     workPoolSourceRunId?: string | null;
+    t3WakeServerRevision?: number | null;
     peerRequestRunId?: string | null;
     ownerMessageIds?: string[];
     workPoolScope?: string | null;
@@ -110,6 +111,7 @@ export async function createOutboxWakeRun(
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
       ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
       clientNonce: input.clientNonce,
+      t3WakeServerRevision: input.t3WakeServerRevision,
     },
   });
   return run.id;
@@ -188,6 +190,7 @@ export async function postStallNoticeInTransaction(
   tx: Prisma.TransactionClient,
   target: WakeDeliveryTarget,
   text: string,
+  clientNonce?: string,
 ): Promise<{ threadId: string; seq: number }> {
   const blocks = [{ kind: "text" as const, text }];
   const message = await createThreadMessageInTransaction(tx, {
@@ -195,6 +198,7 @@ export async function postStallNoticeInTransaction(
     botId: target.botId,
     role: "bot",
     blocks,
+    clientNonce,
     markUnread: true,
   });
   const event = await appendEventInTransaction(tx, {

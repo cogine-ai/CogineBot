@@ -1033,3 +1033,100 @@ describe("deliverMessagingOutbound retry enqueue failure", () => {
     ]);
   });
 });
+
+describe("mirrorMessagingOutbound waiting_input notices", () => {
+  it("mirrors concise DM notices for pending ask and mcp_approval cards without leaking details", async () => {
+    const deps = createDeps({
+      run: {
+        ...messagingRun,
+        status: "waiting_input",
+      },
+      messages: [
+        {
+          id: "m-ask-1",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Review before web_fetch",
+              site: "dotfizz.design",
+              detail: "url: https://dotfizz.design/?token=secret",
+            },
+          ],
+        },
+        {
+          id: "m-ask-secret",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              reviewMode: "screen",
+              text: "Review before secret_request",
+              site: "secret.internal",
+              detail: "credential: prod_api_key body: sensitive",
+            },
+          ],
+        },
+        {
+          id: "m-ask-mcp",
+          blocks: [
+            {
+              kind: "mcp_approval",
+              status: "pending",
+              name: "DeepWiki",
+            },
+          ],
+        },
+      ],
+    });
+
+    await mirrorMessagingOutbound(deps, "run-1");
+    // Re-running mirror is idempotent via ask:<messageId>.
+    await mirrorMessagingOutbound(deps, "run-1");
+
+    expect(deps.rows).toHaveLength(3);
+    expect(deps.rows[0]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-1",
+      body: expect.stringContaining("Review before web_fetch (dotfizz.design)"),
+    });
+    expect(String(deps.rows[0]!.body)).not.toContain("token=secret");
+    expect(deps.rows[0]!.body).toContain("CANCEL");
+    expect(deps.rows[1]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-secret",
+      body: expect.stringContaining("Review before secret_request"),
+    });
+    expect(String(deps.rows[1]!.body)).not.toContain("prod_api_key");
+    expect(String(deps.rows[1]!.body)).not.toContain("secret.internal");
+    expect(deps.rows[2]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-mcp",
+      body: expect.stringContaining("DeepWiki"),
+    });
+  });
+
+  it("mirrors pending mcp_approval notices on completed messaging runs and ignores answered asks", async () => {
+    const deps = createDeps({
+      run: { ...messagingRun, status: "completed" },
+      messages: [
+        {
+          id: "m-answered",
+          blocks: [{ kind: "ask", status: "answered", text: "Old prompt" }],
+        },
+        {
+          id: "m-mcp-complete",
+          blocks: [{ kind: "mcp_approval", name: "Linear" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-1");
+    expect(deps.rows).toHaveLength(1);
+    expect(deps.rows[0]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-mcp-complete",
+      body: expect.stringContaining("approve Linear MCP access"),
+    });
+    expect(String(deps.rows[0]!.body)).not.toContain("CANCEL");
+  });
+});

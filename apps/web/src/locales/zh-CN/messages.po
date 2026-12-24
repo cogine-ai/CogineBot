@@ -2505,6 +2505,22 @@ msgid "Denied"
 msgstr "已拒绝"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "发给"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "主题"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "批准并发送"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "已批准"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "拒绝"
 
@@ -9841,6 +9857,77 @@ msgstr "一键启用飞书 MCP"
 #: src/components/integrations/AppBundleDetail.tsx
 msgid "Or connect a custom MCP bridge URL"
 msgstr "或连接自定义 MCP 桥接地址"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "24h: {0, plural, one {# call} other {# calls}}"
+msgstr "24 小时：{0} 次调用"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{successRate}% ok"
+msgstr "成功率 {successRate}%"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{0} failed"
+msgstr "{0} 次失败"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "avg {latencyLabel}"
+msgstr "平均 {latencyLabel}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "框选"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "发送失败，请重试。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "手绘"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "编辑图片"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "修改要求"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "标记区域"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "在图上标记，再逐项写下修改要求。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "打点"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "删除修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "发送修改"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "请等当前任务完成后再发送修改。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "这里想怎么改？"
 
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Point and Ask"

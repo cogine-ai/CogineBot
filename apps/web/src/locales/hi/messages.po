@@ -2427,6 +2427,22 @@ msgid "Denied"
 msgstr "अस्वीकृत"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "प्राप्तकर्ता"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "विषय"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "मंज़ूर करके भेजें"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "मंज़ूर किया गया"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "अस्वीकार करें"
 
@@ -8425,6 +8441,61 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "चैट मल्टीमॉडल (/v1/chat/completions)"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "बॉक्स"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "बदलाव {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "बदलाव नहीं भेज सके। फिर से कोशिश करें।"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "ड्रॉ करें"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "इमेज संपादित करें"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "बदलाव"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "क्षेत्र चुनें"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "इमेज पर निशान लगाएँ, फिर हर बदलाव का विवरण दें।"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "पिन लगाएँ"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "बदलाव {0} हटाएँ"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "बदलाव भेजें"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "मौजूदा काम पूरा होने के बाद अपने बदलाव फिर से भेजें।"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "क्या बदलना है?"
 
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Point and Ask"

@@ -120,7 +120,9 @@ describe("ticket caller identity", () => {
         ),
       },
       ticket: {
-        findFirst: vi.fn(async () => ({ ...ticket })),
+        findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
+          where.id === ticket.id ? { ...ticket } : null,
+        ),
         update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           Object.assign(ticket, data);
           return { ...ticket };
@@ -140,7 +142,7 @@ describe("ticket caller identity", () => {
       } as unknown as RouterDeps),
       { context: { actor } },
     );
-    return { client, changes, ticket };
+    return { client, changes, ticket, prisma };
   }
 
   it("moves an existing shared ticket using the authenticated caller", async () => {
@@ -170,6 +172,33 @@ describe("ticket caller identity", () => {
     ]);
   });
 
+  it("hides missing and inaccessible tickets on detail and comment reads", async () => {
+    const { client } = fixture();
+    await expect(client.tickets.get({ id: "missing" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(client.tickets.comments({ ticketId: "missing" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("does not turn database failures into missing resources", async () => {
+    const { client, prisma } = fixture();
+    const failure = new Error("Database unavailable");
+    prisma.bot.findFirst.mockRejectedValueOnce(failure);
+    await expect(client.tickets.update({ id: "ticket-1", assigneeBotId: "own-bot" })).rejects.toBe(
+      failure,
+    );
+  });
+
+  it("refuses creation with another member's bot before notifying the board", async () => {
+    const f = fixture();
+    await expect(
+      f.client.tickets.create({ title: "Launch", assigneeBotId: "foreign-bot" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(f.changes).toEqual([]);
+  });
+
   it("refuses another member's bot without changing or notifying the ticket", async () => {
     const f = fixture();
     await expect(
@@ -178,7 +207,7 @@ describe("ticket caller identity", () => {
         assigneeBotId: "foreign-bot",
         userId: "another-member",
       } as never),
-    ).rejects.toBeDefined();
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(f.ticket.assigneeBotId).toBe("old-bot");
     expect(f.changes).toEqual([]);
   });

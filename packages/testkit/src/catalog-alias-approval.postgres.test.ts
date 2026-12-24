@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AdapterContext } from "@rakazo/adapter-kit";
 import { ComposioEmulator, NativeConnectorProvider } from "@rakazo/adapters";
-import type { ModelCredential } from "@rakazo/contracts";
-import { NativeConfigInputSchema } from "@rakazo/contracts";
+import type { ModelCredential, OutgoingDraft } from "@rakazo/contracts";
+import { NativeConfigInputSchema, outgoingDraftAnswer } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import { FIND_TOOL, USE_TOOL } from "../../adapters/src/builtin-tool-bridge.js";
 import { connectionAuthorizationRevision } from "../../adapters/src/connector-account-binding.js";
 import { CALENDAR_SCOPES } from "../../adapters/src/native-connectors/config.js";
+import { GOOGLE_NATIVE_APPS } from "../../adapters/src/native-connectors/google.js";
 import {
   restoreTurnCheckpoint,
   serializeTurnCheckpoint,
@@ -21,8 +22,9 @@ import { startModelEmulator } from "./model-emulator.js";
 
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 const origin = "http://127.0.0.1:5173";
-const action = "calendar.events.create";
 const modelKey = "synthetic-catalog-model-key";
+const email = { to: ["team@example.test"], subject: "Schedule", text: "See you Monday." };
+const finalText = "See you Tuesday at 10.";
 const approved = {
   calendarId: "primary",
   sendUpdates: "none",
@@ -33,6 +35,8 @@ const approved = {
   },
 };
 const cases = [
+  { mode: "edit-draft", separator: ":" },
+  { mode: "deny-draft", separator: ":" },
   { mode: "allow", separator: ":" },
   { mode: "revoke", separator: "/" },
   { mode: "block", separator: ":" },
@@ -49,7 +53,13 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
   it.each(cases)(
     "$mode keeps the approved account and arguments through unified 2-hop find_tool/use_tool ($separator)",
     async ({ mode }) => {
-      const allowed = mode === "allow" || mode === "same-labels";
+      const edit = mode === "edit-draft" || mode === "deny-draft";
+      const deny = mode === "deny-retry" || mode === "deny-draft";
+      const action = edit ? "gmail.messages.send" : "calendar.events.create";
+      const appId = edit ? "gmail" : "google-calendar";
+      const scopes = edit ? [...GOOGLE_NATIVE_APPS.gmail.scopes] : [...CALENDAR_SCOPES];
+      const proposed = edit ? { message: email } : approved;
+      const allowed = mode === "allow" || mode === "same-labels" || mode === "edit-draft";
       const labelA = "Work/一";
       const labelB = mode === "same-labels" ? labelA : "Personal";
       const connections: string[] = [];
@@ -58,12 +68,14 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
       let siblingToolNames: string[] = [];
       const unapprovedArguments = () => ({
         name: approvedToolName,
-        arguments: {
-          ...approved,
-          event: { ...approved.event, summary: "Unapproved replacement" },
-        },
+        arguments: edit
+          ? { message: { ...email, to: ["other@example.test"] } }
+          : {
+              ...approved,
+              event: { ...approved.event, summary: "Unapproved replacement" },
+            },
       });
-      const expectsThirdModelTurn = allowed || mode === "block" || mode === "deny-retry";
+      const expectsThirdModelTurn = allowed || mode === "block" || deny;
       const steps: ModelEmulatorStep[] = [
         {
           expect(request) {
@@ -92,14 +104,16 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
             // Distinct canonical tool names even when two accounts share the exact same display label.
             expect(new Set(foundNames).size).toBe(foundNames.length);
             const target = found.tools.find((tool) => tool.name === approvedToolName);
-            expect(target?.inputSchema).toHaveProperty("properties.event");
+            expect(target?.inputSchema).toHaveProperty(
+              edit ? "properties.message" : "properties.event",
+            );
             expect(mutations).toEqual([]);
           },
           response: () => ({
             type: "tool",
             id: "initial-mutation",
             name: USE_TOOL,
-            arguments: { name: approvedToolName, arguments: approved },
+            arguments: { name: approvedToolName, arguments: proposed },
           }),
         },
         ...(expectsThirdModelTurn
@@ -124,12 +138,24 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
                     expect(result).toContain('"outcome":"succeeded"');
                     expect(mutations).toHaveLength(1);
                     expect(mutations[0]!.token).toBe("Bearer synthetic-native-a");
-                    expect(mutations[0]!.body).toMatchObject(approved.event);
-                    expect(mutations[0]!.body.summary).not.toBe("Unapproved replacement");
+                    if (edit) {
+                      const mime = Buffer.from(
+                        String(mutations[0]!.body.raw),
+                        "base64url",
+                      ).toString();
+                      const [headers, encoded] = mime.split("\r\n\r\n");
+                      expect(headers).toContain("From: a@example.test");
+                      expect(headers).toContain("To: team@example.test");
+                      expect(headers).toContain("Subject: Schedule");
+                      expect(Buffer.from(encoded!, "base64").toString()).toBe(finalText);
+                    } else {
+                      expect(mutations[0]!.body).toMatchObject(approved.event);
+                      expect(mutations[0]!.body.summary).not.toBe("Unapproved replacement");
+                    }
                   } else if (mode === "block") {
                     expect(result).toContain("action_rule_blocked");
                     expect(mutations).toEqual([]);
-                  } else if (mode === "deny-retry") {
+                  } else if (deny) {
                     expect(result).toContain("The user denied this action");
                     expect(mutations).toEqual([]);
                   }
@@ -196,12 +222,27 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
                   refresh_token: `synthetic-refresh-${code}`,
                   token_type: "Bearer",
                   expires_in: 3600,
-                  scope: CALENDAR_SCOPES.join(" "),
+                  scope: scopes.join(" "),
                 });
               }
               if (url.href === "https://openidconnect.googleapis.com/v1/userinfo") {
                 const code = headers.get("authorization")?.split("-").at(-1);
-                return Response.json({ sub: `synthetic-subject-${code}`, name: `Account ${code}` });
+                return Response.json({
+                  sub: `synthetic-subject-${code}`,
+                  name: `Account ${code}`,
+                  ...(edit && { email: `${code}@example.test`, email_verified: true }),
+                });
+              }
+              if (
+                edit &&
+                url.href === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send" &&
+                init?.method === "POST"
+              ) {
+                mutations.push({
+                  token: headers.get("authorization") ?? "",
+                  body: JSON.parse(String(init.body)),
+                });
+                return Response.json({ id: "message", threadId: "thread", labelIds: ["SENT"] });
               }
               if (
                 url.origin === "https://www.googleapis.com" &&
@@ -253,7 +294,7 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
           name: "Catalog fixture",
           title: "",
           description: "",
-          instructions: "Use the connected calendar catalog.",
+          instructions: "Use the connected catalog.",
           notifyOnFinish: false,
         });
         await discardBotIntroRun(handles, cookie, bot.id);
@@ -272,13 +313,13 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
           throw new Error("Missing native provider");
         const config = await native.configurations.save(
           NativeConfigInputSchema.parse({
-            appId: "google-calendar",
+            appId,
             ownership: "byo",
             credentialKind: "oauth",
             label: `Synthetic calendar source ${randomUUID()}`,
             clientId: "synthetic-client",
             clientSecret: "synthetic-client-secret",
-            scopes: [...CALENDAR_SCOPES],
+            scopes,
           }),
           context,
           true,
@@ -342,7 +383,9 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
         });
         const sent = await rpc<{ runId: string }>("threads/send", {
           botId: bot.id,
-          text: "Create the approved calendar event using account A.",
+          text: edit
+            ? "Email the team from account A."
+            : "Create the approved calendar event using account A.",
         });
         await expect
           .poll(
@@ -361,10 +404,10 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
         const request = effect.request as unknown[];
         expect(request[1]).toBe("direct");
         expect(request[2]).toMatchObject({
-          args: approved,
+          args: proposed,
           route: {
             connectorId: "native",
-            resourceId: "google-calendar",
+            resourceId: appId,
             connectionId: connections[0],
             toolName: action,
           },
@@ -377,12 +420,26 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
           orderBy: { seq: "desc" },
         });
         const ask = (
-          card.blocks as { kind?: string; approvalEffectId?: string; approvalDetails?: string }[]
+          card.blocks as {
+            kind?: string;
+            approvalEffectId?: string;
+            approvalDetails?: string;
+            outgoingDraft?: OutgoingDraft;
+          }[]
         ).find((block) => block.kind === "ask" && block.approvalEffectId === effect.id);
-        const details = ask?.approvalDetails;
-        expect(details).toContain(`Connection: ${JSON.stringify(labelA)}`);
-        expect(details).toContain(`Action: ${JSON.stringify(action)}`);
-        expect(details).toContain(approved.event.summary);
+        if (edit) {
+          expect(ask?.outgoingDraft).toMatchObject({
+            account: labelA,
+            body: email.text,
+            to: email.to[0],
+            subject: email.subject,
+          });
+        } else {
+          const details = ask?.approvalDetails;
+          expect(details).toContain(`Connection: ${JSON.stringify(labelA)}`);
+          expect(details).toContain(`Action: ${JSON.stringify(action)}`);
+          expect(details).toContain(approved.event.summary);
+        }
         if (mode === "revoke") await native.revoke(connections[0]!, context);
         else if (mode === "block") {
           await handles.prisma.actionApprovalRule.create({
@@ -460,7 +517,7 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
         expect(pendingCall.name).toBe(USE_TOOL);
         const initialArguments = {
           name: approvedToolName,
-          arguments: approved,
+          arguments: proposed,
         };
         expect(pendingCall.arguments).toEqual(initialArguments);
         // Tamper the checkpointed call arguments before resume; the executor must still replay
@@ -471,19 +528,58 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
           where: { id: savedRow.id },
           data: { result: changedBlob },
         });
-        await rpc("threads/answer", {
-          botId: bot.id,
-          runId: sent.runId,
-          messageId: card.id,
-          answer: mode === "deny-retry" ? "deny" : "allow",
-        });
+        const answer = (answer: string, clientNonce?: string) =>
+          rpc("threads/answer", {
+            botId: bot.id,
+            runId: sent.runId,
+            messageId: card.id,
+            answer,
+            clientNonce,
+          });
+        if (mode === "edit-draft") {
+          const draft = ask!.outgoingDraft!;
+          const value = outgoingDraftAnswer(draft, finalText);
+          await expect(answer(value, "call:voice:nonce")).rejects.toThrow();
+          await handles.prisma.bot.update({
+            where: { id: bot.id },
+            data: { sharedChat: true, teamAccessKey: "shared" },
+          });
+          await expect(answer(value)).rejects.toThrow();
+          await handles.prisma.bot.update({
+            where: { id: bot.id },
+            data: { sharedChat: false, teamAccessKey: null },
+          });
+          for (const invalid of [
+            "allow",
+            "always",
+            outgoingDraftAnswer(draft, "  "),
+            JSON.stringify({ ...JSON.parse(value), to: "other@example.test" }),
+            outgoingDraftAnswer({ ...draft, revision: "0".repeat(64) }, finalText),
+          ]) {
+            await expect(answer(invalid)).rejects.toThrow();
+          }
+          expect(mutations).toEqual([]);
+          const answers = await Promise.allSettled([answer(value), answer(value)]);
+          expect(answers.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+          const updated = await handles.prisma.message.findUniqueOrThrow({
+            where: { id: card.id },
+          });
+          expect(updated.blocks).toContainEqual(
+            expect.objectContaining({
+              kind: "ask",
+              status: "answered",
+              answer: "allow",
+              outgoingDraft: { ...draft, body: finalText },
+            }),
+          );
+        } else await answer(deny ? "deny" : "allow");
         await expect
           .poll(
             async () =>
               (await handles.prisma.run.findUnique({ where: { id: sent.runId } }))?.status,
             { timeout: 15000, interval: 100 },
           )
-          .toBe(allowed || mode === "block" || mode === "deny-retry" ? "completed" : "failed");
+          .toBe(expectsThirdModelTurn ? "completed" : "failed");
         model.assertComplete();
         expect(model.requests).toHaveLength(
           mode === "deny-retry" ? 4 : expectsThirdModelTurn ? 3 : 2,
@@ -494,19 +590,28 @@ describe.skipIf(!enabled)("unified catalog native accounts and durable approval"
         });
         const original = settled.find((entry) => entry.id === effect.id)!;
         expect(original.idempotencyKey).toBe(effect.idempotencyKey);
-        expect(original.request).toEqual(effect.request);
+        expect(original.request).toEqual(
+          mode === "edit-draft"
+            ? [
+                request[0],
+                request[1],
+                { ...(request[2] as object), args: { message: { ...email, text: finalText } } },
+              ]
+            : effect.request,
+        );
         if (allowed) expect(original.status).toBe("completed");
         else if (mode === "block") {
           expect(original).toMatchObject({
             status: "completed",
             result: { code: "action_rule_blocked" },
           });
-        } else if (mode === "deny-retry") {
+        } else if (deny) {
           expect(original).toMatchObject({ status: "denied", result: null });
         } else expect(original.status).not.toBe("completed");
         const retries = settled.filter((entry) => entry.id !== effect.id);
-        if (mode === "deny-retry") {
-          expect(retries).toHaveLength(2);
+        if (deny) {
+          // The changed checkpoint is itself a retry. The calendar case also asks again.
+          expect(retries).toHaveLength(mode === "deny-retry" ? 2 : 1);
           for (const retry of retries)
             expect(retry).toMatchObject({ status: "denied", result: { refused: "repeat" } });
         } else expect(retries).toEqual([]);

@@ -122,7 +122,42 @@ export async function recoverSavedPageFromTool(
 
 export async function savePageFromTool(ctx: PageToolContext, args: Record<string, unknown>) {
   const { deps, run, bot, thread } = ctx;
+  if (args.help === true && args.list === true) {
+    return { error: "Send either help or list, not both.", unchanged: true as const };
+  }
   if (args.help === true) return { guide: PAGE_KIT_GUIDE };
+  if (args.list === true) {
+    const PAGE_LIST_LIMIT = 50;
+    const rows = await deps.prisma.page.findMany({
+      where: pageToolScope(ctx),
+      orderBy: [{ updatedAt: "desc" }],
+      take: PAGE_LIST_LIMIT + 1,
+      select: {
+        id: true,
+        title: true,
+        groupId: true,
+        currentVersion: true,
+        visibility: true,
+        shareSecretId: true,
+        shareTokenHash: true,
+        updatedAt: true,
+      },
+    });
+    const truncated = rows.length > PAGE_LIST_LIMIT;
+    const pages = truncated ? rows.slice(0, PAGE_LIST_LIMIT) : rows;
+    if (pages.length > 0) ctx.state.tainted = true;
+    return {
+      pages: pages.map((entry) => ({
+        pageId: entry.id,
+        title: redactSecrets(entry.title, ctx.secrets),
+        scope: entry.groupId ? ("group" as const) : ("bot" as const),
+        version: entry.currentVersion,
+        updatedAt: entry.updatedAt.toISOString(),
+        ...(sharedPageGeneration(entry) ? { sharedByLink: true as const } : {}),
+      })),
+      ...(truncated ? { truncated: true as const } : {}),
+    };
+  }
   const input = readPageToolInput(args);
   if ("error" in input) return input;
   const { pageId, source: providedSource, edits, title } = input;
@@ -213,7 +248,25 @@ export async function savePageFromTool(ctx: PageToolContext, args: Record<string
         if (bound && sharedContentProtected()) throw new ProtectedSharedPageError();
         const nextRequestedTitle = safeTitle();
         let saved: PageSaveReceipt["saved"];
+        let duplicateWarning: string | undefined;
         if (!page) {
+          const existingSameTitle =
+            typeof tx.page.findFirst === "function"
+              ? await tx.page.findFirst({
+                  where: {
+                    spaceId: run.spaceId,
+                    userId: run.userId,
+                    groupId: thread.groupId,
+                    ...(thread.groupId ? {} : { botId: bot.id }),
+                    title: nextRequestedTitle!,
+                  },
+                  orderBy: [{ updatedAt: "desc" }],
+                  select: { id: true },
+                })
+              : null;
+          if (existingSameTitle) {
+            duplicateWarning = `Another page with the same title already exists (pageId: ${existingSameTitle.id}). Pass pageId to update an existing page instead of creating duplicates.`;
+          }
           const created = await tx.page.create({
             data: {
               spaceId: run.spaceId,
@@ -284,13 +337,14 @@ export async function savePageFromTool(ctx: PageToolContext, args: Record<string
               ctx.lease,
             )
           : undefined;
+        const allWarnings = [...(warnings ?? []), ...(duplicateWarning ? [duplicateWarning] : [])];
         const receipt: PageSaveReceipt = {
           kind: "page_save",
           saved,
           cardEventSeq: card?.eventSeq ?? null,
           ...(bound ? { sharedByLink: true as const } : {}),
-          ...(warnings?.length
-            ? { warnings: warnings.map((warning) => redactSecrets(warning, ctx.secrets)) }
+          ...(allWarnings.length
+            ? { warnings: allWarnings.map((warning) => redactSecrets(warning, ctx.secrets)) }
             : {}),
         };
         await tx.externalEffect.update({

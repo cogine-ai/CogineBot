@@ -298,6 +298,26 @@ older schema. If either writer fails, both stay stopped. For manual recovery
 with shared chat, use this same command on the target release instead of
 `--team-access-rollback`. Older releases reject the shared chat option.
 
+A prepared T3 session can be idle even after every running task has drained.
+Before manual recovery, stop writers and run
+`pnpm db:row-security verify --plan-rollback` with the current maintenance image.
+If it prints `rollback-writers=t3-control`, verify **both** cached API and worker
+images with `pnpm db:row-security verify --t3-control-rollback`. This includes
+the shared chat checks. The requirement covers prepared sessions, unexpired
+control reservations, unresolved send or stop receipts, pending peer replies
+after a T3 watch moves on and pending empty Work Pool launches. A peer reply
+can remain pending on the original request after its session starts a new run.
+Keep the five binding columns, both MCP server policy columns
+and `runs.t3WakeServerRevision` in place. A late send can claim a retained
+report only when the report and the receipt identify the same connection.
+Reports that predate this field stay in the original chat.
+If a target reports missing T3 control migrations, leave both
+writers stopped and complete the migrations before retrying verification.
+If either image rejects the option, use a compatible pair.
+An earlier controller can lose the first message's recovery watch if the
+executor accepts it but the receipt is lost. Updaters that do not recognize
+the plan refuse to restore the cached writers.
+
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
 through a fresh restricted connection. Unknown custom policies are preserved and
