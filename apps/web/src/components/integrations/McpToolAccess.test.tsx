@@ -180,8 +180,6 @@ it("requires an explicit save and uses the reviewed server revision without old 
     allowAllTools: true,
     allowedTools: [],
     verbatimResults: false,
-    allowServerGuidance: false,
-    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -215,8 +213,6 @@ it("echoes the saved whole-result preference and explicitly turns it off without
     allowAllTools: false,
     allowedTools: ["lookup"],
     verbatimResults: false,
-    allowServerGuidance: false,
-    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -328,8 +324,6 @@ it("discovers tools into a searchable checklist, supports Read-only preset, pres
     allowAllTools: false,
     allowedTools: ["im_v1_chat_list"],
     verbatimResults: false,
-    allowServerGuidance: false,
-    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -560,7 +554,6 @@ it("displays server guidance capabilities, requires explicit review before re-ap
     revision: 4,
     allowAllTools: false,
     verbatimResults: false,
-    allowServerGuidance: true,
     allowedTools: [],
   });
 

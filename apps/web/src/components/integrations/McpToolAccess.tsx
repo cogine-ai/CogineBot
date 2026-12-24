@@ -321,17 +321,23 @@ function ToolAccessEditor({
     (discoveredRevision !== null && discoveredRevision !== revision);
   const selectedExceedsLimit = !all && selectedList.length > MAX_EXPLICIT_ALLOWED_TOOLS;
 
+  const guidanceDirty =
+    allowServerGuidance !== Boolean(server.allowServerGuidance) ||
+    (allowServerGuidance && reapproveGuidance);
+
   async function save() {
     if (busy || revisionChanged || selectedExceedsLimit || guidanceNeedsLiveHash) return;
     setBusy(true);
     setError(null);
     try {
       let approvedGuidanceHash: string | null | undefined;
-      if (!allowServerGuidance) {
-        approvedGuidanceHash = null;
-      } else if (capabilities?.guidanceHash) {
-        if (!server.allowServerGuidance || !effectiveGuidanceChanged || reapproveGuidance) {
-          approvedGuidanceHash = capabilities.guidanceHash;
+      if (guidanceDirty) {
+        if (!allowServerGuidance) {
+          approvedGuidanceHash = null;
+        } else if (capabilities?.guidanceHash) {
+          if (!server.allowServerGuidance || !effectiveGuidanceChanged || reapproveGuidance) {
+            approvedGuidanceHash = capabilities.guidanceHash;
+          }
         }
       }
       await rpcRef.current.mcp.servers.setTools({
@@ -339,8 +345,12 @@ function ToolAccessEditor({
         revision,
         allowAllTools: all,
         verbatimResults,
-        allowServerGuidance,
-        ...(approvedGuidanceHash === undefined ? {} : { approvedGuidanceHash }),
+        ...(guidanceDirty
+          ? {
+              allowServerGuidance,
+              ...(approvedGuidanceHash === undefined ? {} : { approvedGuidanceHash }),
+            }
+          : {}),
         allowedTools: all ? [] : parseToolNames(names),
       });
       await onSaved();
