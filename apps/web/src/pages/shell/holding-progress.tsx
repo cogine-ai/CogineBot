@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotT3Session, HoldingListItem } from "@rakazo/contracts";
 import type { HoldingProgress } from "@rakazo/core";
+import { t3SessionPhase } from "@rakazo/core";
 import { Button, cn } from "@rakazo/ui-web";
 import {
   AlertCircle,
@@ -18,6 +19,7 @@ import {
 } from "../../lib/bot-chat-preferences";
 import { formatHoldingNextTime } from "../../lib/holding-summary";
 import { formatToolActivityDuration } from "../../lib/tool-activity-view";
+import { useT3SessionLabels } from "../../lib/use-t3-session-labels";
 
 const FINISHED_VISIBLE_MS = 5000;
 const PROGRESS_CARD_LIMIT = 3;
@@ -93,6 +95,7 @@ export function HoldingProgressCard({
   onOpenList?: () => void;
 }) {
   const { t } = useLingui();
+  const sessionLabels = useT3SessionLabels();
   const pullRequestLabels = {
     checks_running: t`checks running`,
     checks_passed: t`checks passed`,
@@ -128,18 +131,11 @@ export function HoldingProgressCard({
         const duration = runningSince
           ? formatToolActivityDuration(Date.now() - Date.parse(runningSince))
           : null;
+        const phase = session && t3SessionPhase(session);
         const sessionLabel =
-          session?.status === "running"
-            ? t`T3 writing`
-            : session?.status === "completed"
-              ? t`T3 done`
-              : t`T3 session`;
+          phase === "running" ? t`T3 writing` : phase === "completed" ? t`T3 done` : t`T3 session`;
         const sessionState =
-          session?.status === "failed"
-            ? t`Failed`
-            : session?.status === "blocked"
-              ? t`Blocked`
-              : null;
+          phase && phase !== "running" && phase !== "completed" ? sessionLabels[phase] : null;
         return (
           <article
             key={item.id}
@@ -199,12 +195,7 @@ export function HoldingProgressCard({
                     >
                       <span>{sessionLabel}</span>
                       {sessionState ? (
-                        <span
-                          className={cn(
-                            "ms-auto",
-                            session.status === "failed" && "text-destructive",
-                          )}
-                        >
+                        <span className={cn("ms-auto", phase === "failed" && "text-destructive")}>
                           {sessionState}
                         </span>
                       ) : null}

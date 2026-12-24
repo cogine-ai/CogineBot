@@ -6,6 +6,7 @@ import {
   formatFileSize,
   isApprovalAskBlock,
   modelConnectionPrompt,
+  peerReceiptStatus,
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -42,9 +43,10 @@ import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
 
 function collaborationDeliveryLabel(
-  status: Extract<MessageBlock, { kind: "bot_message_sent" }>["deliveryStatus"],
+  status: ReturnType<typeof peerReceiptStatus>,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
+  if (status === "outcome_unknown") return t("Result unknown");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
   return undefined;
@@ -184,6 +186,8 @@ function MessageBubbleContent({
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const { t } = useI18n();
+  const router = useRouter();
+  const readOnly = useThreadReadOnly();
   const [peerExpanded, setPeerExpanded] = useState(false);
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
@@ -279,21 +283,32 @@ function MessageBubbleContent({
     const origin = sent
       ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
       : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = sent ? collaborationDeliveryLabel(peerMessage.deliveryStatus) : undefined;
+    const status = collaborationDeliveryLabel(peerReceiptStatus(peerMessage));
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
       bots.find((bot) => bot.id === peerBotId)?.color ??
       members?.find((member) => member.botId === peerBotId)?.color ??
       tokens.mutedForeground;
-    // Compact receipt only: peer bodies stay out of the human thread.
-    // Full view-only peer chat is web-first; mobile keeps the chip without expand.
+    // Group receipts must use the actual sender, never the first group member.
+    const sender = groupId ? message.botId : botId;
+    const open =
+      !readOnly && sender && peerBotId
+        ? () =>
+            router.push({
+              pathname: "/peer-chat",
+              params: { botId: sender, peerBotId, ...(groupId ? { groupId } : {}) },
+            })
+        : undefined;
     collaborationReceipt = (
       <Pressable
         {...actionProps}
         accessible
         accessibilityLabel={label}
+        onPress={open}
+        accessibilityRole={open ? "button" : undefined}
         style={{
           width: "100%",
+          minHeight: open ? 44 : undefined,
           paddingVertical: 4,
           alignItems: "center",
           justifyContent: "flex-start",
@@ -303,11 +318,12 @@ function MessageBubbleContent({
       >
         <BotAvatar color={peerColor} identity={peerBotId} size={16} />
         <Text
-          numberOfLines={1}
+          numberOfLines={peerMessage.outcomeUnknown ? 2 : 1}
           style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
         >
           {label}
         </Text>
+        {open ? <Text style={{ color: tokens.mutedForeground }}>›</Text> : null}
       </Pressable>
     );
     if (!hasAttachments) return collaborationReceipt;
@@ -549,6 +565,7 @@ function MessageBubbleContent({
       <View style={{ gap: 8, width: "100%" }}>
         <ChoiceAskCard
           ask={askBlock}
+          onManage={readOnly ? undefined : () => router.push("/approvals")}
           canAnswer={canAnswer}
           onAnswer={(answer) => onAnswer(message, answer)}
           actionProps={actionProps}

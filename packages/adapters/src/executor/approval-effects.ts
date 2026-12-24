@@ -497,7 +497,7 @@ export function isConfirmedHttpResponse(status: number | undefined): boolean {
 }
 
 export async function completeEffect(
-  deps: ExecutorDeps,
+  deps: { prisma: Pick<Prisma.TransactionClient, "externalEffect"> },
   effectId: string,
   expectedStatus: "intended" | "approved" | "executing",
   result: unknown,

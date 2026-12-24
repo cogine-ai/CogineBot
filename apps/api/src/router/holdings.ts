@@ -20,6 +20,7 @@ const sessionFields = {
   id: true,
   title: true,
   status: true,
+  runId: true,
   t3ThreadId: true,
   environmentId: true,
   createdAt: true,
@@ -72,6 +73,7 @@ function sessionDto(
     id: string;
     title: string;
     status: string;
+    runId: string | null;
     t3ThreadId: string;
     environmentId: string | null;
     createdAt: Date;
@@ -89,6 +91,10 @@ function sessionDto(
   return {
     id: row.id,
     title: row.title,
+    ...(!terminal && !row.pendingKey && row.status === "idle" && !row.runId
+      ? { notStarted: true }
+      : {}),
+    ...(row.stoppedAt || row.status === "interrupted" ? { stopped: true } : {}),
     status: terminal
       ? row.status === "completed"
         ? "completed"
@@ -158,7 +164,7 @@ export function createHoldingRoutes({
       const [waits, bindings] = await Promise.all([
         loadHoldingWaitKinds(prisma, actor, holdingIds),
         prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0] & { holdingId: string }>>`
-          SELECT t.id, i.id AS "holdingId", t.title, t.status, t."t3ThreadId", t."environmentId",
+          SELECT t.id, i.id AS "holdingId", t.title, t.status, t."runId", t."t3ThreadId", t."environmentId",
             t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
           FROM scratchpad_items i
           JOIN LATERAL (
@@ -195,7 +201,7 @@ export function createHoldingRoutes({
       async ({ input, context: { actor } }) => {
         await repos.getBot(actor, input.botId);
         const rows = await prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0]>>`
-        SELECT t.id, t.title, t.status, t."t3ThreadId", t."environmentId",
+        SELECT t.id, t.title, t.status, t."runId", t."t3ThreadId", t."environmentId",
           t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
         FROM t3_thread_bindings t
         WHERE t."spaceId" = ${actor.spaceId} AND t."userId" = ${actor.userId}

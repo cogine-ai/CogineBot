@@ -269,6 +269,15 @@ export default function Layout() {
                     options={glassHeaderOptions(t("Chat settings"))}
                   />
                   <Stack.Screen name="bot-profile" options={glassHeaderOptions(t("Profile"))} />
+                  <Stack.Screen
+                    name="peer-chat"
+                    options={glassHeaderOptions(t("Collaboration chat"))}
+                  />
+                  <Stack.Screen name="on-hand" options={glassHeaderOptions(t("On hand"))} />
+                  <Stack.Screen name="holding" options={glassHeaderOptions(t("Task details"))} />
+                  <Stack.Screen name="t3-session" options={glassHeaderOptions(t("T3 session"))} />
+                  <Stack.Screen name="board" options={glassHeaderOptions(t("Task board"))} />
+                  <Stack.Screen name="ticket" options={glassHeaderOptions(t("Ticket"))} />
                   <Stack.Screen name="thread" options={{ title: t("Thread") }} />
                   <Stack.Screen name="routine" options={glassHeaderOptions(t("Routine"))} />
                   <Stack.Screen name="computer" options={{ title: t("Computer") }} />

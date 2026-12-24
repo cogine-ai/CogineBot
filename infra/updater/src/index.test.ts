@@ -548,6 +548,35 @@ describe("updater orchestration", () => {
     expect(await readFile(envFile, "utf8")).toBe(before);
   });
 
+  it.each(["api", "worker", "neither"])(
+    "requires T3 recovery on both writers before rollback (incompatible %s)",
+    async (incompatible) => {
+      const fixture = await deployment();
+      const calls: string[][] = [];
+      const run: UpdaterCommandRunner = async (_command, args) => {
+        calls.push(args);
+        if (args.includes("--plan-rollback")) return ok("rollback-writers=t3-control");
+        if (args.includes("--t3-control-rollback") && args.includes(incompatible))
+          return failed("Unknown rollback option");
+        return ok();
+      };
+      const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+      const record = (await response.json()) as ServerUpdateRun;
+      const ready = incompatible === "neither";
+      expect(record.ok).toBe(ready);
+      expect(calls.some((args) => args.includes("stop"))).toBe(ready);
+      expect(calls.some((args) => args.includes("up"))).toBe(ready);
+      const checks = calls.filter((args) => args.at(-1) === "--t3-control-rollback");
+      expect(checks.map((args) => args[args.indexOf("-T") + 1])).toEqual(
+        ready
+          ? ["api", "worker", "api", "worker"]
+          : incompatible === "api"
+            ? ["api"]
+            : ["api", "worker"],
+      );
+    },
+  );
+
   it("rechecks both pinned writers if shared chat becomes active before rollback stops them", async () => {
     const fixture = await deployment();
     const calls: string[][] = [];

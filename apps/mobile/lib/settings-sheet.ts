@@ -11,6 +11,7 @@ const settingsScreens = new Set([
   "integration-setup",
   "integrations",
   "models",
+  "approvals",
   "plugins",
   "space-credentials",
 

@@ -31,6 +31,7 @@ import { BUILTIN_FEISHU_MCP_COMMAND } from "@rakazo/core";
 import type { ConnectionRevocationRemoteOutcome, PrismaClient } from "@rakazo/db";
 import {
   IsolationError,
+  nextT3ToolPolicy,
   Prisma,
   readPluginCleanupRefs,
   recordConnectionActivationAudit,
@@ -774,7 +775,7 @@ export function createMcpRoutes({
                 ];
                 const row = await tx.mcpServer.update({
                   where: { id: server.id, revision: server.revision },
-                  data: { allowedTools, revision: { increment: 1 } },
+                  data: { allowedTools, ...nextT3ToolPolicy(server) },
                   select: { updatedAt: true },
                 });
                 return { id: server.id, policy: { count: allowedTools.length, at: row.updatedAt } };
@@ -1290,7 +1291,7 @@ export function createMcpRoutes({
                       ? { observedGuidanceHash: null }
                       : {}),
                   ...(botScopeInputProvided ? { botScope: nextBotScope } : {}),
-                  revision: { increment: 1 },
+                  ...nextT3ToolPolicy(existing),
                 },
               });
               if (updated.count !== 1)
@@ -2109,8 +2110,8 @@ export function createMcpRoutes({
             // An old card must never widen an already configured shared allowlist.
             if (hasMcpTools(server)) return { value: server, sharedPolicyChanged: false };
             const value = await tx.mcpServer.update({
-              where: { id: server.id },
-              data: { allowAllTools: true, allowedTools: [], revision: { increment: 1 } },
+              where: { id: server.id, revision: server.revision },
+              data: { allowAllTools: true, allowedTools: [], ...nextT3ToolPolicy(server) },
             });
             return { value, sharedPolicyChanged: true };
           },

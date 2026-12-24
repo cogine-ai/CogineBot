@@ -767,7 +767,11 @@ import {
   t3ServerOf,
   withoutEmptyOptionalArgs,
 } from "./t3-dispatch.js";
+import type { T3ControlDispatch } from "./t3-thread-binding.js";
 import {
+  beginT3Control,
+  finishT3Control,
+  isT3ToolError,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
@@ -7722,17 +7726,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
-          const persistEffectResult = (result: unknown, outcome?: "result" | "error") =>
+          const persistEffectResult = (
+            result: unknown,
+            outcome?: "result" | "error",
+            replay?: { value: unknown; tx?: Prisma.TransactionClient },
+          ) =>
             applied
               ? completeEffect(
-                  deps,
+                  replay?.tx ? { prisma: replay.tx } : deps,
                   applied.effect.id,
                   claimedEffect
                     ? "executing"
                     : name === "connect_app" && applied.effect.status === "approved"
                       ? "approved"
                       : "intended",
-                  result,
+                  replay ? replay.value : result,
                   claimedApproval && run.origin === "bot_peer"
                     ? approvedActionReceipt(result, outcome)
                     : undefined,
@@ -11138,8 +11146,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 dispatchCall.args = { ...cleaned, environmentId: continuation.environmentId };
               }
             }
-            let blockedAtDispatch = false;
+            let blockedAtDispatch: "policy" | "delegation" | undefined;
             let autoReviewAdmittedAt: Date | undefined;
+            let t3Dispatch: T3ControlDispatch | undefined;
+            const reserveT3Control = async () => {
+              const route = dispatchCall.route;
+              if (
+                route?.connectorId !== "mcp" ||
+                !route.resourceId ||
+                (route.toolName !== T3_SEND_TOOL && route.toolName !== T3_STOP_TOOL) ||
+                typeof dispatchCall.args.threadId !== "string"
+              )
+                return;
+              context.signal.throwIfAborted();
+              // Commit recovery after admission, before the tool request leaves the transport.
+              t3Dispatch ??= await beginT3Control(
+                deps.prisma,
+                {
+                  spaceId: run.spaceId,
+                  userId: run.userId,
+                  botId: bot.id,
+                  threadId: thread.id,
+                  serverId: route.resourceId,
+                  t3ThreadId: dispatchCall.args.threadId,
+                },
+                route.toolName,
+              );
+              context.signal.throwIfAborted();
+            };
             const verifyDispatch = async (tx?: Prisma.TransactionClient) => {
               context.signal.throwIfAborted();
               const t3Tool = dispatchCall.route?.toolName;
@@ -11152,7 +11186,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   (await deps.workPool?.continuationRunId(workPoolRun, workPoolBindingId)) !==
                     workPoolRoot)
               ) {
-                blockedAtDispatch = true;
+                blockedAtDispatch = "policy";
                 throw new ActionRuleDispatchError(
                   "This work pool assignment no longer owns the executor thread.",
                 );
@@ -11164,20 +11198,25 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : await runAsSystem("recheck the approved peer tool before dispatch", () =>
                       recheckDelegatedApprovalDispatch(deps.prisma, scope),
                     );
-                if (!allowed) throw new Error("The delegated action is no longer authorized.");
+                if (!allowed) {
+                  blockedAtDispatch = "delegation";
+                  throw new Error("The delegated action is no longer authorized.");
+                }
               }
               if (await rulesBlockDispatch(tx)) {
-                blockedAtDispatch = true;
+                blockedAtDispatch = "policy";
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
               context.signal.throwIfAborted();
+              if (!tx) await reserveT3Control();
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
             };
             const beforeDispatch = Object.assign(() => verifyDispatch(), {
               [dispatchTransaction]: verifyDispatch,
             });
             let result: unknown = { error: `unknown tool ${name}` };
-            let connectorOutcome: "result" | "error" = "error";
+            let connectorOutcome: "result" | "error" | undefined;
+            let rejectedBeforeDispatch = false;
             for await (const event of deps.connector.execute(
               { ...dispatchCall, executionId: effectKey, beforeDispatch },
               connectorContext,
@@ -11198,6 +11237,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               if (event.type === "error") {
+                rejectedBeforeDispatch =
+                  !connectorOutcome && event.preDispatch === true && !event.uncertain;
                 connectorOutcome = "error";
                 result = {
                   error: event.message,
@@ -11217,6 +11258,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
             }
+            connectorOutcome ??= "error";
+            const t3Route = dispatchCall.route;
+            const refused =
+              connectorOutcome === "result" &&
+              t3Route?.connectorId === "mcp" &&
+              (T3_BINDING_TOOLS.has(t3Route.toolName) || t3Route.toolName === T3_STOP_TOOL) &&
+              isT3ToolError(result);
             if (blockedAtDispatch) {
               // A retry may be blocked after a previous request already reached the provider.
               if (
@@ -11226,9 +11274,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   "uncertain" in result &&
                   result.uncertain === true
                 )
-              )
-                return finishPolicyBlock();
-            } else if (viaConnector && (!batch || batchAccounts?.complete === true)) {
+              ) {
+                if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, true);
+                if (blockedAtDispatch === "policy") return finishPolicyBlock();
+              }
+            } else if (t3Dispatch && (refused || rejectedBeforeDispatch)) {
+              await finishT3Control(deps.prisma, t3Dispatch, true);
+            }
+            if (
+              !blockedAtDispatch &&
+              viaConnector &&
+              (!batch || batchAccounts?.complete === true)
+            ) {
               const trusted = await trust.loadTrustedConnectors();
               for (const key of connectorTrusts) trusted.add(key);
             }
@@ -11255,17 +11312,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
               return changed.count === 1 ? result : uncertainEffectResult(name);
             }
-            if (!(await persistEffectResult(result, connectorOutcome)))
-              return uncertainEffectResult(name);
-            const t3Route = dispatchCall.route;
-            // T3 answers a refused call as a tool result flagged isError, not as a failed call.
-            const t3Outcome =
-              connectorOutcome === "result" &&
-              !(result && typeof result === "object" && "isError" in result && result.isError)
-                ? "result"
-                : "error";
             if (
-              t3Outcome === "result" &&
+              connectorOutcome === "result" &&
+              !refused &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
@@ -11274,9 +11323,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
               // Retry registration from the receipt. The remote operation already completed.
               const serverId = t3Route.resourceId;
               const requestRunId = (await servedRequestOnce())?.request.id;
+              const pendingResult = {
+                receipt: result,
+                verificationPending: true,
+                note: "T3 accepted the message. The platform will verify the run in the background. Do not resend it.",
+              };
               const registered = await withTransactionRetry(() =>
                 recordT3ThreadBinding(
-                  { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+                  {
+                    prisma: deps.prisma,
+                    jobs: deps.jobs,
+                    events: deps.events,
+                    // A replay may promise a wake only once that watch is durable.
+                    persistReceipt: async (tx, status) => {
+                      const saved = await persistEffectResult(result, connectorOutcome, {
+                        tx,
+                        value: status === "pending" ? pendingResult : result,
+                      });
+                      if (!saved)
+                        throw new Error("The T3 receipt is no longer owned by this execution.");
+                    },
+                    serverRevision:
+                      typeof t3Route.resourceRevision === "number"
+                        ? t3Route.resourceRevision
+                        : undefined,
+                  },
                   {
                     spaceId: run.spaceId,
                     userId: run.userId,
@@ -11286,6 +11357,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     workPoolRunId: workPoolRoot,
                     ...(workPoolBindingId && { workPoolWakeBindingId: workPoolBindingId }),
                     toolName: t3Route.toolName,
+                    dispatch: t3Dispatch,
                     args: dispatchCall.args,
                     result,
                     sourceRunId: run.id,
@@ -11301,32 +11373,55 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     requestRunId,
                   },
                 ),
-              ).then(
-                (id) => Boolean(id),
-                () => false,
-              );
-              if (!registered) {
-                return {
-                  receipt: result,
-                  note: "T3 accepted the call, but the platform could not register a wake for this thread.",
-                };
+              ).catch(() => undefined);
+              let fallback: unknown = {
+                receipt: result,
+                note: "T3 accepted the call, but the platform could not register a wake for this thread.",
+              };
+              const recorded =
+                registered ||
+                (await persistEffectResult(result, connectorOutcome, { value: fallback }).catch(
+                  () => false,
+                ));
+              if (!recorded) {
+                // Either write may have committed before its reply was lost. Keep the lease
+                // until expiry if we cannot confirm a durable receipt.
+                const saved =
+                  applied &&
+                  (await deps.prisma.externalEffect
+                    .findUnique({
+                      where: { id: applied.effect.id, spaceId: run.spaceId, runId },
+                      select: { status: true, result: true },
+                    })
+                    .catch(() => null));
+                if (saved?.status !== "completed") return uncertainEffectResult(name);
+                fallback = saved.result;
               }
+              if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
+              if (!registered) return fallback;
+              if (registered.status === "pending") return pendingResult;
+            } else if (!(await persistEffectResult(result, connectorOutcome))) {
+              return uncertainEffectResult(name);
             }
             if (
               connectorOutcome === "result" &&
+              !refused &&
               !blockedAtDispatch &&
               t3Route?.connectorId === "mcp" &&
               t3Route.resourceId &&
-              t3Route.toolName === T3_STOP_TOOL
+              t3Route.toolName === T3_STOP_TOOL &&
+              t3Dispatch
             ) {
               // A thread the Bot stopped itself must not wake it; losing this only costs a wake.
               await recordT3ThreadStop(
                 { prisma: deps.prisma, events: deps.events },
                 {
+                  spaceId: run.spaceId,
                   botId: bot.id,
                   serverId: t3Route.resourceId,
                   ...(workPoolBindingId && { workPoolWake: true, workPoolRunId: workPoolRoot }),
                   toolName: t3Route.toolName,
+                  dispatch: t3Dispatch,
                   args,
                   result,
                 },
@@ -11335,6 +11430,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
                 }),
               );
+              await finishT3Control(deps.prisma, t3Dispatch, false);
             }
             if (
               autoReviewAdmittedAt &&
