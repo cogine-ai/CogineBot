@@ -2427,6 +2427,22 @@ msgid "Denied"
 msgstr "거부됨"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "받는 사람"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "제목"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "승인 후 보내기"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "승인됨"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "거부"
 

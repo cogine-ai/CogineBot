@@ -2427,6 +2427,22 @@ msgid "Denied"
 msgstr "Denegado"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "Para"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "Asunto"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "Aprobar y enviar"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "Aprobado"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "Denegar"
 

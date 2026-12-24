@@ -220,6 +220,87 @@ it("keeps the custom editor compact and restores checked options on cancel", asy
   expect(onAnswer).toHaveBeenCalledExactlyOnceWith("choice-multiple-1");
 });
 
+const draft = {
+  revision: "b".repeat(64),
+  account: "Work",
+  to: "team@example.test",
+  subject: "Quarterly update",
+  body: "First version",
+};
+
+const approval = {
+  kind: "ask" as const,
+  text: "Gmail",
+  approvalEffectId: "effect",
+  reviewMode: "screen" as const,
+  actions: [
+    { id: "allow", label: "Approve" },
+    { id: "deny", label: "Deny" },
+  ],
+  status: "pending" as const,
+  outgoingDraft: draft,
+};
+
+it("edits only the message, preserves it after an error and locks a submitted decision", async () => {
+  const onAnswer = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("private failure"))
+    .mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(<ChoiceAskCard ask={approval} canAnswer onAnswer={onAnswer} />),
+  );
+  expect(container.textContent).toContain(draft.to);
+  expect(container.textContent).toContain(draft.subject);
+  expect(container.textContent).toContain(draft.account);
+  const edit = container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!;
+  expect(edit.value).toBe(draft.body);
+  const send = button("Approve and send");
+  const write = (body: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(edit, body);
+      edit.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await write("   ");
+  expect(send.disabled).toBe(true);
+  expect(button("Deny").disabled).toBe(false);
+  await write("  Revised  ");
+  await act(async () => send.click());
+  expect(edit.value).toBe("  Revised  ");
+  expect(container.textContent).not.toContain("private failure");
+  expect(send.disabled).toBe(false);
+  await act(async () => {
+    send.click();
+    send.click();
+  });
+  expect(onAnswer).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(onAnswer.mock.calls[1]![0])).toEqual({
+    draftRevision: draft.revision,
+    body: "  Revised  ",
+  });
+  expect(send.disabled).toBe(true);
+  expect(button("Deny").disabled).toBe(true);
+  const done = {
+    ...approval,
+    answer: "allow",
+    status: "answered" as const,
+    outgoingDraft: { ...draft, body: "Confirmed elsewhere" },
+  };
+  await act(async () =>
+    root.render(<ChoiceAskCard ask={done} canAnswer={false} onAnswer={onAnswer} />),
+  );
+  expect(container.textContent).toContain("Confirmed elsewhere");
+  expect(container.querySelector("button,input")).toBeNull();
+});
+
+it("can deny an editable send without returning the body", async () => {
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(<ChoiceAskCard ask={approval} canAnswer onAnswer={onAnswer} />),
+  );
+  await act(async () => button("Deny").click());
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("deny");
+});
+
 it("confirms all checked choices in card order", async () => {
   const onAnswer = await renderCard(true);
   const confirm = button("Confirm");

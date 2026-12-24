@@ -144,6 +144,25 @@ async function mirrorRun(
     );
     if (channelBlock) {
       await mirrorChannelRun(deps, run, channelBlock);
+      // Group runs execute on the owner's thread too; if one pauses in waiting_input,
+      // notify the owner privately by DM (never posting approval prompts into the group).
+      if (run.status === "waiting_input") {
+        const ownerIdentity = await deps.prisma.messagingIdentity.findUnique({
+          where: { botId: run.botId },
+        });
+        if (ownerIdentity) {
+          const messages = await deps.prisma.message.findMany({
+            where: { runId: run.id, role: "bot" },
+            orderBy: { seq: "asc" },
+          });
+          await enqueueActionNeededNotices(deps, messages, run.status, {
+            kind: "dm",
+            identityId: ownerIdentity.id,
+            threadId: ownerIdentity.dmThreadId ?? undefined,
+            provider: ownerIdentity.provider,
+          });
+        }
+      }
       return;
     }
   } else if (run.trigger !== "bot_message") {
@@ -164,12 +183,87 @@ async function mirrorRun(
     where: { runId: run.id, role: "bot" },
     orderBy: { seq: "asc" },
   });
-  await enqueueReplyParts(deps, projectExternalPageMessages(messages), {
+  const dmRoute: Route = {
     kind: "dm",
     identityId: identity.id,
     threadId: identity.dmThreadId ?? undefined,
     provider: identity.provider,
-  });
+  };
+  await enqueueReplyParts(deps, projectExternalPageMessages(messages), dmRoute);
+  if (run.trigger === "messaging") {
+    await enqueueActionNeededNotices(deps, messages, run.status, dmRoute);
+  }
+}
+
+function formatActionNeededNotice(blocks: unknown, runStatus: string): string | null {
+  if (!Array.isArray(blocks)) return null;
+  for (const raw of blocks) {
+    if (!raw || typeof raw !== "object") continue;
+    const block = raw as Record<string, unknown>;
+    if (runStatus === "waiting_input" && block.kind === "ask" && block.status !== "answered") {
+      const headline =
+        typeof block.text === "string" && block.text.trim()
+          ? block.text.trim().replace(/\s+/g, " ").slice(0, 160)
+          : "Confirmation required";
+      const isSensitive =
+        block.input === "secret" ||
+        Boolean(block.loginFields) ||
+        Boolean(block.loginRequestEffectId) ||
+        Boolean(block.credential) ||
+        Boolean(block.purpose) ||
+        block.reviewMode === "screen" ||
+        Boolean(block.botSettings);
+      // Never copy block.detail over external messaging (it may carry endpoints, credentials,
+      // email bodies, or phone numbers). Only include the sanitized headline and optional site.
+      const site =
+        !isSensitive && typeof block.site === "string" && block.site.trim()
+          ? block.site.trim().slice(0, 120)
+          : "";
+      const summary = site ? `${headline} (${site})` : headline;
+      return `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review, or reply CANCEL to stop this request.`;
+    }
+    if (
+      block.kind === "mcp_approval" &&
+      (block.status === undefined || block.status === "pending")
+    ) {
+      const serverName =
+        typeof block.name === "string" && block.name.trim()
+          ? block.name.trim().slice(0, 100)
+          : "MCP server";
+      return runStatus === "waiting_input"
+        ? `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review, or reply CANCEL to stop this request.`
+        : `Action needed in CogineBot: approve ${serverName} MCP access to continue.`;
+    }
+  }
+  return null;
+}
+
+async function enqueueActionNeededNotices(
+  deps: MessagingDeliveryDeps,
+  messages: ReadonlyArray<{ id: string; blocks: unknown; createdAt?: Date }>,
+  runStatus: string,
+  route: Route,
+) {
+  for (const message of messages) {
+    const notice = formatActionNeededNotice(message.blocks, runStatus);
+    if (!notice) continue;
+    // Omit sourceMessageId so ask:<id> never collides with enqueueReplyParts's partIndex=0
+    // or delivery receipt aggregation on messages that have both text and an ask card.
+    await deps.prisma.$transaction(async (tx) => {
+      await tx.messagingOutbound.createMany({
+        data: [
+          {
+            ...route,
+            createdAt: message.createdAt,
+            idempotencyKey: `ask:${message.id}`,
+            body: notice,
+            partIndex: 0,
+          },
+        ],
+        skipDuplicates: true,
+      });
+    });
+  }
 }
 
 async function enqueueReplyParts(

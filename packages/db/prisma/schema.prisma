@@ -1061,6 +1061,7 @@ model Run {
   @@index([trigger, status, messagingMirroredAt, updatedAt])
   @@index([trigger, status, teamChatMirroredAt, updatedAt])
   @@index([spaceId, botId])
+  @@index([spaceId, trigger, createdAt])
   @@index([sourceMessageId])
   @@index([collaborationSourceSpaceId, collaborationStatus])
   @@index([spaceId, origin, status, startedAt])
@@ -1271,6 +1272,7 @@ model ExternalEffect {
 
   @@unique([idempotencyKey])
   @@index([runId, status])
+  @@index([spaceId, createdAt])
   @@map("external_effects")
   @@schema("public")
 }

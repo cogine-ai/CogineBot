@@ -2427,6 +2427,22 @@ msgid "Denied"
 msgstr "Reddedildi"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "Alıcı"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "Konu"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "Onayla ve gönder"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "Onaylandı"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "Reddet"
 

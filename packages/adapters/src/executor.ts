@@ -227,6 +227,7 @@ import {
   buildApprovalAskBlock,
   formatRoutineSiteApprovalDetail,
   MAX_FETCH_URL_LENGTH,
+  RULE_APPROVAL_REASON,
 } from "./approval-ask.js";
 import type { BoundApprovalRoute } from "./approval-effect.js";
 import {
@@ -7186,8 +7187,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               pageMode === "read" &&
               result &&
               typeof result === "object" &&
-              "source" in result &&
-              typeof result.source === "string"
+              (("source" in result && typeof result.source === "string") ||
+                ("pages" in result && Array.isArray(result.pages) && result.pages.length > 0))
             )
               trust.state.tainted = true;
             return redactConnectorPayload(result, runSecrets);
@@ -7537,7 +7538,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               batch?.complete !== false
             ) {
               if (approvalResolved.source === "require_approval")
-                detailReason = "A rule requires confirmation for this action.";
+                detailReason = RULE_APPROVAL_REASON;
               else if (siteGate === "new") approvalReason = "new_website";
               else if (connectorReadGated)
                 detailReason =
@@ -7565,6 +7566,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       }
                     : undefined,
                 reviewReason: detailReason,
+                draftRequest:
+                  directOwnedChat &&
+                  bot.userId === run.userId &&
+                  !(bot.teamAccessKey && bot.sharedChat) &&
+                  !scripted &&
+                  !run.parentRunId &&
+                  run.origin === "human" &&
+                  !run.memberGrant &&
+                  !thread.memberBotId &&
+                  !thread.teamBotId
+                    ? request
+                    : undefined,
                 routineSiteDetail,
                 batch:
                   batch && persistedArgs
@@ -7610,7 +7623,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               approvalDisplayError = credentialBinding
                 ? "The authenticated request cannot be shown in full for approval."
                 : BOT_SECRET_HTTP_APPROVAL_CHANGED;
-            } else if (ordinary && !block.approvalDetails) {
+            } else if (ordinary && !block.approvalDetails && !block.outgoingDraft) {
               approvalDisplayError = "The request cannot be shown in full for approval.";
             }
             if (approvalDisplayError) {
@@ -13174,8 +13187,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         }
         const computerBusy = setupError instanceof ComputerBusyError;
         const retryForever = computerBusy || isDatabaseUnavailable(setupError);
+        const recoveryRequired = setupError instanceof ComputerRecoveryRequiredError;
         const providerOutage =
-          setupError instanceof ComputerRecoveryRequiredError ||
+          recoveryRequired ||
           setupError instanceof SandboxUnavailableError ||
           setupError instanceof SandboxUnresponsiveError;
         const setupFailureMessage =
@@ -13194,19 +13208,32 @@ export function createRunExecutor(deps: ExecutorDeps) {
             );
         if (providerOutage && run.trigger === "routine" && !heldForTakeover) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
-            retryRoutine: true,
-            failureNotice: "I couldn't run this routine because the computer is unavailable.",
+            retryRoutine: !recoveryRequired,
+            failureNotice: recoveryRequired
+              ? "I couldn't run this routine because the computer needs recovery before it can be started."
+              : "I couldn't run this routine because the computer is unavailable.",
             unstartedComputerToolId,
             unstartedComputerEffectId,
           });
           return;
         }
-        if (
-          providerOutage &&
-          openedModelStream &&
-          !heldForTakeover &&
-          (run.trigger === "user" || run.trigger === "follow_up")
-        ) {
+        const conversationalTrigger =
+          run.trigger === "user" ||
+          run.trigger === "follow_up" ||
+          run.trigger === "bot_message" ||
+          run.trigger === "messaging";
+        if (recoveryRequired && !heldForTakeover) {
+          await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
+            ...((openedModelStream && conversationalTrigger) || run.trigger === "messaging"
+              ? {
+                  partialText:
+                    "I couldn't start the computer. Please try again when it's available.",
+                }
+              : {}),
+          });
+          return;
+        }
+        if (providerOutage && openedModelStream && !heldForTakeover && conversationalTrigger) {
           await settleRunFailure(`${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`, undefined, {
             partialText: "I couldn't start the computer. Please try again when it's available.",
           });

@@ -1200,6 +1200,10 @@ export const DE_MESSAGES: Record<string, string> = {
   "View result": "Ergebnis ansehen",
   "View execution chat": "Ausführenden Chat öffnen",
   "Could not submit answer": "Antwort konnte nicht gesendet werden",
+  "Send to": "An",
+  Subject: "Betreff",
+  "Approve and send": "Freigeben und senden",
+  Approved: "Freigegeben",
   Deny: "Ablehnen",
   "Please try again.": "Versuche es erneut.",
   // components/AppConnectCard.tsx

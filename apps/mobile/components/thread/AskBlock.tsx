@@ -1,6 +1,8 @@
 import { Checkbox, Column, Host } from "@expo/ui";
 import { useAskUserBatch } from "@rakazo/chat-ui/ask-user-batch";
-import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
+import { useOutgoingDraft } from "@rakazo/chat-ui/outgoing-draft";
+import type { MessageBlock, OutgoingDraft, WebsiteLoginAnswer } from "@rakazo/contracts";
+import { OUTGOING_DRAFT_LIMIT } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
 import {
   askUserSelectionMode,
@@ -150,6 +152,92 @@ function ChoiceAnswerControls({
   );
 }
 
+function OutgoingMessage({
+  draft,
+  editable,
+  onAnswer,
+}: {
+  draft: OutgoingDraft;
+  editable: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+}) {
+  const tokens = useMobileTokens();
+  const { t } = useI18n();
+  const { body, write, decide, valid, submitting, failed } = useOutgoingDraft(draft, onAnswer);
+  const valueStyle = { color: tokens.foreground, fontSize: 15, lineHeight: 22 };
+  const labelStyle = { color: tokens.mutedForeground, fontSize: 13.5 };
+  return (
+    <View style={{ gap: 10, marginTop: 10 }}>
+      <Text style={valueStyle} selectable>
+        <Text style={labelStyle}>{t("Send to")} </Text>
+        {draft.to}
+      </Text>
+      {draft.subject ? (
+        <Text style={valueStyle} selectable>
+          <Text style={labelStyle}>{t("Subject")} </Text>
+          {draft.subject}
+        </Text>
+      ) : null}
+      {editable ? (
+        <>
+          <TextInput
+            accessibilityLabel={t("Message")}
+            multiline
+            textAlignVertical="top"
+            editable={!submitting}
+            value={body}
+            onChangeText={write}
+            style={{
+              ...valueStyle,
+              minHeight: 108,
+              maxHeight: 240,
+              padding: 12,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: 12,
+              borderColor: tokens.border,
+              backgroundColor: tokens.background,
+            }}
+          />
+          {body.length > OUTGOING_DRAFT_LIMIT ? (
+            <Text style={{ color: tokens.destructive }}>
+              {body.length} / {OUTGOING_DRAFT_LIMIT}
+            </Text>
+          ) : failed ? (
+            <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
+              {t("Could not submit answer")}
+            </Text>
+          ) : null}
+          <NativeActionButton
+            label={t("Approve and send")}
+            busy={submitting === "allow"}
+            disabled={!valid || !!submitting}
+            onPress={() => void decide("allow")}
+          />
+          <NativeActionButton
+            label={t("Deny")}
+            prominence="secondary"
+            busy={submitting === "deny"}
+            disabled={!!submitting}
+            onPress={() => void decide("deny")}
+          />
+        </>
+      ) : (
+        <Text
+          selectable
+          style={{
+            ...valueStyle,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderColor: tokens.border,
+            paddingTop: 10,
+          }}
+        >
+          {draft.body}
+        </Text>
+      )}
+    </View>
+  );
+}
+
 function formatApprovalAnswer(
   answer: string | undefined,
   actions: AskAction[] | undefined,
@@ -197,6 +285,7 @@ export function ChoiceAskCard({
   const { t } = useI18n();
   const actions = ask.actions ?? [];
   const approval = isApprovalAskBlock(ask);
+  const draft = approval && ask.reviewMode === "screen" ? ask.outgoingDraft : undefined;
   const choiceMode = pendingChoiceMode(ask);
   const choosing = canAnswer && !!choiceMode;
   return (
@@ -222,6 +311,7 @@ export function ChoiceAskCard({
           ]}
         >
           {ask.text}
+          {draft ? <Text style={{ color: tokens.mutedForeground }}> · {draft.account}</Text> : null}
         </Text>
       ) : null}
       {ask.approvalReason ? (
@@ -248,18 +338,28 @@ export function ChoiceAskCard({
         </Text>
       ) : null}
       {approval && ask.approvalDetails ? <ApprovalDetails detail={ask.approvalDetails} /> : null}
+      {draft ? (
+        <OutgoingMessage
+          key={draft.revision}
+          draft={draft}
+          editable={canAnswer && ask.status !== "answered"}
+          onAnswer={onAnswer}
+        />
+      ) : null}
       {ask.status === "answered" ? (
         <>
           <Text
             {...actionProps}
             style={{
-              color: tokens.success,
+              color: draft && ask.answer === "deny" ? tokens.destructive : tokens.success,
               marginTop: 12,
               fontSize: 13.5,
               fontWeight: "600",
             }}
           >
-            {formatApprovalAnswer(ask.answer, ask.actions, approval)}
+            {draft && ask.answer === "allow"
+              ? t("Approved")
+              : formatApprovalAnswer(ask.answer, ask.actions, approval)}
           </Text>
           {approval && ask.answer === "always" && onManage ? (
             <NativeActionButton
@@ -270,7 +370,7 @@ export function ChoiceAskCard({
           ) : null}
         </>
       ) : canAnswer ? (
-        choiceMode ? (
+        draft ? null : choiceMode ? (
           <ChoiceAnswerControls
             actions={actions}
             multiple={choiceMode === "multiple"}

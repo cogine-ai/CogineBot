@@ -152,6 +152,7 @@ export * from "./native-connectors/provider.js";
 export * from "./none-sandbox.js";
 export * from "./openai-compatible-url.js";
 export * from "./openai-voice.js";
+export { editOutgoingDraft } from "./outgoing-draft.js";
 export * from "./page-browser-session.js";
 export {
   anthropicAuthorizationUrl,

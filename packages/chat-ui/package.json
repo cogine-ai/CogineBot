@@ -10,6 +10,7 @@
     "./mermaid": "./src/mermaid.ts",
     "./announcement-visibility": "./src/announcement-visibility.ts",
     "./ask-user-batch": "./src/ask-user-batch.ts",
+    "./outgoing-draft": "./src/outgoing-draft.ts",
     "./app-connect": "./src/app-connect.ts",
     "./approval-model-settings": "./src/approval-model-settings.ts",
     "./team-memory": "./src/team-memory.ts",

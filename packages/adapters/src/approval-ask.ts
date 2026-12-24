@@ -17,8 +17,10 @@ import {
 import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
 import { redactApprovalUrl, redactToolArgsForApproval } from "./auto-review.js";
 import { normalizedBatchActionName } from "./composio-batch.js";
+import { outgoingDraftForApproval } from "./outgoing-draft.js";
 
 const MAX_APPROVAL_SUMMARY_LENGTH = 500;
+export const RULE_APPROVAL_REASON = "A rule requires confirmation for this action.";
 export const MAX_FETCH_URL_LENGTH = 2_048;
 
 export type SharedPageApprovalSummary = { title: string; detail: string };
@@ -146,6 +148,7 @@ export function buildApprovalAskBlock(
     allowBatchAlways?: boolean;
     sharedPageUpdate?: SharedPageApprovalSummary;
     resolvedScope?: ResolvedApprovalScope;
+    draftRequest?: unknown;
   },
 ): Extract<MessageBlock, { kind: "ask" }> {
   if (toolName === "save_page" && options?.sharedPageUpdate) {
@@ -212,6 +215,40 @@ export function buildApprovalAskBlock(
     };
   }
   const reviewArgs = options?.resolvedScope ? redactToolArgsForApproval(args, secrets) : undefined;
+  if (
+    options?.draftRequest &&
+    options.resolvedScope &&
+    reviewArgs &&
+    options.batch?.complete !== false
+  ) {
+    const outgoing = outgoingDraftForApproval(
+      effectId,
+      options.draftRequest,
+      reviewArgs,
+      options.resolvedScope,
+      secrets,
+    );
+    if (outgoing)
+      return {
+        kind: "ask",
+        approvalEffectId: effectId,
+        reviewMode: "screen",
+        text: outgoing.service,
+        outgoingDraft: outgoing.draft,
+        ...(options.reviewReason &&
+          options.reviewReason !== RULE_APPROVAL_REASON && {
+            detail: truncate(
+              escapeApprovalBidi(redactSecrets(options.reviewReason, secrets)),
+              MAX_APPROVAL_DETAIL_LENGTH,
+            ),
+          }),
+        status: "pending",
+        actions: [
+          { id: "allow", label: "Approve" },
+          { id: "deny", label: "Deny" },
+        ],
+      };
+  }
   const approvalDetails =
     options?.resolvedScope && reviewArgs
       ? expandedApprovalDetail(reviewArgs, secrets, options.resolvedScope)

@@ -154,6 +154,13 @@ test("the chat tool creates and updates a private Page", async ({ page }, testIn
   expect(saved).toMatchObject({ currentVersion: 1, visibility: "private" });
 
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  // Read-only listing discovers existing pages without creating a duplicate card.
+  await send(page, `call save_page with ${JSON.stringify({ list: true })}\nthen say Listed pages.`);
+  await expect(
+    page.getByTestId("conversation-column").getByText("Listed pages.", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(card).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await send(
     page,
     `call save_page with ${JSON.stringify({
