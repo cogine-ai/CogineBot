@@ -1257,4 +1257,169 @@ describe("browser tools", () => {
       path: "shots/shot.png",
     });
   });
+
+  it.each([
+    "http://127.0.0.1:8787/",
+    "http://127.1:8787/",
+    "http://localhost:3000/dashboard",
+    "http://LOCALHOST.:3000/",
+    "http://app.localhost:5173/",
+    "http://[::1]:8787/",
+    "http://[::]:8080/",
+    "http://[::ffff:127.0.0.1]:8787/",
+    "http://0.0.0.0:8080/",
+    "http://host.docker.internal:8787/",
+  ])(
+    "replaces misleading computer_act fallback with offline-shell guidance on Docker loopback failure (%s)",
+    async (targetUrl) => {
+      const dockerComputer: ComputerRef = { ...computer, kind: "docker" };
+      const browser = new FakeBrowserProvider();
+      vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+        url: "chrome-error://chromewebdata/",
+        title: "",
+        tree: "Reload\nDetails\n".repeat(1000),
+        elements: [{ ref: "r1", role: "button", tag: "button", name: "Reload" }],
+        error: "net::ERR_CONNECTION_REFUSED",
+        fallback: "computer_act",
+      });
+      const result = await browserNavigateFromTool(browser, dockerComputer, context, {
+        url: targetUrl,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: "net::ERR_CONNECTION_REFUSED",
+        note: expect.stringMatching(/\/workspace.*single `shell` command.*save_page/i),
+      });
+      expect("fallback" in result).toBe(false);
+      expect("tree" in result).toBe(false);
+      expect("elements" in result).toBe(false);
+      // Ensure model projection retains the diagnostic note even if the underlying tab had a huge snapshot.
+      const projected = JSON.stringify(browserResultForModel(result));
+      expect(projected).toContain("Do not switch to `computer_act`");
+      expect(projected).toContain("ERR_CONNECTION_REFUSED");
+    },
+  );
+
+  it("handles chrome-error:// with ok:true, empty error, and thrown connection errors on Docker loopback without computer_act fallback", async () => {
+    const dockerComputer: ComputerRef = { ...computer, kind: "docker" };
+    const browser = new FakeBrowserProvider();
+
+    vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+      url: "chrome-error://chromewebdata/",
+      title: "127.0.0.1",
+      tree: "",
+      elements: [],
+      error: "   ",
+    });
+    const okErrorPage = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "http://127.0.0.1:8787/",
+    });
+    expect(okErrorPage).toMatchObject({
+      ok: false,
+      error: "Local address unreachable from the desktop browser",
+      note: expect.stringMatching(/Do not switch to `computer_act`/i),
+    });
+    expect("fallback" in okErrorPage).toBe(false);
+
+    vi.spyOn(browser, "navigate").mockRejectedValueOnce(new Error("net::ERR_CONNECTION_REFUSED"));
+    const thrown = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "http://host.docker.internal:8787/",
+    });
+    expect(thrown).toMatchObject({
+      ok: false,
+      error: "net::ERR_CONNECTION_REFUSED",
+      note: expect.stringMatching(/\/workspace/i),
+    });
+    expect("fallback" in thrown).toBe(false);
+  });
+
+  it("preserves computer_act fallback on non-connection errors even if the tab sits on stale chrome-error://", async () => {
+    const dockerComputer: ComputerRef = { ...computer, kind: "docker" };
+    const browser = new FakeBrowserProvider();
+
+    vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+      url: "chrome-error://chromewebdata/",
+      title: "",
+      tree: "",
+      elements: [],
+      error: "Navigation did not settle before its deadline",
+      fallback: "computer_act",
+    });
+    const timedOut = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "http://127.0.0.1:3000/",
+    });
+    expect(timedOut).toMatchObject({
+      fallback: "computer_act",
+      error: "Navigation did not settle before its deadline",
+      note: expect.stringMatching(/computer_act/i),
+    });
+
+    vi.spyOn(browser, "navigate").mockRejectedValueOnce(new Error("CDP session detached"));
+    const crashed = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "http://127.0.0.1:3000/",
+    });
+    expect(crashed).toMatchObject({
+      fallback: "computer_act",
+      error: "CDP session detached",
+    });
+  });
+
+  it("preserves healthy Docker loopback navigation, non-Docker loopback fallback, and public URL fallback", async () => {
+    const dockerComputer: ComputerRef = { ...computer, kind: "docker" };
+    const browser = new FakeBrowserProvider();
+
+    vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+      url: "http://127.0.0.1:3000/",
+      title: "Cloud T3 App",
+      tree: "",
+      elements: [],
+    });
+    const healthy = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "http://127.0.0.1:3000/",
+    });
+    expect(healthy).toMatchObject({
+      url: "http://127.0.0.1:3000/",
+      title: "Cloud T3 App",
+    });
+    expect("note" in healthy).toBe(false);
+
+    for (const kind of ["desktop", "box", "fake"] as const) {
+      vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+        url: "chrome-error://chromewebdata/",
+        title: "",
+        tree: "",
+        elements: [],
+        error: "net::ERR_CONNECTION_REFUSED",
+        fallback: "computer_act",
+      });
+      const nonDockerFailure = await browserNavigateFromTool(
+        browser,
+        { ...computer, kind },
+        context,
+        {
+          url: "http://127.0.0.1:8787/",
+        },
+      );
+      expect(nonDockerFailure).toMatchObject({
+        fallback: "computer_act",
+        note: expect.stringMatching(/computer_act/i),
+      });
+    }
+
+    vi.spyOn(browser, "navigate").mockResolvedValueOnce({
+      url: "chrome-error://chromewebdata/",
+      title: "",
+      tree: "",
+      elements: [],
+      error: "net::ERR_NAME_NOT_RESOLVED",
+      fallback: "computer_act",
+    });
+    const publicFailure = await browserNavigateFromTool(browser, dockerComputer, context, {
+      url: "https://nonexistent.example.test/",
+    });
+    expect(publicFailure).toMatchObject({
+      fallback: "computer_act",
+      note: expect.stringMatching(/computer_act/i),
+    });
+  });
 });

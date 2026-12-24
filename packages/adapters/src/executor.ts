@@ -4289,7 +4289,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : "") +
               (cloudWake
                 ? ""
-                : "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands. For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work.")
+                : "Shell commands run offline in an isolated project at /workspace. Only project files persist between commands; background servers started in /workspace shell exit when the command ends and are isolated from browser_navigate. To verify a local /workspace web server, start it, run tests/curl/headless checks, and stop it inside a single shell command (or publish an interactive UI with save_page). For tools such as write_file, read_file, list_files and attach_file, use project:// followed by the same relative path (for example project://src/main.py). Shell cwd is relative to /workspace. Ordinary file paths still refer to the desktop home. Use the connected tools or browser for authorized online work.")
             : computerMode === "team"
               ? `Your Team Computer home is ${teamBotWorkspaceDirectory(bot.id)}. Relative file paths and shell working directories start there. Put intentionally shared work under shared/. Other bots' folders are visible under bots/; treat them as their working areas.`
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
