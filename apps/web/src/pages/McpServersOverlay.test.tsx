@@ -230,6 +230,8 @@ it("displays persisted server health status and runs on-demand Check", async () 
       },
       enabled: true,
       verbatimResults: false,
+      allowServerGuidance: true,
+      guidanceChanged: true,
       allowAllTools: false,
       allowedTools: [],
       revision: 1,
@@ -239,6 +241,7 @@ it("displays persisted server health status and runs on-demand Check", async () 
   ]);
   await render();
   expect(host.textContent).toContain("Connected · 3 tools");
+  expect(host.textContent).toContain("Guidance changed · Review");
   const checkButton = [...host.querySelectorAll("button")].find(
     (node) => node.textContent === "Check",
   )!;

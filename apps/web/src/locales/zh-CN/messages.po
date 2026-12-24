@@ -9634,3 +9634,59 @@ msgstr "检查连接"
 #: src/pages/McpServersOverlay.tsx
 msgid "Could not check MCP server"
 msgstr "无法检查 MCP 服务器连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Guidance changed · Review"
+msgstr "说明已变更 · 请复核"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server guidance enabled"
+msgstr "已启用服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Allow server instructions & workflows (Prompts / Resources)"
+msgstr "允许使用服务端说明与工作流（Prompts / Resources）"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Includes usage guide"
+msgstr "含使用说明"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 prompt"
+msgstr "1 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} prompts"
+msgstr "{0} 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 resource"
+msgstr "1 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} resources"
+msgstr "{0} 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Prompts:"
+msgstr "工作流："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Resources:"
+msgstr "资源："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server only provides tools."
+msgstr "此工具源仅提供工具，未提供额外说明或工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Refresh and connect to this server before enabling or re-approving server guidance."
+msgstr "请先刷新并连接该工具源，再启用或重新批准服务端说明与工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server instructions or workflows changed since you approved them. Reading is paused until you review and re-approve the updated version."
+msgstr "该工具源的说明或工作流内容在批准后发生了变化，已自动暂停读取。请核对以下内容并勾选确认后保存以恢复启用。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "I have reviewed the updated instructions and workflows"
+msgstr "我已核对更新后的服务端说明与工作流"

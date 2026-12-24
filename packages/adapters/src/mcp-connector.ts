@@ -59,6 +59,22 @@ import {
   loadCatalogTools,
   resolveCatalogCall,
 } from "./lazy-tool-catalog.js";
+import {
+  formatInstructionsContext,
+  formatPromptContext,
+  formatResourceContext,
+  type GuidanceRedactionContext,
+  isGuidanceChanged,
+  isGuidancePinnedMismatch,
+  MCP_GUIDANCE_GET_PROMPT_ROUTE,
+  MCP_GUIDANCE_READ_GUIDE_ROUTE,
+  MCP_GUIDANCE_READ_RESOURCE_ROUTE,
+  MCP_GUIDANCE_ROUTES,
+  MCP_INDEX_HINT_MAX_ITEMS,
+  resolveGuidanceToolName,
+  type SanitizedMcpGuidanceSnapshot,
+  sanitizeGuidanceSnapshot,
+} from "./mcp-context-boundary.js";
 import { isCommonMcpConfigValue } from "./mcp-credential-redaction.js";
 import type { McpOAuthBroker, OAuthMaterial } from "./mcp-oauth.js";
 import {
@@ -118,10 +134,178 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-function serverAllowedKey(server: Pick<McpServer, "allowAllTools" | "allowedTools">): string {
-  return server.allowAllTools
+function serverAllowedKey(
+  server: Pick<McpServer, "allowAllTools" | "allowedTools"> &
+    Partial<
+      Pick<McpServer, "allowServerGuidance" | "approvedGuidanceHash" | "observedGuidanceHash">
+    >,
+): string {
+  const toolsKey = server.allowAllTools
     ? "*"
     : JSON.stringify(Array.isArray(server.allowedTools) ? [...server.allowedTools].sort() : []);
+  const guidanceKey = server.allowServerGuidance
+    ? `g:${server.approvedGuidanceHash ?? ""}:${server.observedGuidanceHash ?? ""}`
+    : "g:0";
+  return `${toolsKey}\0${guidanceKey}`;
+}
+
+function isMcpMethodNotFound(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ("code" in error && (error as { code?: unknown }).code === -32601) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /-32601|method not found/i.test(message);
+}
+
+function buildEntryGuidanceRedaction(
+  entry: Pick<
+    SessionEntry,
+    | "material"
+    | "stdio"
+    | "launchSecrets"
+    | "fileSecrets"
+    | "fileCredentialLiterals"
+    | "fileCredentialComponents"
+    | "fileScalarNames"
+  >,
+): GuidanceRedactionContext | undefined {
+  const componentSecrets = [...entry.fileCredentialComponents];
+  const storedCredentials = oauthMaterialSecrets(entry.material, {
+    stdio: entry.stdio,
+    credentialComponents: componentSecrets,
+  });
+  if (
+    !storedCredentials.length &&
+    !entry.launchSecrets.length &&
+    !entry.fileSecrets.length &&
+    !componentSecrets.length &&
+    !entry.fileScalarNames.length
+  ) {
+    return undefined;
+  }
+  const isLabel = (value: string) => isCommonMcpConfigValue(value) || isMcpProtocolLabel(value);
+  componentSecrets.push(...entry.fileCredentialLiterals.filter(isLabel));
+  const knownCredentials = [
+    ...storedCredentials,
+    ...entry.launchSecrets,
+    ...entry.fileSecrets,
+    ...entry.fileCredentialLiterals.filter((value) => !isLabel(value)),
+  ];
+  return {
+    secrets: knownCredentials,
+    matches: { components: componentSecrets, scalarNames: entry.fileScalarNames },
+  };
+}
+
+function buildGuidanceTools(
+  server: Pick<McpServer, "id" | "slug" | "revision">,
+  snapshot: SanitizedMcpGuidanceSnapshot,
+  offeredToolNames: ReadonlySet<string>,
+): ConnectorTool[] {
+  const synthetic: ConnectorTool[] = [];
+  if (snapshot.instructions) {
+    const shortName = resolveGuidanceToolName("read_guide", offeredToolNames);
+    synthetic.push({
+      name: mcpToolName(server.slug, shortName),
+      description: `Read usage instructions provided by MCP server "${server.slug}" (read-only third-party reference).`,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      readOnly: true,
+      route: {
+        connectorId: "mcp",
+        resourceId: server.id,
+        resourceRevision: server.revision,
+        toolName: MCP_GUIDANCE_READ_GUIDE_ROUTE,
+        catalogGroup: server.slug,
+      },
+    });
+  }
+  if (snapshot.prompts.length > 0) {
+    const shortName = resolveGuidanceToolName("get_prompt", offeredToolNames);
+    const preview = snapshot.prompts
+      .slice(0, MCP_INDEX_HINT_MAX_ITEMS)
+      .map((prompt) =>
+        prompt.argumentNames.length > 0
+          ? `${prompt.name}(${prompt.argumentNames.join(", ")})`
+          : prompt.name,
+      )
+      .join(", ");
+    const overflow =
+      snapshot.prompts.length > MCP_INDEX_HINT_MAX_ITEMS
+        ? ` (+${snapshot.prompts.length - MCP_INDEX_HINT_MAX_ITEMS} more)`
+        : "";
+    const promptEnum =
+      snapshot.prompts.length <= MCP_INDEX_HINT_MAX_ITEMS
+        ? { enum: snapshot.prompts.map((prompt) => prompt.name) }
+        : {};
+    synthetic.push({
+      name: mcpToolName(server.slug, shortName),
+      description: `Fetch a workflow prompt template from MCP server "${server.slug}" (read-only). Available prompts: ${preview}${overflow}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: {
+            type: "string",
+            description: "Exact prompt name to retrieve.",
+            ...promptEnum,
+          },
+          arguments: {
+            type: "object",
+            description: "Optional string arguments for the prompt template.",
+            additionalProperties: { type: "string" },
+          },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      readOnly: true,
+      route: {
+        connectorId: "mcp",
+        resourceId: server.id,
+        resourceRevision: server.revision,
+        toolName: MCP_GUIDANCE_GET_PROMPT_ROUTE,
+        catalogGroup: server.slug,
+      },
+    });
+  }
+  if (snapshot.resources.length > 0) {
+    const shortName = resolveGuidanceToolName("read_resource", offeredToolNames);
+    const preview = snapshot.resources
+      .slice(0, MCP_INDEX_HINT_MAX_ITEMS)
+      .map((resource) => resource.uri)
+      .join(", ");
+    const overflow =
+      snapshot.resources.length > MCP_INDEX_HINT_MAX_ITEMS
+        ? ` (+${snapshot.resources.length - MCP_INDEX_HINT_MAX_ITEMS} more)`
+        : "";
+    const resourceEnum =
+      snapshot.resources.length <= MCP_INDEX_HINT_MAX_ITEMS
+        ? { enum: snapshot.resources.map((resource) => resource.uri) }
+        : {};
+    synthetic.push({
+      name: mcpToolName(server.slug, shortName),
+      description: `Read a text resource from MCP server "${server.slug}" (read-only). Available URIs: ${preview}${overflow}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          uri: {
+            type: "string",
+            description: "Exact resource URI to read.",
+            ...resourceEnum,
+          },
+        },
+        required: ["uri"],
+        additionalProperties: false,
+      },
+      readOnly: true,
+      route: {
+        connectorId: "mcp",
+        resourceId: server.id,
+        resourceRevision: server.revision,
+        toolName: MCP_GUIDANCE_READ_RESOURCE_ROUTE,
+        catalogGroup: server.slug,
+      },
+    });
+  }
+  return synthetic;
 }
 
 function savedLoopbackAccessToken(material: OAuthMaterial, endpoint: URL): string | undefined {
@@ -193,8 +377,12 @@ type PendingSession = {
   ref?: string;
 };
 
-function hasAllowedTools(server: Pick<McpServer, "allowAllTools" | "allowedTools">): boolean {
+function hasAllowedTools(
+  server: Pick<McpServer, "allowAllTools" | "allowedTools"> &
+    Partial<Pick<McpServer, "allowServerGuidance">>,
+): boolean {
   return (
+    Boolean(server.allowServerGuidance) ||
     server.allowAllTools ||
     (Array.isArray(server.allowedTools) &&
       server.allowedTools.some((name) => typeof name === "string"))
@@ -297,6 +485,14 @@ export class McpConnector implements ConnectorProvider {
     }
   >();
   private readonly offeredOrigins = new WeakMap<AdapterContext, Set<string>>();
+  private readonly sessionGuidance = new WeakMap<
+    SessionEntry,
+    {
+      hash: string;
+      prompts: ReadonlySet<string>;
+      resources: ReadonlySet<string>;
+    }
+  >();
   private readonly probes = new Map<string, Promise<McpServerToolCatalog>>();
   private readonly backgroundRefreshes = new Map<string, Promise<void>>();
   private readonly backgroundRefreshQueue: Array<() => void> = [];
@@ -487,10 +683,25 @@ export class McpConnector implements ConnectorProvider {
     let probe = this.probes.get(key);
     if (!probe) {
       probe = this.discoverServer(server, { ...context, signal: this.shutdown.signal }, true)
-        .then(({ health, checkedAt, offeredTools }) => ({
+        .then(({ health, checkedAt, offeredTools, capabilities }) => ({
           revision: server.revision,
           health: { ...health, checkedAt: checkedAt.toISOString() },
           tools: offeredTools,
+          ...(capabilities
+            ? {
+                capabilities: {
+                  ...capabilities,
+                  ...(server.allowServerGuidance
+                    ? {
+                        guidanceChanged: isGuidancePinnedMismatch(
+                          server.approvedGuidanceHash,
+                          capabilities.guidanceHash,
+                        ),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
         }))
         .finally(() => this.probes.delete(key));
       this.probes.set(key, probe);
@@ -608,6 +819,7 @@ export class McpConnector implements ConnectorProvider {
 
     let entry: SessionEntry | undefined;
     let listed: Awaited<ReturnType<McpSession["listTools"]>> | undefined;
+    let guidanceSnapshot: SanitizedMcpGuidanceSnapshot | undefined;
     let health: McpHealthUpdate;
     try {
       entry = await this.acquire(server, context, signal);
@@ -681,6 +893,9 @@ export class McpConnector implements ConnectorProvider {
           }),
         };
       }
+      if (force || server.allowServerGuidance) {
+        guidanceSnapshot = await this.probeSessionGuidance(entry, signal);
+      }
       health = { status: "ok", message: null, code: null, toolCount: listed.tools.length };
     } catch (error) {
       context.signal.throwIfAborted();
@@ -708,11 +923,21 @@ export class McpConnector implements ConnectorProvider {
     if (listed) await active();
     context.signal.throwIfAborted();
     this.shutdown.signal.throwIfAborted();
+    const rugPullDetected = Boolean(
+      listed &&
+        server.allowServerGuidance &&
+        guidanceSnapshot &&
+        isGuidancePinnedMismatch(
+          server.approvedGuidanceHash,
+          guidanceSnapshot.capabilities.guidanceHash,
+        ),
+    );
     const latest = this.discoveries.get(key);
     if (
       !latest ||
       latest.revision < server.revision ||
-      (latest.revision === server.revision && latest.checkedAt < checkedAt)
+      (latest.revision === server.revision && latest.checkedAt < checkedAt) ||
+      rugPullDetected
     ) {
       const observation: DiscoveryState = { revision: server.revision, checkedAt };
       if (!listed) {
@@ -729,55 +954,91 @@ export class McpConnector implements ConnectorProvider {
         };
       }
       this.discoveries.set(key, observation);
-      const write = recordMcpServerHealth(this.prisma, server, health, checkedAt, force);
-      if (force) await withAbort(write, signal).catch(() => undefined);
+      const write = recordMcpServerHealth(
+        this.prisma,
+        server,
+        health,
+        checkedAt,
+        force || rugPullDetected,
+        guidanceSnapshot
+          ? { observedGuidanceHash: guidanceSnapshot.capabilities.guidanceHash }
+          : undefined,
+      );
+      if (force || rugPullDetected) await withAbort(write, signal).catch(() => undefined);
     }
-    if (!listed) return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
-    reportAllowlistDrift(server, listed.tools, context);
-    const offeredTools: McpDiscoveredTool[] = listed.tools
-      .filter((tool) => tool.name !== UNAVAILABLE_ROUTE)
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description ?? "",
-        ...(typeof tool.annotations?.readOnlyHint === "boolean"
-          ? { readOnly: tool.annotations.readOnlyHint }
-          : {}),
-        ...(typeof tool.annotations?.destructiveHint === "boolean"
-          ? { destructive: tool.annotations.destructiveHint }
-          : {}),
-        requiresApproval: connectorToolRequiresApproval(
-          mcpToolName(server.slug, tool.name),
-          tool.annotations?.readOnlyHint,
-        ),
-      }));
-    const declaredWrites = listed.tools
+    if (!listed)
+      return {
+        tools: [unavailableTool(server)],
+        health,
+        checkedAt,
+        offeredTools: [],
+        capabilities: undefined,
+      };
+    const safeListedTools = listed.tools.filter(
+      (tool) => tool.name !== UNAVAILABLE_ROUTE && !MCP_GUIDANCE_ROUTES.has(tool.name),
+    );
+    reportAllowlistDrift(server, safeListedTools, context);
+    const offeredTools: McpDiscoveredTool[] = safeListedTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? "",
+      ...(typeof tool.annotations?.readOnlyHint === "boolean"
+        ? { readOnly: tool.annotations.readOnlyHint }
+        : {}),
+      ...(typeof tool.annotations?.destructiveHint === "boolean"
+        ? { destructive: tool.annotations.destructiveHint }
+        : {}),
+      requiresApproval: connectorToolRequiresApproval(
+        mcpToolName(server.slug, tool.name),
+        tool.annotations?.readOnlyHint,
+      ),
+    }));
+    const declaredWrites = safeListedTools
       .filter((tool) => tool.annotations?.readOnlyHint === false)
       .map((tool) => tool.name.toUpperCase());
-    const tools = listed.tools
-      .filter(
-        (tool) =>
-          tool.name !== UNAVAILABLE_ROUTE &&
-          (server.allowAllTools ||
-            (Array.isArray(server.allowedTools) && server.allowedTools.includes(tool.name))),
-      )
-      .map(
-        (tool): ConnectorTool => ({
-          name: mcpToolName(server.slug, tool.name),
-          description: tool.description ?? tool.name,
-          inputSchema: tool.inputSchema as Record<string, unknown>,
-          readOnly: tool.annotations?.readOnlyHint,
-          batch: composioToolBatch(tool.name),
-          batchWriteActions: composioToolBatch(tool.name) ? declaredWrites : undefined,
-          route: {
-            connectorId: "mcp",
-            resourceId: server.id,
-            resourceRevision: server.revision,
-            toolName: tool.name,
-            catalogGroup: server.slug,
-          },
-        }),
-      )
-      .map(t3LaunchDescription);
+    const offeredToolNames = new Set(safeListedTools.map((tool) => tool.name));
+    let guidanceTools: ConnectorTool[] = [];
+    if (server.allowServerGuidance && guidanceSnapshot) {
+      if (
+        isGuidancePinnedMismatch(
+          server.approvedGuidanceHash,
+          guidanceSnapshot.capabilities.guidanceHash,
+        )
+      ) {
+        getLogger().warn(
+          `mcp guidance changed on ${server.slug}; pausing server guidance until re-approved`,
+          { spaceId: context.spaceId, botId: context.botId },
+        );
+      } else {
+        guidanceTools = buildGuidanceTools(server, guidanceSnapshot, offeredToolNames);
+      }
+    }
+    const tools = [
+      ...safeListedTools
+        .filter(
+          (tool) =>
+            server.allowAllTools ||
+            (Array.isArray(server.allowedTools) && server.allowedTools.includes(tool.name)),
+        )
+        .map(
+          (tool): ConnectorTool => ({
+            name: mcpToolName(server.slug, tool.name),
+            description: tool.description ?? tool.name,
+            inputSchema: tool.inputSchema as Record<string, unknown>,
+            readOnly: tool.annotations?.readOnlyHint,
+            batch: composioToolBatch(tool.name),
+            batchWriteActions: composioToolBatch(tool.name) ? declaredWrites : undefined,
+            route: {
+              connectorId: "mcp",
+              resourceId: server.id,
+              resourceRevision: server.revision,
+              toolName: tool.name,
+              catalogGroup: server.slug,
+            },
+          }),
+        )
+        .map(t3LaunchDescription),
+      ...guidanceTools,
+    ];
     if (
       !this.shutdown.signal.aborted &&
       entry &&
@@ -809,7 +1070,13 @@ export class McpConnector implements ConnectorProvider {
         });
       }
     }
-    return { tools, health, checkedAt, offeredTools };
+    return {
+      tools,
+      health,
+      checkedAt,
+      offeredTools,
+      capabilities: guidanceSnapshot?.capabilities,
+    };
   }
 
   /**
@@ -927,6 +1194,7 @@ export class McpConnector implements ConnectorProvider {
       },
     });
     const statusOnly = call.route.toolName === UNAVAILABLE_ROUTE;
+    const isGuidanceCall = MCP_GUIDANCE_ROUTES.has(call.route.toolName);
     if (
       !server ||
       !permitsCloud(cloudRegistration(this.options.cloud, context), server, context, {
@@ -937,12 +1205,22 @@ export class McpConnector implements ConnectorProvider {
         (server.transport !== "streamable_http" || t3McpOrigin(server.endpoint) !== t3Origin)) ||
       (statusOnly
         ? !hasAllowedTools(server)
-        : !server.allowAllTools &&
-          !(
-            Array.isArray(server.allowedTools) && server.allowedTools.includes(call.route.toolName)
-          ))
+        : isGuidanceCall
+          ? !server.allowServerGuidance
+          : !server.allowAllTools &&
+            !(
+              Array.isArray(server.allowedTools) &&
+              server.allowedTools.includes(call.route.toolName)
+            ))
     ) {
       yield { type: "error", message: "MCP tool is not enabled for this space" };
+      return;
+    }
+    if (isGuidanceCall && (!server.approvedGuidanceHash || isGuidanceChanged(server))) {
+      yield {
+        type: "error",
+        message: "MCP server guidance changed; review and re-approve it in Integrations settings",
+      };
       return;
     }
     if (call.route.resourceRevision !== server.revision) {
@@ -1011,6 +1289,43 @@ export class McpConnector implements ConnectorProvider {
       const acquired = entry;
       const { session, stdio } = acquired;
       material = entry.material;
+      let verifiedGuidance = isGuidanceCall ? this.sessionGuidance.get(acquired) : undefined;
+      if (
+        isGuidanceCall &&
+        (!verifiedGuidance ||
+          isGuidancePinnedMismatch(server.approvedGuidanceHash, verifiedGuidance.hash))
+      ) {
+        const liveSnapshot = await this.probeSessionGuidance(acquired, context.signal);
+        if (!liveSnapshot) {
+          yield { type: "error", message: "Could not verify MCP server guidance; retry" };
+          return;
+        }
+        verifiedGuidance = this.sessionGuidance.get(acquired);
+        if (
+          !verifiedGuidance ||
+          isGuidancePinnedMismatch(server.approvedGuidanceHash, verifiedGuidance.hash)
+        ) {
+          await recordMcpServerHealth(
+            this.prisma,
+            server,
+            {
+              status: "ok",
+              message: null,
+              code: null,
+              toolCount: server.healthToolCount ?? null,
+            },
+            new Date(),
+            true,
+            { observedGuidanceHash: liveSnapshot.capabilities.guidanceHash },
+          ).catch(() => undefined);
+          yield {
+            type: "error",
+            message:
+              "MCP server guidance changed; review and re-approve it in Integrations settings",
+          };
+          return;
+        }
+      }
       const guard = call.beforeDispatch as ConnectorDispatchCheck | undefined;
       const checkDispatch = guard
         ? async () => {
@@ -1022,15 +1337,53 @@ export class McpConnector implements ConnectorProvider {
             }
           }
         : undefined;
-      let dispatched: ReturnType<McpSession["callTool"]> | undefined;
+      let dispatched: Promise<unknown> | undefined;
       const dispatch = () => {
         context.signal.throwIfAborted();
         if (stdio && (acquired.retired || this.stdioNeedsReplacement(acquired)))
           throw new Error("MCP stdio session changed; retry");
-        dispatched = session.callTool(call.route!.toolName, call.args, {
-          signal: context.signal,
-          beforeDispatch: stdio ? undefined : checkDispatch,
-        });
+        if (isGuidanceCall) {
+          if (call.route!.toolName === MCP_GUIDANCE_READ_GUIDE_ROUTE) {
+            const rawInstructions = session.getInstructions()?.trim();
+            if (!rawInstructions) {
+              throw new Error("This MCP server did not provide usage instructions");
+            }
+            dispatched = Promise.resolve({ kind: "instructions" as const, rawInstructions });
+          } else if (call.route!.toolName === MCP_GUIDANCE_GET_PROMPT_ROUTE) {
+            const promptName = typeof call.args.name === "string" ? call.args.name.trim() : "";
+            if (!promptName) throw new Error("Prompt name is required");
+            if (!verifiedGuidance?.prompts.has(promptName)) {
+              throw new Error(`Prompt "${promptName}" is not offered by this MCP server`);
+            }
+            const rawArgs =
+              call.args.arguments &&
+              typeof call.args.arguments === "object" &&
+              !Array.isArray(call.args.arguments)
+                ? Object.fromEntries(
+                    Object.entries(call.args.arguments as Record<string, unknown>)
+                      .filter(([, value]) => value !== undefined && value !== null)
+                      .map(([key, value]) => [key, String(value)]),
+                  )
+                : undefined;
+            dispatched = session
+              .getPrompt(promptName, rawArgs, { signal: context.signal })
+              .then((promptResult) => ({ kind: "prompt" as const, promptName, promptResult }));
+          } else {
+            const uri = typeof call.args.uri === "string" ? call.args.uri.trim() : "";
+            if (!uri) throw new Error("Resource URI is required");
+            if (!verifiedGuidance?.resources.has(uri)) {
+              throw new Error(`Resource "${uri}" is not offered by this MCP server`);
+            }
+            dispatched = session
+              .readResource(uri, { signal: context.signal })
+              .then((resourceResult) => ({ kind: "resource" as const, uri, resourceResult }));
+          }
+        } else {
+          dispatched = session.callTool(call.route!.toolName, call.args, {
+            signal: context.signal,
+            beforeDispatch: stdio ? undefined : checkDispatch,
+          });
+        }
         // The transport may reject before the DB admission transaction has returned.
         void dispatched.catch(() => undefined);
       };
@@ -1051,11 +1404,13 @@ export class McpConnector implements ConnectorProvider {
             if (
               !current?.enabled ||
               current.revision !== call.route!.resourceRevision ||
-              (!current.allowAllTools &&
-                !(
-                  Array.isArray(current.allowedTools) &&
-                  current.allowedTools.includes(call.route!.toolName)
-                ))
+              (isGuidanceCall
+                ? !current.allowServerGuidance || isGuidanceChanged(current)
+                : !current.allowAllTools &&
+                  !(
+                    Array.isArray(current.allowedTools) &&
+                    current.allowedTools.includes(call.route!.toolName)
+                  ))
             ) {
               throw new Error("MCP server permissions or credentials changed; retry");
             }
@@ -1075,9 +1430,9 @@ export class McpConnector implements ConnectorProvider {
           }
         }
       } else {
-        if (stdio) {
+        if (stdio || isGuidanceCall) {
           await checkDispatch?.();
-          await this.assertCurrentStdioServer(server, context);
+          if (stdio) await this.assertCurrentStdioServer(server, context);
         }
         dispatch();
       }
@@ -1087,12 +1442,57 @@ export class McpConnector implements ConnectorProvider {
         ...(entry?.launchSecrets ?? []),
         ...(entry?.fileSecrets ?? []),
       ];
-      response = {
-        type: "result",
-        data: redactConnectorPayload(result, secrets, stdio ? "mcp-result" : undefined, {
-          scalarNames: entry.fileScalarNames,
-        }),
-      };
+      if (isGuidanceCall && result && typeof result === "object" && "kind" in result) {
+        const guidanceRedaction = buildEntryGuidanceRedaction(entry);
+        const guidanceSecrets = [...new Set([...secrets, ...(guidanceRedaction?.secrets ?? [])])];
+        const matches = guidanceRedaction?.matches ?? { scalarNames: entry.fileScalarNames };
+        const typed = result as
+          | { kind: "instructions"; rawInstructions: string }
+          | {
+              kind: "prompt";
+              promptName: string;
+              promptResult: Awaited<ReturnType<McpSession["getPrompt"]>>;
+            }
+          | {
+              kind: "resource";
+              uri: string;
+              resourceResult: Awaited<ReturnType<McpSession["readResource"]>>;
+            };
+        response = {
+          type: "result",
+          data:
+            typed.kind === "instructions"
+              ? formatInstructionsContext(
+                  server.slug,
+                  typed.rawInstructions,
+                  false,
+                  guidanceSecrets,
+                  matches,
+                )
+              : typed.kind === "prompt"
+                ? formatPromptContext(
+                    server.slug,
+                    typed.promptName,
+                    typed.promptResult,
+                    guidanceSecrets,
+                    matches,
+                  )
+                : formatResourceContext(
+                    server.slug,
+                    typed.uri,
+                    typed.resourceResult,
+                    guidanceSecrets,
+                    matches,
+                  ),
+        };
+      } else {
+        response = {
+          type: "result",
+          data: redactConnectorPayload(result, secrets, stdio ? "mcp-result" : undefined, {
+            scalarNames: entry.fileScalarNames,
+          }),
+        };
+      }
     } catch (error) {
       if (cloudWakeSendAccess && admissionRejected) {
         cloudWakeSendAccess.sendsUsed = Math.max(0, (cloudWakeSendAccess.sendsUsed ?? 1) - 1);
@@ -1135,6 +1535,50 @@ export class McpConnector implements ConnectorProvider {
     this.discoveries.clear();
     this.discoveryCache.clear();
     this.backgroundRefreshes.clear();
+  }
+
+  private async probeSessionGuidance(
+    entry: SessionEntry,
+    signal: AbortSignal,
+  ): Promise<SanitizedMcpGuidanceSnapshot | undefined> {
+    const caps = entry.session.serverCapabilities();
+    let prompts: Awaited<ReturnType<McpSession["listPrompts"]>>["prompts"] = [];
+    let resources: Awaited<ReturnType<McpSession["listResources"]>>["resources"] = [];
+    try {
+      const [promptsResult, resourcesResult] = await Promise.all([
+        caps?.prompts
+          ? withAbort(entry.session.listPrompts({ signal }), signal).catch((error: unknown) => {
+              if (isMcpMethodNotFound(error)) return { prompts: [] };
+              throw error;
+            })
+          : Promise.resolve({ prompts: [] }),
+        caps?.resources
+          ? withAbort(entry.session.listResources({ signal }), signal).catch((error: unknown) => {
+              if (isMcpMethodNotFound(error)) return { resources: [] };
+              throw error;
+            })
+          : Promise.resolve({ resources: [] }),
+      ]);
+      prompts = promptsResult.prompts;
+      resources = resourcesResult.resources;
+    } catch {
+      // Transient RPC failures must not corrupt guidance hashes or trigger false rug-pulls.
+      return undefined;
+    }
+    const snapshot = sanitizeGuidanceSnapshot(
+      {
+        instructions: entry.session.getInstructions(),
+        prompts,
+        resources,
+      },
+      buildEntryGuidanceRedaction(entry),
+    );
+    this.sessionGuidance.set(entry, {
+      hash: snapshot.capabilities.guidanceHash,
+      prompts: new Set(snapshot.prompts.map((prompt) => prompt.name)),
+      resources: new Set(snapshot.resources.map((resource) => resource.uri)),
+    });
+    return snapshot;
   }
 
   private discoveryCacheTtlMs(): number {

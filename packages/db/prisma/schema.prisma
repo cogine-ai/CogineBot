@@ -1934,6 +1934,9 @@ model McpServer {
   enabled       Boolean           @default(true)
   allowAllTools Boolean           @default(false)
   verbatimResults Boolean         @default(false)
+  allowServerGuidance Boolean     @default(false)
+  approvedGuidanceHash String?
+  observedGuidanceHash String?
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
   healthRevision Int?

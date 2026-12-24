@@ -1010,10 +1010,23 @@ export const McpDiscoveredToolSchema = z.object({
 });
 export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
 
+export const McpServerCapabilitiesSchema = z.object({
+  hasInstructions: z.boolean(),
+  promptCount: z.number().int().nonnegative(),
+  resourceCount: z.number().int().nonnegative(),
+  guidanceHash: z.string().min(1).max(128),
+  guidanceChanged: z.boolean().optional(),
+  instructionsPreview: z.string().max(400).optional(),
+  promptNames: z.array(z.string().max(128)).max(20).optional(),
+  resourceUris: z.array(z.string().max(256)).max(20).optional(),
+});
+export type McpServerCapabilities = z.infer<typeof McpServerCapabilitiesSchema>;
+
 export const McpServerToolCatalogSchema = z.object({
   revision: z.number().int().positive(),
   health: McpServerHealthSchema,
   tools: z.array(McpDiscoveredToolSchema),
+  capabilities: McpServerCapabilitiesSchema.optional(),
 });
 export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
 
@@ -1035,6 +1048,8 @@ export const McpServerSchema = z.object({
   health: McpServerHealthSchema.optional(),
   enabled: z.boolean(),
   verbatimResults: z.boolean().default(false),
+  allowServerGuidance: z.boolean().default(false),
+  guidanceChanged: z.boolean().default(false),
   allowAllTools: z.boolean(),
   allowedTools: z.array(z.string().min(1).max(200)),
   revision: z.number().int().positive(),

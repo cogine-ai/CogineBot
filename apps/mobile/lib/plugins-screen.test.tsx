@@ -590,6 +590,8 @@ const setupServer = {
   oauthStatus: "none" as const,
   enabled: false,
   verbatimResults: false,
+  allowServerGuidance: false,
+  guidanceChanged: false,
   allowAllTools: false,
   allowedTools: [],
   revision: 1,

@@ -8,7 +8,15 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  CallToolResult,
+  GetPromptResult,
+  ListPromptsResult,
+  ListResourcesResult,
+  ListToolsResult,
+  ReadResourceResult,
+  ServerCapabilities,
+} from "@modelcontextprotocol/sdk/types.js";
 import { isLocalMcpHost } from "@rakazo/contracts";
 import { combineSignals, withRequestSignal } from "./connector-safety.js";
 import {
@@ -401,11 +409,52 @@ export class McpSession {
     await withRequestSignal(signal, (active) => this.client.ping({ signal: active }));
   }
 
+  getInstructions(): string | undefined {
+    return this.connected ? this.client.getInstructions() : undefined;
+  }
+
+  serverCapabilities(): ServerCapabilities | undefined {
+    return this.connected ? this.client.getServerCapabilities() : undefined;
+  }
+
   async listTools(options?: { signal?: AbortSignal }): Promise<ListToolsResult> {
     this.assertConnected();
     return options?.signal
       ? withRequestSignal(options.signal, (signal) => this.client.listTools({}, { signal }))
       : this.client.listTools({});
+  }
+
+  async listPrompts(options?: { signal?: AbortSignal }): Promise<ListPromptsResult> {
+    this.assertConnected();
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.listPrompts({}, { signal }))
+      : this.client.listPrompts({});
+  }
+
+  async getPrompt(
+    name: string,
+    args?: Record<string, string>,
+    options?: { signal?: AbortSignal },
+  ): Promise<GetPromptResult> {
+    this.assertConnected();
+    const params = args && Object.keys(args).length > 0 ? { name, arguments: args } : { name };
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.getPrompt(params, { signal }))
+      : this.client.getPrompt(params);
+  }
+
+  async listResources(options?: { signal?: AbortSignal }): Promise<ListResourcesResult> {
+    this.assertConnected();
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.listResources({}, { signal }))
+      : this.client.listResources({});
+  }
+
+  async readResource(uri: string, options?: { signal?: AbortSignal }): Promise<ReadResourceResult> {
+    this.assertConnected();
+    return options?.signal
+      ? withRequestSignal(options.signal, (signal) => this.client.readResource({ uri }, { signal }))
+      : this.client.readResource({ uri });
   }
 
   async callTool(

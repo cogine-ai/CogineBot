@@ -52,15 +52,18 @@ vi.mock("@rakazo/ui-web", () => ({
     </button>
   ),
   Checkbox: ({
+    id,
     checked,
     disabled,
     onCheckedChange,
   }: {
+    id?: string;
     checked?: boolean;
     disabled?: boolean;
     onCheckedChange?: (checked: boolean) => void;
   }) => (
     <input
+      id={id}
       type="checkbox"
       checked={Boolean(checked)}
       disabled={disabled}
@@ -177,6 +180,8 @@ it("requires an explicit save and uses the reviewed server revision without old 
     allowAllTools: true,
     allowedTools: [],
     verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -210,6 +215,8 @@ it("echoes the saved whole-result preference and explicitly turns it off without
     allowAllTools: false,
     allowedTools: ["lookup"],
     verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -321,6 +328,8 @@ it("discovers tools into a searchable checklist, supports Read-only preset, pres
     allowAllTools: false,
     allowedTools: ["im_v1_chat_list"],
     verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
   });
   expect(onSaved).toHaveBeenCalledOnce();
 });
@@ -504,4 +513,128 @@ it("shows a clear empty-server notice and keeps checklist visible when toggling 
   expect(container.querySelector<HTMLTextAreaElement>("#mcp-tool-names-server")).toBeTruthy();
   await act(async () => container.querySelector<HTMLInputElement>("#mcp-tools-server")?.click());
   expect(container.querySelector('[data-testid="mcp-discovered-tools"]')).toBeTruthy();
+});
+
+it("displays server guidance capabilities, requires explicit review before re-approving rug-pull, and blocks unpinned enable", async () => {
+  const hash = "a".repeat(64);
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 1,
+      checkedAt: "2026-12-24T00:00:00Z",
+    },
+    tools: [{ name: "search", description: "Search docs", requiresApproval: false }],
+    capabilities: {
+      hasInstructions: true,
+      promptCount: 2,
+      resourceCount: 1,
+      guidanceHash: hash,
+      guidanceChanged: true,
+      instructionsPreview: "Use search before write.",
+      promptNames: ["triage", "summarize"],
+      resourceUris: ["docs://guide"],
+    },
+  });
+  listRules.mockResolvedValue([]);
+  save.mockResolvedValue({ ...server, revision: 5, allowServerGuidance: true });
+
+  const changedServer = {
+    ...server,
+    allowServerGuidance: true,
+    guidanceChanged: true,
+  } as unknown as McpServer;
+  await act(async () => root.render(<McpToolAccess server={changedServer} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+
+  expect(container.textContent).toContain("Includes usage guide · 2 prompts · 1 resource");
+  expect(container.textContent).toContain("Use search before write.");
+  expect(container.textContent).toContain("Server instructions or workflows changed");
+
+  // Saving WITHOUT explicitly checking the review box must NOT silently re-approve the new hash.
+  await act(async () => button("Save tool access").click());
+  expect(save).toHaveBeenCalledWith({
+    id: "server",
+    revision: 4,
+    allowAllTools: false,
+    verbatimResults: false,
+    allowServerGuidance: true,
+    allowedTools: [],
+  });
+
+  // Reopen, explicitly check the review confirmation, and save -> pins the new hash.
+  save.mockClear();
+  await act(async () => button("Tool access").click());
+  await act(async () =>
+    container.querySelector<HTMLInputElement>("#mcp-guidance-reapprove-server")?.click(),
+  );
+  await act(async () => button("Save tool access").click());
+  expect(save).toHaveBeenCalledWith({
+    id: "server",
+    revision: 4,
+    allowAllTools: false,
+    verbatimResults: false,
+    allowServerGuidance: true,
+    approvedGuidanceHash: hash,
+    allowedTools: [],
+  });
+});
+
+it("blocks enabling server guidance when live capabilities failed to load", async () => {
+  listTools.mockRejectedValue(new Error("Offline"));
+  listRules.mockResolvedValue([]);
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+  await act(async () => container.querySelector<HTMLInputElement>("#mcp-guidance-server")?.click());
+
+  expect(container.textContent).toContain(
+    "Refresh and connect to this server before enabling or re-approving server guidance.",
+  );
+  expect(button("Save tool access").disabled).toBe(true);
+});
+
+it("clears approvedGuidanceHash when turning off server guidance", async () => {
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 1,
+      checkedAt: "2026-12-24T00:00:00Z",
+    },
+    tools: [{ name: "search", description: "Search docs", requiresApproval: false }],
+    capabilities: {
+      hasInstructions: false,
+      promptCount: 0,
+      resourceCount: 0,
+      guidanceHash: "b".repeat(64),
+    },
+  });
+  listRules.mockResolvedValue([]);
+  save.mockResolvedValue({ ...server, revision: 5, allowServerGuidance: false });
+
+  const enabledServer = {
+    ...server,
+    allowServerGuidance: true,
+    guidanceChanged: false,
+  } as unknown as McpServer;
+  await act(async () => root.render(<McpToolAccess server={enabledServer} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+
+  expect(container.textContent).toContain("This server only provides tools.");
+  await act(async () => container.querySelector<HTMLInputElement>("#mcp-guidance-server")?.click());
+  await act(async () => button("Save tool access").click());
+
+  expect(save).toHaveBeenCalledWith({
+    id: "server",
+    revision: 4,
+    allowAllTools: false,
+    verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
+    allowedTools: [],
+  });
 });
