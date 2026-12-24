@@ -21,6 +21,7 @@ import {
 import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
 import {
   abortableDelay,
+  answerableAskMessageIds,
   appendNewerThreadPage,
   applyThreadClearReceipt,
   attachmentLabels,
@@ -32,7 +33,6 @@ import {
   hasNewThreadWork,
   isPeerReceiptBlocks,
   isRunTerminalEvent,
-  latestAnswerableAskMessageId,
   leaveThreadWindow,
   messageAttachmentLabels,
   newestPageCards,
@@ -2974,7 +2974,7 @@ function Thread({
     );
   }
 
-  const answerableAskMessageId = latestAnswerableAskMessageId(snap);
+  const answerableIds = useMemo(() => answerableAskMessageIds(snap), [snap]);
   const modelPolicyRefusal =
     error === "platform_model_forbidden" ||
     feedback.unsentSends.some((attempt) => attempt.error === "platform_model_forbidden");
@@ -3157,9 +3157,6 @@ function Thread({
     () => new Map((snap?.messages ?? []).map((message) => [message.id, message])),
     [snap?.messages],
   );
-  const linkedRunId = botId && messageId ? messagesById.get(messageId)?.runId : undefined;
-  const linkedAskMessageId =
-    linkedRunId && latestAnswerableAskMessageId(snap, linkedRunId) === messageId ? messageId : null;
   const pinnedTarget = pinnedAroundRef.current;
   const showPinnedPage = Boolean(
     jumpScrollTarget.current ||
@@ -3380,10 +3377,7 @@ function Thread({
           readOnly={readOnly}
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
-          canAnswer={
-            !readOnly &&
-            (message.id === answerableAskMessageId || message.id === linkedAskMessageId)
-          }
+          canAnswer={!readOnly && answerableIds.has(message.id)}
           modelConnected={
             modelConnection?.scope === modelScope ? modelConnection.connected : undefined
           }
@@ -3425,8 +3419,7 @@ function Thread({
       readOnly,
       onCall,
       canSpeak,
-      answerableAskMessageId,
-      linkedAskMessageId,
+      answerableIds,
       delegatedApprovals,
       answerDelegated,
       highlightedMessageId,

@@ -1,13 +1,18 @@
 import type { MessageBlock } from "@rakazo/contracts";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+
+type AskRun = { id: string; status: string; trigger?: string };
 
 type AskSnapshot = {
+  botId?: string;
+  groupId?: string;
   messages: readonly {
     id: string;
     runId?: string | null;
     blocks: readonly { kind: string; status?: string }[];
   }[];
-  run?: { id: string; status: string } | null;
-  activeRuns?: readonly { id: string; status: string }[];
+  run?: AskRun | null;
+  activeRuns?: readonly AskRun[];
 };
 
 type LoginAnswerMessage = {
@@ -66,24 +71,58 @@ export async function reconcileWebsiteLoginAnswer(
   throw new WebsiteLoginAnswerUnconfirmed(check);
 }
 
+/** Newest open card per waiting run, in transcript order from newest to oldest. */
+function* pendingAsks(snapshot: AskSnapshot) {
+  const waiting = new Map(
+    (snapshot.activeRuns ?? (snapshot.run ? [snapshot.run] : []))
+      .filter((run) => run.status === "waiting_input")
+      .map((run) => [run.id, run]),
+  );
+  for (let index = snapshot.messages.length - 1; index >= 0 && waiting.size; index -= 1) {
+    const message = snapshot.messages[index];
+    if (!message?.runId) continue;
+    const run = waiting.get(message.runId);
+    if (!run) continue;
+    if (message.blocks.some((block) => block.kind === "ask" && block.status !== "answered")) {
+      waiting.delete(run.id);
+      yield { run, messageId: message.id };
+    }
+  }
+}
+
+/** Direct chats can answer independent tasks. Groups keep a single current prompt. */
+export function answerableAskMessageIds(snapshot: AskSnapshot | null): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!snapshot) return ids;
+  for (const { messageId } of pendingAsks(snapshot)) {
+    ids.add(messageId);
+    if (!snapshot.botId || snapshot.groupId) break;
+  }
+  return ids;
+}
+
 export function latestAnswerableAskMessageId(
   snapshot: AskSnapshot | null,
   runId?: string,
 ): string | null {
   if (!snapshot) return null;
-  const waitingRunIds = new Set(
-    (snapshot.activeRuns ?? (snapshot.run ? [snapshot.run] : []))
-      .filter((run) => run.status === "waiting_input" && (runId === undefined || run.id === runId))
-      .map((run) => run.id),
-  );
-  for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
-    const message = snapshot.messages[index];
-    if (!message?.runId || !waitingRunIds.has(message.runId)) continue;
-    if (message.blocks.some((block) => block.kind === "ask" && block.status !== "answered")) {
-      return message.id;
+  const primary = snapshot.botId && !snapshot.groupId ? snapshot.run : null;
+  let fallback: string | null = null;
+  for (const { run, messageId } of pendingAsks(snapshot)) {
+    if (runId !== undefined) {
+      if (run.id === runId) return messageId;
+      continue;
     }
+    // Preserve the direct chat default among the primary run and existing work pool waits.
+    if (
+      primary?.status !== "waiting_input" ||
+      run.id === primary.id ||
+      run.trigger === WORK_POOL_TRIGGER
+    )
+      return messageId;
+    fallback ??= messageId;
   }
-  return null;
+  return fallback;
 }
 
 export function selectedAskActionLabel(
