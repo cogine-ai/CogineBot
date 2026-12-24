@@ -102,7 +102,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       toolName: "t3_thread_launch",
       args: { title: "Fix the parser", environmentId: "mac" },
       result: { structuredContent: { threadId: "t3-a", runId: "run-1" } },
-    }))!;
+    }))!.id;
     // The launch scheduled the first look a minute out; make it due.
     await prisma.t3ThreadBinding.update({
       where: { id: bindingId },
@@ -393,7 +393,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         workPoolDeliveryText: "Board task failed.",
         workPoolConclusionMessageId: null,
       });
-      const retryId = retry
+      const retried = retry
         ? await recordT3ThreadBinding(t.deps, {
             ...prepared,
             toolName: "t3_thread_send",
@@ -401,6 +401,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
             result: { structuredContent: { threadId: "prepared", runId: "real" } },
           })
         : undefined;
+      const retryId = retried?.id;
       if (retryId) {
         // A late empty launch cannot overwrite a real delivery.
         expect(await recordT3ThreadBinding(t.deps, prepared)).toBeUndefined();
@@ -484,7 +485,10 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       args: { threadId: "t3-a" },
       result: { structuredContent: { threadId: "t3-a", runId: "run-2" } },
     };
-    expect(await recordT3ThreadBinding(t.deps, send)).toBe(binding.id);
+    expect(await recordT3ThreadBinding(t.deps, send)).toEqual({
+      id: binding.id,
+      status: "registered",
+    });
     expect(
       await recordT3ThreadBinding(t.deps, {
         ...send,
@@ -567,7 +571,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         args: { threadId: "t3-a" },
         result: { structuredContent: { threadId: "t3-a", runId: "run-2" } },
       }),
-    ).toBe(binding.id);
+    ).toEqual({ id: binding.id, status: "registered" });
     await expect(loadT3ContinuationContext(prisma, wake)).resolves.toBeUndefined();
   });
 
@@ -594,7 +598,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
       args: {},
       result: { structuredContent: { threadId: "t3-second", runId: "second-run" } },
     };
-    const secondId = await recordT3ThreadBinding(t.deps, second);
+    const secondId = (await recordT3ThreadBinding(t.deps, second))?.id;
     expect(secondId).toBeTruthy();
     await expect(state(secondId!)).resolves.toMatchObject({
       workPoolRunId: root.id,
@@ -858,7 +862,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         toolName: "t3_thread_launch",
         args: {},
         result: { structuredContent: { threadId: "t3-sibling", runId: "sibling-run" } },
-      }))!;
+      }))!.id;
       await pollT3Thread(t.deps, binding.id);
       const { wakeRunId } = await state(binding.id);
       await prisma.run.update({

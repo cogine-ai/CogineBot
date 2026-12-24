@@ -405,9 +405,7 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
   const now = Date.now();
   if (!binding.watching) {
     if (
-      binding.pendingSend &&
       deps.verifySend &&
-      binding.stoppedAt &&
       binding.nextCheckAt &&
       binding.nextCheckAt.getTime() <= now + 1000 &&
       (!binding.controlLeaseUntil || binding.controlLeaseUntil.getTime() <= now)

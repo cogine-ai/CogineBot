@@ -6,6 +6,7 @@ import type {
   ConnectorRoute,
   JobPublisher,
 } from "@rakazo/adapter-kit";
+import type { T3SessionControlResult } from "@rakazo/contracts";
 import { parseT3SessionLink } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import { resolveActionApprovalDetail } from "@rakazo/core";
@@ -72,7 +73,7 @@ export type T3ControlBinding = {
 };
 
 export type T3ControlOutcome =
-  | { ok: true; status: string }
+  | T3SessionControlResult
   | {
       ok: false;
       code: "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" | "SERVICE_UNAVAILABLE";
@@ -169,6 +170,7 @@ export function createT3SessionController(deps: {
           throw new ActionRuleDispatchError("An action rule restricts T3 session reads.");
       }
     };
+    // Avoid acquiring a session for a denied read. Recheck after acquisition at dispatch.
     await check(deps.prisma);
     // A late receipt can outlive the send deadline. Only the read gets a fresh budget.
     const timeout = AbortSignal.timeout(5_000);
@@ -483,6 +485,8 @@ export function createT3SessionController(deps: {
           message: "T3 accepted the message. Check the session before sending again.",
         };
       }
+      if (registered.status === "pending")
+        return { ok: true, status: "accepted", verificationPending: true };
       const payload = t3ToolPayload(result) as { status?: string } | undefined;
       return { ok: true, status: typeof payload?.status === "string" ? payload.status : "running" };
     }

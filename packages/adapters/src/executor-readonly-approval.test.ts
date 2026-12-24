@@ -2126,7 +2126,9 @@ describe("Run progress delivery", () => {
       },
     });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding", status: "registered" });
     const published = publication();
     const acquire = vi
       .spyOn(ComputerLifecycleModule, "acquireDedicatedScreenLeaseFence")
@@ -12293,13 +12295,15 @@ describe("watching T3 threads after a launch or send", () => {
   async function call(
     toolName: string,
     outcome: "result" | "error" = "result",
-    recordResult: "ok" | "retry" | "fails" = "ok",
+    recordResult: "ok" | "retry" | "fails" | "pending" = "ok",
     steering: ClaimedSteeringMessage[] = [],
   ) {
     const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
     if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
+    else if (recordResult === "pending")
+      record.mockResolvedValue({ id: "binding-1", status: "pending" });
     else {
-      record.mockResolvedValue("binding-1");
+      record.mockResolvedValue({ id: "binding-1", status: "registered" });
       if (recordResult === "retry")
         record.mockRejectedValueOnce(
           Object.assign(new Error("Database conflict"), { code: "P2034" }),
@@ -12580,6 +12584,15 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.results).toEqual([receipt]);
   });
 
+  it("reports an accepted send awaiting verification without retrying it", async () => {
+    const { calls, f } = await call("t3_thread_send", "result", "pending");
+    expect(calls).toHaveLength(1);
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.results).toEqual([
+      { receipt, verificationPending: true, note: expect.stringContaining("Do not resend") },
+    ]);
+  });
+
   it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
     expect(calls).toHaveLength(1);
@@ -12625,7 +12638,9 @@ describe("shaping a Bot's T3 calls before they are sent", () => {
       lazy?: boolean;
     } = {},
   ) {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding-1", status: "registered" });
     const sent: ConnectorCall[] = [];
     const threadId = options.reviewThread ?? "t3-new";
     const respond = async function* (call: ConnectorCall) {

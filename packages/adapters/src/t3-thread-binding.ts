@@ -349,6 +349,8 @@ export type T3SendVerifier = (
   revision: number,
 ) => Promise<boolean | undefined>;
 
+type T3Registration = { id: string; status: "registered" | "pending" };
+
 /** A stop stays in force while an accepted send waits for an authorized read. */
 export async function reconcileT3Send(
   deps: Pick<T3WatchDeps, "prisma" | "jobs"> & Partial<Pick<T3WatchDeps, "events">>,
@@ -359,9 +361,10 @@ export async function reconcileT3Send(
     controlSequence: number;
   },
   verify: T3SendVerifier,
-): Promise<string | undefined> {
+): Promise<T3Registration | undefined> {
+  if (!binding.pendingSend || !binding.stoppedAt || binding.workPoolRunId) return;
   const pending = pendingSendSchema.safeParse(binding.pendingSend);
-  if (!pending.success || !binding.stoppedAt || binding.workPoolRunId) return;
+  if (!pending.success) return;
   const { id, stoppedAt, updatedAt, controlSequence } = binding;
   const { runId, serverRevision, messageId, ownerMessageIds, requestRunId } = pending.data;
   // No database lock is held over the provider call. A later control always wins.
@@ -405,10 +408,35 @@ export async function reconcileT3Send(
     if (!updated.count) return;
     return confirmed === false ? settleDisplacedRequest(tx, binding, requestRunId) : [];
   });
-  if (!committed) return;
+  if (!committed) {
+    // A peer can add its return address during the read. Leave the newer row
+    // untouched and acknowledge only a receipt still owned by the worker.
+    const current = await deps.prisma.t3ThreadBinding.findFirst({
+      where: {
+        id,
+        stoppedAt,
+        controlSequence,
+        watching: false,
+        workPoolRunId: null,
+        nextCheckAt: { not: null },
+      },
+      select: { pendingSend: true },
+    });
+    const saved = pendingSendSchema.safeParse(current?.pendingSend).data;
+    if (
+      saved &&
+      saved.runId === runId &&
+      saved.messageId === messageId &&
+      saved.serverRevision === serverRevision &&
+      (!requestRunId || saved.requestRunId === requestRunId)
+    )
+      return { id, status: "pending" };
+    return;
+  }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed);
   await scheduleWatch(deps, id, nextCheckAt);
-  return confirmed ? id : undefined;
+  if (confirmed === false) return;
+  return { id, status: confirmed ? "registered" : "pending" };
 }
 
 /**
@@ -422,7 +450,7 @@ export async function recordT3ThreadBinding(
       serverRevision?: number;
     },
   input: T3BindingInput,
-): Promise<string | undefined> {
+): Promise<T3Registration | undefined> {
   if (!T3_BINDING_TOOLS.has(input.toolName)) return undefined;
   if (isT3ToolError(input.result)) return undefined;
   const receipt = receiptSchema.safeParse(t3ToolPayload(input.result));
@@ -629,7 +657,15 @@ export async function recordT3ThreadBinding(
           if (previous.pendingSend) {
             // Two sends can describe the same successor. Adopt only its missing
             // return address, leaving the owner's cursor and retry schedule intact.
-            if (!requestRunId || !samePending || samePending.requestRunId) return;
+            if (!samePending || !previous.nextCheckAt) return;
+            if (!requestRunId || samePending.requestRunId) {
+              if (
+                samePending.messageId !== messageId ||
+                (requestRunId && samePending.requestRunId !== requestRunId)
+              )
+                return;
+              return { stopped: previous, verify: undefined };
+            }
             const pendingSend = { ...samePending, requestRunId };
             const saved = await tx.t3ThreadBinding.update({
               where: { id: previous.id },
@@ -758,11 +794,11 @@ export async function recordT3ThreadBinding(
     if (committed.verify) return reconcileT3Send(deps, committed.stopped, committed.verify);
     // Bot sends defer the authorized read to the worker, never replaying the tool.
     await scheduleWatch(deps, committed.stopped.id, committed.stopped.nextCheckAt);
-    return;
+    return { id: committed.stopped.id, status: "pending" };
   }
   if (deps.events) await notifyCollaborationNotices(deps.events, committed.notices);
   await scheduleWatch(deps, committed.binding.id, committed.binding.nextCheckAt);
-  return committed.binding.id;
+  return { id: committed.binding.id, status: "registered" };
 }
 
 /** The one-off T3 check a run was started by, when it was. Any doubt answers undefined. */

@@ -1,4 +1,5 @@
 import type { ConnectorCall, ConnectorEvent, JobPublisher } from "@rakazo/adapter-kit";
+import { T3SessionControlResultSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { cloudEndpoint, cloudIdentity } from "./cloud-t3-mcp.js";
@@ -329,8 +330,14 @@ describe("t3-session-control authorization & binding sync", () => {
       expect(deps.executed.map((call) => call.route?.toolName)).toEqual(
         blocked ? ["t3_thread_send"] : ["t3_thread_send", "t3_thread_read"],
       );
-      expect(result.ok).toBe(accepted);
-      if (!accepted)
+      if (pending) {
+        expect(T3SessionControlResultSchema.parse(result)).toEqual({
+          ok: true,
+          status: "accepted",
+          verificationPending: true,
+        });
+      } else if (accepted) expect(result).toEqual({ ok: true, status: "running" });
+      else
         expect(result).toMatchObject({
           code: "SERVICE_UNAVAILABLE",
           message: "T3 accepted the message. Check the session before sending again.",
@@ -355,9 +362,10 @@ describe("t3-session-control authorization & binding sync", () => {
           matchValue: `mcp__${cloudIdentity("bot-1", "comp-1").slug}__t3_thread_read`,
         },
       ]);
-    expect(await deps.controller.send(makeBinding(), "Continue")).toMatchObject({
-      ok: false,
-      code: "SERVICE_UNAVAILABLE",
+    expect(await deps.controller.send(makeBinding(), "Continue")).toEqual({
+      ok: true,
+      status: "accepted",
+      verificationPending: true,
     });
     expect(deps.rules).toHaveBeenCalledTimes(3);
     expectDeferredCheck(deps);
@@ -378,11 +386,13 @@ describe("t3-session-control authorization & binding sync", () => {
     }
     expect(late.jobs.enqueue).toHaveBeenCalledTimes(1);
     const cancelled = makeStopped();
-    expect(
-      await cancelled.controller.send(makeBinding(), "Continue", AbortSignal.abort()),
-    ).toMatchObject({
-      ok: false,
-    });
+    expect(await cancelled.controller.send(makeBinding(), "Continue", AbortSignal.abort())).toEqual(
+      {
+        ok: true,
+        status: "accepted",
+        verificationPending: true,
+      },
+    );
     expect(cancelled.executed).toHaveLength(1);
     expectDeferredCheck(cancelled);
   });

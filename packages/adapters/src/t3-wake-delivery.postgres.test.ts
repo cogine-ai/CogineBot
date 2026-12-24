@@ -97,7 +97,7 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
         toolName: "t3_thread_launch",
         args: { title: "Fix the parser" },
         result: { structuredContent: { threadId: t3ThreadId, runId: "run-1" } },
-      }))!;
+      }))!.id;
     const wakes = () =>
       prisma.run.findMany({
         where: { spaceId: id, trigger: "cloud_agent" },

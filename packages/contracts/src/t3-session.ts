@@ -120,5 +120,6 @@ export type T3SessionInterruptInput = z.infer<typeof T3SessionInterruptInputSche
 export const T3SessionControlResultSchema = z.object({
   ok: z.literal(true),
   status: z.string(),
+  verificationPending: z.literal(true).optional(),
 });
 export type T3SessionControlResult = z.infer<typeof T3SessionControlResultSchema>;

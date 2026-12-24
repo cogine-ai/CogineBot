@@ -11263,10 +11263,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     requestRunId,
                   },
                 ),
-              ).then(
-                (id) => Boolean(id),
-                () => false,
-              );
+              ).catch(() => undefined);
+              if (registered?.status === "pending") {
+                return {
+                  receipt: result,
+                  verificationPending: true,
+                  note: "T3 accepted the message. The platform will verify the run in the background. Do not resend it.",
+                };
+              }
               if (!registered) {
                 return {
                   receipt: result,

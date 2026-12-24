@@ -656,7 +656,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           dispatch,
           requestRunId: request.id,
         }),
-      ).toBe(binding.id);
+      ).toEqual({ id: binding.id, status: "registered" });
       expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where })).toMatchObject({
         requestRunId: request.id,
         wakeRunId,
@@ -729,14 +729,15 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       const register = await send("next", peer.id);
       const owner = ownerFirst && (await send("next"));
       expect(await stop("prior")).toBe(true);
-      if (owner) await owner();
-      await register();
+      if (owner) expect(await owner()).toEqual({ id: binding.id, status: "pending" });
+      const ownerSnapshot = owner ? await state() : undefined;
+      expect(await register()).toEqual({ id: binding.id, status: "pending" });
       await f.finish(peer.id);
       await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
       expect(await f.coderInbox()).toEqual([]);
       expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
       f.deps.events.notify.mockClear();
-      return { f, peer, binding, deps, scope, state, send, stop, register };
+      return { f, peer, binding, deps, scope, state, send, stop, register, ownerSnapshot };
     }
 
     it.each(["rejection", "stop", "replacement", "launch"])(
@@ -867,7 +868,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(
         await recordT3ThreadBinding(deps, { ...launch, threadId: f.coder.thread.id }),
       ).toBeUndefined();
-      const id = await recordT3ThreadBinding(deps, launch);
+      const id = (await recordT3ThreadBinding(deps, launch))?.id;
       expect(id).toBeTruthy();
       expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id } })).toMatchObject({
         watching: true,
@@ -924,7 +925,12 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     });
 
     it("adopts the late peer address without overwriting the owner's pending cursor", async () => {
-      const { f, peer, binding, deps, state } = await delayed(true);
+      const { f, peer, binding, deps, state, ownerSnapshot } = await delayed(true);
+      // The owner read began before the peer supplied its return address.
+      expect(await reconcileT3Send(deps, ownerSnapshot!, async () => true)).toEqual({
+        id: binding.id,
+        status: "pending",
+      });
       const saved = await state();
       expect(saved).toMatchObject({
         watching: false,
