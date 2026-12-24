@@ -6,6 +6,7 @@ export type Cursor = { target: { botId: string } | { groupId: string }; before?:
 type Page = Cursor & {
   threadId: string;
   through: number;
+  floor: number;
   olderCursor: number | null;
   receipts: ThreadMessage[];
 };
@@ -25,6 +26,26 @@ function collect(pages: Page[]) {
 
 export type History = ReturnType<typeof collect>;
 
+// A clear deletes the entire transcript without reusing sequence numbers.
+// Only a disjoint refresh needs to check whether any old message survives.
+async function historyFloor(
+  call: WorkRequest,
+  target: Cursor["target"],
+  page: ThreadMessagePage,
+  prior?: Page,
+) {
+  if (!prior) return 0;
+  if (page.olderCursor === null)
+    return page.messages[0]?.seq ?? Math.max(prior.floor, prior.through + 1);
+  if (prior.through < prior.floor || page.olderCursor <= prior.through + 1) return prior.floor;
+  const old = await call<ThreadMessagePage>("threads/messages", {
+    ...target,
+    before: prior.through + 1,
+    includePeerRuns: true,
+  });
+  return old.threadId === page.threadId && old.messages.length ? prior.floor : prior.through + 1;
+}
+
 // The originating group holds the sent receipt. Replies can live in the direct thread.
 // Bound sparse history scans so a long-running bot never blocks opening the viewer.
 export async function history(
@@ -32,13 +53,13 @@ export async function history(
   botId: string,
   peerBotId: string,
   initial: Cursor[],
-  refresh = false,
+  previous?: History,
 ): Promise<History> {
   const pages = await Promise.all(
     initial.map(async (cursor) => {
       let { before } = cursor;
       let through: number | undefined;
-      for (let remaining = refresh ? 1 : 5; ; remaining--) {
+      for (let remaining = previous ? 1 : 5; ; remaining--) {
         const page = await call<ThreadMessagePage>("threads/messages", {
           ...cursor.target,
           before,
@@ -46,7 +67,7 @@ export async function history(
         });
         if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before)
           throw new Error("Invalid history cursor");
-        through ??= page.messages.at(-1)?.seq ?? 0;
+        through ??= page.messages.at(-1)?.seq ?? -1;
         const receipts = page.messages.filter(
           (m) =>
             (!m.botId || m.botId === botId) &&
@@ -61,6 +82,12 @@ export async function history(
             ...cursor,
             threadId: page.threadId,
             through,
+            floor: await historyFloor(
+              call,
+              cursor.target,
+              page,
+              previous?.pages.find((p) => p.threadId === page.threadId),
+            ),
             receipts,
             olderCursor: page.olderCursor,
           };
@@ -82,7 +109,11 @@ export function updateHistory(current: History, incoming: History): History {
         // A burst can open a newer gap during an earlier read. Keep the older
         // receipts without advancing past that gap or reviving a cleared thread.
         const older = incoming.pages.find(
-          (p) => p.threadId === page.threadId && p.before !== undefined && p.before <= cursor,
+          (p) =>
+            p.threadId === page.threadId &&
+            p.before !== undefined &&
+            p.before > page.floor &&
+            p.before <= cursor,
         );
         if (!older) return page;
         return {
@@ -97,7 +128,7 @@ export function updateHistory(current: History, incoming: History): History {
     incoming.pages.map((page) => {
       const previous = current.pages.find((p) => p.threadId === page.threadId);
       const start = page.olderCursor;
-      if (!previous || start === null) return page;
+      if (!previous || start === null || previous.through < page.floor) return page;
       // Keep the older cursor only where the newly read range meets the cached range.
       // A burst longer than one page must leave a way to load the gap.
       const olderCursor =

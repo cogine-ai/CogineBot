@@ -28,7 +28,7 @@ export default function PeerChat() {
 }
 
 function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
-  const loaded = useRef(false);
+  const loaded = useRef<History | undefined>(undefined);
   const following = useRef(true);
   const { t } = useI18n();
   const router = useRouter();
@@ -55,7 +55,7 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
   const [current, setCurrent] = useState<History>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    loaded.current = !!latest;
+    loaded.current = latest;
     setCurrent((previous) => (previous && latest ? updateHistory(previous, latest) : latest));
   }, [latest]);
   const conversation = peerConversations(current?.rows ?? [], botId).find(

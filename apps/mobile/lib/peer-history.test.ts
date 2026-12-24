@@ -44,12 +44,13 @@ it("bounds a sparse scan and retains the next cursor", async () => {
   const call = vi
     .fn()
     .mockImplementation(async () => ({ threadId: "direct", messages: [], olderCursor: --before }));
-  expect(await history(call, "source", "peer", [{ target: direct }])).toMatchObject({
+  const initial = await history(call, "source", "peer", [{ target: direct }]);
+  expect(initial).toMatchObject({
     rows: [],
     cursors: [{ target: direct, before: 5 }],
   });
   expect(call).toHaveBeenCalledTimes(5);
-  const refresh = await history(call, "source", "peer", [{ target: direct }], true);
+  const refresh = await history(call, "source", "peer", [{ target: direct }], initial);
   expect(refresh.cursors).toEqual([{ target: direct, before: 4 }]);
   expect(call).toHaveBeenCalledTimes(6);
 });
@@ -78,7 +79,7 @@ it("keeps loaded history through refresh and a late earlier page without reopeni
   const targets = [{ target: direct }, { target: group }];
   const initial = await history(call, "source", "peer", targets);
   const older = await history(call, "source", "peer", initial.cursors);
-  const refresh = await history(call, "source", "peer", targets);
+  const refresh = await history(call, "source", "peer", targets, initial);
   for (const result of [
     updateHistory(updateHistory(initial, older), refresh),
     updateHistory(updateHistory(initial, refresh), older),
@@ -94,14 +95,22 @@ it("can page across a burst and discards obsolete rows after clearing a thread",
     .fn()
     .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: null })
     .mockResolvedValueOnce({ threadId: "direct", messages: [recent], olderCursor: 220 })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: null })
     .mockResolvedValueOnce({ threadId: "direct", messages: [], olderCursor: null })
     .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: null });
   const read = (targets: Cursor[] = [{ target: direct }]) =>
     history(call, "source", "peer", targets);
-  const live = updateHistory(await read(), await read());
+  const initial = await read();
+  const live = updateHistory(
+    initial,
+    await history(call, "source", "peer", [{ target: direct }], initial),
+  );
   expect(live.rows).toEqual([receipt, recent]);
   expect(live.cursors).toEqual([{ target: direct, before: 220 }]);
-  const cleared = updateHistory(live, await read());
+  const cleared = updateHistory(
+    live,
+    await history(call, "source", "peer", [{ target: direct }], live),
+  );
   expect(updateHistory(cleared, await read(live.cursors)).rows).toEqual([]);
 });
 
@@ -113,16 +122,72 @@ it("retains the requested earlier page if a simultaneous burst opens a newer gap
     .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: 10 })
     .mockResolvedValueOnce({ threadId: "direct", messages: [earlier], olderCursor: null })
     .mockResolvedValueOnce({ threadId: "direct", messages: [recent], olderCursor: 3000 })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: 10 })
     .mockResolvedValueOnce({ threadId: "direct", messages: [], olderCursor: null });
   const targets = [{ target: direct }];
   const initial = await history(call, "source", "peer", targets);
   const older = await history(call, "source", "peer", initial.cursors);
-  const refresh = await history(call, "source", "peer", targets, true);
+  const refresh = await history(call, "source", "peer", targets, initial);
   const late = updateHistory(updateHistory(initial, refresh), older);
   const early = updateHistory(updateHistory(initial, older), refresh);
   expect(late).toEqual(early);
   expect(late.rows.map((r) => r.id)).toEqual(["older", "sent", "newest"]);
   expect(late.cursors).toEqual([{ target: direct, before: 3000 }]);
-  const cleared = await history(call, "source", "peer", targets, true);
+  const cleared = await history(call, "source", "peer", targets, initial);
   expect(updateHistory(updateHistory(initial, cleared), older).rows).toEqual([]);
+});
+
+it("drops cleared history and a late page during a burst without resetting the other thread", async () => {
+  const earlier = { ...receipt, id: "old", seq: 5 };
+  const groupSent = { ...receipt, threadId: "group", id: "group-sent" };
+  const after = { ...receipt, id: "fresh", seq: 210 };
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: 10 })
+    .mockResolvedValueOnce({ threadId: "group", messages: [groupSent], olderCursor: null })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [earlier], olderCursor: null })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [after], olderCursor: 210 })
+    .mockResolvedValueOnce({ threadId: "group", messages: [groupSent], olderCursor: null })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [], olderCursor: null });
+  const targets = [{ target: direct }, { target: group }];
+  const initial = await history(call, "source", "peer", targets);
+  const older = await history(call, "source", "peer", initial.cursors);
+  const fresh = await history(call, "source", "peer", targets, initial);
+  for (const result of [
+    updateHistory(updateHistory(initial, older), fresh),
+    updateHistory(updateHistory(initial, fresh), older),
+  ]) {
+    expect(result.rows.map((m) => m.id).sort()).toEqual(["fresh", "group-sent"]);
+    expect(result.cursors).toEqual([{ target: direct, before: 210 }]);
+  }
+  expect(call).toHaveBeenCalledTimes(6);
+  expect(call).toHaveBeenLastCalledWith("threads/messages", {
+    ...direct,
+    includePeerRuns: true,
+    before: 11,
+  });
+});
+
+it("keeps a pre-clear page out after an empty refresh and another full page", async () => {
+  const after = { ...receipt, id: "fresh", seq: 110 };
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ threadId: "direct", messages: [receipt], olderCursor: 10 })
+    .mockResolvedValueOnce({
+      threadId: "direct",
+      messages: [{ ...receipt, id: "old", seq: 5 }],
+      olderCursor: null,
+    })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [], olderCursor: null })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [after], olderCursor: 110 })
+    .mockResolvedValueOnce({ threadId: "direct", messages: [after], olderCursor: 110 });
+  const targets = [{ target: direct }];
+  const initial = await history(call, "source", "peer", targets);
+  const older = await history(call, "source", "peer", initial.cursors);
+  const cleared = await history(call, "source", "peer", targets, initial);
+  const fresh = await history(call, "source", "peer", targets, cleared);
+  const again = await history(call, "source", "peer", targets, fresh);
+  const latest = updateHistory(updateHistory(updateHistory(initial, cleared), fresh), again);
+  expect(updateHistory(latest, older).rows).toEqual([after]);
+  expect(call).toHaveBeenCalledTimes(5);
 });
