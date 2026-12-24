@@ -60,5 +60,5 @@ it("all 37 application names are available in mobile account connection", async 
   expect(NativeAppIdSchema.options).toHaveLength(37);
   for (const app of NativeAppIdSchema.options) expect(nativeApplicationName(app)).toBeTruthy();
   expect(nativeApplicationName("outlook-mail")).toBe("Outlook Mail");
-  expect(nativeApplicationName("feishu-lark")).toBe("飞书 / Lark");
+  expect(nativeApplicationName("feishu-lark")).toBe("Feishu / Lark");
 });

@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "@babel/core";
 import { i18n } from "@lingui/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import de from "../../scripts/translations-de.json";
@@ -500,3 +502,111 @@ it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "zh-CN"])(
     }
   },
 );
+
+function hasHardcodedHanLiteral(filePath: string, source: string): boolean {
+  if (!/\p{Script=Han}/u.test(source)) return false;
+  const ast = parseSync(source, {
+    filename: filePath,
+    configFile: false,
+    babelrc: false,
+    parserOpts: {
+      sourceType: "module",
+      plugins: filePath.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+    },
+  });
+  if (!ast) return false;
+  const stack: unknown[] = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push(item);
+      continue;
+    }
+    const typed = node as Record<string, unknown>;
+    const type = typed.type;
+    if (type === "StringLiteral" || type === "JSXText") {
+      if (typeof typed.value === "string" && /\p{Script=Han}/u.test(typed.value)) return true;
+    } else if (type === "TemplateElement") {
+      const val = typed.value as { cooked?: string | null; raw?: string } | undefined;
+      const text = val?.cooked ?? val?.raw ?? "";
+      if (/\p{Script=Han}/u.test(text)) return true;
+    }
+    for (const [key, child] of Object.entries(typed)) {
+      if (
+        key === "loc" ||
+        key === "start" ||
+        key === "end" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments" ||
+        key === "comments" ||
+        key === "tokens"
+      ) {
+        continue;
+      }
+      if (child && typeof child === "object") stack.push(child);
+    }
+  }
+  return false;
+}
+
+function collectNonTestTsFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "locales" || entry.name === "node_modules" || entry.name === "dist") {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectNonTestTsFiles(full, out);
+    else if (
+      /\.(ts|tsx)$/.test(entry.name) &&
+      !entry.name.endsWith(".d.ts") &&
+      !/\.test\.(ts|tsx)$/.test(entry.name)
+    ) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+it("keeps hardcoded CJK UI literals out of web, mobile, and shared contract UI sources (#288)", () => {
+  const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+  const allowedFiles = new Set([
+    "apps/web/src/lib/ui-locale.ts",
+    "apps/mobile/lib/ui-locale.ts",
+    "packages/contracts/src/bot-templates.ts",
+    "packages/contracts/src/domain.ts",
+  ]);
+  const scanRoots = [
+    join(repoRoot, "apps/web/src"),
+    join(repoRoot, "apps/mobile/app"),
+    join(repoRoot, "apps/mobile/components"),
+    join(repoRoot, "apps/mobile/lib"),
+    join(repoRoot, "packages/contracts/src"),
+  ];
+  const violations: string[] = [];
+  for (const root of scanRoots) {
+    for (const file of collectNonTestTsFiles(root)) {
+      const rel = relative(repoRoot, file).replaceAll("\\", "/");
+      if (allowedFiles.has(rel)) continue;
+      if (hasHardcodedHanLiteral(file, readFileSync(file, "utf8"))) {
+        violations.push(rel);
+      }
+    }
+  }
+  expect(violations).toEqual([]);
+
+  const zhCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+    "utf8",
+  );
+  for (const [source, translation] of Object.entries({
+    Feishu: "飞书",
+    "Feishu / Lark": "飞书 / Lark",
+    DingTalk: "钉钉",
+    WeCom: "企业微信",
+  })) {
+    expect(zhCatalog.includes(`msgid "${source}"\nmsgstr "${translation}"`), source).toBe(true);
+  }
+});

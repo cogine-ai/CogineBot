@@ -8540,3 +8540,22 @@ msgstr "Sélectionnez une zone plus petite."
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Wait for the current reply to finish."
 msgstr "Attendez la fin de la réponse en cours."
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Feishu"
+msgstr "Feishu"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Feishu / Lark"
+msgstr "Feishu / Lark"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "DingTalk"
+msgstr "DingTalk"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "WeCom"
+msgstr "WeCom"

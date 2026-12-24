@@ -156,7 +156,7 @@ export function NativeAccountConnect({
       <Text accessibilityRole="header" style={styles.title}>
         {previousConnectionId ? t("Reconnect account") : t("Connect account")}
       </Text>
-      <Text style={styles.secondary}>{nativeApplicationName(appId)}</Text>
+      <Text style={styles.secondary}>{t(nativeApplicationName(appId))}</Text>
       {loading ? <ActivityIndicator /> : null}
       {!loading && state && !configurations.length ? (
         <Text style={styles.secondary}>

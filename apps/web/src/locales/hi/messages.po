@@ -8540,3 +8540,22 @@ msgstr "छोटा क्षेत्र चुनें।"
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Wait for the current reply to finish."
 msgstr "मौजूदा जवाब पूरा होने तक इंतज़ार करें।"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Feishu"
+msgstr "Feishu"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Feishu / Lark"
+msgstr "Feishu / Lark"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "DingTalk"
+msgstr "DingTalk"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "WeCom"
+msgstr "WeCom"

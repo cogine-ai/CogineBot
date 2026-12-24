@@ -3,7 +3,7 @@ import { DE_MESSAGES } from "./locales/de";
 import { RU_MESSAGES } from "./locales/ru";
 import { ZH_MESSAGES } from "./locales/zh";
 import type { UiLocale } from "./ui-locale";
-import { htmlLangForLocale, resolveUiLocale, UI_LOCALE_STORAGE_KEY } from "./ui-locale";
+import { htmlLangForLocale, selectUiLocale, UI_LOCALE_STORAGE_KEY } from "./ui-locale";
 
 const catalogs: Partial<Record<UiLocale, Record<string, string>>> = {
   en: { "computer.needsYou": "Needs you" },
@@ -105,12 +105,8 @@ export async function bootstrapI18n(): Promise<UiLocale> {
     typeof process !== "undefined" && typeof process.env.EXPO_PUBLIC_DEFAULT_UI_LOCALE === "string"
       ? process.env.EXPO_PUBLIC_DEFAULT_UI_LOCALE
       : null;
-  const locale = resolveUiLocale({ stored, envDefault, deviceLanguage });
-  const preference = stored || envDefault;
-  // Unknown saved/configured values can fall back to English without selecting it.
-  hasUiLocalePreference = Boolean(
-    preference && (locale !== "en" || /^en(?:[-_]|$)/i.test(preference.trim())),
-  );
+  const { locale, preference } = selectUiLocale({ stored, envDefault, deviceLanguage });
+  hasUiLocalePreference = Boolean(preference);
   deviceSpeechLocale = deviceLanguage;
   activateUiLocale(locale);
   await applyDirection(locale);
