@@ -376,184 +376,232 @@ const BUILTIN_FEISHU_ENV_KEYS = {
 
 const LARK_MESSAGING_PROVIDER_ID = "messaging-lark";
 
+class StaleLarkSnapshotError extends Error {
+  constructor() {
+    super("Feishu / Lark messaging snapshot became stale before MCP credential sync");
+  }
+}
+
 export async function syncBuiltinFeishuMcpServers(
   deps: Pick<RouterDeps, "prisma" | "secrets" | "larkMessagingSettings" | "events">,
   actor: Actor,
 ): Promise<void> {
   if (!deps.larkMessagingSettings) return;
-  const resolved = await deps.larkMessagingSettings.resolve();
-  const [rows, deployment] = await runAsSystem(
-    "list built-in Feishu MCP servers for credential sync",
-    () =>
-      Promise.all([
-        deps.prisma.mcpServer.findMany({
-          where: {
-            transport: "stdio",
-            command: BUILTIN_FEISHU_MCP_COMMAND,
-          },
-          select: {
-            id: true,
-            spaceId: true,
-            userId: true,
-            secretId: true,
-            enabled: true,
-            revision: true,
-          },
-        }),
-        deps.prisma.deploymentSettings?.findUnique
-          ? deps.prisma.deploymentSettings.findUnique({
-              where: { id: "default" },
-              select: { ownerUserId: true },
-            })
-          : Promise.resolve(null),
-      ]),
-  );
-  if (rows.length === 0) return;
-
-  const currentOwnerUserId =
-    deployment?.ownerUserId ?? (actor.isDeploymentOwner ? actor.userId : null);
-  const config = resolved.config;
-  const hasValidConfig = Boolean(config?.appId && config.appSecret);
-  const ownerRows =
-    hasValidConfig && currentOwnerUserId
-      ? rows.filter((row) => row.userId === currentOwnerUserId)
-      : [];
-  const revokeRows =
-    hasValidConfig && currentOwnerUserId
-      ? rows.filter((row) => row.userId !== currentOwnerUserId)
-      : rows;
-
-  if (ownerRows.length > 0 && config?.appId && config.appSecret) {
-    const payload = builtinFeishuSecretPayload(config);
-    for (const row of ownerRows) {
-      const stored = await deps.secrets.put(
-        payload,
-        computerContext(
-          { ...actor, userId: row.userId, spaceId: row.spaceId },
-          "mcp",
-          "mcp.builtin_feishu.sync",
-        ),
-      );
-      const rotated = await persistPreparedSecret(deps.prisma, deps.secrets, stored, () =>
-        runAsSystem("rotate built-in Feishu MCP server credentials", () =>
-          withTransactionRetry(() =>
-            deps.prisma.$transaction(async (tx) => {
-              await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('builtin-feishu-mcp'), 0)`;
-              await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('mcp-oauth-material'), hashtext(${row.id}))`;
-              const current = await tx.mcpServer.findFirst({
-                where: { id: row.id },
-                select: { id: true, secretId: true },
-              });
-              if (!current) return { updated: false as const, previousSecretId: null };
-              const retiredSecretId = current.secretId;
-              await tx.secret.create({
-                data: {
-                  id: stored.id,
-                  userId: row.userId,
-                  spaceId: row.spaceId,
-                  kind: "mcp",
-                  ciphertext: stored.ciphertext,
-                },
-              });
-              await tx.mcpServer.update({
-                where: { id: row.id },
-                data: {
-                  secretId: stored.id,
-                  args: [] as Prisma.InputJsonValue,
-                  env: BUILTIN_FEISHU_ENV_KEYS as Prisma.InputJsonValue,
-                  headers: {} as Prisma.InputJsonValue,
-                  allowServerGuidance: false,
-                  approvedGuidanceHash: null,
-                  observedGuidanceHash: null,
-                  revision: { increment: 1 },
-                },
-              });
-              if (retiredSecretId && retiredSecretId !== stored.id) {
-                await tx.secret.deleteMany({
-                  where: { id: retiredSecretId, spaceId: row.spaceId, userId: row.userId },
-                });
-              }
-              return { updated: true as const, previousSecretId: retiredSecretId };
-            }),
-          ),
-        ),
-      );
-      if (rotated.updated) {
-        await recordCredentialAudit(
-          deps.prisma,
-          { userId: row.userId, spaceId: row.spaceId },
-          { type: "mcp_server", ids: [row.id] },
-          rotated.previousSecretId ? "credential.changed" : "credential.created",
-          new Date(),
-        ).catch(() => undefined);
-      }
-    }
-  }
-
-  // Revoke built-in Feishu MCP servers when Feishu messaging is removed or ownership changed.
-  for (const row of revokeRows) {
-    const { deletedCredential, seqs } = await runAsSystem(
-      "revoke built-in Feishu MCP server credentials",
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const resolved = await deps.larkMessagingSettings.resolve();
+    const [rows, deployment] = await runAsSystem(
+      "list built-in Feishu MCP servers for credential sync",
       () =>
-        withTransactionRetry(() =>
-          deps.prisma.$transaction(async (tx) => {
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('builtin-feishu-mcp'), 0)`;
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('mcp-oauth-material'), hashtext(${row.id}))`;
-            const current = await tx.mcpServer.findFirst({
-              where: { id: row.id },
-              select: { id: true, secretId: true },
-            });
-            if (!current) return { deletedCredential: false, seqs: [] };
-            const retiredSecretId = current.secretId;
-            await tx.mcpServer.update({
-              where: { id: row.id },
-              data: {
-                enabled: false,
-                secretId: null,
-                allowServerGuidance: false,
-                approvedGuidanceHash: null,
-                observedGuidanceHash: null,
-                revision: { increment: 1 },
-              },
-            });
-            let deletedCredential = false;
-            if (retiredSecretId) {
-              const deleted = await tx.secret.deleteMany({
-                where: { id: retiredSecretId, spaceId: row.spaceId, userId: row.userId },
-              });
-              deletedCredential = deleted.count === 1;
-            }
-            const seqs = await reconcileMcpServerApprovals(
-              tx,
-              { ...actor, spaceId: row.spaceId, userId: row.userId },
-              {
-                serverId: row.id,
-                enabled: false,
-                hasTools: false,
-                botScope: "all",
-                allowedBotIds: [],
-              },
-            );
-            return { deletedCredential, seqs };
+        Promise.all([
+          deps.prisma.mcpServer.findMany({
+            where: {
+              transport: "stdio",
+              command: BUILTIN_FEISHU_MCP_COMMAND,
+            },
+            select: {
+              id: true,
+              spaceId: true,
+              userId: true,
+              secretId: true,
+              enabled: true,
+              revision: true,
+            },
           }),
-        ),
+          deps.prisma.deploymentSettings?.findUnique
+            ? deps.prisma.deploymentSettings.findUnique({
+                where: { id: "default" },
+                select: { ownerUserId: true },
+              })
+            : Promise.resolve(null),
+        ]),
     );
-    for (const event of seqs) await deps.events.notify(event.threadId, event.seq);
-    if (deletedCredential) {
-      await recordCredentialAudit(
-        deps.prisma,
-        { userId: row.userId, spaceId: row.spaceId },
-        { type: "mcp_server", ids: [row.id] },
-        "credential.deleted",
-        new Date(),
-      ).catch(() => undefined);
+    if (rows.length === 0) return;
+
+    const currentOwnerUserId =
+      deployment?.ownerUserId ?? (actor.isDeploymentOwner ? actor.userId : null);
+    const config = resolved.config;
+    const hasValidConfig = Boolean(config?.appId && config.appSecret);
+    const ownerRows =
+      hasValidConfig && currentOwnerUserId
+        ? rows.filter((row) => row.userId === currentOwnerUserId)
+        : [];
+    const revokeRows =
+      hasValidConfig && currentOwnerUserId
+        ? rows.filter((row) => row.userId !== currentOwnerUserId)
+        : rows;
+
+    try {
+      if (ownerRows.length > 0 && config?.appId && config.appSecret) {
+        const payload = builtinFeishuSecretPayload(config);
+        for (const row of ownerRows) {
+          const stored = await deps.secrets.put(
+            payload,
+            computerContext(
+              { ...actor, userId: row.userId, spaceId: row.spaceId },
+              "mcp",
+              "mcp.builtin_feishu.sync",
+            ),
+          );
+          const rotated = await persistPreparedSecret(deps.prisma, deps.secrets, stored, () =>
+            runAsSystem("rotate built-in Feishu MCP server credentials", () =>
+              withTransactionRetry(() =>
+                deps.prisma.$transaction(async (tx) => {
+                  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('builtin-feishu-mcp'), 0)`;
+                  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('mcp-oauth-material'), hashtext(${row.id}))`;
+                  if (resolved.source === "db" && tx.integrationProviderConfig?.findUnique) {
+                    const liveProvider = await tx.integrationProviderConfig.findUnique({
+                      where: { id: LARK_MESSAGING_PROVIDER_ID },
+                      select: { ciphertext: true },
+                    });
+                    if (!liveProvider || liveProvider.ciphertext !== resolved.ciphertext) {
+                      throw new StaleLarkSnapshotError();
+                    }
+                  }
+                  if (tx.deploymentSettings?.findUnique) {
+                    const liveDeployment = await tx.deploymentSettings.findUnique({
+                      where: { id: "default" },
+                      select: { ownerUserId: true },
+                    });
+                    if (liveDeployment?.ownerUserId && liveDeployment.ownerUserId !== row.userId) {
+                      throw new StaleLarkSnapshotError();
+                    }
+                  }
+                  const current = await tx.mcpServer.findFirst({
+                    where: { id: row.id },
+                    select: { id: true, secretId: true },
+                  });
+                  if (!current) return { updated: false as const, previousSecretId: null };
+                  const retiredSecretId = current.secretId;
+                  await tx.secret.create({
+                    data: {
+                      id: stored.id,
+                      userId: row.userId,
+                      spaceId: row.spaceId,
+                      kind: "mcp",
+                      ciphertext: stored.ciphertext,
+                    },
+                  });
+                  await tx.mcpServer.update({
+                    where: { id: row.id },
+                    data: {
+                      secretId: stored.id,
+                      args: [] as Prisma.InputJsonValue,
+                      env: BUILTIN_FEISHU_ENV_KEYS as Prisma.InputJsonValue,
+                      headers: {} as Prisma.InputJsonValue,
+                      allowServerGuidance: false,
+                      approvedGuidanceHash: null,
+                      observedGuidanceHash: null,
+                      revision: { increment: 1 },
+                    },
+                  });
+                  if (retiredSecretId && retiredSecretId !== stored.id) {
+                    await tx.secret.deleteMany({
+                      where: { id: retiredSecretId, spaceId: row.spaceId, userId: row.userId },
+                    });
+                  }
+                  return { updated: true as const, previousSecretId: retiredSecretId };
+                }),
+              ),
+            ),
+          );
+          if (rotated.updated) {
+            await recordCredentialAudit(
+              deps.prisma,
+              { userId: row.userId, spaceId: row.spaceId },
+              { type: "mcp_server", ids: [row.id] },
+              rotated.previousSecretId ? "credential.changed" : "credential.created",
+              new Date(),
+            ).catch(() => undefined);
+          }
+        }
+      }
+
+      // Revoke built-in Feishu MCP servers when Feishu messaging is removed or ownership changed.
+      for (const row of revokeRows) {
+        const { deletedCredential, seqs } = await runAsSystem(
+          "revoke built-in Feishu MCP server credentials",
+          () =>
+            withTransactionRetry(() =>
+              deps.prisma.$transaction(async (tx) => {
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('builtin-feishu-mcp'), 0)`;
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('mcp-oauth-material'), hashtext(${row.id}))`;
+                if (!hasValidConfig && tx.integrationProviderConfig?.findUnique) {
+                  const liveProvider = await tx.integrationProviderConfig.findUnique({
+                    where: { id: LARK_MESSAGING_PROVIDER_ID },
+                    select: { ciphertext: true },
+                  });
+                  if (liveProvider) {
+                    throw new StaleLarkSnapshotError();
+                  }
+                }
+                const current = await tx.mcpServer.findFirst({
+                  where: { id: row.id },
+                  select: { id: true, secretId: true },
+                });
+                if (!current) return { deletedCredential: false, seqs: [] };
+                const retiredSecretId = current.secretId;
+                await tx.mcpServer.update({
+                  where: { id: row.id },
+                  data: {
+                    enabled: false,
+                    secretId: null,
+                    allowServerGuidance: false,
+                    approvedGuidanceHash: null,
+                    observedGuidanceHash: null,
+                    revision: { increment: 1 },
+                  },
+                });
+                let deletedCredential = false;
+                if (retiredSecretId) {
+                  const deleted = await tx.secret.deleteMany({
+                    where: { id: retiredSecretId, spaceId: row.spaceId, userId: row.userId },
+                  });
+                  deletedCredential = deleted.count === 1;
+                }
+                const seqs = await reconcileMcpServerApprovals(
+                  tx,
+                  { ...actor, spaceId: row.spaceId, userId: row.userId },
+                  {
+                    serverId: row.id,
+                    enabled: false,
+                    hasTools: false,
+                    botScope: "all",
+                    allowedBotIds: [],
+                  },
+                );
+                return { deletedCredential, seqs };
+              }),
+            ),
+        );
+        for (const event of seqs) await deps.events.notify(event.threadId, event.seq);
+        if (deletedCredential) {
+          await recordCredentialAudit(
+            deps.prisma,
+            { userId: row.userId, spaceId: row.spaceId },
+            { type: "mcp_server", ids: [row.id] },
+            "credential.deleted",
+            new Date(),
+          ).catch(() => undefined);
+        }
+      }
+      if (revokeRows.length > 0) {
+        getLogger().info("disabled built-in Feishu MCP servers after Feishu messaging sync", {
+          actorUserId: actor.userId,
+          count: revokeRows.length,
+        });
+      }
+      return;
+    } catch (error) {
+      if (error instanceof StaleLarkSnapshotError && attempt < 2) {
+        continue;
+      }
+      if (error instanceof StaleLarkSnapshotError) {
+        throw new ORPCError("CONFLICT", {
+          message: "Feishu / Lark messaging settings changed concurrently; retry.",
+        });
+      }
+      throw error;
     }
-  }
-  if (revokeRows.length > 0) {
-    getLogger().info("disabled built-in Feishu MCP servers after Feishu messaging sync", {
-      actorUserId: actor.userId,
-      count: revokeRows.length,
-    });
   }
 }
 

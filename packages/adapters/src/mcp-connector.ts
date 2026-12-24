@@ -1784,10 +1784,29 @@ export class McpConnector implements ConnectorProvider {
     );
   }
 
+  private async assertBuiltinFeishuOwner(
+    server: McpServer,
+    context: AdapterContext,
+  ): Promise<void> {
+    if (server.transport !== "stdio" || server.command?.trim() !== BUILTIN_FEISHU_MCP_COMMAND)
+      return;
+    if (server.installId) {
+      throw new Error("Built-in Feishu MCP cannot be launched from a plugin server.");
+    }
+    const isOwner = await withAbort(
+      actorMayUsePrivateEndpoint(this.prisma, context.userId, false),
+      context.signal,
+    );
+    if (!isOwner) {
+      throw new Error("Only the deployment owner can use built-in Feishu MCP.");
+    }
+  }
+
   private async assertCurrentStdioServer(
     server: McpServer,
     context: AdapterContext,
   ): Promise<void> {
+    await this.assertBuiltinFeishuOwner(server, context);
     const current = await withAbort(
       this.prisma.mcpServer.findFirst({
         where: {
@@ -1863,6 +1882,12 @@ export class McpConnector implements ConnectorProvider {
     const existing = this.sessions.get(sessionKey);
     if (existing && this.stdioNeedsReplacement(existing)) this.retire(sessionKey, existing);
     if (existing && !existing.retired && existing.revision === server.revision) {
+      try {
+        await this.assertBuiltinFeishuOwner(server, context);
+      } catch (error) {
+        this.retire(sessionKey, existing);
+        throw error;
+      }
       if (existing.ref && server.secretId) {
         try {
           const plaintext = await this.secrets.load(existing.ref, {
@@ -2028,16 +2053,7 @@ export class McpConnector implements ConnectorProvider {
         let launchArgs = args;
         let launchAllowedCommands = this.options.allowedCommands ?? [];
         if (isBuiltinFeishu) {
-          if (server.installId) {
-            throw new Error("Built-in Feishu MCP cannot be launched from a plugin server.");
-          }
-          const isOwner = await withAbort(
-            actorMayUsePrivateEndpoint(this.prisma, context.userId, false),
-            context.signal,
-          );
-          if (!isOwner) {
-            throw new Error("Only the deployment owner can use built-in Feishu MCP.");
-          }
+          await this.assertBuiltinFeishuOwner(server, context);
           const appId = env.APP_ID?.trim() ?? "";
           const appSecret = env.APP_SECRET?.trim() ?? "";
           if (!appId || !appSecret) {

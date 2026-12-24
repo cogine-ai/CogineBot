@@ -3925,10 +3925,12 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
     }
 
     // With real bundled @larksuiteoapi/lark-mcp package + stdioEnabled: false, spawn succeeds and discovers tools.
+    // Also verify cached built-in sessions immediately fail closed and evict if deployment ownership changes.
+    let currentOwner = "u1";
     const liveConnector = new McpConnector(
       {
         deploymentSettings: {
-          findUnique: async () => ({ ownerUserId: "u1" }),
+          findUnique: async () => ({ ownerUserId: currentOwner }),
         },
         mcpServer: {
           findMany: async () => [builtinServer],
@@ -3956,6 +3958,14 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
       expect(catalog.health.status).toBe("ok");
       expect(catalog.tools.length).toBeGreaterThanOrEqual(10);
       expect(JSON.stringify(catalog)).not.toContain("super_secret_feishu_value_12345");
+
+      // Transfer ownership while the built-in Feishu session is still cached — reuse must fail closed!
+      currentOwner = "new-owner-u2";
+      const afterTransfer = await liveConnector.check(builtinServer as never, makeContext());
+      expect(afterTransfer.status).toBe("error");
+      expect(afterTransfer.message).toContain(
+        "Only the deployment owner can use built-in Feishu MCP",
+      );
     } finally {
       await liveConnector.close();
     }
