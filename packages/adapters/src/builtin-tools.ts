@@ -599,11 +599,16 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "save_page",
     description:
-      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
+      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide, or {"list": true} to list existing pages and find a pageId before updating so you do not create duplicates. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
     inputSchema: {
       type: "object",
       properties: {
         help: { type: "boolean", description: "Return the page kit guide instead of saving." },
+        list: {
+          type: "boolean",
+          description:
+            "List existing pages in this bot or chat (pageId, title, version) so you can update an existing page instead of creating a duplicate.",
+        },
         pageId: { type: "string", description: "The page to read or update." },
         title: { type: "string", description: "Page title; required for a new page." },
         source: { type: "string", description: "The whole page as JSX." },
