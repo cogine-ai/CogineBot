@@ -494,6 +494,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         const send = async (
           confirmActiveRun?: (runId: string) => Promise<boolean | undefined>,
           sourceRunId?: string,
+          persistPending?: (tx: Prisma.TransactionClient) => Promise<void>,
         ) => {
           const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
           expect(dispatch).toBeDefined();
@@ -504,6 +505,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
               {
                 ...t.deps,
                 verifySend: confirmActiveRun ? (_, runId) => confirmActiveRun(runId) : undefined,
+                persistPending,
                 serverRevision: 7,
               },
               {
@@ -808,6 +810,26 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           }),
         );
         expect((await t.wakes())[0]?.peerRequestRunId).toBe(peer.id);
+      });
+
+      it("commits a pending watch and the Bot replay result together", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        let attempts = 0;
+        const late = await t.send(undefined, "bot-run", async (tx) => {
+          const row = await tx.t3ThreadBinding.findUniqueOrThrow({ where: { id: t.id } });
+          expect(row.pendingSend).toMatchObject({ runId: "accepted" });
+          if (++attempts === 1) throw new Error("Replay write failed");
+        });
+        await (await t.stop())("prior");
+        const stopped = await t.state(t.id);
+        const enqueued = t.enqueued.length;
+        await expect(late("accepted")).rejects.toThrow("Replay write failed");
+        expect(await t.state(t.id)).toEqual(stopped);
+        expect(t.enqueued).toHaveLength(enqueued);
+        expect(await late("accepted")).toEqual({ id: t.id, status: "pending" });
+        expect(attempts).toBe(2);
+        expect(t.enqueued).toHaveLength(enqueued + 1);
       });
 
       it("stores a late Bot send for worker verification without a foreground reader", async () => {

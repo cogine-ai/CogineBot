@@ -11,7 +11,7 @@ import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import { boardContext, boardOptions } from "../lib/ticket-board";
 import type { WorkRequest } from "../lib/use-work-resource";
-import { useWorkResource } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
 async function readBoard(call: WorkRequest) {
   const context = await boardContext(call);
@@ -20,7 +20,7 @@ async function readBoard(call: WorkRequest) {
 }
 
 export default function Board() {
-  const state = useWorkResource(readBoard);
+  const state = useWorkResource(readBoard, workRefreshDelay);
   const router = useRouter();
   const { t } = useI18n();
   const { labels, statuses, priorities } = boardOptions();

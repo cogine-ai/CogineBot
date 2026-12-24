@@ -447,6 +447,7 @@ export async function recordT3ThreadBinding(
   deps: Pick<T3WatchDeps, "prisma" | "jobs"> &
     Partial<Pick<T3WatchDeps, "events">> & {
       verifySend?: T3SendVerifier;
+      persistPending?: (tx: Prisma.TransactionClient) => Promise<void>;
       serverRevision?: number;
     },
   input: T3BindingInput,
@@ -654,6 +655,10 @@ export async function recordT3ThreadBinding(
             (environmentId && previous.environmentId !== environmentId)
           )
             return;
+          const defer = async (stopped: NonNullable<typeof previous>, verify?: T3SendVerifier) => {
+            if (!verify) await deps.persistPending?.(tx);
+            return { stopped, verify };
+          };
           if (previous.pendingSend) {
             // Two sends can describe the same successor. Adopt only its missing
             // return address, leaving the owner's cursor and retry schedule intact.
@@ -664,7 +669,7 @@ export async function recordT3ThreadBinding(
                 (requestRunId && samePending.requestRunId !== requestRunId)
               )
                 return;
-              return { stopped: previous, verify: undefined };
+              return defer(previous);
             }
             const pendingSend = { ...samePending, requestRunId };
             const saved = await tx.t3ThreadBinding.update({
@@ -673,7 +678,7 @@ export async function recordT3ThreadBinding(
               select: { updatedAt: true },
             });
             // An owner verification already in flight will lose its conditional write.
-            return { stopped: { ...previous, pendingSend, ...saved }, verify: undefined };
+            return defer({ ...previous, pendingSend, ...saved });
           }
           const pendingSend = {
             runId,
@@ -688,10 +693,10 @@ export async function recordT3ThreadBinding(
             data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
             select: { updatedAt: true, nextCheckAt: true },
           });
-          return {
-            stopped: { ...previous, pendingSend, ...saved },
-            verify: previous.controlLeaseUntil ? undefined : deps.verifySend,
-          };
+          return defer(
+            { ...previous, pendingSend, ...saved },
+            previous.controlLeaseUntil ? undefined : deps.verifySend,
+          );
         }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
         if (requestRunId && requestRunId !== oldId) {
@@ -790,7 +795,7 @@ export async function recordT3ThreadBinding(
     };
   });
   if (!committed) return;
-  if (!committed.binding) {
+  if ("stopped" in committed) {
     if (committed.verify) return reconcileT3Send(deps, committed.stopped, committed.verify);
     // Bot sends defer the authorized read to the worker, never replaying the tool.
     await scheduleWatch(deps, committed.stopped.id, committed.stopped.nextCheckAt);

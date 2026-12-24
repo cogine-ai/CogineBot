@@ -16,7 +16,7 @@ import { native } from "../lib/native";
 import type { TicketDraft } from "../lib/ticket-board";
 import { boardContext, boardOptions, ticketChanges } from "../lib/ticket-board";
 import type { WorkRequest } from "../lib/use-work-resource";
-import { useWorkResource } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
 export default function TicketScreen() {
   const { ticketId } = useLocalSearchParams<{ ticketId?: string }>();
@@ -39,6 +39,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
       },
       [ticketId],
     ),
+    ticketId ? workRefreshDelay : undefined,
   );
   const { bots, assignees = [], ticket, comments = [] } = state.data ?? {};
   // Diff against the snapshot the user edited, even after a background refresh.

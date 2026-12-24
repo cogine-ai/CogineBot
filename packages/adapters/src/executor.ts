@@ -11227,12 +11227,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
               // Retry registration from the receipt. The remote operation already completed.
               const serverId = t3Route.resourceId;
               const requestRunId = (await servedRequestOnce())?.request.id;
+              const effectId = applied?.effect.id;
+              const pendingResult = {
+                receipt: result,
+                verificationPending: true,
+                note: "T3 accepted the message. The platform will verify the run in the background. Do not resend it.",
+              };
               const registered = await withTransactionRetry(() =>
                 recordT3ThreadBinding(
                   {
                     prisma: deps.prisma,
                     jobs: deps.jobs,
                     events: deps.events,
+                    // Keep the raw receipt durable before registration. Commit the
+                    // replay result together with the worker's pending receipt.
+                    persistPending: effectId
+                      ? async (tx) => {
+                          await tx.externalEffect.update({
+                            where: {
+                              id: effectId,
+                              spaceId: run.spaceId,
+                              runId: run.id,
+                              status: "completed",
+                            },
+                            data: { result: pendingResult as Prisma.InputJsonValue },
+                            select: { id: true },
+                          });
+                        }
+                      : undefined,
                     serverRevision:
                       typeof t3Route.resourceRevision === "number"
                         ? t3Route.resourceRevision
@@ -11264,13 +11286,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   },
                 ),
               ).catch(() => undefined);
-              if (registered?.status === "pending") {
-                return {
-                  receipt: result,
-                  verificationPending: true,
-                  note: "T3 accepted the message. The platform will verify the run in the background. Do not resend it.",
-                };
-              }
+              if (registered?.status === "pending") return pendingResult;
               if (!registered) {
                 return {
                   receipt: result,
