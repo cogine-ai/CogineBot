@@ -9790,3 +9790,54 @@ msgstr "仅 1 个 Bot 可用"
 #: src/pages/McpServersOverlay.tsx
 msgid "{0} Bots only"
 msgstr "仅 {0} 个 Bot 可用"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Manage Bot links & groups"
+msgstr "管理 Bot 关联与群聊"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Could not enable built-in Feishu MCP"
+msgstr "无法启用内置飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+#: src/pages/McpServersOverlay.tsx
+msgctxt "mcp"
+msgid "Built-in"
+msgstr "内置托管"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Only the deployment owner can enable built-in Feishu MCP. You can still connect a custom MCP bridge URL below."
+msgstr "仅部署管理员可启用内置飞书 MCP。你仍可在下方连接自定义 MCP 桥接地址。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+#: src/pages/McpServersOverlay.tsx
+msgid "Managed by server · Built-in Feishu MCP"
+msgstr "由服务端自动托管 · 内置飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Enabling…"
+msgstr "正在启用…"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Re-enable built-in MCP"
+msgstr "重新启用内置 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Built-in Feishu / Lark MCP"
+msgstr "内置飞书 / Lark MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Reuses your configured Feishu / Lark app credentials and runs automatically on the server — no CLI or external bridge needed."
+msgstr "自动复用上方已配置的飞书 / Lark 应用凭据，由服务端直接启动运行，无需手动执行 CLI 或填写桥接地址。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect Feishu / Lark messaging above first. Once connected, you can enable built-in Feishu MCP in one click without running any local CLI."
+msgstr "请先在上方完成飞书 / Lark 消息配置。连接后即可一键启用内置飞书 MCP，无需在本地或服务器手动启动 CLI。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Enable built-in Feishu MCP"
+msgstr "一键启用飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Or connect a custom MCP bridge URL"
+msgstr "或连接自定义 MCP 桥接地址"

@@ -3945,6 +3945,129 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
       await connector.close();
     }
   });
+
+  it("launches built-in Feishu MCP even when arbitrary stdio is disabled and validates credentials", async () => {
+    const builtinServer = {
+      ...SHARED_SERVER,
+      id: "feishu-builtin-1",
+      slug: "feishu-mcp",
+      name: "Feishu MCP",
+      transport: "stdio",
+      endpoint: null,
+      command: "builtin:feishu-mcp",
+      args: [],
+      env: { APP_ID: true, APP_SECRET: true, LARK_DOMAIN: true },
+      headers: {},
+      secretId: "sec-feishu-1",
+    };
+    const missingCredsConnector = new McpConnector(
+      {
+        deploymentSettings: {
+          findUnique: async () => ({ ownerUserId: "u1" }),
+        },
+        mcpServer: {
+          findMany: async () => [builtinServer],
+          findFirst: async () => builtinServer,
+          updateMany: async () => ({ count: 1 }),
+        },
+        secret: {
+          findFirst: async () => ({ id: "sec-feishu-1", ciphertext: "cipher" }),
+        },
+      } as never,
+      {
+        load: async () => JSON.stringify({ env: { APP_ID: "cli_only" } }),
+      } as never,
+      { stdioEnabled: false, allowedCommands: [] },
+    );
+    try {
+      const health = await missingCredsConnector.check(builtinServer as never, makeContext());
+      expect(health.status).toBe("error");
+      expect(health.message).toContain("Built-in Feishu MCP credentials are missing");
+    } finally {
+      await missingCredsConnector.close();
+    }
+
+    // Non-owner must be blocked fail-closed at runtime even if a built-in Feishu row still exists.
+    const nonOwnerConnector = new McpConnector(
+      {
+        deploymentSettings: {
+          findUnique: async () => ({ ownerUserId: "someone-else" }),
+        },
+        mcpServer: {
+          findMany: async () => [builtinServer],
+          findFirst: async () => builtinServer,
+          updateMany: async () => ({ count: 1 }),
+        },
+        secret: {
+          findFirst: async () => ({ id: "sec-feishu-1", ciphertext: "cipher" }),
+        },
+      } as never,
+      {
+        load: async () =>
+          JSON.stringify({
+            env: {
+              APP_ID: "cli_fake_test_id",
+              APP_SECRET: "super_secret_feishu_value_12345",
+              LARK_DOMAIN: "https://open.feishu.cn",
+            },
+          }),
+      } as never,
+      { stdioEnabled: false, allowedCommands: [] },
+    );
+    try {
+      const health = await nonOwnerConnector.check(builtinServer as never, makeContext());
+      expect(health.status).toBe("error");
+      expect(health.message).toContain("Only the deployment owner can use built-in Feishu MCP");
+    } finally {
+      await nonOwnerConnector.close();
+    }
+
+    // With real bundled @larksuiteoapi/lark-mcp package + stdioEnabled: false, spawn succeeds and discovers tools.
+    // Also verify cached built-in sessions immediately fail closed and evict if deployment ownership changes.
+    let currentOwner = "u1";
+    const liveConnector = new McpConnector(
+      {
+        deploymentSettings: {
+          findUnique: async () => ({ ownerUserId: currentOwner }),
+        },
+        mcpServer: {
+          findMany: async () => [builtinServer],
+          findFirst: async () => builtinServer,
+          updateMany: async () => ({ count: 1 }),
+        },
+        secret: {
+          findFirst: async () => ({ id: "sec-feishu-1", ciphertext: "cipher" }),
+        },
+      } as never,
+      {
+        load: async () =>
+          JSON.stringify({
+            env: {
+              APP_ID: "cli_fake_test_id",
+              APP_SECRET: "super_secret_feishu_value_12345",
+              LARK_DOMAIN: "https://open.feishu.cn",
+            },
+          }),
+      } as never,
+      { stdioEnabled: false, allowedCommands: [] },
+    );
+    try {
+      const catalog = await liveConnector.listServerTools(builtinServer as never, makeContext());
+      expect(catalog.health.status).toBe("ok");
+      expect(catalog.tools.length).toBeGreaterThanOrEqual(10);
+      expect(JSON.stringify(catalog)).not.toContain("super_secret_feishu_value_12345");
+
+      // Transfer ownership while the built-in Feishu session is still cached — reuse must fail closed!
+      currentOwner = "new-owner-u2";
+      const afterTransfer = await liveConnector.check(builtinServer as never, makeContext());
+      expect(afterTransfer.status).toBe("error");
+      expect(afterTransfer.message).toContain(
+        "Only the deployment owner can use built-in Feishu MCP",
+      );
+    } finally {
+      await liveConnector.close();
+    }
+  });
 });
 
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
