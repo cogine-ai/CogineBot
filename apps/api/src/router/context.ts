@@ -602,7 +602,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
             actor,
             target,
             input,
-            !prepareRoutines && !callIdFromClientNonce(input.clientNonce),
+            !prepareRoutines && !input.imageEdit && !callIdFromClientNonce(input.clientNonce),
           ),
       },
       actor,

@@ -92,6 +92,7 @@ export const Transcript = memo(function Transcript({
   peerBot,
   mentionTargets,
   onRefresh,
+  onImageEditSent,
   onBotChanged,
   onConnectionsChanged,
   modelConnected,
@@ -108,7 +109,7 @@ export const Transcript = memo(function Transcript({
   readOnly: boolean;
   loading: boolean;
   botName?: string;
-  singleBot?: Pick<Bot, "id" | "color">;
+  singleBot?: Pick<Bot, "id" | "color" | "chatAccess">;
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollRequest: { messageId: string; nonce: number } | null;
   onScrollRequestHandled: () => void;
@@ -156,6 +157,7 @@ export const Transcript = memo(function Transcript({
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
   mentionTargets: readonly ComposerMention[];
   onRefresh: () => Promise<void>;
+  onImageEditSent?: (seq: number) => void;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
@@ -734,6 +736,7 @@ export const Transcript = memo(function Transcript({
                         }
                         onJumpToMessage={onJumpToMessage}
                         onRefresh={onRefresh}
+                        onImageEditSent={onImageEditSent}
                         onBotChanged={onBotChanged}
                         onConnectionsChanged={onConnectionsChanged}
                         modelConnected={modelConnected}

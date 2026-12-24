@@ -11,6 +11,21 @@ export const DE_MESSAGES: Record<string, string> = {
   Question: "Frage",
   Assigned: "Zugewiesen",
   "No collaboration today": "Heute noch keine Zusammenarbeit",
+  Box: "Rahmen",
+  "Change {number}": "Änderung {number}",
+  "Could not send edits. Try again.":
+    "Änderungen konnten nicht gesendet werden. Bitte erneut versuchen.",
+  Draw: "Zeichnen",
+  "Edit image": "Bild bearbeiten",
+  "Mark an area": "Bereich markieren",
+  "Mark the image, then describe each change.":
+    "Markiere das Bild und beschreibe dann jede Änderung.",
+  "Place pin": "Markierung setzen",
+  "Remove change {number}": "Änderung {number} entfernen",
+  "Send edits": "Änderungen senden",
+  "Wait for the current task to finish, then resend your edits.":
+    "Warte, bis die aktuelle Aufgabe abgeschlossen ist, und sende deine Änderungen erneut.",
+  "What should change?": "Was soll sich ändern?",
   Actions: "Aktionen",
   Assignee: "Zuständig",
   "Assignee unavailable": "Zuständiger Bot nicht verfügbar",

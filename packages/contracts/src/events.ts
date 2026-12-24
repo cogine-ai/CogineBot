@@ -3,6 +3,7 @@ import { botSecretDestinationSchema, LoginFieldLabels } from "./bot-secrets.js";
 import { BotSettingsCardSchema } from "./bot-settings.js";
 import { HistorySourceReferencesSchema } from "./history.js";
 import { Id } from "./ids.js";
+import { ImageEditsSchema } from "./image-edits.js";
 import { McpTransportSchema } from "./mcp.js";
 import { OutgoingDraft } from "./outgoing-draft.js";
 import { PAGE_TITLE_MAX_LENGTH, PageTextContextSchema, PageVersionSchema } from "./pages.js";
@@ -295,6 +296,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("image"),
+    imageEdits: ImageEditsSchema.optional(),
     imageHandling: z.literal("confirm").optional(),
     artifactId: Id,
     mimeType: z.string(),

@@ -9,7 +9,12 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import {
+  canReactToThreadMessage,
+  isOwnThreadMessage,
+  MESSAGE_REACTIONS,
+  supportsImageEdits,
+} from "@rakazo/contracts";
 import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   askUserBatchQuestions,
@@ -324,6 +329,7 @@ export const MessageView = memo(function MessageView({
   replyParent,
   onJumpToMessage,
   onRefresh,
+  onImageEditSent,
   onBotChanged,
   onConnectionsChanged,
   modelConnected,
@@ -344,7 +350,7 @@ export const MessageView = memo(function MessageView({
   message: ThreadMessage;
   onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
-  singleBot?: Pick<Bot, "id" | "color">;
+  singleBot?: Pick<Bot, "id" | "color" | "chatAccess">;
   hasBotThreadAccent?: boolean;
   userContinues?: boolean;
   onAnswer: (
@@ -369,6 +375,7 @@ export const MessageView = memo(function MessageView({
   replyParent?: ThreadMessage;
   onJumpToMessage?: (messageId: string) => void;
   onRefresh: () => Promise<void>;
+  onImageEditSent?: (seq: number) => void;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
@@ -914,6 +921,15 @@ export const MessageView = memo(function MessageView({
                   target={artifactTarget}
                   artifactId={block.artifactId}
                   name={block.name}
+                  edits={block.imageEdits}
+                  messageId={
+                    !readOnly &&
+                    singleBot?.chatAccess?.kind !== "member" &&
+                    supportsImageEdits(block.mimeType)
+                      ? quoteMessageId
+                      : undefined
+                  }
+                  onImageEditSent={onImageEditSent}
                 />
               </div>
             );

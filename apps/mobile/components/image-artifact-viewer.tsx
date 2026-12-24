@@ -1,5 +1,7 @@
+import type { ImageEdit } from "@rakazo/contracts";
+import { supportsImageEdits } from "@rakazo/contracts";
 import { useEffect, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, Image, StyleSheet, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,9 +14,13 @@ import { fitImageSize } from "../lib/inline-image";
 import { iosAtLeast } from "../lib/native-controls";
 import { errorText } from "../lib/user-error";
 import { GlassIconButton } from "./glass-icon-button";
+import { ImageEditMarks } from "./image-edit-marks";
+import { ImageEditor } from "./image-editor";
 
 export type ImageArtifactPreviewTarget = {
   artifactId: string;
+  messageId?: string;
+  marks?: ImageEdit[];
   name: string;
   mimeType: string;
 };
@@ -31,12 +37,14 @@ const DOUBLE_TAP_SCALE = 2.5;
 function ZoomableImage({
   uri,
   displayed,
+  marks,
   box,
   onClose,
   onError,
 }: {
   uri: string;
   displayed: ImageSize;
+  marks?: ImageEdit[];
   box: ImageSize;
   onClose: () => void;
   onError: () => void;
@@ -128,13 +136,16 @@ function ZoomableImage({
 
   return (
     <GestureDetector gesture={gesture}>
-      <Animated.Image
-        source={{ uri }}
-        resizeMode="contain"
-        style={[{ width: displayed.width, height: displayed.height }, animatedStyle]}
-        onError={onError}
-        accessibilityIgnoresInvertColors
-      />
+      <Animated.View style={[displayed, animatedStyle]}>
+        <Image
+          source={{ uri }}
+          resizeMode="contain"
+          style={displayed}
+          onError={onError}
+          accessibilityIgnoresInvertColors
+        />
+        {marks && <ImageEditMarks marks={marks} size={displayed} />}
+      </Animated.View>
     </GestureDetector>
   );
 }
@@ -148,14 +159,17 @@ export function ImageArtifactViewer({
   threadTarget,
   target,
   onClose,
+  onSent,
 }: {
   threadTarget: MobileArtifactTarget;
   target: ImageArtifactPreviewTarget;
   onClose: () => void;
+  onSent?: () => void;
 }) {
   const { t } = useI18n();
   const tokens = mobileTokens();
   const insets = useSafeAreaInsets();
+  const [editing, setEditing] = useState(false);
   const [box, setBox] = useState<ImageSize | null>(null);
   const [state, setState] = useState<
     | { status: "loading" }
@@ -193,6 +207,36 @@ export function ImageArtifactViewer({
       .then((uri) => shareLocalFile(uri, target.mimeType, target.name))
       .catch((error) => Alert.alert(t("Could not share image"), errorText(error, t("Try again."))));
 
+  if (editing && state.status === "ready" && target.messageId) {
+    return (
+      <View
+        style={[
+          styles.screen,
+          {
+            backgroundColor: tokens.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          },
+        ]}
+      >
+        <ImageEditor
+          uri={state.uri}
+          natural={state.natural}
+          target={threadTarget}
+          artifactId={target.artifactId}
+          messageId={target.messageId}
+          initial={target.marks}
+          onCancel={() => setEditing(false)}
+          onSent={() => {
+            onSent?.();
+            onClose();
+          }}
+        />
+      </View>
+    );
+  }
   return (
     // Insets come from the SafeAreaProvider mounted by app/image.tsx, seeded with the window
     // metrics so they are right on the first frame.
@@ -219,6 +263,15 @@ export function ImageArtifactViewer({
           {target.name}
         </Text>
         <View style={styles.headerActions}>
+          {state.status === "ready" && target.messageId && supportsImageEdits(target.mimeType) && (
+            <GlassIconButton
+              accessibilityLabel={t("Edit image")}
+              ios="pencil.tip.crop.circle"
+              android="create-outline"
+              iconSize={18}
+              onPress={() => setEditing(true)}
+            />
+          )}
           <GlassIconButton
             accessibilityLabel={t("Share {name}", { name: target.name })}
             ios="square.and.arrow.up"
@@ -248,6 +301,7 @@ export function ImageArtifactViewer({
         {state.status === "ready" && box ? (
           <ZoomableImage
             uri={state.uri}
+            marks={target.marks}
             displayed={fitImageSize(state.natural, box.width, box.height)}
             box={box}
             onClose={onClose}

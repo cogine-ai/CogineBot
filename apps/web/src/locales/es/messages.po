@@ -8441,3 +8441,58 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "Chat multimodal (/v1/chat/completions)"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "Recuadro"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "Cambio {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "No se pudieron enviar los cambios. Inténtalo de nuevo."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "Dibujar"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "Editar imagen"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "Cambios"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "Marcar un área"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "Marca la imagen y describe cada cambio."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "Colocar marcador"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "Eliminar cambio {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "Enviar cambios"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "Espera a que termine la tarea actual y vuelve a enviar los cambios."
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "¿Qué quieres cambiar?"
