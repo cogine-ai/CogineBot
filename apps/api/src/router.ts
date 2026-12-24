@@ -125,7 +125,11 @@ import {
 import { createApprovalRoutes } from "./router/approvals.js";
 import { createBotAndThreadRoutes } from "./router/bots-threads.js";
 import { createComputerRoutes } from "./router/computer.js";
-import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js";
+import {
+  createConnectionRoutes,
+  createMcpRoutes,
+  syncBuiltinFeishuMcpServers,
+} from "./router/connectors.js";
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
 import { createHoldingRoutes } from "./router/holdings.js";
@@ -1377,13 +1381,19 @@ export function createRouter(deps: RouterDeps) {
             });
           }
           try {
-            return await deps.larkMessagingSettings.save(input, {
+            const summary = await deps.larkMessagingSettings.save(input, {
               operationId: `messaging.lark.save:${context.actor.userId}`,
               traceId: `messaging.lark.save:${context.actor.userId}`,
               spaceId: context.actor.spaceId,
               userId: context.actor.userId,
               signal: context.signal ?? new AbortController().signal,
             });
+            await syncBuiltinFeishuMcpServers(deps, context.actor).catch((syncError) => {
+              getLogger().warn("failed to sync built-in Feishu MCP servers after messaging save", {
+                err: syncError,
+              });
+            });
+            return summary;
           } catch (error) {
             if (error instanceof LarkConfigForbiddenError) {
               throw new ORPCError("FORBIDDEN", { message: error.message });
@@ -1404,13 +1414,15 @@ export function createRouter(deps: RouterDeps) {
             });
           }
           try {
-            return await deps.larkMessagingSettings.remove({
+            const summary = await deps.larkMessagingSettings.remove({
               operationId: `messaging.lark.remove:${context.actor.userId}`,
               traceId: `messaging.lark.remove:${context.actor.userId}`,
               spaceId: context.actor.spaceId,
               userId: context.actor.userId,
               signal: context.signal ?? new AbortController().signal,
             });
+            await syncBuiltinFeishuMcpServers(deps, context.actor);
+            return summary;
           } catch (error) {
             if (error instanceof LarkConfigForbiddenError) {
               throw new ORPCError("FORBIDDEN", { message: error.message });

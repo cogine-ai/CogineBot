@@ -9,6 +9,7 @@ import { AppBundleDetail } from "./AppBundleDetail";
 
 const {
   createServer,
+  enableBuiltinFeishu,
   checkServer,
   disconnectOauth,
   capturedLarkApi,
@@ -17,6 +18,7 @@ const {
   mockCurrent,
 } = vi.hoisted(() => {
   const createServer = vi.fn();
+  const enableBuiltinFeishu = vi.fn();
   const checkServer = vi.fn();
   const disconnectOauth = vi.fn();
   const connectMcpOauth = vi.fn();
@@ -42,13 +44,18 @@ const {
   });
   return {
     createServer,
+    enableBuiltinFeishu,
     checkServer,
     disconnectOauth,
     capturedLarkApi,
     connectMcpOauth,
     mockRpc: {
       mcp: {
-        servers: { create: createServer, check: checkServer },
+        servers: {
+          create: createServer,
+          enableBuiltinFeishu,
+          check: checkServer,
+        },
         oauth: { disconnect: disconnectOauth },
       },
       messaging: { lark: larkProxy },
@@ -123,6 +130,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(async () => {
   await act(async () => root.render(null));
   createServer.mockReset();
+  enableBuiltinFeishu.mockReset();
   checkServer.mockReset();
   disconnectOauth.mockReset();
   connectMcpOauth.mockReset();
@@ -307,4 +315,108 @@ it("handles OAuth outcomes and disconnect on configured remote MCP servers", asy
   await act(async () => disconnectBtn.click());
   expect(disconnectOauth).toHaveBeenCalledWith({ serverId: "srv-notion" });
   expect(onRefresh).toHaveBeenCalledTimes(2);
+});
+
+it("offers 1-click built-in Feishu MCP and Messaging navigation when Feishu messaging is connected", async () => {
+  const feishu = findAppBundleManifest("feishu")!;
+  const disconnectedState = deriveAppBundleState<McpServer, AgentSkillCatalogEntry>(feishu, {
+    mcpServers: [],
+    messagingConnectedProviders: new Set(),
+    skills: [],
+  });
+  const onOpenMessaging = vi.fn();
+  const onRefresh = vi.fn().mockResolvedValue(undefined);
+
+  // Before messaging is connected: built-in enable button is disabled and Manage Bot links button is hidden.
+  await act(async () =>
+    root.render(
+      <AppBundleDetail
+        state={disconnectedState}
+        onRefresh={onRefresh}
+        onOpenMessaging={onOpenMessaging}
+      />,
+    ),
+  );
+  const disabledBtn = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Enable built-in Feishu MCP"),
+  ) as HTMLButtonElement;
+  expect(disabledBtn).toBeTruthy();
+  expect(disabledBtn.disabled).toBe(true);
+  expect(
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Manage Bot links & groups"),
+    ),
+  ).toBeUndefined();
+
+  // After messaging is connected: 1-click button works and Manage Bot links button navigates to Messaging.
+  const connectedState = deriveAppBundleState<McpServer, AgentSkillCatalogEntry>(feishu, {
+    mcpServers: [],
+    messagingConnectedProviders: new Set(["lark"]),
+    skills: [],
+  });
+  enableBuiltinFeishu.mockResolvedValue({ id: "srv-feishu-builtin" });
+
+  await act(async () =>
+    root.render(
+      <AppBundleDetail
+        state={connectedState}
+        onRefresh={onRefresh}
+        onOpenMessaging={onOpenMessaging}
+      />,
+    ),
+  );
+  const manageBtn = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Manage Bot links & groups"),
+  )!;
+  await act(async () => manageBtn.click());
+  expect(onOpenMessaging).toHaveBeenCalledOnce();
+
+  const enableBtn = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Enable built-in Feishu MCP"),
+  ) as HTMLButtonElement;
+  expect(enableBtn.disabled).toBe(false);
+  await act(async () => enableBtn.click());
+  expect(enableBuiltinFeishu).toHaveBeenCalledOnce();
+  expect(onRefresh).toHaveBeenCalledOnce();
+});
+
+it("displays server-managed built-in badge and subtitle for built-in Feishu MCP cards", async () => {
+  const feishu = findAppBundleManifest("feishu")!;
+  const builtinServer = {
+    id: "srv-feishu-builtin",
+    spaceId: "sp-1",
+    slug: "feishu-mcp",
+    name: "Feishu MCP",
+    description: "",
+    transport: "stdio",
+    endpoint: null,
+    command: "builtin:feishu-mcp",
+    args: [],
+    envKeys: ["APP_ID", "APP_SECRET", "LARK_DOMAIN"],
+    headerKeys: [],
+    hasSecret: true,
+    oauthStatus: "none",
+    enabled: true,
+    verbatimResults: false,
+    allowServerGuidance: false,
+    guidanceChanged: false,
+    botScope: "all",
+    botIds: [],
+    allowAllTools: true,
+    allowedTools: [],
+    revision: 1,
+    health: { status: "ok", message: null, code: null, toolCount: 19, checkedAt: null },
+    createdAt: "2026-12-24T00:00:00Z",
+    updatedAt: "2026-12-24T00:00:00Z",
+  } as unknown as McpServer;
+  const state = deriveAppBundleState<McpServer, AgentSkillCatalogEntry>(feishu, {
+    mcpServers: [builtinServer],
+    messagingConnectedProviders: new Set(["lark"]),
+    skills: [],
+  });
+
+  await act(async () => root.render(<AppBundleDetail state={state} onRefresh={vi.fn()} />));
+  expect(container.textContent).toContain("Built-in");
+  expect(container.textContent).toContain("Managed by server · Built-in Feishu MCP");
+  expect(container.textContent).not.toContain("builtin:feishu-mcp");
 });

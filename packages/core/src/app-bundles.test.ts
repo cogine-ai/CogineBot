@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILTIN_APP_BUNDLES,
+  BUILTIN_FEISHU_MCP_COMMAND,
   type BundleMcpServerInput,
   deriveAppBundleState,
   filterAppBundleStates,
@@ -228,5 +229,40 @@ describe("app-bundles", () => {
     expect(state.mcpServers).toHaveLength(2);
     expect(state.connected).toBe(false);
     expect(state.activeToolCount).toBe(0);
+  });
+
+  it("matches built-in Feishu sentinel command exclusively to Feishu and keeps all 11 bundles distinct", () => {
+    expect(BUILTIN_APP_BUNDLES.length).toBeGreaterThanOrEqual(11);
+    const builtinFeishu = makeServer({
+      id: "srv-builtin-feishu",
+      slug: "feishu-mcp",
+      name: "My Custom Server",
+      endpoint: null,
+      command: BUILTIN_FEISHU_MCP_COMMAND,
+      allowAllTools: true,
+      health: { status: "ok", message: null, code: null, toolCount: 19, checkedAt: null },
+    });
+    const githubServer = makeServer({
+      id: "srv-github",
+      slug: "github",
+      name: "GitHub",
+      endpoint: "https://api.githubcopilot.com/mcp/",
+    });
+    const feishuState = deriveAppBundleState(findAppBundleManifest("feishu")!, {
+      mcpServers: [builtinFeishu, githubServer],
+      skills: [],
+    });
+    const githubState = deriveAppBundleState(findAppBundleManifest("github")!, {
+      mcpServers: [builtinFeishu, githubServer],
+      skills: [],
+    });
+    const deepwikiState = deriveAppBundleState(findAppBundleManifest("deepwiki")!, {
+      mcpServers: [builtinFeishu, githubServer],
+      skills: [],
+    });
+
+    expect(feishuState.mcpServers.map((s) => s.id)).toEqual(["srv-builtin-feishu"]);
+    expect(githubState.mcpServers.map((s) => s.id)).toEqual(["srv-github"]);
+    expect(deepwikiState.mcpServers).toEqual([]);
   });
 });

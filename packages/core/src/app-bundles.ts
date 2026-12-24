@@ -2,6 +2,9 @@ import type { AgentSkillCatalogEntry, McpServer } from "@rakazo/contracts";
 
 export type AppBundleCategory = "collaboration" | "knowledge" | "engineering" | "docs";
 
+/** Server-owned sentinel command for the bundled first-party Feishu/Lark MCP runtime. */
+export const BUILTIN_FEISHU_MCP_COMMAND = "builtin:feishu-mcp";
+
 export interface AppBundleMcpFacet {
   readonly presetId: string;
   /** Exact lowercase hostnames for remote MCP servers belonging to this app. */
@@ -57,6 +60,22 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
     },
   },
   {
+    appKey: "github",
+    displayName: "GitHub",
+    iconId: "github",
+    catalogAppId: "github",
+    category: "engineering",
+    summary: "Repositories, pull requests, issues, and CI workflows via MCP",
+    facets: {
+      mcp: {
+        presetId: "github",
+        matchHostnames: ["api.githubcopilot.com"],
+        matchTokens: ["github"],
+      },
+      skillKeywords: ["github", "pull request"],
+    },
+  },
+  {
     appKey: "notion",
     displayName: "Notion",
     iconId: "notion",
@@ -89,6 +108,69 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
     },
   },
   {
+    appKey: "figma",
+    displayName: "Figma",
+    iconId: "figma",
+    catalogAppId: "figma",
+    category: "engineering",
+    summary: "Design files, components, tokens, and canvas inspection via MCP",
+    facets: {
+      mcp: {
+        presetId: "figma",
+        matchHostnames: ["mcp.figma.com"],
+        matchTokens: ["figma"],
+      },
+      skillKeywords: ["figma"],
+    },
+  },
+  {
+    appKey: "atlassian",
+    displayName: "Jira & Confluence",
+    iconId: "jira",
+    catalogAppId: "jira",
+    category: "engineering",
+    summary: "Jira issues, sprints, and Confluence pages via Atlassian MCP",
+    facets: {
+      mcp: {
+        presetId: "atlassian",
+        matchHostnames: ["mcp.atlassian.com"],
+        matchTokens: ["atlassian", "jira", "confluence"],
+      },
+      skillKeywords: ["jira", "confluence", "atlassian"],
+    },
+  },
+  {
+    appKey: "asana",
+    displayName: "Asana",
+    iconId: "asana",
+    catalogAppId: "asana",
+    category: "collaboration",
+    summary: "Projects, tasks, timelines, and team goals via MCP",
+    facets: {
+      mcp: {
+        presetId: "asana",
+        matchHostnames: ["mcp.asana.com"],
+        matchTokens: ["asana"],
+      },
+      skillKeywords: ["asana"],
+    },
+  },
+  {
+    appKey: "sentry",
+    displayName: "Sentry",
+    iconId: "sentry",
+    category: "engineering",
+    summary: "Error triage, stack traces, and performance issues via MCP",
+    facets: {
+      mcp: {
+        presetId: "sentry",
+        matchHostnames: ["mcp.sentry.dev"],
+        matchTokens: ["sentry"],
+      },
+      skillKeywords: ["sentry"],
+    },
+  },
+  {
     appKey: "cloudflare",
     displayName: "Cloudflare Docs",
     iconId: "cloudflare",
@@ -106,7 +188,7 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
   {
     appKey: "deepwiki",
     displayName: "DeepWiki",
-    iconId: "github",
+    iconId: "deepwiki",
     category: "docs",
     summary: "AI-indexed GitHub repository documentation and Q&A",
     facets: {
@@ -150,7 +232,7 @@ export type BundleMcpServerInput = Pick<
   | "botIds"
   | "health"
 > &
-  Partial<Pick<McpServer, "oauthStatus">>;
+  Partial<Pick<McpServer, "oauthStatus" | "command">>;
 
 export type BundleSkillInput = Pick<
   AgentSkillCatalogEntry,
@@ -212,6 +294,9 @@ export function matchMcpServersForBundle<TServer extends BundleMcpServerInput>(
   if (!mcp) return [];
   const hostSet = new Set((mcp.matchHostnames ?? []).map((host) => host.toLowerCase()));
   return servers.filter((server) => {
+    if (server.command?.trim() === BUILTIN_FEISHU_MCP_COMMAND) {
+      return manifest.appKey === "feishu";
+    }
     const host = parseHttpHostname(server.endpoint);
     if (host) {
       if (hostSet.has(host)) return true;
