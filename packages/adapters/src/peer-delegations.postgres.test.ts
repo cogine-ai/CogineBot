@@ -823,6 +823,108 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
+    it.each([
+      ["live", "replacement"],
+      ["live", "disconnected"],
+      ["blocked", "replacement"],
+      ["blocked", "legacy"],
+      ["blocked", "previous connection"],
+      ["live", "policy only"],
+      ["blocked", "policy only"],
+      ["blocked", "original"],
+    ] as const)("checks the connection before adopting a %s watch (%s)", async (phase, change) => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      const original = await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      const where = { id: binding.serverId };
+      const current =
+        change === "replacement" || change === "policy only"
+          ? await prisma.mcpServer.update({
+              where,
+              data: {
+                revision: 8,
+                ...(change === "policy only"
+                  ? { t3PolicyFrom: 7, t3PolicyThrough: 8 }
+                  : { endpoint: "https://replacement.example.test" }),
+              },
+            })
+          : original;
+      deps.serverRevision = current.revision;
+      await (await send("shared"))();
+      if (phase === "blocked") {
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "running",
+            latestRunId: "shared",
+            activeRunId: "shared",
+            pending: { id: "confirm", kind: "approval", blocking: true, userOnly: false },
+            latestMessage: null,
+          },
+          {
+            serverRevision:
+              change === "legacy"
+                ? undefined
+                : change === "previous connection"
+                  ? 6
+                  : current.revision,
+          },
+        );
+      }
+      if (change === "disconnected") await prisma.mcpServer.delete({ where });
+      const before = await state();
+      expect(Boolean(before.wakeRunId)).toBe(phase === "blocked");
+      deps.serverRevision = original.revision;
+      await Promise.all([late(), late()]);
+      const adopted = change === "original" || change === "policy only";
+      if (before.wakeRunId) {
+        const wake = await prisma.run.findUniqueOrThrow({ where: { id: before.wakeRunId } });
+        expect(wake.peerRequestRunId).toBe(adopted ? peer.id : null);
+      }
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      if (adopted) {
+        expect(await state()).toMatchObject({
+          requestRunId: peer.id,
+          messageId: before.messageId,
+          nextCheckAt: before.nextCheckAt,
+          wakeRunId: before.wakeRunId,
+        });
+        expect(await f.coderInbox()).toEqual([]);
+      } else {
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      }
+      if (change === "disconnected") return;
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "shared",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: current.revision },
+      );
+      const terminal = await f.finish((await state()).wakeRunId!);
+      await returnDeferredPeerOutcome(f.deps, terminal, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Final report", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received).toMatchObject(
+        adopted ? { text: "Final report" } : { outcomeUnknown: true },
+      );
+    });
+
     async function completedPeerSend(scenario: string) {
       const { f, peer, binding, deps, state, send, stop } = await peerSends();
       let server = await registerT3Server(binding);

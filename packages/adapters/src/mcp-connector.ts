@@ -2061,7 +2061,8 @@ export class McpConnector implements ConnectorProvider {
       } else if (server.transport === "stdio") {
         const command = server.command?.trim() ?? "";
         const isBuiltinFeishu = command === BUILTIN_FEISHU_MCP_COMMAND;
-        if (!isBuiltinFeishu && !this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
+        if (!isBuiltinFeishu && !this.options.stdioEnabled)
+          throw new Error("MCP stdio is disabled");
         if (server.installId) throw new Error("Plugin MCP servers require a remote endpoint");
         let launchCommand = command;
         let launchArgs = args;

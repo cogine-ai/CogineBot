@@ -772,13 +772,27 @@ export async function recordT3ThreadBinding(
     if (request && sameRun && previous.terminalRunId === runId) {
       if (!requestRunId || !input.dispatch) return;
       if (!previous.wakeRunId) return reportDisplaced(input.dispatch);
-      if (!oldId) {
+    }
+    const firstRequest = !oldId && sameRun ? requestRunId : undefined;
+    // Check before either path can adopt a return address. A live watch can
+    // already have a pending question or a terminal report of its own.
+    if (firstRequest && previous) {
+      if (!input.dispatch) return;
+      if (!connection || (environmentId && previous.environmentId !== environmentId))
+        return reportDisplaced(input.dispatch);
+      if (previous.wakeRunId) {
         const wake = await tx.run.findFirst({
-          where: { ...scope, id: previous.wakeRunId, trigger: "cloud_agent" },
+          where: {
+            ...scope,
+            id: previous.wakeRunId,
+            trigger: "cloud_agent",
+            peerRequestRunId: null,
+            receivedOutsideMessage: false,
+            memberGrant: null,
+          },
           select: { t3WakeServerRevision: true },
         });
         if (
-          !connection ||
           wake?.t3WakeServerRevision == null ||
           !matchesT3Connection(connection, wake.t3WakeServerRevision)
         )
@@ -797,7 +811,6 @@ export async function recordT3ThreadBinding(
         return;
       return reportDisplaced(input.dispatch);
     }
-    const firstRequest = !oldId && sameRun ? requestRunId : undefined;
     const linkEarlyWake = async () => {
       if (!firstRequest || !previous?.wakeRunId) return;
       await tx.run.updateMany({
