@@ -200,11 +200,12 @@ export async function checkBotMessageGuardrails(
     }
 
     // Direct owner IM messages ("messaging" with no ExternalMessage from team-chat-bridge)
-    // and owner web/voice turns reset the unattended budget; third-party bots and external
-    // group-chat senders cannot reset it.
+    // and owner web/voice turns (origin: "human", excluding autonomous group_handoff follow-ups)
+    // reset the unattended budget; third-party bots and external senders cannot reset it.
     const latestHumanRun = await runModel.findFirst({
       where: {
         spaceId: input.spaceId,
+        origin: "human",
         OR: [
           { trigger: { in: [...HUMAN_BOT_MESSAGE_TRIGGERS] } },
           { trigger: "messaging", externalMessage: { is: null } },

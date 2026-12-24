@@ -294,6 +294,7 @@ describe("checkBotMessageGuardrails", () => {
     expect(recentTx.run.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
+          origin: "human",
           OR: [
             { trigger: { in: [...HUMAN_BOT_MESSAGE_TRIGGERS] } },
             { trigger: "messaging", externalMessage: { is: null } },
