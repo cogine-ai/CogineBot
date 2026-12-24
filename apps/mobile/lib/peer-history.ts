@@ -77,14 +77,18 @@ export function updateHistory(current: History, incoming: History): History {
   if (incoming.pages[0]?.before !== undefined) {
     return collect(
       current.pages.map((page) => {
+        const cursor = page.olderCursor;
+        if (cursor === null) return page;
+        // A burst can open a newer gap during an earlier read. Keep the older
+        // receipts without advancing past that gap or reviving a cleared thread.
         const older = incoming.pages.find(
-          (p) => p.threadId === page.threadId && p.before === page.olderCursor,
+          (p) => p.threadId === page.threadId && p.before !== undefined && p.before <= cursor,
         );
         if (!older) return page;
         return {
           ...page,
           receipts: mergePeerHistory(older.receipts, page.receipts),
-          olderCursor: older.olderCursor,
+          olderCursor: older.before === cursor ? older.olderCursor : cursor,
         };
       }),
     );

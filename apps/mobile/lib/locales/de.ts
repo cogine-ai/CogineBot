@@ -1,6 +1,8 @@
 export const DE_MESSAGES: Record<string, string> = {
   Actions: "Aktionen",
   Assignee: "Zuständig",
+  "Assignee unavailable": "Zuständiger Bot nicht verfügbar",
+  "No assignee": "Nicht zugewiesen",
   Transferred: "Übergeben",
   Blocked: "Blockiert",
   "Ask first": "Vorher fragen",

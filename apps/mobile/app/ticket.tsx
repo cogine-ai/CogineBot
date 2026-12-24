@@ -14,7 +14,12 @@ import { confirmAction, WorkScreen } from "../components/work-screen";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { TicketDraft } from "../lib/ticket-board";
-import { boardContext, boardOptions, ticketChanges } from "../lib/ticket-board";
+import {
+  boardContext,
+  boardOptions,
+  ticketAssigneeLabel,
+  ticketChanges,
+} from "../lib/ticket-board";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
@@ -153,9 +158,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
               <MenuPicker
                 label={t("Assignee")}
                 choices={assignees}
-                displayValue={
-                  bots.find((b) => b.key === draft.assigneeBotId)?.label ?? t("Unassigned")
-                }
+                displayValue={ticketAssigneeLabel(bots, draft.assigneeBotId)}
                 value={draft.assigneeBotId}
                 onChange={(assigneeBotId) => patch({ assigneeBotId })}
                 disabled={state.busy || assignees.length === 0}
@@ -217,7 +220,7 @@ function TicketView({ ticketId }: { ticketId?: string }) {
             <SettingsGroup>
               <SettingsRow
                 title={t("Assignee")}
-                value={bots.find((b) => b.key === ticket.assigneeBotId)?.label ?? t("Unassigned")}
+                value={ticketAssigneeLabel(bots, ticket.assigneeBotId)}
               />
               <SettingsRow title={t("Status")} value={labels[ticket.status]} />
               <SettingsRow title={t("Priority")} value={labels[ticket.priority]} />

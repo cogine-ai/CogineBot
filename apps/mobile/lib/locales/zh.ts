@@ -1,5 +1,7 @@
 export const ZH_MESSAGES: Record<string, string> = {
   Assignee: "负责人",
+  "Assignee unavailable": "负责人不可用",
+  "No assignee": "未指派",
   Transferred: "已转交",
   Blocked: "已阻塞",
   "Ask first": "操作前确认",

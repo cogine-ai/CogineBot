@@ -77,7 +77,8 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
   }
   const name = peer?.name ?? conversation?.peerBotName ?? t("Bot");
   return (
-    <WorkScreen state={state} followOutput={following}>
+    // Skip the participant card and paging control when anchoring the first visible message.
+    <WorkScreen state={state} followOutput={following} anchorFrom={2}>
       <SettingsGroup>
         <SettingsRow title={[source?.name ?? t("Bot"), name].join(" ↔ ")} detail={t("Read only")} />
         {peer ? (

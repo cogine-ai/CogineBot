@@ -1,5 +1,7 @@
 export const RU_MESSAGES: Record<string, string> = {
   Assignee: "Исполнитель",
+  "Assignee unavailable": "Исполнитель недоступен",
+  "No assignee": "Не назначен",
   Transferred: "Передано",
   Blocked: "Заблокировано",
   "Ask first": "Сначала спросить",

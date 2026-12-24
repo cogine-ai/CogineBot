@@ -18,6 +18,14 @@ export async function boardContext(call: WorkRequest) {
   };
 }
 
+export function ticketAssigneeLabel(
+  bots: readonly { key: string; label: string }[],
+  id?: string | null,
+) {
+  if (!id) return t("No assignee");
+  return bots.find((b) => b.key === id)?.label ?? t("Assignee unavailable");
+}
+
 export function boardOptions() {
   const labels = {
     todo: t("To do"),

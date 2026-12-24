@@ -9,7 +9,7 @@ import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkScreen } from "../components/work-screen";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
-import { boardContext, boardOptions } from "../lib/ticket-board";
+import { boardContext, boardOptions, ticketAssigneeLabel } from "../lib/ticket-board";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
@@ -132,7 +132,7 @@ export default function Board() {
                         title={ticket.title}
                         detail={[
                           ticket.ref,
-                          bots.find((b) => b.key === ticket.assigneeBotId)?.label,
+                          ticket.assigneeBotId && ticketAssigneeLabel(bots, ticket.assigneeBotId),
                           labels[ticket.priority],
                         ]
                           .filter(Boolean)

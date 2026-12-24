@@ -1,7 +1,14 @@
 import type { Ticket } from "@rakazo/contracts";
 import { expect, it, vi } from "vitest";
-import { boardContext, ticketChanges } from "./ticket-board";
+import { boardContext, ticketAssigneeLabel, ticketChanges } from "./ticket-board";
 
+it("distinguishes an unavailable assignee from a genuinely unassigned ticket", () => {
+  const bots = [{ key: "shared", label: "Shared" }];
+  expect(ticketAssigneeLabel(bots, "shared")).toBe("Shared");
+  expect(ticketAssigneeLabel(bots, "archived")).toBe("Assignee unavailable");
+  expect(ticketAssigneeLabel(bots, null)).toBe("No assignee");
+  expect(ticketAssigneeLabel(bots, "")).toBe("No assignee");
+});
 it.each([false, undefined])(
   "does not read board data when the server flag is %s",
   async (ticketBoardEnabled) => {

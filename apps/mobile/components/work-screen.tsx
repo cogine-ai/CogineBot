@@ -1,6 +1,6 @@
 import { useHeaderHeight } from "expo-router/react-navigation";
 import type { ReactNode, RefObject } from "react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -34,6 +34,7 @@ export function WorkScreen({
   children,
   composer,
   followOutput = false,
+  anchorFrom,
 }: {
   state: {
     error: string;
@@ -52,6 +53,7 @@ export function WorkScreen({
     onSend: () => void;
   };
   followOutput?: boolean | RefObject<boolean>;
+  anchorFrom?: number;
 }) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
@@ -61,10 +63,16 @@ export function WorkScreen({
   const autoFollow = useRef(true);
   const following = typeof followOutput === "boolean" ? autoFollow : followOutput;
   const viewportHeight = useRef(0);
+  // Let the native header and buttons finish measuring before anchoring the reader.
+  const [hasScrolled, setHasScrolled] = useState(false);
   const list = (
     <ScrollView
       style={{ flex: 1, backgroundColor: native.groupedPage }}
       ref={scroll}
+      onScrollBeginDrag={anchorFrom !== undefined ? () => setHasScrolled(true) : undefined}
+      maintainVisibleContentPosition={
+        hasScrolled && anchorFrom !== undefined ? { minIndexForVisible: anchorFrom } : undefined
+      }
       onLayout={
         followOutput
           ? (event) => {
