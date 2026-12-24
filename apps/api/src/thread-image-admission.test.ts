@@ -205,6 +205,23 @@ describe("current image send admission", () => {
     expect(tx.message.create).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "checks the current attachment as well as the stored reply before editing (group: %s)",
+    async (group) => {
+      const { tx, send } = fixture(group);
+      tx.message.findFirst.mockResolvedValue(original);
+      tx.artifact.findMany.mockResolvedValue([
+        { id: "image-1", name: "notes.txt", mimeType: "text/plain", size: 4 },
+      ]);
+      await expect(send(undefined, "confirm", editInput)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "The original image is unavailable.",
+      });
+      expect(tx.message.create).not.toHaveBeenCalled();
+      expect(tx.run.create).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not apply an edit to an attachment from a different reply or a deleted message", async () => {
     const { tx, send } = fixture();
     tx.bot.findFirst.mockResolvedValue({
