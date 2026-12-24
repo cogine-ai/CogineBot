@@ -56,9 +56,6 @@ const EVENT_APP_NAMES: Record<string, string> = {
   excel: "Excel",
   planner: "Planner",
   teams: "Teams",
-  "feishu-lark": "飞书 / Lark",
-  dingtalk: "钉钉",
-  wecom: "企业微信",
   "telegram-bot": "Telegram Bot",
   discord: "Discord",
 };
@@ -304,11 +301,21 @@ function NativeEventFields({
               {previous?.displayName ?? t`Previous account`} · {t`Unavailable`}
             </NativeSelectOption>
           ) : null}
-          {accounts.map((row) => (
-            <NativeSelectOption key={row.id} value={row.id}>
-              {row.displayName} · {EVENT_APP_NAMES[row.provider] ?? row.provider}
-            </NativeSelectOption>
-          ))}
+          {accounts.map((row) => {
+            const appName =
+              row.provider === "feishu-lark"
+                ? t`Feishu / Lark`
+                : row.provider === "dingtalk"
+                  ? t`DingTalk`
+                  : row.provider === "wecom"
+                    ? t`WeCom`
+                    : (EVENT_APP_NAMES[row.provider] ?? row.provider);
+            return (
+              <NativeSelectOption key={row.id} value={row.id}>
+                {row.displayName} · {appName}
+              </NativeSelectOption>
+            );
+          })}
         </NativeSelect>
       </Field>
       <Field>

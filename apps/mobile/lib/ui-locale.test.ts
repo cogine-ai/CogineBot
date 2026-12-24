@@ -5,6 +5,7 @@ import {
   isUiLocale,
   normalizeUiLocale,
   resolveUiLocale,
+  selectUiLocale,
   UI_LOCALE_LABELS,
   UI_LOCALES,
 } from "./ui-locale";
@@ -82,12 +83,33 @@ describe("resolveUiLocale", () => {
     ).toBe("zh-CN");
   });
 
-  it("uses the env default, then device language, then English", () => {
+  it("prefers supported device language over env default, falls back to env default for unsupported devices, then English", () => {
+    expect(
+      selectUiLocale({
+        stored: null,
+        envDefault: "zh-CN",
+        deviceLanguage: "en-US",
+      }),
+    ).toEqual({ locale: "en" });
+    expect(
+      selectUiLocale({
+        stored: null,
+        envDefault: "zh-CN",
+        deviceLanguage: "de-DE",
+      }),
+    ).toEqual({ locale: "de" });
+    expect(
+      selectUiLocale({
+        stored: null,
+        envDefault: "zh-CN",
+        deviceLanguage: "it-IT",
+      }),
+    ).toEqual({ locale: "zh-CN", preference: "zh-CN" });
     expect(
       resolveUiLocale({
         stored: null,
         envDefault: "zh-CN",
-        deviceLanguage: "en-US",
+        deviceLanguage: null,
       }),
     ).toBe("zh-CN");
     expect(

@@ -26,9 +26,8 @@ export function isUiLocale(value: string | null | undefined): value is UiLocale 
   return value === "en" || value === "zh-CN" || value === "ru" || value === "de";
 }
 
-/** Normalize BCP-47 tags to a mobile UI locale, else `en`. */
-export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
-  if (!raw) return "en";
+function matchUiLocale(raw: string | null | undefined): UiLocale | undefined {
+  if (!raw) return undefined;
   const normalized = raw.trim().toLowerCase().replace(/_/g, "-");
   // Simplified Chinese only. Do not fold zh-TW / zh-HK / zh-Hant into zh-CN.
   if (
@@ -43,7 +42,12 @@ export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
   }
   if (normalized === "ru" || normalized.startsWith("ru-")) return "ru";
   const primary = normalized.split("-")[0] ?? "";
-  return isUiLocale(primary) ? primary : "en";
+  return isUiLocale(primary) ? primary : undefined;
+}
+
+/** Normalize BCP-47 tags to a mobile UI locale, else `en`. */
+export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
+  return matchUiLocale(raw) ?? "en";
 }
 
 export type ResolveUiLocaleOptions = {
@@ -53,11 +57,26 @@ export type ResolveUiLocaleOptions = {
 };
 
 /**
- * Order: saved choice → `EXPO_PUBLIC_DEFAULT_UI_LOCALE` → device language → English.
+ * Order: saved choice → supported device language → `EXPO_PUBLIC_DEFAULT_UI_LOCALE` → English.
+ * Returns `preference` only when a supported saved or deployment-configured locale actually won.
+ */
+export function selectUiLocale(options: ResolveUiLocaleOptions = {}): {
+  locale: UiLocale;
+  preference?: UiLocale;
+} {
+  if (options.stored) {
+    const matched = matchUiLocale(options.stored);
+    return matched ? { locale: matched, preference: matched } : { locale: "en" };
+  }
+  const device = matchUiLocale(options.deviceLanguage);
+  if (device) return { locale: device };
+  const configured = matchUiLocale(options.envDefault);
+  return configured ? { locale: configured, preference: configured } : { locale: "en" };
+}
+
+/**
+ * Order: saved choice → supported device language → `EXPO_PUBLIC_DEFAULT_UI_LOCALE` → English.
  */
 export function resolveUiLocale(options: ResolveUiLocaleOptions = {}): UiLocale {
-  if (options.stored) return normalizeUiLocale(options.stored);
-  if (options.envDefault) return normalizeUiLocale(options.envDefault);
-  if (options.deviceLanguage) return normalizeUiLocale(options.deviceLanguage);
-  return "en";
+  return selectUiLocale(options).locale;
 }

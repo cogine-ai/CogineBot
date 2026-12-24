@@ -9972,3 +9972,13 @@ msgstr "请缩小选区。"
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Wait for the current reply to finish."
 msgstr "请等当前回复结束后再提问。"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "DingTalk"
+msgstr "钉钉"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "WeCom"
+msgstr "企业微信"

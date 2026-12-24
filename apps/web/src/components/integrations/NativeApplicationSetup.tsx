@@ -353,6 +353,12 @@ export function NativeApplicationSetup({
       </div>
     );
   if (!state.canConfigure) return null;
+  const appLabel = (appId: string) => {
+    if (appId === "feishu-lark") return t`Feishu / Lark`;
+    if (appId === "dingtalk") return t`DingTalk`;
+    if (appId === "wecom") return t`WeCom`;
+    return APPS.find((app) => app.id === appId)?.name ?? appId;
+  };
   if (webhookConfig)
     return webhookConfig.appId === "slack" ? (
       <NativeSlackEventSetup config={webhookConfig} onBack={() => setWebhookConfig(null)} />
@@ -372,10 +378,7 @@ export function NativeApplicationSetup({
           className="flex items-center gap-2 text-base font-semibold text-foreground"
         >
           {draft ? (
-            <IntegrationAppIcon
-              appId={draft.appId}
-              name={APPS.find((app) => app.id === draft.appId)?.name ?? draft.appId}
-            />
+            <IntegrationAppIcon appId={draft.appId} name={appLabel(draft.appId)} />
           ) : (
             <KeyRound aria-hidden className="size-4" />
           )}
@@ -411,9 +414,7 @@ export function NativeApplicationSetup({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-foreground">{entry.label}</p>
                   <p className="text-xs text-muted-foreground">
-                    {!entry.managedGithubApp && (
-                      <>{APPS.find((app) => app.id === entry.appId)?.name} · </>
-                    )}
+                    {!entry.managedGithubApp && <>{appLabel(entry.appId)} · </>}
                     {entry.managedGithubApp
                       ? "GitHub App"
                       : kindLabel(entry.credentialKind, entry.appId)}{" "}
@@ -483,7 +484,7 @@ export function NativeApplicationSetup({
           <h3 className="sr-only">{draft.id ? t`Edit application` : t`Add application`}</h3>
           {draft.id ? (
             <p className="text-sm text-muted-foreground">
-              {APPS.find((app) => app.id === draft.appId)?.name} ·{" "}
+              {appLabel(draft.appId)} ·{" "}
               {managedGithub ? "GitHub App" : kindLabel(draft.credentialKind)} ·{" "}
               {draft.ownership === "official" ? t`Official application` : t`Your application`}
             </p>
@@ -509,7 +510,7 @@ export function NativeApplicationSetup({
                 >
                   {APPS.map((app) => (
                     <NativeSelectOption key={app.id} value={app.id}>
-                      {app.name}
+                      {appLabel(app.id)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -890,7 +891,7 @@ export function NativeApplicationSetup({
                       update({ region: event.target.value === "lark" ? "lark" : "feishu" })
                     }
                   >
-                    <NativeSelectOption value="feishu">飞书</NativeSelectOption>
+                    <NativeSelectOption value="feishu">{t`Feishu`}</NativeSelectOption>
                     <NativeSelectOption value="lark">Lark</NativeSelectOption>
                   </NativeSelect>
                 </Field>
