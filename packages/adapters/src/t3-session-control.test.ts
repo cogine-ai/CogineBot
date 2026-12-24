@@ -114,6 +114,9 @@ function makeDeps(
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({
         $queryRaw: vi.fn().mockResolvedValue([]),
+        thread: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        spaceMember: { findUnique: vi.fn().mockResolvedValue(null) },
+        bot: { findFirst: vi.fn().mockResolvedValue(null) },
         t3ThreadBinding: {
           upsert: bindingUpsert,
           updateMany: releaseWatch,
@@ -318,16 +321,21 @@ describe("t3-session-control authorization & binding sync", () => {
     { activeRunId: "other", accepted: false },
     { activeRunId: "run-2", status: "interrupted", accepted: false },
     { activeRunId: "run-2", status: "idle", accepted: false },
-    { activeRunId: "run-2", environmentId: "env-2", accepted: false },
+    { activeRunId: "run-2", environmentId: "env-2", accepted: false, unverified: true },
     { activeRunId: null, accepted: false, pending: true },
     { activeRunId: null, latestRunId: "run-2", status: "completed", accepted: true },
     { activeRunId: null, latestRunId: "run-2", status: "interrupted", accepted: false },
-    { activeRunId: "run-2", threadId: "other", accepted: false },
-    { activeRunId: "run-2", link: "https://app.t3.codes/threads/env-2/mcp%3At1", accepted: false },
+    { activeRunId: "run-2", threadId: "other", accepted: false, unverified: true },
+    {
+      activeRunId: "run-2",
+      link: "https://app.t3.codes/threads/env-2/mcp%3At1",
+      accepted: false,
+      unverified: true,
+    },
     { activeRunId: "run-2", blocked: true, accepted: false, pending: true },
   ])(
     "checks the live run before rearming after a stop (%#)",
-    async ({ accepted, blocked, pending, ...thread }) => {
+    async ({ accepted, blocked, pending, unverified, ...thread }) => {
       const deps = makeDeps({
         nonCloudServer: true,
         botMcpAllowedTools: blocked ? ["t3_thread_send"] : ["t3_thread_read", "t3_thread_send"],
@@ -355,6 +363,11 @@ describe("t3-session-control authorization & binding sync", () => {
         });
       expect(deps.jobs.enqueue).toHaveBeenCalledTimes(accepted || pending ? 1 : 0);
       if (pending) expectDeferredCheck(deps, blocked);
+      const markUnknown = expect.objectContaining({
+        data: expect.objectContaining({ status: "unverified", nextCheckAt: null }),
+      });
+      if (unverified) expect(deps.releaseWatch).toHaveBeenCalledWith(markUnknown);
+      else expect(deps.releaseWatch).not.toHaveBeenCalledWith(markUnknown);
     },
   );
 
@@ -578,27 +591,27 @@ describe("t3-session-control authorization & binding sync", () => {
   it.each([
     [1, 3, true],
     [2, 3, true],
-    [1, 4, false],
+    [1, 4, "unverifiable"],
   ] as const)(
     "checks policy continuity from %i through the current revision %i",
-    async (revision, current, allowed) => {
+    async (revision, current, verdict) => {
       const deps = makeDeps({
         nonCloudServer: true,
         policy: { revision: current, t3PolicyFrom: 1, t3PolicyThrough: 3 },
         reconciliation: { thread: { threadId: "mcp:t1", status: "running", activeRunId: "run-2" } },
       });
       const binding = makeBinding({ serverId: "srv-remote-1" });
-      expect(await deps.controller.verifySend(binding, "run-2", revision)).toBe(allowed);
-      expect(deps.executed).toHaveLength(allowed ? 1 : 0);
-      if (allowed) expect(deps.executed[0]?.route?.resourceRevision).toBe(current);
+      expect(await deps.controller.verifySend(binding, "run-2", revision)).toBe(verdict);
+      expect(deps.executed).toHaveLength(verdict === true ? 1 : 0);
+      if (verdict === true) expect(deps.executed[0]?.route?.resourceRevision).toBe(current);
     },
   );
 
   it("does not read a replacement server while reconciling an accepted send", async () => {
     const deps = makeDeps();
-    expect(await deps.controller.verifySend(makeBinding(), "run-2", 2)).toBe(false);
+    expect(await deps.controller.verifySend(makeBinding(), "run-2", 2)).toBe("unverifiable");
     expect(await deps.controller.verifySend(makeBinding({ environmentId: null }), "run-2", 1)).toBe(
-      false,
+      "unverifiable",
     );
     expect(deps.executed).toHaveLength(0);
   });

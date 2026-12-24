@@ -11284,7 +11284,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 registered ||
                 (await persistEffectResult(result, connectorOutcome, { value: untracked }));
               if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
-              if (!recorded) return uncertainEffectResult(name);
+              if (!recorded) {
+                // A lost transaction reply can hide a committed watch and its replay receipt.
+                const saved =
+                  applied &&
+                  (await deps.prisma.externalEffect
+                    .findUnique({
+                      where: { id: applied.effect.id, spaceId: run.spaceId, runId },
+                      select: { status: true, result: true },
+                    })
+                    .catch(() => null));
+                return saved?.status === "completed" ? saved.result : uncertainEffectResult(name);
+              }
               if (!registered) return untracked;
               if (registered.status === "pending") return pendingResult;
             } else if (!(await persistEffectResult(result, connectorOutcome))) {

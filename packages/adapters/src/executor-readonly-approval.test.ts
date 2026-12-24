@@ -12582,9 +12582,15 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.results).toEqual([receipt]);
   });
 
-  it.each(["registered", "pending", "untracked"])(
-    "replays a %s T3 send only after the registration attempt and never resends it",
-    async (status) => {
+  it.each([
+    ["registered", false],
+    ["pending", false],
+    ["untracked", false],
+    ["registered", true],
+    ["pending", true],
+  ] as const)(
+    "replays a %s T3 send without resending it (registration reply lost: %s)",
+    async (status, loseReply) => {
       const f = fixture({ name: "mcp__t3__t3_thread_send" });
       f.tool.route = {
         connectorId: "mcp",
@@ -12595,6 +12601,7 @@ describe("watching T3 threads after a launch or send", () => {
       const { spaceId, userId, botId, threadId } = f.runRecord;
       const pending = status === "pending";
       const completed: boolean[] = [];
+      let replyLost = false;
       const save = vi.fn(async () => {
         completed.push(f.effects.some((e) => e.status === "completed"));
         if (status === "untracked") throw new Error("Registration unavailable");
@@ -12602,6 +12609,14 @@ describe("watching T3 threads after a launch or send", () => {
       });
       const release = vi.fn().mockResolvedValue({ count: 1 });
       Object.assign(f.prisma, {
+        $transaction: async (callback: (tx: typeof f.prisma) => Promise<unknown>) => {
+          const committed = await callback(f.prisma);
+          if (loseReply && !replyLost && save.mock.calls.length) {
+            replyLost = true;
+            throw new Error("Registration reply lost after commit");
+          }
+          return committed;
+        },
         $queryRaw: vi.fn().mockResolvedValue([]),
         t3ThreadBinding: {
           updateManyAndReturn: vi
@@ -12644,7 +12659,18 @@ describe("watching T3 threads after a launch or send", () => {
         : status === "untracked"
           ? { receipt, note: expect.stringContaining("could not register a wake") }
           : receipt;
+      expect(replyLost).toBe(loseReply);
       expect(f.results).toEqual([expected]);
+      if (loseReply)
+        expect(f.prisma.externalEffect.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              id: f.effects[0]!.id,
+              runId: f.runRecord.id,
+              spaceId,
+            }),
+          }),
+        );
       expect(save).toHaveBeenCalledBefore(release);
       await f.run();
       expect(f.execute).toHaveBeenCalledOnce();

@@ -351,12 +351,12 @@ async function sameT3Connection(
   return !!server && matchesT3Connection(server, first) && matchesT3Connection(server, second);
 }
 
-/** A policy refusal throws ActionRuleDispatchError. An inconclusive read stays pending. */
+/** A negative result requires a read of the original session. A transient failure stays pending. */
 export type T3SendVerifier = (
   binding: T3ControlBinding,
   runId: string,
   revision: number,
-) => Promise<boolean | undefined>;
+) => Promise<boolean | "unverifiable" | undefined>;
 
 type T3Registration = { id: string; status: "registered" | "pending" };
 
@@ -384,12 +384,13 @@ export async function reconcileT3Send(
   // Allow one reconciliation interval for a grant to be restored. Transport
   // failures and queued turns never count as policy denials.
   const denied = outcome === "denied";
-  const confirmed = denied ? undefined : outcome;
+  const confirmed = typeof outcome === "boolean" ? outcome : undefined;
   const now = Date.now();
   const deadline = pending.data.verifyUntil ?? stoppedAt.getTime() + SEND_VERIFICATION_MS;
   // A definitive read still wins at the deadline. A timeout never cancels remote work.
   const stopTracking =
-    confirmed === undefined && ((denied && binding.errorCount > 0) || now >= deadline);
+    outcome === "unverifiable" ||
+    (confirmed === undefined && ((denied && binding.errorCount > 0) || now >= deadline));
   const ended = confirmed === false || stopTracking;
   const nextCheckAt = ended
     ? null

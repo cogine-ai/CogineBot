@@ -134,12 +134,12 @@ export function createT3SessionController(deps: {
     runId: string,
     revision: number,
     signal?: AbortSignal,
-  ) {
+  ): ReturnType<T3SendVerifier> {
     const readTool = "t3_thread_read";
-    if (!binding.environmentId) return false;
+    if (!binding.environmentId) return "unverifiable";
     if (signal?.aborted) return;
     const server = await enabledServer(binding);
-    if (!server || !matchesT3Connection(server, revision)) return false;
+    if (!server || !matchesT3Connection(server, revision)) return "unverifiable";
     if (!allowsTool(server, readTool))
       throw new ActionRuleDispatchError("T3 session reads are disabled.");
     if (
@@ -198,7 +198,7 @@ export function createT3SessionController(deps: {
       (thread.link &&
         (link?.threadId !== binding.t3ThreadId || link.environmentId !== binding.environmentId))
     )
-      return false;
+      return "unverifiable";
     const target = parsed.data.recentRuns?.find((run) => run.runId === runId);
     // A queued turn can outlive the earlier run that was stopped.
     if (thread.activeRunId !== runId && target && !isT3TerminalStatus(target.status)) return;

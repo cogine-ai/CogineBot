@@ -31,6 +31,7 @@ import {
 } from "./peer-delegations.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
+import { createT3SessionController } from "./t3-session-control.js";
 import {
   applyT3Observation,
   beginT3Control,
@@ -832,6 +833,51 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
       expect(await f.coderInbox()).toEqual([]);
     });
+
+    it.each(["missing", "disabled", "replaced"])(
+      "notifies the original chat once when the connection is %s before verification",
+      async (change) => {
+        const { f, deps, binding, state } = await delayed();
+        if (change !== "missing")
+          await prisma.mcpServer.create({
+            data: {
+              id: binding.serverId,
+              spaceId: binding.spaceId,
+              userId: binding.userId,
+              name: "Test T3",
+              slug: "t3",
+              transport: "http",
+              revision: change === "disabled" ? 7 : 8,
+              enabled: change !== "disabled",
+              t3PolicyFrom: 7,
+              t3PolicyThrough: 7,
+              allowAllTools: true,
+            },
+          });
+        const execute = vi.fn();
+        const { verifySend } = createT3SessionController({ ...deps, connector: { execute } });
+        const pending = await state();
+        await reconcileT3Send(deps, pending, verifySend);
+        await reconcileT3Send(deps, pending, verifySend);
+        expect(execute).not.toHaveBeenCalled();
+        expect(await state()).toMatchObject({
+          status: "unverified",
+          pendingSend: null,
+          nextCheckAt: null,
+          watching: false,
+        });
+        const warnings = await prisma.message.findMany({
+          where: { threadId: binding.threadId, role: "bot" },
+          select: { blocks: true },
+        });
+        expect(
+          warnings.filter((row) => JSON.stringify(row.blocks).includes("outcome is unknown")),
+        ).toHaveLength(1);
+        expect(f.deps.events.notify).toHaveBeenCalledWith(binding.threadId, expect.any(Number));
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        expect(await f.coderInbox()).toEqual([]);
+      },
+    );
 
     it("ends tracking once after repeated policy denials without replaying or stopping the remote run", async () => {
       const { f, deps, state, send } = await delayed();
