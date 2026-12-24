@@ -33,6 +33,8 @@ const identity = {
 
 const messagingRun = {
   id: "run-1",
+  spaceId: "ws-1",
+  userId: "user-1",
   botId: "bot-1",
   trigger: "messaging",
   status: "completed",
@@ -147,11 +149,31 @@ describe("messaging mirror settlement", () => {
           trigger: "bot_message",
           parentRunId: "delegate-1",
         }))
-        .mockImplementationOnce(async () => ({ parentRunId: "origin-1" }))
+        .mockImplementationOnce(async () => ({
+          id: "delegate-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "bot_peer",
+          trigger: "bot_message",
+          parentRunId: "origin-1",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
         .mockImplementationOnce(async () =>
           provider === "deleted origin"
             ? null
-            : { parentRunId: null, thread: { externalConversation: { provider } } },
+            : {
+                id: "origin-1",
+                spaceId: "ws-1",
+                userId: "user-1",
+                origin: "human",
+                trigger: "messaging",
+                parentRunId: null,
+                peerRequestRunId: null,
+                sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+                thread: { externalConversation: { provider } },
+              },
         );
       await mirrorMessagingOutbound(deps, "run-1");
       if (provider === "slack")
@@ -160,6 +182,271 @@ describe("messaging mirror settlement", () => {
       expect(deps.prisma.run.findUnique).toHaveBeenCalledTimes(3);
     },
   );
+
+  it.each(["routine", "user", "holding", "work_pool", "webhook", "follow_up"])(
+    "does not mirror delegated bot_message replies originated by %s runs to personal DM",
+    async (rootTrigger) => {
+      const deps = createDeps({});
+      deps.prisma.run.findUnique
+        .mockImplementationOnce(async () => ({
+          ...messagingRun,
+          trigger: "bot_message",
+          parentRunId: "delegate-1",
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "delegate-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "bot_peer",
+          trigger: "bot_message",
+          parentRunId: "origin-1",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "origin-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "human",
+          trigger: rootTrigger,
+          parentRunId: null,
+          peerRequestRunId: null,
+          sourceMessage: { blocks: [{ kind: "text", text: "run soak" }] },
+          thread: null,
+        }));
+      await mirrorMessagingOutbound(deps, "run-1");
+      expect(deps.rows).toEqual([]);
+    },
+  );
+
+  it.each([
+    { trigger: "follow_up", origin: "group_handoff" },
+    { trigger: "spawn", origin: "child_prompt" },
+    { trigger: "work_pool", origin: "work_pool" },
+    { trigger: "bot_message", origin: "external_agent" },
+  ])(
+    "does not traverse intermediate $trigger/$origin ancestors back to a DM messaging root",
+    async ({ trigger, origin }) => {
+      const deps = createDeps({});
+      deps.prisma.run.findUnique
+        .mockImplementationOnce(async () => ({
+          ...messagingRun,
+          trigger: "bot_message",
+          origin: "peer_return",
+          parentRunId: "mid-1",
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "mid-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin,
+          trigger,
+          parentRunId: "dm-origin",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "dm-origin",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "human",
+          trigger: "messaging",
+          parentRunId: null,
+          peerRequestRunId: null,
+          sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+          thread: null,
+        }));
+      await mirrorMessagingOutbound(deps, "run-1");
+      expect(deps.rows).toEqual([]);
+    },
+  );
+
+  it("does not mirror delegated replies from group channel_message, null root sourceMessage, orphan, cross-space/user, external_agent, or cycles", async () => {
+    const groupDeps = createDeps({});
+    groupDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "group-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "group-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: {
+          blocks: [{ kind: "channel_message", channelId: "ch-1", text: "team update" }],
+        },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(groupDeps, "run-1");
+    expect(groupDeps.rows).toEqual([]);
+
+    const clearedRootDeps = createDeps({});
+    clearedRootDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "cleared-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "cleared-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(clearedRootDeps, "run-1");
+    expect(clearedRootDeps.rows).toEqual([]);
+
+    const orphanDeps = createDeps({
+      run: { ...messagingRun, trigger: "bot_message", parentRunId: null, peerRequestRunId: null },
+    });
+    await mirrorMessagingOutbound(orphanDeps, "run-1");
+    expect(orphanDeps.rows).toEqual([]);
+
+    const crossSpaceDeps = createDeps({});
+    crossSpaceDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "other-space-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "other-space-origin",
+        spaceId: "ws-other",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(crossSpaceDeps, "run-1");
+    expect(crossSpaceDeps.rows).toEqual([]);
+
+    const crossUserDeps = createDeps({});
+    crossUserDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "other-user-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "other-user-origin",
+        spaceId: "ws-1",
+        userId: "user-other",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(crossUserDeps, "run-1");
+    expect(crossUserDeps.rows).toEqual([]);
+
+    const externalAgentDeps = createDeps({
+      run: {
+        ...messagingRun,
+        trigger: "bot_message",
+        origin: "external_agent",
+        parentRunId: "origin-1",
+      },
+    });
+    await mirrorMessagingOutbound(externalAgentDeps, "run-1");
+    expect(externalAgentDeps.rows).toEqual([]);
+
+    const cycleDeps = createDeps({});
+    cycleDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "node-a",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "node-a",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "node-b",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "node-b",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "node-a",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(cycleDeps, "run-1");
+    expect(cycleDeps.rows).toEqual([]);
+  });
+
+  it("follows peerRequestRunId across deferred cloud_agent wakes back to a DM messaging root", async () => {
+    const deps = createDeps({});
+    deps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        id: "chief-return",
+        trigger: "bot_message",
+        origin: "peer_return",
+        parentRunId: "coder-t3-wake",
+        peerRequestRunId: "coder-request",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "coder-t3-wake",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "cloud_agent",
+        parentRunId: null,
+        peerRequestRunId: "coder-request",
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "coder-request",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "dm-origin",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "dm-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "deploy this" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(deps, "chief-return");
+    expect(deps.rows).toEqual([expect.objectContaining({ body: "Hello from your bot" })]);
+  });
   it.each(["queued", "leased", "running", "waiting_input", "waiting_takeover"])(
     "mirrors %s progress without acknowledging a terminal response",
     async (status) => {
@@ -288,7 +575,24 @@ describe("deliverMessagingOutbound", () => {
   });
 
   it("mirrors delegated bot_message replies to the linked DM", async () => {
-    const deps = createDeps({ run: { ...messagingRun, trigger: "bot_message" } });
+    const deps = createDeps({});
+    deps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "origin-1",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "origin-1",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
     await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
     expect(deps.sendToThread).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: "sendblue:dm-1", body: "Hello from your bot" }),
@@ -300,7 +604,11 @@ describe("deliverMessagingOutbound", () => {
     "projects Page-only and mixed %s replies without private IDs or repeated titles",
     async (trigger) => {
       const deps = createDeps({
-        run: { ...messagingRun, trigger },
+        run: {
+          ...messagingRun,
+          trigger,
+          ...(trigger === "bot_message" ? { parentRunId: "origin-1" } : {}),
+        },
         messages: [
           { id: "m-page", blocks: [{ kind: "page", pageId: "private-one", title: "Report" }] },
           { id: "m-dupe", blocks: [{ kind: "page", pageId: "private-two", title: "Report" }] },
@@ -318,6 +626,25 @@ describe("deliverMessagingOutbound", () => {
           },
         ],
       });
+      if (trigger === "bot_message") {
+        deps.prisma.run.findUnique
+          .mockImplementationOnce(async () => ({
+            ...messagingRun,
+            trigger,
+            parentRunId: "origin-1",
+          }))
+          .mockImplementationOnce(async () => ({
+            id: "origin-1",
+            spaceId: "ws-1",
+            userId: "user-1",
+            origin: "human",
+            trigger: "messaging",
+            parentRunId: null,
+            peerRequestRunId: null,
+            sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+            thread: null,
+          }));
+      }
       await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
       expect(deps.rows.map(({ body }) => body)).toEqual([
         "Report",
