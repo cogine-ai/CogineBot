@@ -1262,7 +1262,6 @@ export async function sendThreadMessage(
       !target.checkMode ||
       target.memberGrant ||
       target.sharedChat ||
-      (target.bot.teamAccessKey && target.bot.sharedChat) ||
       target.threadId !== selection.threadId)
   )
     throw new ORPCError("FORBIDDEN");

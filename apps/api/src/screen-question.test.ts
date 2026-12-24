@@ -2,7 +2,7 @@ import type { ArtifactStore } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { ThreadTarget } from "./thread-target.js";
-import { sendThreadMessage } from "./thread-target.js";
+import { resolveChatAction, sendThreadMessage } from "./thread-target.js";
 
 const actor = { spaceId: "space", userId: "user" } as Actor;
 const owner = {
@@ -37,12 +37,28 @@ function setup() {
 }
 
 describe("screen question sends", () => {
+  it("rejects a private draft when the owner bot is now shared", async () => {
+    const prisma = {
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          ...owner.bot,
+          thread: { id: owner.threadId },
+          sharedChat: true,
+          teamAccessKey: "team",
+        }),
+      },
+      thread: { findFirst: vi.fn().mockResolvedValue(null) },
+    } as unknown as Parameters<typeof resolveChatAction>[0];
+    await expect(resolveChatAction(prisma, actor, { botId: owner.botId })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
   it.each([
     { ...owner, threadId: "different" },
     { ...owner, memberGrant: "grant" },
     { ...owner, sharedChat: true },
     { ...owner, checkMode: false },
-    { ...owner, bot: { ...owner.bot, sharedChat: true, teamAccessKey: "team" } },
     { kind: "group", groupId: "group", threadId: "private" },
   ])(
     "rejects non-private or stale targets before reading a receipt or writing bytes",
