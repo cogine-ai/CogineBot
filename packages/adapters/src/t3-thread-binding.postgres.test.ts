@@ -242,6 +242,26 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const task = await prisma.task.create({
         data: { ...scope, prompt: "Dispatch", status: "running" },
       });
+      const request = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: "bot_message",
+          origin: "bot_peer",
+          status: "completed",
+          collaborationStatus: "waiting_peer",
+          botOutcomeReturnedAt: new Date(),
+        },
+      });
+      expect(await needsRecovery()).toBe(false);
+      const updateRequest = (data: Prisma.RunUpdateInput) =>
+        prisma.run.update({ where: { id: request.id }, data });
+      await updateRequest({ peerOutcomeText: "" });
+      expect(await needsRecovery()).toBe(true);
+      await updateRequest({ botOutcomeReturnedAt: null });
+      expect(await needsRecovery()).toBe(true);
+      await updateRequest({ collaborationStatus: "completed" });
+      expect(await needsRecovery()).toBe(false);
       const run = await prisma.run.create({
         data: {
           ...scope,

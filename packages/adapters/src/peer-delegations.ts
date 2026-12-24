@@ -17,9 +17,9 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
+  loadPeerReport,
   loadPeerSourceContexts,
   messageBot,
-  missingPeerReport,
   peerRequestWorkInFlight,
 } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
@@ -296,43 +296,20 @@ export async function returnDeferredPeerOutcome(
     await settlePeerDelivery(deps, request.id, "completed");
     return true;
   }
-  const [unreadable, latestReport] = await Promise.all([
-    deps.prisma.t3ThreadBinding.findFirst({
-      where: { requestRunId: request.id, status: "unverified" },
-      select: { id: true },
-    }),
-    deps.prisma.run.findFirst({
-      where: {
-        peerRequestRunId: request.id,
-        peerOutcomeText: { not: "" },
-        spaceId: request.spaceId,
-        botId: request.botId,
-      },
-      select: { peerOutcomeText: true },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    }),
-  ]);
+  const report = await loadPeerReport(deps.prisma, request, sender.name);
   const outcome = await messageBot(
     deps,
     request,
     sender,
     {
       bot_id: requesterId,
-      message:
-        [
-          unreadable
-            ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
-            : "",
-          latestReport?.peerOutcomeText?.trim(),
-        ]
-          .filter(Boolean)
-          .join("\n\n") || missingPeerReport(sender.name),
+      message: report.message,
       intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },
     {
       allowTerminalSource: true,
-      outcomeUnknown: !!unreadable || !latestReport?.peerOutcomeText?.trim(),
+      outcomeUnknown: report.outcomeUnknown,
     },
   );
   if (outcome.ok) {

@@ -1098,6 +1098,49 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
+    it.each(["failed", "cancelled"])(
+      "returns a saved report when the last displaced report is %s",
+      async (status) => {
+        const { f, peer, wake, state, before, reconciler } = await displacedReport();
+        const other = await f.startRun(f.tester, {
+          trigger: "cloud_agent",
+          peerRequestRunId: peer.id,
+          clientNonce: t3WakeNonce("other-binding", "terminal:other"),
+        });
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        await prisma.message.create({
+          data: {
+            threadId: peer.threadId,
+            runId: other.id,
+            seq: 701,
+            role: "bot",
+            blocks: [{ kind: "text", text: "Saved report." }],
+          },
+        });
+        await f.finish(other.id);
+        await reconciler.reconcileOnce();
+        expect(await f.coderInbox()).toEqual([]);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({
+          peerOutcomeText: "Saved report.",
+          botOutcomeReturnedAt: expect.any(Date),
+        });
+        await prisma.run.update({
+          where: { id: wake.id },
+          data: { status, completedAt: new Date() },
+        });
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+        expect(inbox[0]?.received).toMatchObject({ intent: "result", text: "Saved report." });
+        expect(inbox[0]?.received?.outcomeUnknown).not.toBe(true);
+        expect(await state()).toEqual(before);
+      },
+    );
+
     it("keeps a started report linked after its watch moves to another peer", async () => {
       const { f, peer, wake, recipient, state, before, reconciler } = await displacedReport();
       await f.finish(peer.id);
@@ -1512,10 +1555,62 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
-    it.each(["rejection", "stop"])("settles the last pending request on %s", async (end) => {
-      const { f, peer, deps, state, stop } = await delayed();
-      if (end === "rejection") await reconcileT3Send(deps, await state(), async () => false);
-      if (end === "stop") expect(await stop("next")).toBe(true);
+    async function expectUnknownOutcome(f: Awaited<ReturnType<typeof fixture>>) {
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      const receipt = await f.receipt();
+      expect(receipt.block).toMatchObject({ deliveryStatus: "completed" });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(receipt.id);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+    }
+
+    it.each([true, false])(
+      "accounts for an accepted send when another run is current (deferred: %s)",
+      async (deferred) => {
+        const { f, peer, binding, deps, state, send, stop } = await peerSends();
+        const register = await send("next", peer.id);
+        await stop("prior");
+        await register();
+        const saved = await state();
+        expect(saved.pendingSend).toMatchObject({ runId: "next" });
+        const finish = async () => {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        };
+        if (deferred) await finish();
+        await registerT3Server(binding);
+        await prisma.mcpServer.update({
+          where: { id: binding.serverId },
+          data: { allowAllTools: true },
+        });
+        const { verifySend } = createT3SessionController({
+          ...deps,
+          connector: {
+            async *execute(call: ConnectorCall) {
+              await call.beforeDispatch?.();
+              yield {
+                type: "result",
+                data: {
+                  thread: { threadId: binding.t3ThreadId, status: "running", activeRunId: "other" },
+                },
+              };
+            },
+          },
+        });
+        await reconcileT3Send(deps, saved, verifySend);
+        await reconcileT3Send(deps, saved, verifySend);
+        expect(await state()).toMatchObject({ watching: false, pendingSend: null, runId: "prior" });
+        if (!deferred) await finish();
+        await expectUnknownOutcome(f);
+      },
+    );
+
+    it("settles an explicit stop without sending an automatic result", async () => {
+      const { f, peer, state, stop } = await delayed();
+      expect(await stop("next")).toBe(true);
       expect((await state()).pendingSend).toBeNull();
       expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
       expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
@@ -1610,8 +1705,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           warnings.filter((row) => JSON.stringify(row.blocks).includes("outcome is unknown")),
         ).toHaveLength(1);
         expect(f.deps.events.notify).toHaveBeenCalledWith(binding.threadId, expect.any(Number));
-        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
-        expect(await f.coderInbox()).toEqual([]);
+        await expectUnknownOutcome(f);
       },
     );
 
@@ -1634,7 +1728,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         nextCheckAt: null,
         watching: false,
       });
-      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      await expectUnknownOutcome(f);
       const notices = await prisma.message.findMany({
         where: { threadId: binding.threadId, role: "bot" },
         select: { blocks: true },
@@ -1683,7 +1777,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
             nextCheckAt: null,
             watching: false,
           });
-          expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+          await expectUnknownOutcome(f);
           const notices = await prisma.message.findMany({
             where: { threadId: pending.threadId, role: "bot" },
             select: { blocks: true },

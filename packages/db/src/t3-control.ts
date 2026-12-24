@@ -58,17 +58,28 @@ export async function requiresT3ControlRecovery(prisma: PrismaClient) {
       select: { id: true },
     });
     if (binding) return true;
-    // An earlier launcher cannot withdraw the provisional failure on the first real delivery.
-    const dispatch = await prisma.run.findFirst({
+    const pending = await prisma.run.findFirst({
       where: {
-        trigger: WORK_POOL_TRIGGER,
-        origin: WORK_POOL_TRIGGER,
-        status: { notIn: ["completed", "cancelled", "failed"] },
-        ...EMPTY_WORK_POOL_LAUNCH,
-        workPoolConclusionMessageId: null,
+        OR: [
+          // A detached request can still owe a reply after its binding has moved on.
+          {
+            trigger: "bot_message",
+            origin: "bot_peer",
+            collaborationStatus: "waiting_peer",
+            peerOutcomeText: "",
+          },
+          // Earlier launchers cannot withdraw the provisional failure on the first delivery.
+          {
+            trigger: WORK_POOL_TRIGGER,
+            origin: WORK_POOL_TRIGGER,
+            status: { notIn: ["completed", "cancelled", "failed"] },
+            ...EMPTY_WORK_POOL_LAUNCH,
+            workPoolConclusionMessageId: null,
+          },
+        ],
       },
       select: { id: true },
     });
-    return Boolean(dispatch);
+    return Boolean(pending);
   });
 }

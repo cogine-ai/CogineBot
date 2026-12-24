@@ -327,18 +327,35 @@ async function linkPeerReport(
       },
       data: { peerRequestRunId: request.id },
     });
-    if (!attached.count) return false;
-    if (attempt.status !== "completed") {
-      // The successor cannot retry this report. Record the direct reply's fallback
-      // before the report can fail, even if the requesting turn is still running.
-      await tx.run.updateMany({
-        where: { id: request.id, peerOutcomeText: null },
-        data: { peerOutcomeText: "" },
-      });
-    }
-    return true;
+    return attached.count === 1;
   }
   return false;
+}
+
+// An accepted send can lose its watch before the request has finished. Keep
+// the obligation on the request itself. The last live task can still answer it.
+async function retainPeerOutcome(
+  tx: Prisma.TransactionClient,
+  scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  requestId: string,
+) {
+  const { spaceId, userId, botId, threadId } = scope;
+  const pending = await peerRequestWorkInFlight(tx, requestId);
+  await tx.run.updateMany({
+    where: {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      id: requestId,
+      origin: "bot_peer",
+      trigger: "bot_message",
+      collaborationStatus: "waiting_peer",
+      status: { in: [...ACTIVE_RUN_STATUSES, "completed"] },
+      OR: [{ peerOutcomeText: null }, { peerOutcomeText: "" }],
+    },
+    data: { peerOutcomeText: "", ...(!pending && { botOutcomeReturnedAt: null }) },
+  });
 }
 
 // Retire only an orphaned wait. A displaced wake can still owe a result until it ends.
@@ -511,8 +528,10 @@ export async function reconcileT3Send(
     });
     if (!updated.count) return;
     if (!ended) return [];
-    const notices = await settleDisplacedRequest(tx, binding, requestRunId);
-    if (!stopTracking || !(await lockReachableBinding(tx, binding))) return notices;
+    // A different current run rules out adoption, but says nothing about the
+    // accepted run's outcome. A timeout or loss of access has the same limit.
+    if (requestRunId) await retainPeerOutcome(tx, binding, requestRunId);
+    if (!stopTracking || !(await lockReachableBinding(tx, binding))) return [];
     const notice = await postStallNoticeInTransaction(
       tx,
       binding,
@@ -520,7 +539,7 @@ export async function reconcileT3Send(
         ? "T3 accepted the message, but read access is blocked. Tracking stopped. Check the session before sending again."
         : "T3 accepted the message, but its outcome is unknown. Tracking stopped. Check the session before sending again.",
     );
-    return [...notices, notice];
+    return [notice];
   });
   if (!committed) {
     // A peer can add its return address during the read. Leave the newer row
@@ -770,12 +789,13 @@ export async function recordT3ThreadBinding(
         select: { id: true },
       });
       if (existing) return;
-      if (
+      const linked =
         !claimedByOther &&
         request &&
         connection &&
-        (await linkPeerReport(tx, scope, previous.id, runId, request, connection))
-      ) {
+        (await linkPeerReport(tx, scope, previous.id, runId, request, connection));
+      if (requestRunId) await retainPeerOutcome(tx, scope, requestRunId);
+      if (linked) {
         return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
       }
       if (request && !requestRunId) return;
@@ -785,22 +805,6 @@ export async function recordT3ThreadBinding(
         "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
         clientNonce,
       );
-      // The request may still be running or may have deferred its reply. Neither
-      // path should present dispatch progress as the missing terminal report.
-      if (requestRunId && !(await peerRequestWorkInFlight(tx, requestRunId))) {
-        await tx.run.updateMany({
-          where: {
-            ...scope,
-            id: requestRunId,
-            origin: "bot_peer",
-            trigger: "bot_message",
-            collaborationStatus: "waiting_peer",
-            status: { in: [...ACTIVE_RUN_STATUSES, "completed"] },
-            peerOutcomeText: null,
-          },
-          data: { botOutcomeReturnedAt: null, peerOutcomeText: "" },
-        });
-      }
       return { displaced: true, notices: [notice] };
     };
     if (claimedByOther) return reportDisplaced();

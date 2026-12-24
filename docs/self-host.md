@@ -304,8 +304,10 @@ Before manual recovery, stop writers and run
 If it prints `rollback-writers=t3-control`, verify **both** cached API and worker
 images with `pnpm db:row-security verify --t3-control-rollback`. This includes
 the shared chat checks. The requirement covers prepared sessions, unexpired
-control reservations, unresolved send or stop receipts and pending empty Work
-Pool launches. Keep the five binding columns, both MCP server policy columns
+control reservations, unresolved send or stop receipts, pending peer replies
+after a T3 watch moves on and pending empty Work Pool launches. A peer reply
+can remain pending on the original request after its session starts a new run.
+Keep the five binding columns, both MCP server policy columns
 and `runs.t3WakeServerRevision` in place. A late send can claim a retained
 report only when the report and the receipt identify the same connection.
 Reports that predate this field stay in the original chat.

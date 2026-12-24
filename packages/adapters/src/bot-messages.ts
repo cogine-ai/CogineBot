@@ -301,8 +301,42 @@ async function loadBotMessageContext(
   return botMessageContext(Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : []);
 }
 
-export function missingPeerReport(name: string) {
+function missingPeerReport(name: string) {
   return `${name} ended the request without a final report. The outcome is unknown.`;
+}
+
+// A different task can fail after a verified report has been saved. Direct
+// recovery and the last continuation must choose the same report.
+export async function loadPeerReport(
+  prisma: Pick<PrismaClient, "run" | "t3ThreadBinding">,
+  request: { id: string; spaceId: string; botId: string; userId: string },
+  senderName: string,
+) {
+  const [unreadable, latestReport] = await Promise.all([
+    prisma.t3ThreadBinding.findFirst({
+      where: { requestRunId: request.id, status: "unverified" },
+      select: { id: true },
+    }),
+    prisma.run.findFirst({
+      where: {
+        peerRequestRunId: request.id,
+        peerOutcomeText: { not: "" },
+        spaceId: request.spaceId,
+        botId: request.botId,
+        userId: request.userId,
+      },
+      select: { peerOutcomeText: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    }),
+  ]);
+  const report = latestReport?.peerOutcomeText?.trim();
+  const warning = unreadable
+    ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
+    : "";
+  return {
+    message: [warning, report].filter(Boolean).join("\n\n") || missingPeerReport(senderName),
+    outcomeUnknown: !!unreadable || !report,
+  };
 }
 
 export async function messageBot(
@@ -551,11 +585,17 @@ export async function messageBot(
           direct &&
           senderStillRunning.origin === "bot_peer" &&
           senderStillRunning.peerOutcomeText === "";
+        const saved =
+          missing && request && requestContexts.length === 1
+            ? await loadPeerReport(tx, run, sender.name)
+            : undefined;
         const delivered = missing
-          ? [direct.report, missingPeerReport(sender.name)].filter(Boolean).join("\n\n")
+          ? [direct.report, saved?.message ?? missingPeerReport(sender.name)]
+              .filter(Boolean)
+              .join("\n\n")
           : message;
         const deliveredIntent = missing ? "result" : intent;
-        const outcomeUnknown = missing || options?.outcomeUnknown;
+        const outcomeUnknown = saved?.outcomeUnknown ?? (missing || options?.outcomeUnknown);
 
         // A live turn, its wake and automatic recovery have different tool keys.
         // They all hold the same thread locks here. Only one can answer this receipt.
