@@ -1,6 +1,6 @@
-import { mergePeerHistory, peerConversations } from "@rakazo/core";
+import { peerConversations } from "@rakazo/core";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
@@ -9,16 +9,27 @@ import type { MobileBot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { Cursor, History } from "../lib/peer-history";
-import { history } from "../lib/peer-history";
+import { history, updateHistory } from "../lib/peer-history";
 import type { WorkRequest } from "../lib/use-work-resource";
-import { useWorkResource } from "../lib/use-work-resource";
+import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
+
+type PeerRoute = { botId: string; peerBotId: string; groupId?: string };
 
 export default function PeerChat() {
-  const { botId, peerBotId, groupId } = useLocalSearchParams<{
-    botId: string;
-    peerBotId: string;
-    groupId?: string;
-  }>();
+  const { botId, peerBotId, groupId } = useLocalSearchParams<PeerRoute>();
+  return (
+    <PeerViewer
+      key={JSON.stringify([botId, peerBotId, groupId])}
+      botId={botId}
+      peerBotId={peerBotId}
+      groupId={groupId}
+    />
+  );
+}
+
+function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
+  const loaded = useRef(false);
+  const following = useRef(true);
   const { t } = useI18n();
   const router = useRouter();
   const state = useWorkResource(
@@ -28,7 +39,7 @@ export default function PeerChat() {
         if (groupId) cursors.push({ target: { groupId } });
         const [bots, latest] = await Promise.all([
           call<MobileBot[]>("bots/list"),
-          history(call, botId, peerBotId, cursors),
+          history(call, botId, peerBotId, cursors, loaded.current),
         ]);
         return {
           latest,
@@ -38,11 +49,15 @@ export default function PeerChat() {
       },
       [botId, peerBotId, groupId],
     ),
+    workRefreshDelay,
   );
   const { latest, source, peer } = state.data ?? {};
-  const [older, setOlder] = useState<{ base: History; history: History }>();
+  const [current, setCurrent] = useState<History>();
   const [busy, setBusy] = useState(false);
-  const current = older && older.base === latest ? older.history : latest;
+  useEffect(() => {
+    loaded.current = !!latest;
+    setCurrent((previous) => (previous && latest ? updateHistory(previous, latest) : latest));
+  }, [latest]);
   const conversation = peerConversations(current?.rows ?? [], botId).find(
     (p) => p.peerBotId === peerBotId,
   );
@@ -51,10 +66,9 @@ export default function PeerChat() {
     setBusy(true);
     try {
       const page = await history(await state.request(), botId, peerBotId, current.cursors);
-      setOlder({
-        base: latest,
-        history: { rows: mergePeerHistory(page.rows, current.rows), cursors: page.cursors },
-      });
+      // Prepending older messages is a reading action. Resume when scrolled to the end.
+      if (page.rows.length) following.current = false;
+      setCurrent((previous) => previous && updateHistory(previous, page));
     } catch {
       Alert.alert(t("Something went wrong. Try again."));
     } finally {
@@ -63,7 +77,7 @@ export default function PeerChat() {
   }
   const name = peer?.name ?? conversation?.peerBotName ?? t("Bot");
   return (
-    <WorkScreen state={state}>
+    <WorkScreen state={state} followOutput={following}>
       <SettingsGroup>
         <SettingsRow title={[source?.name ?? t("Bot"), name].join(" ↔ ")} detail={t("Read only")} />
         {peer ? (

@@ -3,7 +3,27 @@ import { mergePeerHistory } from "@rakazo/core";
 import type { WorkRequest } from "./use-work-resource";
 
 export type Cursor = { target: { botId: string } | { groupId: string }; before?: number };
-export type History = { rows: ThreadMessage[]; cursors: Cursor[] };
+type Page = Cursor & {
+  threadId: string;
+  through: number;
+  olderCursor: number | null;
+  receipts: ThreadMessage[];
+};
+
+function collect(pages: Page[]) {
+  return {
+    pages,
+    rows: mergePeerHistory(
+      [],
+      pages.flatMap((p) => p.receipts),
+    ),
+    cursors: pages.flatMap(({ target, olderCursor }) =>
+      olderCursor === null ? [] : [{ target, before: olderCursor }],
+    ),
+  };
+}
+
+export type History = ReturnType<typeof collect>;
 
 // The originating group holds the sent receipt. Replies can live in the direct thread.
 // Bound sparse history scans so a long-running bot never blocks opening the viewer.
@@ -12,17 +32,21 @@ export async function history(
   botId: string,
   peerBotId: string,
   initial: Cursor[],
+  refresh = false,
 ): Promise<History> {
   const pages = await Promise.all(
-    initial.map(async ({ target, before }) => {
-      for (let remaining = 5; ; remaining--) {
+    initial.map(async (cursor) => {
+      let { before } = cursor;
+      let through: number | undefined;
+      for (let remaining = refresh ? 1 : 5; ; remaining--) {
         const page = await call<ThreadMessagePage>("threads/messages", {
-          ...target,
+          ...cursor.target,
           before,
           includePeerRuns: true,
         });
         if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before)
           throw new Error("Invalid history cursor");
+        through ??= page.messages.at(-1)?.seq ?? 0;
         const receipts = page.messages.filter(
           (m) =>
             (!m.botId || m.botId === botId) &&
@@ -34,19 +58,55 @@ export async function history(
         );
         if (receipts.length || page.olderCursor === null || remaining === 1) {
           return {
+            ...cursor,
+            threadId: page.threadId,
+            through,
             receipts,
-            next: page.olderCursor === null ? [] : [{ target, before: page.olderCursor }],
+            olderCursor: page.olderCursor,
           };
         }
         before = page.olderCursor;
       }
     }),
   );
-  return {
-    rows: mergePeerHistory(
-      [],
-      pages.flatMap((p) => p.receipts),
-    ),
-    cursors: pages.flatMap((p) => p.next),
-  };
+  return collect(pages);
+}
+
+// A foreground read and "Load earlier" can finish in either order.
+export function updateHistory(current: History, incoming: History): History {
+  if (incoming.pages[0]?.before !== undefined) {
+    return collect(
+      current.pages.map((page) => {
+        const older = incoming.pages.find(
+          (p) => p.threadId === page.threadId && p.before === page.olderCursor,
+        );
+        if (!older) return page;
+        return {
+          ...page,
+          receipts: mergePeerHistory(older.receipts, page.receipts),
+          olderCursor: older.olderCursor,
+        };
+      }),
+    );
+  }
+  return collect(
+    incoming.pages.map((page) => {
+      const previous = current.pages.find((p) => p.threadId === page.threadId);
+      const start = page.olderCursor;
+      if (!previous || start === null) return page;
+      // Keep the older cursor only where the newly read range meets the cached range.
+      // A burst longer than one page must leave a way to load the gap.
+      const olderCursor =
+        start > previous.through + 1
+          ? start
+          : previous.olderCursor === null
+            ? null
+            : Math.min(start, previous.olderCursor);
+      return {
+        ...page,
+        olderCursor,
+        receipts: [...previous.receipts.filter((r) => r.seq < start), ...page.receipts],
+      };
+    }),
+  );
 }

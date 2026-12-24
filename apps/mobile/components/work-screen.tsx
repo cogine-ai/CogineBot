@@ -1,5 +1,5 @@
 import { useHeaderHeight } from "expo-router/react-navigation";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useRef } from "react";
 import {
   ActivityIndicator,
@@ -51,14 +51,15 @@ export function WorkScreen({
     onChangeText: (value: string) => void;
     onSend: () => void;
   };
-  followOutput?: boolean;
+  followOutput?: boolean | RefObject<boolean>;
 }) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const scroll = useRef<ScrollView>(null);
-  const following = useRef(true);
+  const autoFollow = useRef(true);
+  const following = typeof followOutput === "boolean" ? autoFollow : followOutput;
   const viewportHeight = useRef(0);
   const list = (
     <ScrollView
