@@ -878,4 +878,22 @@ describe("saved skill scalar and array fidelity", () => {
     if ("error" in again) throw new Error(again.error);
     expect(again.frontmatter.values).toEqual(["Infinity"]);
   });
+
+  it("enforces the byte budget on verbose skill catalogs and guides discovery via find_tool", () => {
+    const verboseSkills = Array.from({ length: 40 }, (_, index) => ({
+      id: `skill-${index + 1}`,
+      name: `Plugin Skill ${String(index + 1).padStart(2, "0")}`,
+      description: `Detailed operational playbook number ${index + 1} `.repeat(20),
+      source: "plugin" as const,
+      readOnly: true,
+    }));
+    const instruction = formatSkillsCatalogInstruction(verboseSkills)!;
+    const bulletBlock = instruction
+      .split("\n")
+      .filter((line) => line.startsWith("- "))
+      .join("\n");
+    expect(Buffer.byteLength(bulletBlock, "utf8")).toBeLessThanOrEqual(2_400);
+    expect(instruction).toContain('find_tool (with query or group="skills")');
+    expect(instruction).toContain("omitted.");
+  });
 });

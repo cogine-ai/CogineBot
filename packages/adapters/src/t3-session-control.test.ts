@@ -30,8 +30,8 @@ function makeDeps(
     computerState?: string;
     denyRule?: boolean | "connector" | "connector-t3" | "require_approval";
     nonCloudServer?: boolean;
-    botMcpAllowAll?: boolean;
-    botMcpAllowedTools?: string[];
+    botScope?: "all" | "selected";
+    botMcpAssigned?: boolean;
     executeResult?: unknown;
   } = {},
 ) {
@@ -41,10 +41,9 @@ function makeDeps(
   const bindingUpdate = vi.fn().mockResolvedValue({ id: "bind-1" });
   const serverId = options.nonCloudServer ? "srv-remote-1" : identity.id;
   const serverSlug = options.nonCloudServer ? "remote-t3" : identity.slug;
-  const botMcpFindFirst = vi.fn().mockResolvedValue({
-    allowAllTools: options.botMcpAllowAll ?? false,
-    allowedTools: options.botMcpAllowedTools ?? ["t3_thread_read"],
-  });
+  const botMcpFindFirst = vi
+    .fn()
+    .mockResolvedValue(options.botMcpAssigned === false ? null : { id: "assign-1" });
   const prisma = {
     bot: {
       findFirst: vi.fn().mockResolvedValue({
@@ -70,6 +69,7 @@ function makeDeps(
         slug: serverSlug,
         revision: 1,
         endpoint: options.nonCloudServer ? "https://t3.example.com/mcp" : cloudEndpoint,
+        botScope: options.botScope ?? "all",
         allowAllTools: false,
         allowedTools: ["t3_thread_read", "t3_thread_send", "t3_thread_interrupt"],
       }),
@@ -231,8 +231,8 @@ describe("t3-session-control authorization & binding sync", () => {
 
     const nonCloudDenied = makeDeps({
       nonCloudServer: true,
-      botMcpAllowAll: false,
-      botMcpAllowedTools: ["t3_thread_read"],
+      botScope: "selected",
+      botMcpAssigned: false,
     });
     expect(
       await nonCloudDenied.controller.send(makeBinding({ serverId: "srv-remote-1" }), "hi"),
@@ -247,7 +247,7 @@ describe("t3-session-control authorization & binding sync", () => {
         spaceId: "space-1",
         userId: "user-1",
       },
-      select: { allowAllTools: true, allowedTools: true },
+      select: { id: true },
     });
   });
 

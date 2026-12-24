@@ -905,6 +905,8 @@ export const RU_MESSAGES: Record<string, string> = {
     "Инструкции и сценарии сервера выключены. Откройте веб-приложение для просмотра и включения.",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "Инструкции или сценарии сервера изменились, чтение приостановлено. Откройте веб-приложение для проверки и повторного подтверждения или отключите их и сохраните.",
+  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
+    "Доступ ограничен выбранными ботами в этом пространстве. Откройте веб-приложение для настройки.",
   Language: "Язык",
   "Live update settings": "Настройки обновлений в реальном времени",
   "Live working status": "Статус работы в реальном времени",

@@ -6,23 +6,28 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpToolAccess } from "./McpToolAccess";
 
-const { save, listTools, listRules, replaceRule, mockRpc, mockIsCurrent } = vi.hoisted(() => {
-  const save = vi.fn();
-  const listTools = vi.fn();
-  const listRules = vi.fn();
-  const replaceRule = vi.fn();
-  return {
-    save,
-    listTools,
-    listRules,
-    replaceRule,
-    mockRpc: {
-      mcp: { servers: { setTools: save, listTools } },
-      approvalRules: { list: listRules, replace: replaceRule },
-    },
-    mockIsCurrent: () => true,
-  };
-});
+const { save, listTools, listRules, replaceRule, listBots, mockRpc, mockIsCurrent } = vi.hoisted(
+  () => {
+    const save = vi.fn();
+    const listTools = vi.fn();
+    const listRules = vi.fn();
+    const replaceRule = vi.fn();
+    const listBots = vi.fn().mockResolvedValue([]);
+    return {
+      save,
+      listTools,
+      listRules,
+      replaceRule,
+      listBots,
+      mockRpc: {
+        mcp: { servers: { setTools: save, listTools } },
+        approvalRules: { list: listRules, replace: replaceRule },
+        bots: { list: listBots },
+      },
+      mockIsCurrent: () => true,
+    };
+  },
+);
 vi.mock("../../lib/rpc", () => ({
   rpc: mockRpc,
 }));
@@ -161,6 +166,8 @@ afterEach(async () => {
   listTools.mockReset();
   listRules.mockReset();
   replaceRule.mockReset();
+  listBots.mockReset();
+  listBots.mockResolvedValue([]);
 });
 function button(name: string) {
   return [...container.querySelectorAll("button")].find((node) => node.textContent === name)!;
@@ -628,6 +635,47 @@ it("clears approvedGuidanceHash when turning off server guidance", async () => {
     verbatimResults: false,
     allowServerGuidance: false,
     approvedGuidanceHash: null,
+    allowedTools: [],
+  });
+});
+
+it("allows scoping an MCP server to specific Bots in the space", async () => {
+  listTools.mockResolvedValue({
+    revision: 4,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 1,
+      checkedAt: "2026-12-24T00:00:00Z",
+    },
+    tools: [{ name: "search", description: "Search", requiresApproval: false }],
+  });
+  listRules.mockResolvedValue([]);
+  listBots.mockResolvedValue([
+    { id: "bot-chief", name: "Chief" },
+    { id: "bot-ops", name: "Ops Bot" },
+  ]);
+  save.mockResolvedValue({ ...server, revision: 5, botScope: "selected", botIds: ["bot-chief"] });
+
+  await act(async () => root.render(<McpToolAccess server={server} onSaved={vi.fn()} />));
+  await act(async () => button("Tool access").click());
+  await act(async () => button("Selected Bots").click());
+  expect(container.textContent).toContain("Chief");
+  expect(container.textContent).toContain("Ops Bot");
+
+  await act(async () =>
+    container.querySelector<HTMLInputElement>("#mcp-bot-server-bot-chief")?.click(),
+  );
+  await act(async () => button("Save tool access").click());
+
+  expect(save).toHaveBeenCalledWith({
+    id: "server",
+    revision: 4,
+    allowAllTools: false,
+    verbatimResults: false,
+    botScope: "selected",
+    botIds: ["bot-chief"],
     allowedTools: [],
   });
 });

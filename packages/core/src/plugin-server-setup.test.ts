@@ -24,6 +24,8 @@ function server(overrides: Partial<McpServer> = {}): McpServer {
     verbatimResults: false,
     allowServerGuidance: false,
     guidanceChanged: false,
+    botScope: "all",
+    botIds: [],
     revision: 2,
     createdAt: "2026-11-02T00:00:00Z",
     updatedAt: "2026-11-02T00:00:00Z",

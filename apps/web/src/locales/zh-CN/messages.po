@@ -9690,3 +9690,39 @@ msgstr "该工具源的说明或工作流内容在批准后发生了变化，已
 #: src/components/integrations/McpToolAccess.tsx
 msgid "I have reviewed the updated instructions and workflows"
 msgstr "我已核对更新后的服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Available to Bots"
+msgstr "可用 Bot 范围"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "All Bots"
+msgstr "全部 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Selected Bots"
+msgstr "仅指定 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading Bots…"
+msgstr "正在加载 Bot 列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No active Bots in this space."
+msgstr "当前空间暂无可用 Bot。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load Bots in this space."
+msgstr "无法加载当前空间的 Bot 列表。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No Bots selected — this server will not be visible to any Bot."
+msgstr "未选择任何 Bot，保存后此工具源将对所有 Bot 不可见。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "1 Bot only"
+msgstr "仅 1 个 Bot 可用"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "{0} Bots only"
+msgstr "仅 {0} 个 Bot 可用"

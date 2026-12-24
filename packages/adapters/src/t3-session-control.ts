@@ -135,6 +135,7 @@ export function createT3SessionController(deps: {
         slug: true,
         revision: true,
         endpoint: true,
+        botScope: true,
         allowAllTools: true,
         allowedTools: true,
       },
@@ -196,25 +197,23 @@ export function createT3SessionController(deps: {
         };
       }
       computerId = bot.computerId;
-    } else if (deps.prisma.botMcpServer) {
-      const assignment = await deps.prisma.botMcpServer.findFirst({
-        where: {
-          botId: binding.botId,
-          serverId: server.id,
-          spaceId: binding.spaceId,
-          userId: binding.userId,
-        },
-        select: { allowAllTools: true, allowedTools: true },
-      });
-      if (
-        assignment &&
-        !assignment.allowAllTools &&
-        !(Array.isArray(assignment.allowedTools) && assignment.allowedTools.includes(toolName))
-      ) {
+    } else if (server.botScope === "selected") {
+      const assignment = deps.prisma.botMcpServer
+        ? await deps.prisma.botMcpServer.findFirst({
+            where: {
+              botId: binding.botId,
+              serverId: server.id,
+              spaceId: binding.spaceId,
+              userId: binding.userId,
+            },
+            select: { id: true },
+          })
+        : null;
+      if (!assignment) {
         return {
           ok: false,
           code: "FORBIDDEN",
-          message: `${toolName} is not enabled for this Bot's T3 assignment.`,
+          message: `${toolName} is not enabled for this Bot.`,
           preDispatch: true,
         };
       }

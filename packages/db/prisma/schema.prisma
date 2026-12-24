@@ -1937,6 +1937,7 @@ model McpServer {
   allowServerGuidance Boolean     @default(false)
   approvedGuidanceHash String?
   observedGuidanceHash String?
+  botScope      String            @default("all")
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
   healthRevision Int?
@@ -1987,13 +1988,12 @@ model BotMcpServer {
   serverId      String
   server        McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
   userId        String
-  allowAllTools Boolean   @default(true)
-  allowedTools  Json      @default("[]")
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@unique([botId, serverId])
   @@index([spaceId, userId, botId])
+  @@index([spaceId, userId, serverId])
   @@map("bot_mcp_servers")
   @@schema("public")
 }

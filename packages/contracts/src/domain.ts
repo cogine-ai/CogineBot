@@ -1030,6 +1030,9 @@ export const McpServerToolCatalogSchema = z.object({
 });
 export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
 
+export const McpBotScopeSchema = z.enum(["all", "selected"]);
+export type McpBotScope = z.infer<typeof McpBotScopeSchema>;
+
 export const McpServerSchema = z.object({
   id: Id,
   spaceId: Id,
@@ -1050,6 +1053,8 @@ export const McpServerSchema = z.object({
   verbatimResults: z.boolean().default(false),
   allowServerGuidance: z.boolean().default(false),
   guidanceChanged: z.boolean().default(false),
+  botScope: McpBotScopeSchema.default("all"),
+  botIds: z.array(Id).default([]),
   allowAllTools: z.boolean(),
   allowedTools: z.array(z.string().min(1).max(200)),
   revision: z.number().int().positive(),

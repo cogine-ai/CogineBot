@@ -1249,6 +1249,8 @@ export const DE_MESSAGES: Record<string, string> = {
     "Server-Anweisungen & Workflows sind deaktiviert. Öffnen Sie die Web-App zur Vorschau und Aktivierung.",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "Server-Anweisungen oder Workflows wurden geändert und das Lesen wurde pausiert. Öffnen Sie die Web-App zum Prüfen und erneuten Freigeben oder deaktivieren Sie diese Option und speichern Sie.",
+  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
+    "Auf ausgewählte Bots in diesem Space beschränkt. Öffnen Sie die Web-App, um die Bot-Sichtbarkeit zu bearbeiten.",
   // lib/computer.ts
   Asleep: "Im Ruhezustand",
   "Booting live desktop…": "Live-Desktop wird gestartet…",

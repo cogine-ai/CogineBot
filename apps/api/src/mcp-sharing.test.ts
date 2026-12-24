@@ -38,6 +38,8 @@ function fixture() {
     allowServerGuidance: false,
     approvedGuidanceHash: null as string | null,
     observedGuidanceHash: null as string | null,
+    botScope: "all" as "all" | "selected",
+    assignments: [] as Array<{ botId: string }>,
     allowAllTools: false,
     allowedTools: [] as string[],
     revision: 1,
@@ -120,9 +122,11 @@ function fixture() {
       findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
         owned(where) ? (bots.find((bot) => bot.id === where.id) ?? null) : null,
       ),
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        owned(where) ? bots : [],
-      ),
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        if (!owned(where)) return [];
+        const idFilter = where.id as { in?: string[] } | undefined;
+        return idFilter?.in ? bots.filter((bot) => idFilter.in!.includes(bot.id)) : bots;
+      }),
     },
     thread: {
       findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
@@ -163,7 +167,18 @@ function fixture() {
         },
       ),
     },
-    botMcpServer: { createMany: vi.fn(), upsert: vi.fn(), findMany: vi.fn() },
+    botMcpServer: {
+      createMany: vi.fn(async ({ data }: { data: Array<{ botId: string }> }) => {
+        server.assignments = data.map((row) => ({ botId: row.botId }));
+        return { count: data.length };
+      }),
+      deleteMany: vi.fn(async () => {
+        server.assignments = [];
+        return { count: 1 };
+      }),
+      upsert: vi.fn(),
+      findMany: vi.fn(),
+    },
     async $transaction<T>(effect: (tx: typeof prisma) => Promise<T>): Promise<T> {
       // Serialize commits and roll back snapshots to exercise either deterministic race winner.
       markFirstTransaction();
@@ -339,6 +354,52 @@ describe("shared registered MCP settings", () => {
       revision: 4,
     });
     expect(f.server.approvedGuidanceHash).toBeNull();
+  });
+
+  it("persists per-bot MCP visibility, rejects foreign botIds, and filters assignments", async () => {
+    const f = fixture();
+    // Reject unknown/foreign bot IDs.
+    await expect(
+      f.client.mcp.servers.setTools({
+        id: f.server.id,
+        revision: 1,
+        allowAllTools: true,
+        allowedTools: [],
+        botScope: "selected",
+        botIds: ["bot-1", "foreign-bot"],
+      }),
+    ).rejects.toThrow(/not available in this space/);
+
+    const scoped = await f.client.mcp.servers.setTools({
+      id: f.server.id,
+      revision: 1,
+      allowAllTools: true,
+      allowedTools: [],
+      botScope: "selected",
+      botIds: ["bot-1"],
+    });
+    expect(scoped).toMatchObject({
+      botScope: "selected",
+      botIds: ["bot-1"],
+      revision: 2,
+    });
+    expect(await f.client.mcp.assignments.list({ botId: "bot-1" })).toHaveLength(1);
+    expect(await f.client.mcp.assignments.list({ botId: "bot-2" })).toHaveLength(0);
+
+    // Switching back to "all" clears bot_mcp_servers rows and restores visibility.
+    const restored = await f.client.mcp.servers.setTools({
+      id: f.server.id,
+      revision: 2,
+      allowAllTools: true,
+      allowedTools: [],
+      botScope: "all",
+    });
+    expect(restored).toMatchObject({
+      botScope: "all",
+      botIds: [],
+      revision: 3,
+    });
+    expect(await f.client.mcp.assignments.list({ botId: "bot-2" })).toHaveLength(1);
   });
 
   it("cannot change retention with a stale revision or another user or Space", async () => {

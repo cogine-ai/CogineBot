@@ -531,6 +531,8 @@ const serverFixture = {
   verbatimResults: false,
   allowServerGuidance: false,
   guidanceChanged: false,
+  botScope: "all" as const,
+  botIds: [],
   allowAllTools: false,
   allowedTools: [],
   revision: 1,

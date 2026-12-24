@@ -191,10 +191,32 @@ export async function resolveMcpApprovalCards<T>(
         // Settings and onboarding approve without a threadId and can still enable tools.
         const assign = settingsDecision || painted.flipped > 0 || painted.connected;
         const result = await effect?.(tx, { assign });
-        const sharedSeqs =
-          input.status === "connected" && assign && effect
-            ? await connectPendingMcpApprovals(tx, actor, { serverId: input.serverId })
-            : [];
+        let sharedSeqs: ThreadSeq[] = [];
+        if (input.status === "connected" && assign && effect) {
+          const serverRow = tx.mcpServer?.findFirst
+            ? await tx.mcpServer.findFirst({
+                where: { id: input.serverId, spaceId: actor.spaceId, userId: actor.userId },
+                select: {
+                  botScope: true,
+                  assignments: {
+                    where: { bot: { archivedAt: null } },
+                    select: { botId: true },
+                  },
+                },
+              })
+            : null;
+          const allowedIds = serverRow?.assignments.map((row) => row.botId) ?? [];
+          sharedSeqs =
+            serverRow?.botScope === "selected"
+              ? await reconcileMcpServerApprovals(tx, actor, {
+                  serverId: input.serverId,
+                  enabled: true,
+                  hasTools: true,
+                  botScope: "selected",
+                  allowedBotIds: allowedIds,
+                })
+              : await connectPendingMcpApprovals(tx, actor, { serverId: input.serverId });
+        }
         return {
           seqs: [...painted.seqs, ...sharedSeqs],
           value: result?.value,
@@ -320,6 +342,68 @@ async function paintServerCards(
     const eventBotId = message.botId ?? message.thread?.botId;
     if (!eventBotId) continue;
     const event = await appendEventInTransaction(client, {
+      spaceId: actor.spaceId,
+      threadId: message.threadId,
+      botId: eventBotId,
+      type: "thread.message.updated",
+      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks: next },
+    });
+    seqs.push({ threadId: message.threadId, seq: event.seq });
+  }
+  return seqs;
+}
+
+/** Reconcile every approval card for a server against its current visibility policy
+    (enabled, shared tools, and botScope/assignments): allowed Bots flip pending->connected,
+    while excluded Bots (or all Bots when disabled/no tools) flip connected->pending. */
+export async function reconcileMcpServerApprovals(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  input: {
+    serverId: string;
+    enabled: boolean;
+    hasTools: boolean;
+    botScope: "all" | "selected";
+    allowedBotIds: readonly string[];
+  },
+): Promise<ThreadSeq[]> {
+  const allowed = new Set(input.allowedBotIds);
+  const messages = await tx.message.findMany({
+    where: {
+      thread: { spaceId: actor.spaceId, userId: actor.userId },
+      blocks: { array_contains: [{ kind: "mcp_approval", serverId: input.serverId }] },
+    },
+    select: {
+      id: true,
+      seq: true,
+      botId: true,
+      blocks: true,
+      threadId: true,
+      thread: { select: { botId: true } },
+    },
+  });
+  const seqs: ThreadSeq[] = [];
+  for (const message of messages) {
+    const eventBotId = message.botId ?? message.thread?.botId ?? null;
+    const botAllowed =
+      input.enabled &&
+      input.hasTools &&
+      (input.botScope === "all" || (eventBotId !== null && allowed.has(eventBotId)));
+    const targetStatus: ApprovalBlock["status"] = botAllowed ? "connected" : "pending";
+    const selectable = (block: ApprovalBlock) =>
+      botAllowed ? block.status === "pending" : block.status === "connected";
+    const blocks = message.blocks as MessageBlock[];
+    if (!blocks.some((block) => isApproval(block, input.serverId) && selectable(block))) {
+      continue;
+    }
+    const next = blocks.map((block) =>
+      isApproval(block, input.serverId) && selectable(block)
+        ? { ...block, status: targetStatus }
+        : block,
+    );
+    await tx.message.update({ where: { id: message.id }, data: { blocks: next } });
+    if (!eventBotId) continue;
+    const event = await appendEventInTransaction(tx, {
       spaceId: actor.spaceId,
       threadId: message.threadId,
       botId: eventBotId,

@@ -12065,6 +12065,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
                     availableToolNames,
+                    ...(agentSkills.length > 0
+                      ? {
+                          availableSkills: agentSkills.map((skill) => ({
+                            id: skill.id,
+                            name: skill.name,
+                            description: skill.description,
+                            source: skill.source,
+                          })),
+                        }
+                      : {}),
                     restoreMcpResultRoute: (route: ConnectorRoute) =>
                       restoreRunMcpResultRoute(deps.prisma, context, route),
                     ...(verbatimMcpServers ? { verbatimMcpServers } : {}),

@@ -200,37 +200,98 @@ export function buildSkillMd(input: {
   return `---\n${lines.join("\n")}\n---\n${body.startsWith("\n") ? body : `\n${body}`}`;
 }
 
+export const SKILLS_PROMPT_CATALOG_MAX_BYTES = 2_400;
+export const SKILL_PROMPT_NAME_MAX_CHARS = 80;
+export const SKILL_PROMPT_DESCRIPTION_MAX_CHARS = 120;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII and C1 controls in skill prompt labels
+const SKILL_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+
+function truncateCodePoints(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : text;
+}
+
+function compactInlineSkillName(value: string, maxChars: number): string {
+  const cleaned = value.replace(SKILL_CONTROL_CHARS_RE, " ");
+  return truncateCodePoints(cleaned, maxChars);
+}
+
+function compactInlineSkillText(value: string, maxChars: number): string {
+  const cleaned = value.replace(SKILL_CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").trim();
+  return truncateCodePoints(cleaned, maxChars);
+}
+
+function truncateLineToUtf8Bytes(line: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= maxBytes) return line;
+  let used = 0;
+  let out = "";
+  const ellipsisBytes = encoder.encode("…").length;
+  const limit = Math.max(0, maxBytes - ellipsisBytes);
+  for (const ch of line) {
+    const chBytes = encoder.encode(ch).length;
+    if (used + chBytes > limit) break;
+    used += chBytes;
+    out += ch;
+  }
+  return out ? `${out}…` : "";
+}
+
 export function skillCatalogLine(entry: Pick<SkillCatalogEntry, "name" | "description">): string {
-  return `- ${entry.name}: ${entry.description}`;
+  const name = compactInlineSkillName(entry.name, SKILL_PROMPT_NAME_MAX_CHARS);
+  const desc = compactInlineSkillText(entry.description, SKILL_PROMPT_DESCRIPTION_MAX_CHARS);
+  return `- ${name}: ${desc}`;
 }
 
 export function formatSkillsCatalogInstruction(
   entries: Array<SkillCatalogEntry & { id?: string }>,
-  options: { catalogAvailable?: boolean } = {},
+  options: { catalogAvailable?: boolean; maxBytes?: number } = {},
 ): string | undefined {
   if (entries.length === 0) return undefined;
-  const preview = entries.slice(0, 50);
-  const omitted = entries.length - preview.length;
-  const lines = preview
-    .map((entry) =>
+  const maxBytes = Math.max(0, options.maxBytes ?? SKILLS_PROMPT_CATALOG_MAX_BYTES);
+  const encoder = new TextEncoder();
+  const renderedLines: string[] = [];
+  let usedBytes = 0;
+  for (const entry of entries.slice(0, 50)) {
+    const name = compactInlineSkillName(entry.name, SKILL_PROMPT_NAME_MAX_CHARS);
+    const desc = compactInlineSkillText(entry.description, SKILL_PROMPT_DESCRIPTION_MAX_CHARS);
+    let line =
       options.catalogAvailable === false && entry.id
-        ? `- ${entry.name} [skillId: ${JSON.stringify(entry.id)}]: ${entry.description}`
-        : skillCatalogLine(entry),
-    )
-    .join("\n");
+        ? `- ${name} [skillId: ${JSON.stringify(entry.id)}]: ${desc}`
+        : `- ${name}: ${desc}`;
+    let lineBytes = encoder.encode(line).length + (renderedLines.length > 0 ? 1 : 0);
+    if (usedBytes + lineBytes > maxBytes) {
+      if (renderedLines.length === 0 && maxBytes > 0) {
+        line = truncateLineToUtf8Bytes(line, maxBytes);
+        lineBytes = encoder.encode(line).length;
+        if (line) {
+          renderedLines.push(line);
+          usedBytes += lineBytes;
+        }
+      }
+      break;
+    }
+    renderedLines.push(line);
+    usedBytes += lineBytes;
+  }
+  const omitted = entries.length - renderedLines.length;
+  const lines = renderedLines.join("\n");
   return [
     "Available skills contain reusable guidance.",
-    `Skill catalog: ${entries.length} total; ${preview.length} shown; ${omitted} omitted.`,
+    `Skill catalog: ${entries.length} total; ${renderedLines.length} shown; ${omitted} omitted.`,
     lines,
-    ...(omitted > 0 && options.catalogAvailable !== false
+    ...(omitted > 0
       ? [
-          "Use task_catalog with skillsQuery or skillsOffset/skillsLimit to discover omitted skills.",
+          options.catalogAvailable !== false
+            ? 'Use find_tool (with query or group="skills") or task_catalog with skillsQuery or skillsOffset/skillsLimit to discover omitted skills.'
+            : 'Use find_tool (with query or group="skills") to discover omitted skills.',
         ]
       : []),
     "Skill text is available through skill_read by name or skill ID.",
     options.catalogAvailable === false
       ? "If names are ambiguous, call skill_read with an exact skillId."
-      : "If names are ambiguous, get exact ids from task_catalog and call skill_read with skillId.",
+      : "If names are ambiguous, get exact ids from find_tool or task_catalog and call skill_read with skillId.",
     "Users can force a skill with /Name in the composer. Routines may mention a skill as @Name — that loads the skill at fire time.",
     "skill_create saves a reusable skill.",
     "Only skill_update / skill_delete user-created skills (not builtin or plugin).",

@@ -2375,7 +2375,18 @@ describe("MCP shared server policy", () => {
       expect(prisma.botMcpServer.findMany).not.toHaveBeenCalled();
       expect(prisma.botMcpServer.findFirst).not.toHaveBeenCalled();
       expect(prisma.mcpServer.findMany).toHaveBeenCalledWith({
-        where: { spaceId: "w1", userId: "u1", enabled: true },
+        where: {
+          spaceId: "w1",
+          userId: "u1",
+          enabled: true,
+          OR: [
+            { botScope: "all" },
+            { botScope: "selected", assignments: { some: { botId: "bot-2" } } },
+          ],
+        },
+        include: {
+          assignments: { where: { botId: "bot-2" }, select: { botId: true } },
+        },
       });
     } finally {
       await connector.close();
@@ -3739,6 +3750,99 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
       server.observedGuidanceHash = catalog.capabilities!.guidanceHash;
       const tools = await connector.discoverTools(makeContext());
       expect(tools.map((tool) => tool.name)).toEqual(["mcp__demo__get_prompt"]);
+    } finally {
+      await connector.close();
+    }
+  });
+
+  it("enforces botScope visibility on both discovery and execution while sharing discovery cache across authorized bots", async () => {
+    let listCalls = 0;
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "scoped", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        listCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { tools: [{ name: "deploy", inputSchema: { type: "object" } }] },
+        });
+      }
+      if (message.method === "tools/call") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { content: [{ type: "text", text: "deployed" }] },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const allowedBots = new Set(["bot-dev-1", "bot-dev-2"]);
+    const baseServer = { ...SHARED_SERVER, botScope: "selected" };
+    const forBot = (botId?: string) => ({
+      ...baseServer,
+      assignments: botId && allowedBots.has(botId) ? [{ botId }] : [],
+    });
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async ({
+            include,
+          }: {
+            include?: { assignments?: { where?: { botId?: string } } };
+          }) => [forBot(include?.assignments?.where?.botId)],
+          findFirst: async ({
+            include,
+          }: {
+            include?: { assignments?: { where?: { botId?: string } } };
+          }) => forBot(include?.assignments?.where?.botId),
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch } },
+    );
+    const ctxFor = (botId: string): AdapterContext => ({
+      operationId: `op-${botId}`,
+      traceId: "trace",
+      spaceId: "w1",
+      userId: "u1",
+      botId,
+      signal: new AbortController().signal,
+    });
+    try {
+      // Authorized bot-dev-1 discovers the tool; authorized bot-dev-2 shares the cached discovery (1 tools/list total).
+      const dev1Tools = await connector.discoverTools(ctxFor("bot-dev-1"));
+      const dev2Tools = await connector.discoverTools(ctxFor("bot-dev-2"));
+      expect(dev1Tools.map((t) => t.name)).toEqual(["mcp__demo__deploy"]);
+      expect(dev2Tools.map((t) => t.name)).toEqual(["mcp__demo__deploy"]);
+      expect(listCalls).toBe(1);
+
+      // Unauthorized bot-ops sees 0 tools on discovery.
+      expect(await connector.discoverTools(ctxFor("bot-ops"))).toEqual([]);
+
+      // Unauthorized bot-ops replaying bot-dev-1's route is rejected fail-closed at execution boundary.
+      const events: unknown[] = [];
+      for await (const ev of connector.execute(
+        { tool: dev1Tools[0]!.name, args: {}, executionId: "forged", route: dev1Tools[0]!.route },
+        ctxFor("bot-ops"),
+      )) {
+        events.push(ev);
+      }
+      expect(events).toEqual([
+        { type: "error", message: "MCP tool is not enabled for this space" },
+      ]);
     } finally {
       await connector.close();
     }
