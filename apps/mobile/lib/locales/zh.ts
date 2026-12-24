@@ -1220,6 +1220,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "https://executor.example/mcp": "https://executor.example/mcp",
   Image: "图片",
   "Markdown file": "Markdown 文件",
+  "Result unknown": "结果未知",
   "Message from {peer}": "来自 {peer} 的消息",
   subagent: "子智能体",
   "Messaged {peer}": "已给 {peer} 发消息",

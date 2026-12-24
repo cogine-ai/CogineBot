@@ -1258,6 +1258,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "https://executor.example/mcp": "https://executor.example/mcp",
   Image: "Изображение",
   "Markdown file": "Файл Markdown",
+  "Result unknown": "Результат неизвестен",
   "Message from {peer}": "Сообщение от {peer}",
   subagent: "субагент",
   "Messaged {peer}": "Отправлено сообщение {peer}",

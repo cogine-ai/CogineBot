@@ -582,6 +582,25 @@ it("shows stopped automatic collaboration on the actual sender receipt without r
   expect(container.textContent).not.toContain("Private peer body");
 });
 
+it.each([
+  ["bot_message_received", "Message from Research"],
+  ["bot_message_sent", "Messaged Research"],
+] as const)("labels an unconfirmed %s result without exposing the body", async (kind, origin) => {
+  const result = {
+    intent: "result" as const,
+    outcomeUnknown: true as const,
+    text: "Private peer body",
+  };
+  state.block =
+    kind === "bot_message_received"
+      ? { ...result, kind, fromBotId: "bot-b", fromBotName: "Research" }
+      : { ...result, kind, toBotId: "bot-b", toBotName: "Research", deliveryStatus: "completed" };
+  await act(async () => root.render(<ThreadRoute />));
+  expect(container.textContent).toContain(`${origin} · Result unknown`);
+  expect(container.textContent).not.toContain("Private peer body");
+  expect(container.textContent).not.toContain("Done");
+});
+
 it("answers the executing Bot's original approval using the native card", async () => {
   state.params.readOnly = "0";
   state.block = {

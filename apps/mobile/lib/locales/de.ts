@@ -760,6 +760,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Load earlier messages": "Frühere Nachrichten laden",
   "Markdown file": "Markdown-Datei",
   Message: "Nachricht",
+  "Result unknown": "Ergebnis unbekannt",
   "Message from {peer}": "Nachricht von {peer}",
   "Message {name}": "{name} schreiben",
   "Messaged {peer}": "Nachricht an {peer} gesendet",

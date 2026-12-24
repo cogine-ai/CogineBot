@@ -57,6 +57,17 @@ export function peerSentDeliveryStatus(block: SentBlock): SentBlock["deliverySta
     : block.deliveryStatus;
 }
 
+/** Delivery can finish even when the responding Bot has no verified result. */
+export function peerReceiptStatus(block: PeerBlock) {
+  if (block.kind === "bot_message_sent" && block.deliveryStatus === "policy_disabled") {
+    return block.deliveryStatus;
+  }
+  if (block.outcomeUnknown) return "outcome_unknown";
+  if (block.kind === "bot_message_received" || !block.deliveryStatus) return undefined;
+  // A notification can be delivered without ever expecting a reply.
+  return peerSentDeliveryStatus(block) ?? "completed";
+}
+
 export function peerMessagesFrom(
   messages: readonly ThreadMessage[],
   botId?: string,

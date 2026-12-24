@@ -6,6 +6,7 @@ import {
   formatFileSize,
   isApprovalAskBlock,
   modelConnectionPrompt,
+  peerReceiptStatus,
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -42,9 +43,10 @@ import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
 
 function collaborationDeliveryLabel(
-  status: Extract<MessageBlock, { kind: "bot_message_sent" }>["deliveryStatus"],
+  status: ReturnType<typeof peerReceiptStatus>,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
+  if (status === "outcome_unknown") return t("Result unknown");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
   return undefined;
@@ -281,7 +283,7 @@ function MessageBubbleContent({
     const origin = sent
       ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
       : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = sent ? collaborationDeliveryLabel(peerMessage.deliveryStatus) : undefined;
+    const status = collaborationDeliveryLabel(peerReceiptStatus(peerMessage));
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
       bots.find((bot) => bot.id === peerBotId)?.color ??
@@ -316,7 +318,7 @@ function MessageBubbleContent({
       >
         <BotAvatar color={peerColor} identity={peerBotId} size={16} />
         <Text
-          numberOfLines={1}
+          numberOfLines={peerMessage.outcomeUnknown ? 2 : 1}
           style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
         >
           {label}
