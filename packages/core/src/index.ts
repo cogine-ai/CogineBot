@@ -42,6 +42,7 @@ export * from "./group-mentions.js";
 export * from "./group-settings-save.js";
 export * from "./holding-progress.js";
 export * from "./http-response.js";
+export * from "./image-edits.js";
 export * from "./load-failure.js";
 export * from "./markdown-plain.js";
 export * from "./mcp.js";

@@ -65,6 +65,7 @@ import {
 import { useHeaderHeight } from "expo-router/react-navigation";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -163,6 +164,7 @@ import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { available as dictationAvailable } from "../lib/dictation";
 import { cancelFocusPrompt, focusPromptThreadActive } from "../lib/focus-prompt";
 import { dateLocaleForUi, t, useI18n } from "../lib/i18n";
+import { ImagePreviewContext } from "../lib/image-preview";
 import { integrationsCacheScope, isIntegrationsScopeCurrent } from "../lib/integrations-cache";
 import { KeyboardScrollBack } from "../lib/keyboard-scroll-back";
 import { saveLastBotId } from "../lib/last-bot";
@@ -634,6 +636,7 @@ function Thread({
   profileScope: MobileScope | null;
 }) {
   const focused = useIsFocused();
+  const imagePreview = useContext(ImagePreviewContext);
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const styles = useThemedStyles(createThreadHeaderStyles);
@@ -2640,10 +2643,14 @@ function Thread({
     setReplyTarget(null);
     setReplyQuote(null);
     setAttachmentNotice(null);
+    scrollAfterSend();
+    await deliver(attempt);
+  }
+
+  function scrollAfterSend() {
     if (jumpScrollTarget.current || pinnedAroundRef.current) showLatest();
     performScroll(scrollBehavior.current.jumpToLatest());
     publishThreadScrollState(scrollBehavior.current.state());
-    await deliver(attempt);
   }
 
   async function deliver(attempt: SendAttempt, force = false) {
@@ -3266,11 +3273,26 @@ function Thread({
     openBot,
     openComputer,
     previewMarkdown: setMarkdownPreview,
-    previewImage: (target) =>
+    previewImage: ({ messageId, marks, ...target }) => {
+      const previewKey = newClientNonce();
+      const origin = activeThreadKey.current;
+      if (imagePreview)
+        imagePreview.current = {
+          key: previewKey,
+          artifactId: target.artifactId,
+          marks,
+          messageId: readOnly || showingSaved || memberChat ? undefined : messageId,
+          onSent: () => {
+            if (activeThreadKey.current !== origin || !isCurrentTarget(botId, groupId)) return;
+            scrollAfterSend();
+            void refresh().catch(() => undefined);
+          },
+        };
       router.push({
         pathname: "/image",
-        params: { ...target, ...(groupId ? { groupId } : { botId }) },
-      }),
+        params: { ...target, ...(groupId ? { groupId } : { botId }), previewKey },
+      });
+    },
     jump: (messageId) => {
       void applyMessageJump({ botId, groupId, messageId }).catch(() => undefined);
     },

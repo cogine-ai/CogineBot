@@ -2,11 +2,19 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { AppConnectClient } from "@rakazo/chat-ui/app-connect";
 import { useAppConnectCard } from "@rakazo/chat-ui/app-connect";
 import { useHistorySources } from "@rakazo/chat-ui/history-sources";
-import type { HistorySourceReference, MessageBlock } from "@rakazo/contracts";
+import type { HistorySourceReference, ImageEdit, MessageBlock } from "@rakazo/contracts";
 import { NativeAppIdSchema } from "@rakazo/contracts";
 import { MANAGED_APP_OAUTH_POPUP_NAME } from "@rakazo/contracts/connection-popup";
-import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { ChartColumn, Download, Globe, Plug, X } from "lucide-react";
+import {
+  Button,
+  cn,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+  Separator,
+} from "@rakazo/ui-web";
+import { ChartColumn, Download, Globe, Pencil, Plug, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -32,6 +40,8 @@ import {
 } from "../../lib/rpc";
 import { useArtifactImageState } from "../../lib/use-artifact-image";
 import { errorText } from "../../lib/user-error";
+
+import { ImageEditor, ImageMarks } from "./ImageEditor";
 
 const AppIntegrationsOverlay = lazyOverlay(() =>
   import("../PluginsOverlay").then((module) => module.PluginsOverlay),
@@ -698,7 +708,16 @@ export function ChartBlockView({
   );
 }
 
+const imageToolbar =
+  "flex items-center rounded-lg bg-primary/80 p-0.5 text-primary-foreground shadow-md ring-1 ring-inset ring-current/15 backdrop-blur-md dark:bg-popover/80 dark:text-foreground";
+const imageAction =
+  "h-7 rounded-md transition-colors hover:bg-current/15 hover:text-inherit focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-current/80 focus-visible:outline-none any-pointer-coarse:h-9 dark:hover:bg-current/15";
+const imageIconAction = cn(imageAction, "grid w-8 place-items-center any-pointer-coarse:w-9");
+
 export function ArtifactImage({
+  messageId,
+  edits,
+  onImageEditSent,
   target,
   artifactId,
   name,
@@ -706,9 +725,13 @@ export function ArtifactImage({
   target: ArtifactTarget;
   artifactId: string;
   name: string;
+  messageId?: string;
+  edits?: ImageEdit[];
+  onImageEditSent?: (seq: number) => void;
 }) {
   const { t } = useLingui();
-  const [open, setOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [visible, setVisible] = useState(false);
   const [decodeFailed, setDecodeFailed] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -738,20 +761,42 @@ export function ArtifactImage({
   }, []);
 
   const showImage = Boolean(src) && !failed && !decodeFailed;
+  const actions = showImage && src && (
+    <>
+      {messageId && (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={t`Edit image`}
+            className={cn(imageAction, "gap-1.5 px-2")}
+            onClick={() => setEditing(true)}
+          >
+            <Pencil className="size-3.5" />
+            <Trans>Edit</Trans>
+          </Button>
+          <Separator orientation="vertical" className="my-1.5 bg-current/25" />
+        </>
+      )}
+      <a href={src} download={name} aria-label={t`Download ${name}`} className={imageIconAction}>
+        <Download className="size-[15px]" />
+      </a>
+    </>
+  );
 
   return (
     <div
       ref={container}
       data-testid="message-image-card"
-      className="group relative w-fit max-w-full"
+      className="group/image relative w-fit max-w-full"
     >
       {showImage && src ? (
-        <div className="relative max-w-md">
+        <div className="grid max-w-md grid-cols-1">
           <button
             type="button"
             aria-label={name}
-            onClick={() => setOpen(true)}
-            className="block max-w-full cursor-zoom-in overflow-hidden rounded-2xl bg-muted/20 ring-1 ring-foreground/10 transition-opacity outline-none select-none hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setPreviewOpen(true)}
+            className="relative col-start-1 row-start-1 block max-w-full cursor-zoom-in place-self-start overflow-hidden rounded-2xl bg-muted/20 ring-1 ring-foreground/10 transition-opacity outline-none select-none hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <img
               src={src}
@@ -760,15 +805,17 @@ export function ArtifactImage({
               onError={() => setDecodeFailed(true)}
               className="block max-h-96 w-auto max-w-full object-contain select-none"
             />
+            {edits && <ImageMarks marks={edits} />}
           </button>
-          <a
-            href={src}
-            download={name}
-            aria-label={t`Download ${name}`}
-            className="absolute top-2.5 end-2.5 grid size-8 place-items-center rounded-full bg-background/80 text-foreground opacity-0 ring-1 ring-foreground/10 backdrop-blur-sm transition-opacity group-hover:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          <div
+            data-testid="message-image-actions"
+            className={cn(
+              imageToolbar,
+              "relative col-start-1 row-start-1 m-2.5 justify-self-end self-start opacity-0 transition-opacity group-hover/image:opacity-100 group-has-[:focus-visible]/image:opacity-100 [@media(hover:none)]:opacity-100 any-pointer-coarse:opacity-100",
+            )}
           >
-            <Download className="size-4" />
-          </a>
+            {actions}
+          </div>
         </div>
       ) : failed || decodeFailed ? (
         <div
@@ -784,40 +831,59 @@ export function ArtifactImage({
         />
       )}
       {showImage && src ? (
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog
+          open={previewOpen || editing}
+          onOpenChange={(next) => {
+            if (!editing) setPreviewOpen(next);
+          }}
+        >
           <DialogContent
             showCloseButton={false}
-            className="w-auto max-w-none bg-transparent p-0 shadow-none ring-0 select-none sm:max-w-none"
+            className={
+              editing
+                ? "block h-dvh w-full max-w-none overflow-hidden rounded-none p-0 shadow-2xl sm:max-w-none lg:h-[min(91dvh,900px)] lg:w-[min(94vw,1280px)] lg:rounded-2xl"
+                : "w-auto max-w-none bg-transparent p-0 shadow-none ring-0 select-none sm:max-w-none"
+            }
           >
-            <DialogTitle className="sr-only">{name}</DialogTitle>
-            <div className="absolute top-3 end-3 flex items-center gap-1.5">
-              <a
-                href={src}
-                download={name}
-                aria-label={t`Download ${name}`}
-                className="grid size-8 place-items-center rounded-full bg-background/80 text-foreground ring-1 ring-foreground/10 backdrop-blur-sm transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <Download className="size-4" />
-              </a>
-              <DialogClose
-                aria-label={t`Close image preview`}
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-8 rounded-full bg-background/80 text-foreground ring-1 ring-foreground/10 backdrop-blur-sm hover:bg-background"
+            {editing && messageId ? (
+              <ImageEditor
+                src={src}
+                name={name}
+                artifactId={artifactId}
+                target={target}
+                messageId={messageId}
+                initial={edits}
+                onCancel={() => setEditing(false)}
+                onSent={(seq) => {
+                  setEditing(false);
+                  setPreviewOpen(false);
+                  onImageEditSent?.(seq);
+                }}
+              />
+            ) : (
+              <>
+                <DialogTitle className="sr-only">{name}</DialogTitle>
+                <div className={cn(imageToolbar, "absolute top-3 end-3 z-10")}>
+                  {actions}
+                  <Separator orientation="vertical" className="my-1.5 bg-current/25" />
+                  <DialogClose
+                    aria-label={t`Close image preview`}
+                    render={<Button variant="ghost" size="icon-sm" className={imageIconAction} />}
+                  >
+                    <X className="size-[15px]" />
+                  </DialogClose>
+                </div>
+                <div className="relative">
+                  <img
+                    src={src}
+                    alt={name}
+                    draggable={false}
+                    className="block max-h-[85vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ring-1 ring-foreground/10 select-none"
                   />
-                }
-              >
-                <X className="size-4" />
-              </DialogClose>
-            </div>
-            <img
-              src={src}
-              alt={name}
-              draggable={false}
-              className="block max-h-[85vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ring-1 ring-foreground/10 select-none"
-            />
+                  {edits && <ImageMarks marks={edits} />}
+                </div>
+              </>
+            )}
           </DialogContent>
         </Dialog>
       ) : null}

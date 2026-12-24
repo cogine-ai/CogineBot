@@ -390,8 +390,84 @@ for (const theme of ["light", "dark"] as const) {
     await page.goBack();
     const uploadedImage = page.getByTestId("message-image-card");
     await uploadedImage.scrollIntoViewIfNeeded();
-    await uploadedImage.getByRole("button").click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    const preview = uploadedImage.getByRole("button", {
+      name: "Order review artwork",
+      exact: true,
+    });
+    const edit = uploadedImage.getByRole("button", { name: "Edit image" });
+    const actions = uploadedImage.getByTestId("message-image-actions");
+    await preview.press("Tab");
+    await expect(edit).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await expect(
+      uploadedImage.getByRole("link", { name: "Download Order review artwork" }),
+    ).toBeVisible();
+    await expect(edit).toBeVisible();
+    await cardScreenshot(uploadedImage, testInfo, `b-image-actions-${theme}`);
+    const viewer = page.getByRole("dialog");
+    const canvas = viewer.getByRole("button", { name: "Mark an area" });
+    await edit.click();
+    await expect(canvas).toBeVisible();
+    await viewer.getByRole("button", { name: "Cancel" }).click();
+    await expect(viewer).toBeHidden();
+    await page.mouse.move(0, 0);
+    await expect(actions).toHaveCSS("opacity", "0");
+    await uploadedImage.hover();
+    await expect(actions).toHaveCSS("opacity", "1");
+
+    await preview.click();
+    await expect(viewer.getByRole("img", { name: "Order review artwork" })).toBeVisible();
+    await viewer.getByRole("button", { name: "Edit image" }).click();
+    const sendEdits = viewer.getByRole("button", { name: "Send edits" });
+    await expect(canvas).toBeVisible();
+    const bounds = await canvas.boundingBox();
+    if (!bounds) throw new Error("Missing image bounds");
+    await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height / 4);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.up();
+    const note = viewer.getByRole("textbox", { name: "Change 1" });
+    await expect(note).toBeFocused();
+    await expect(sendEdits).toBeDisabled();
+    await note.fill("Lighten the background");
+    await expect(sendEdits).toBeEnabled();
+    await viewer.getByRole("button", { name: "Place pin" }).click();
+    await canvas.click({ position: { x: bounds.width * 0.75, y: bounds.height * 0.75 } });
+    const secondNote = viewer.getByRole("textbox", { name: "Change 2" });
+    await secondNote.fill("Round this corner");
+    const firstBadge = viewer.getByRole("button", { name: "Change 1", exact: true });
+    await firstBadge.click();
+    await expect(note).toBeFocused();
+    await expect(firstBadge).toHaveAttribute("aria-current", "true");
+    await expect(viewer.getByRole("textbox")).toHaveCount(2);
+    await cardScreenshot(viewer, testInfo, `b-image-edits-${theme}`);
+    await page.setViewportSize({ width: 780, height: 818 });
+    await expect
+      .poll(async () => {
+        const [photo, first] = await Promise.all([canvas.boundingBox(), note.boundingBox()]);
+        return !!photo && !!first && photo.y + photo.height <= first.y;
+      })
+      .toBe(true);
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await expect(canvas).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => viewer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+    await cardScreenshot(viewer, testInfo, `b-image-edits-narrow-${theme}`);
+    await page.setViewportSize({ width: 390, height: 510 });
+    await viewer.getByRole("button", { name: "Change 2", exact: true }).click();
+    await expect(secondNote).toBeFocused();
+    await secondNote.fill("Round this corner. ".repeat(12));
+    await expect(secondNote).toBeInViewport({ ratio: 1 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 668, height: 375 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => canvas.evaluate((node) => node.clientHeight)).toBeGreaterThan(150);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await viewer.getByRole("button", { name: "Undo" }).click();
+    await expect(viewer.getByRole("textbox")).toHaveCount(1);
+    await expect(note).toHaveValue("Lighten the background");
+    await viewer.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Close image preview" }).click();
     await chart.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();

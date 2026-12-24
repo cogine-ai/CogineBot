@@ -1,4 +1,18 @@
 export const RU_MESSAGES: Record<string, string> = {
+  Box: "Рамка",
+  "Change {number}": "Правка {number}",
+  "Could not send edits. Try again.": "Не удалось отправить правки. Повторите попытку.",
+  Draw: "Рисовать",
+  "Edit image": "Изменить изображение",
+  "Mark an area": "Отметить область",
+  "Mark the image, then describe each change.":
+    "Отметьте области на изображении и опишите каждую правку.",
+  "Place pin": "Поставить метку",
+  "Remove change {number}": "Удалить правку {number}",
+  "Send edits": "Отправить правки",
+  "Wait for the current task to finish, then resend your edits.":
+    "Дождитесь завершения текущей задачи, затем отправьте правки ещё раз.",
+  "What should change?": "Что изменить?",
   "Bot memory": "Память бота",
   "Can edit": "Может редактировать",
   Conversation: "Режим чата",

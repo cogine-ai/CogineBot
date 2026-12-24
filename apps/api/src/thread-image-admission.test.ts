@@ -23,6 +23,7 @@ function fixture(group = false, memberGrant?: string) {
     secret: { findFirst: vi.fn().mockResolvedValue({ id: "secret-1", ciphertext: "synthetic" }) },
     $queryRaw: vi.fn().mockResolvedValue([{ id: "fixture-row" }]),
     chatGroup: {
+      update: vi.fn(),
       findFirst: vi.fn().mockResolvedValue({
         members: [
           { bot: { id: "bot-1", name: "First", color: "blue" } },
@@ -123,6 +124,109 @@ function fixture(group = false, memberGrant?: string) {
 }
 
 describe("current image send admission", () => {
+  const imageEdits = [
+    {
+      kind: "box" as const,
+      points: [
+        { x: 120, y: 200 },
+        { x: 630, y: 500 },
+      ],
+      note: "Move the label",
+    },
+    { kind: "pin" as const, points: [{ x: 840, y: 370 }], note: "Remove this icon" },
+  ];
+
+  const editInput = {
+    text: undefined,
+    artifactIds: undefined,
+    mentions: undefined,
+    replyToMessageId: "original",
+    imageEdit: { artifactId: "image-1", marks: imageEdits },
+  };
+  const original = {
+    id: "original",
+    role: "bot",
+    blocks: [{ kind: "image", artifactId: "image-1", name: "picture.png", mimeType: "image/png" }],
+  };
+  it.each([false, true])(
+    "keeps edits tied to the selected image on replay (group: %s)",
+    async (group) => {
+      const { tx, send } = fixture(group);
+      tx.bot.findFirst.mockResolvedValue({
+        id: "bot-1",
+        modelProvider: "openrouter",
+        modelId: "openai/gpt-4o",
+      });
+      tx.message.findFirst.mockResolvedValue(original);
+      await send(undefined, "confirm", editInput);
+      const blocks = [
+        { kind: "text", text: "1. Move the label\n2. Remove this icon" },
+        expect.objectContaining({ kind: "image", artifactId: "image-1", imageEdits }),
+      ];
+      expect(tx.message.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ blocks, replyToMessageId: "original" }),
+      });
+      expect(tx.event.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ payload: expect.objectContaining({ blocks }) }),
+      });
+      expect(tx.task.create).toHaveBeenCalledTimes(1);
+      expect(tx.run.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sourceMessageId: "message-1", botId: "bot-1" }),
+      });
+      expect(tx.task.create.mock.calls[0]?.[0].data.prompt).toContain("generate_image");
+      expect(tx.task.create.mock.calls[0]?.[0].data.prompt).toContain(
+        "2. pin (840,370): Remove this icon",
+      );
+    },
+  );
+
+  it.each(["running", "queued", "waiting_input"])(
+    "keeps edits out of unrelated %s work",
+    async (status) => {
+      const { tx, send } = fixture();
+      tx.message.findFirst.mockResolvedValue(original);
+      tx.run.findMany.mockResolvedValue([
+        { id: "doing", taskId: "task", status, trigger: "user", botId: "bot-1" },
+      ]);
+      await expect(send(undefined, "confirm", editInput)).rejects.toMatchObject({
+        code: "CONFLICT",
+        data: { reason: "image_edit_busy" },
+      });
+      expect(tx.steeringMessage.create).not.toHaveBeenCalled();
+      expect(tx.message.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("respects image admission when the selected model only accepts text", async () => {
+    const { tx, send } = fixture();
+    tx.message.findFirst.mockResolvedValue(original);
+    await expect(send(undefined, "confirm", editInput)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.task.create).not.toHaveBeenCalled();
+    expect(tx.message.create).not.toHaveBeenCalled();
+  });
+
+  it("does not apply an edit to an attachment from a different reply or a deleted message", async () => {
+    const { tx, send } = fixture();
+    tx.bot.findFirst.mockResolvedValue({
+      id: "bot-1",
+      modelProvider: "openrouter",
+      modelId: "openai/gpt-4o",
+    });
+    tx.message.findFirst.mockResolvedValueOnce({
+      id: "original",
+      role: "bot",
+      blocks: [
+        { kind: "image", artifactId: "image-2", name: "picture.png", mimeType: "image/png" },
+      ],
+    });
+    for (const replyToMessageId of ["original", "deleted"]) {
+      await expect(
+        send(undefined, "confirm", { ...editInput, replyToMessageId }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(tx.message.create).not.toHaveBeenCalled();
+  });
+
   it("checks a member's next turn independently of the queued image recipient", async () => {
     const { tx, send } = fixture(false, "grant");
     tx.bot.findFirst.mockResolvedValue(null);

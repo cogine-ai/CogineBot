@@ -9790,3 +9790,58 @@ msgstr "仅 1 个 Bot 可用"
 #: src/pages/McpServersOverlay.tsx
 msgid "{0} Bots only"
 msgstr "仅 {0} 个 Bot 可用"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "框选"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "发送失败，请重试。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "手绘"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "编辑图片"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "修改要求"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "标记区域"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "在图上标记，再逐项写下修改要求。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "打点"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "删除修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "发送修改"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "请等当前任务完成后再发送修改。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "这里想怎么改？"
