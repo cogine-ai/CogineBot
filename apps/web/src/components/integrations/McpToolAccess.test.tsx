@@ -674,8 +674,6 @@ it("allows scoping an MCP server to specific Bots in the space", async () => {
     revision: 4,
     allowAllTools: false,
     verbatimResults: false,
-    allowServerGuidance: false,
-    approvedGuidanceHash: null,
     botScope: "selected",
     botIds: ["bot-chief"],
     allowedTools: [],
