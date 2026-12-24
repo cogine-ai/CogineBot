@@ -102,6 +102,7 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   });
   await createBotFromPicker(page);
   await expect(page.getByPlaceholder("Message New Bot")).toBeVisible();
+  // Trigger a post-create roster refresh explicitly instead of waiting for the 30s background poll.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => failedPostCreateRefresh).toBe(true);
   await page.unroute("**/rpc/spaces/list");

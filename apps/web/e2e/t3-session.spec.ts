@@ -34,7 +34,9 @@ test("posts a T3 session's native image directly into the Bot chat", async ({ pa
   await expect
     .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
     .toBeGreaterThan(0);
-  await expect(page.getByText("Post the preview from", { exact: false })).toBeVisible();
+  await expect(
+    page.getByTestId("message-user-bubble").filter({ hasText: "Post the preview from" }),
+  ).toBeVisible();
   await captureScreenshot(page, testInfo, "t3-session-attachment");
   await page.reload();
   await expect(page.getByRole("img", { name: "preview.png" })).toBeVisible();
