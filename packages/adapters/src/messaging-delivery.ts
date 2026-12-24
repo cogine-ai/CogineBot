@@ -11,7 +11,6 @@ import type {
 import { messagingDeliverJob, runContinueJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import {
-  BOT_MESSAGE_MAX_HOPS,
   botMessageHopExhausted,
   nextBotMessageHop,
   projectExternalPageMessages,
@@ -40,6 +39,7 @@ export const MESSAGING_CLAIM_TTL_MS = 2 * 60_000;
 export const MESSAGING_PENDING_STATUSES = ["pending", "file_pending"];
 const receiptRetentionMs = 15 * 60_000;
 const maxConcurrentConversations = 8;
+const DELEGATED_MIRROR_MAX_HOPS = 32;
 
 type OutboundRow = Prisma.MessagingOutboundGetPayload<Record<string, never>>;
 type Route = { kind: "dm" | "group"; identityId?: string; threadId?: string; provider: string };
@@ -100,10 +100,7 @@ export async function mirrorMessagingOutbound(
   // Mark the legacy mirror as considered so recovery cannot queue it forever.
   if (
     !run.thread?.externalConversation?.provider.startsWith("slack~") &&
-    !(
-      run.trigger === "bot_message" &&
-      !(await delegatedRouteAllowsLegacyMirror(deps.prisma, run.parentRunId))
-    )
+    !(run.trigger === "bot_message" && !(await delegatedRouteAllowsLegacyMirror(deps.prisma, run)))
   ) {
     await mirrorRun(deps, run);
   }
@@ -117,19 +114,75 @@ export async function mirrorMessagingOutbound(
   }
 }
 
-async function delegatedRouteAllowsLegacyMirror(prisma: PrismaClient, parentId: string | null) {
-  for (let hop = 0; parentId && hop <= BOT_MESSAGE_MAX_HOPS; hop++) {
-    const parent = await prisma.run.findUnique({
+async function delegatedRouteAllowsLegacyMirror(
+  prisma: PrismaClient,
+  run: {
+    id: string;
+    spaceId: string;
+    userId?: string | null;
+    origin?: string | null;
+    parentRunId: string | null;
+    peerRequestRunId?: string | null;
+  },
+): Promise<boolean> {
+  if (
+    run.origin === "external_agent" ||
+    run.origin === "group_handoff" ||
+    run.origin === "child_prompt" ||
+    run.origin === "work_pool"
+  ) {
+    return false;
+  }
+  let parentId = run.parentRunId ?? run.peerRequestRunId ?? null;
+  if (!parentId) return false;
+  const visited = new Set<string>([run.id]);
+  for (let hop = 0; parentId && hop < DELEGATED_MIRROR_MAX_HOPS; hop++) {
+    if (visited.has(parentId)) return false;
+    visited.add(parentId);
+    const parent: {
+      id: string;
+      spaceId: string;
+      userId: string;
+      origin: string | null;
+      trigger: string;
+      parentRunId: string | null;
+      peerRequestRunId: string | null;
+      sourceMessage: { blocks: Prisma.JsonValue } | null;
+      thread: { externalConversation: { provider: string } | null } | null;
+    } | null = await prisma.run.findUnique({
       where: { id: parentId },
       select: {
+        id: true,
+        spaceId: true,
+        userId: true,
+        origin: true,
+        trigger: true,
         parentRunId: true,
+        peerRequestRunId: true,
+        sourceMessage: { select: { blocks: true } },
         thread: { select: { externalConversation: { select: { provider: true } } } },
       },
     });
-    if (!parent || parent.thread?.externalConversation?.provider.startsWith("slack~")) return false;
-    parentId = parent.parentRunId;
+    if (!parent) return false;
+    if (parent.spaceId !== run.spaceId) return false;
+    if (run.userId && parent.userId && parent.userId !== run.userId) return false;
+    if (parent.origin === "external_agent") return false;
+    if (parent.thread?.externalConversation?.provider.startsWith("slack~")) return false;
+    const nextParentId: string | null = parent.parentRunId ?? parent.peerRequestRunId ?? null;
+    if (!nextParentId) {
+      if (parent.trigger !== "messaging") return false;
+      if (!Array.isArray(parent.sourceMessage?.blocks)) return false;
+      const sourceBlocks = parent.sourceMessage.blocks as MessageBlock[];
+      return !sourceBlocks.some((block) => block.kind === "channel_message");
+    }
+    const allowedIntermediate =
+      (parent.trigger === "bot_message" &&
+        (parent.origin === "bot_peer" || parent.origin === "peer_return")) ||
+      (parent.trigger === "cloud_agent" && parent.origin !== "work_pool");
+    if (!allowedIntermediate) return false;
+    parentId = nextParentId;
   }
-  return !parentId;
+  return false;
 }
 
 async function mirrorRun(
