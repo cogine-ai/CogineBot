@@ -1229,6 +1229,7 @@ export function createMcpRoutes({
                         enabled: config.enabled,
                         ...(replaceCredentials ||
                         endpointChanged ||
+                        (clearAllStdioCredentials && Boolean(existing.secretId)) ||
                         (update.action === "store" &&
                           secretMaterialChanged(existingMaterial, nextMaterial))
                           ? {
