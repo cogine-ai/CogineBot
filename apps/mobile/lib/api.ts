@@ -1308,25 +1308,26 @@ export type MobileBot = Pick<
 
 export type MobileBotSection = BotSection;
 
-export type MobileMe = Pick<
-  Me,
-  | "canCreateTeamBots"
-  | "userId"
-  | "name"
-  | "email"
-  | "spaceId"
-  | "defaultProvider"
-  | "defaultModel"
-  | "defaultModelCredentialId"
-  | "defaultModelUnavailable"
-  | "thinkingDefaultsAvailable"
-  | "hostCredentialProvider"
-  | "hostCredentialSource"
-  | "needsModel"
-  | "avatarStyle"
-  | "isDeploymentOwner"
-  | "timezone"
->;
+export type MobileMe = Partial<Pick<Me, "ticketBoardEnabled">> &
+  Pick<
+    Me,
+    | "canCreateTeamBots"
+    | "userId"
+    | "name"
+    | "email"
+    | "spaceId"
+    | "defaultProvider"
+    | "defaultModel"
+    | "defaultModelCredentialId"
+    | "defaultModelUnavailable"
+    | "thinkingDefaultsAvailable"
+    | "hostCredentialProvider"
+    | "hostCredentialSource"
+    | "needsModel"
+    | "avatarStyle"
+    | "isDeploymentOwner"
+    | "timezone"
+  >;
 
 export type MobileModel = ModelCatalogEntry;
 

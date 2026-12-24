@@ -409,6 +409,7 @@ async function main() {
     holdingBeforeTimerWake,
     t3Watch: {
       readThread: readT3Thread,
+      verifySend: t3SessionController.verifySend,
       pushHealthy: () => t3Push.healthy(),
       verifyCompletedCloudT3: createCloudT3Verifier({
         prisma,

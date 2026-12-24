@@ -91,6 +91,7 @@ export * from "./skill-reference-files.js";
 export * from "./speech-locale.js";
 export * from "./speech-text.js";
 export * from "./stuck-work.js";
+export * from "./t3-session-timeline.js";
 export * from "./teach-playbook.js";
 export * from "./teach-recording.js";
 export * from "./text-direction.js";

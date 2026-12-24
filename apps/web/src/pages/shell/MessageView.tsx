@@ -23,7 +23,7 @@ import {
   messageBlocksForQuestionCards,
   modelConnectionPrompt,
   peerReceiptId,
-  peerSentDeliveryStatus,
+  peerReceiptStatus,
   plainTextFromMarkdown,
   replyAttachment,
   TAKEOVER_COMPUTER_PENDING_STATE,
@@ -525,11 +525,13 @@ export const MessageView = memo(function MessageView({
         : peerReplyTimes?.get(receiptId)
       : undefined;
     let status: string | undefined;
-    if (sent) {
-      const delivery = peerSentDeliveryStatus(block);
-      if (block.deliveryStatus === "policy_disabled") {
-        status = t`Automatic collaboration stopped`;
-      } else if (repliedAt) {
+    const delivery = peerReceiptStatus(block);
+    if (delivery === "policy_disabled") {
+      status = t`Automatic collaboration stopped`;
+    } else if (delivery === "outcome_unknown") {
+      status = t`Result unknown`;
+    } else if (sent) {
+      if (repliedAt) {
         const time = new Intl.DateTimeFormat(i18n.locale || "en", {
           hour: inGroup ? "numeric" : "2-digit",
           minute: "2-digit",
@@ -541,7 +543,7 @@ export const MessageView = memo(function MessageView({
             : t`Replied ${time}`;
       } else if (delivery === "waiting_peer") {
         status = t`Waiting for reply`;
-      } else if (delivery === "completed" || block.deliveryStatus === "waiting_peer") {
+      } else if (delivery === "completed") {
         status = t`Done`;
       }
     }

@@ -5,13 +5,14 @@ import type {
   HoldingListItem,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { askUserBatchQuestions } from "@rakazo/core";
+import { askUserBatchQuestions, t3SessionPhase } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { X } from "lucide-react";
 import type { Ref } from "react";
 import { useEffect, useState } from "react";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { rpc } from "../../lib/rpc";
+import { useT3SessionLabels } from "../../lib/use-t3-session-labels";
 import type { Item, Question } from "./flow";
 
 export function useKindLabel() {
@@ -71,6 +72,7 @@ export function Detail({
 }) {
   const { t } = useLingui();
   const label = useKindLabel();
+  const sessionLabels = useT3SessionLabels();
   const [detail, setDetail] = useState<HoldingListItem>();
   const [failed, setFailed] = useState(false);
   const itemId = item?.id;
@@ -143,7 +145,7 @@ export function Detail({
       )}
       {session && (
         <p className="wrap-anywhere">
-          T3 · {session.title} · {session.status}
+          T3 · {session.title} · {sessionLabels[t3SessionPhase(session)]}
         </p>
       )}
       {item?.pullRequestUrl && (

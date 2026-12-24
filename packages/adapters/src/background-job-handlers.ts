@@ -17,7 +17,6 @@ import { claimRoutineRetry, runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { pollCloudAgent } from "./cloud-agent-poll.js";
-import type { CloudT3Verifier } from "./cloud-t3-verify.js";
 import { expireComputerControl } from "./computer-control.js";
 import { scheduleComputerSleep, sleepComputerIfIdle } from "./computer-idle.js";
 import { performComputerUpdate } from "./computer-update.js";
@@ -35,7 +34,8 @@ import {
 import { pauseRoutineAfterRepeatedFailures } from "./routine-failure-pause.js";
 import type { SignalPoolDrainOptions } from "./signal-pool.js";
 import { processSignalPoolDrain } from "./signal-pool.js";
-import { pollT3Thread, type T3ThreadReader } from "./t3-thread-poll.js";
+import type { T3PollDeps } from "./t3-thread-poll.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
 import { expireTaughtSkillTeaching } from "./teaching-session.js";
 
 type Tenant = { spaceId: string; userId: string };
@@ -73,11 +73,7 @@ export function createBackgroundJobHandlers(deps: {
   artifacts?: Pick<ArtifactStore, "get">;
   cloudAgent?: CloudAgentConnection | null;
   /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
-  t3Watch?: {
-    readThread: T3ThreadReader;
-    pushHealthy?: () => boolean;
-    verifyCompletedCloudT3?: CloudT3Verifier;
-  };
+  t3Watch?: Omit<T3PollDeps, "prisma" | "jobs" | "events">;
   notifications?: Pick<NotificationProvider, "send">;
   holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
   signalPoolOptions?: Pick<SignalPoolDrainOptions, "activeHours" | "maxWakesPerBotHour">;

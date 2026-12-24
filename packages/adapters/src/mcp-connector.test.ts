@@ -2634,6 +2634,101 @@ describe("managed plugin MCP lifecycle", () => {
 });
 
 describe("plugin MCP dispatch settlement", () => {
+  it.each([true, false])(
+    "prepares recovery before a managed call even if admission rolls back (ready %s)",
+    async (ready) => {
+      const server = { ...SHARED_SERVER, installId: "plugin-one" };
+      const order: string[] = [];
+      const prisma = {
+        mcpServer: { findFirst: async () => server },
+        capabilityInstall: {
+          findFirst: async () => ({
+            id: server.installId,
+            kind: "plugin",
+            clientNonce: "one",
+            status: "installed",
+            spaceId: "w1",
+            userId: "u1",
+          }),
+        },
+        $queryRaw: async () => [],
+        $transaction: async (work: (tx: unknown) => Promise<void>) => {
+          order.push("begin");
+          await work(prisma);
+          order.push("rollback");
+          throw new Error("Admission transaction rolled back after invocation");
+        },
+      };
+      const state = { failNext: false, initializations: 0, calls: [] as string[] };
+      const respond = mcpFetch(state);
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const response = await respond(input, init);
+        if (state.calls.length) {
+          order.push("sent");
+          throw new Error("Lost receipt");
+        }
+        return response;
+      });
+      const connector = new McpConnector(prisma as never, {} as never, { network: TEST_NETWORK });
+      const beforeDispatch = Object.assign(
+        async () => {
+          if (!ready) throw new Error("Recovery is unavailable");
+          order.push("committed");
+        },
+        {
+          [dispatchTransaction]: async () => {
+            order.push("checked");
+          },
+        },
+      );
+      try {
+        const events = [];
+        for await (const event of connector.execute(
+          {
+            tool: "mcp__demo__t3_thread_send",
+            route: {
+              connectorId: "mcp",
+              resourceId: server.id,
+              resourceRevision: 1,
+              toolName: "t3_thread_send",
+            },
+            args: { threadId: "prepared" },
+            executionId: "first-send",
+            beforeDispatch,
+          },
+          {
+            operationId: "test",
+            traceId: "test",
+            botId: "bot-1",
+            spaceId: "w1",
+            userId: "u1",
+            signal: new AbortController().signal,
+          },
+        ))
+          events.push(event);
+        expect(events).toMatchObject([{ type: "error" }]);
+        expect(order.slice(0, 2)).toEqual(["begin", "checked"]);
+        expect(order).toContain("rollback");
+        if (!ready) {
+          expect(order).not.toContain("committed");
+          expect(events[0]).toHaveProperty("preDispatch", true);
+          expect(state.calls).toHaveLength(0);
+        } else {
+          expect(order.filter((step) => step !== "rollback")).toEqual([
+            "begin",
+            "checked",
+            "committed",
+            "sent",
+          ]);
+          expect(state.calls).toEqual(["t3_thread_send"]);
+          expect(events[0]).not.toHaveProperty("preDispatch");
+        }
+      } finally {
+        await connector.close();
+      }
+    },
+  );
+
   const withdrawals = ["plugin lock", "approval at lock", "approval at DNS"] as const;
   it.each(withdrawals)("rejects withdrawal during %s", async (withdrawal) => {
     const server = { ...SHARED_SERVER, installId: "plugin-one" };
@@ -2725,8 +2820,10 @@ describe("plugin MCP dispatch settlement", () => {
       if (!approvalActive) throw new Error("Approval revoked");
       delayDns = withdrawal === "approval at DNS";
     });
+    const prepare = vi.fn();
     const checkAtWire = vi.fn(async () => {
       if (!approvalActive) throw new Error("Approval revoked");
+      prepare();
     });
     const beforeDispatch = Object.assign(checkAtWire, {
       [dispatchTransaction]: checkInTransaction,
@@ -2754,8 +2851,7 @@ describe("plugin MCP dispatch settlement", () => {
     const first = execute("admitted");
     try {
       await dispatched;
-      const guarded = withdrawal !== "plugin lock";
-      const second = execute("queued", guarded);
+      const second = execute("queued", true);
       await queuedAdmission;
       if (withdrawal === "approval at lock") approvalActive = false;
       if (withdrawal === "plugin lock") active = false;
@@ -2765,8 +2861,9 @@ describe("plugin MCP dispatch settlement", () => {
         approvalActive = false;
         releaseDns();
       }
-      expect(await second).toMatchObject([{ type: "error" }]);
-      expect(checkInTransaction).toHaveBeenCalledTimes(guarded ? 1 : 0);
+      expect(await second).toMatchObject([{ type: "error", preDispatch: true }]);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(checkInTransaction).toHaveBeenCalledTimes(withdrawal === "plugin lock" ? 0 : 1);
       expect(checkAtWire).toHaveBeenCalledTimes(withdrawal === "approval at DNS" ? 1 : 0);
       finish();
       expect(await first).toMatchObject([{ type: "result" }]);
@@ -2952,6 +3049,7 @@ describe("cloud T3 discovery cache", () => {
       }
       expect(secondSendEvents[0]).toMatchObject({
         type: "error",
+        preDispatch: true,
         message: "MCP tool is not enabled for this space",
       });
       expect(sendCalls).toBe(1);
@@ -3370,7 +3468,7 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
         events.push(event);
       }
       expect(events).toEqual([
-        { type: "error", message: "MCP tool is not enabled for this space" },
+        { type: "error", message: "MCP tool is not enabled for this space", preDispatch: true },
       ]);
     } finally {
       await connector.close();
@@ -3841,7 +3939,7 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
         events.push(ev);
       }
       expect(events).toEqual([
-        { type: "error", message: "MCP tool is not enabled for this space" },
+        { type: "error", message: "MCP tool is not enabled for this space", preDispatch: true },
       ]);
     } finally {
       await connector.close();

@@ -617,7 +617,12 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     })
     .use(async ({ context, next }) => {
       const actor = authenticatedActor(context);
-      return asTenant(actor, () => next({ context: { ...context, actor } }));
+      try {
+        return await asTenant(actor, () => next({ context: { ...context, actor } }));
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
     });
   const ticketDeps = {
     prisma: deps.prisma,

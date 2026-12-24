@@ -139,7 +139,7 @@ describePostgres("Wakes about a list item (PostgreSQL)", () => {
     });
     // A T3 session started in an owner chat, before any list item existed.
     const launchInChat = async (who: typeof chief, t3ThreadId: string) => {
-      const bindingId = await recordT3ThreadBinding(deps, {
+      const registration = await recordT3ThreadBinding(deps, {
         ...scope(who),
         threadId: who.thread.id,
         serverId: "t3-server",
@@ -151,6 +151,7 @@ describePostgres("Wakes about a list item (PostgreSQL)", () => {
         },
         pullRequestKey: "github.com/acme/app#12",
       });
+      const bindingId = registration?.id;
       if (!bindingId) throw new Error("expected a binding");
       return bindingId;
     };

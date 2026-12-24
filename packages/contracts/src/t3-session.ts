@@ -1,5 +1,23 @@
 import { z } from "zod";
 
+export const T3_COMPUTER_OFFLINE_REASON = "t3_computer_offline";
+const offlineComputerError = z.object({
+  code: z.literal("CONFLICT"),
+  data: z.object({
+    reason: z.literal(T3_COMPUTER_OFFLINE_REASON),
+    botId: z.string().min(1),
+    botName: z.string(),
+  }),
+});
+
+export function offlineT3Computer(error: unknown) {
+  const parsed = offlineComputerError.safeParse(error);
+  if (parsed.success) {
+    const { botId, botName } = parsed.data.data;
+    return { botId, botName };
+  }
+}
+
 export const T3SessionRefSchema = z.object({
   environmentId: z
     .string()
@@ -71,6 +89,8 @@ export const BotT3SessionSchema = z.object({
   id: z.string(),
   title: z.string(),
   status: T3SessionStatusSchema,
+  stopped: z.boolean().optional(),
+  notStarted: z.boolean().optional(),
   startedAt: z.iso.datetime(),
   durationMs: z.number().int().nonnegative(),
   session: T3SessionRefSchema.nullable(),
@@ -80,6 +100,8 @@ export type BotT3Session = z.infer<typeof BotT3SessionSchema>;
 export const T3SessionPageSchema = z.object({
   title: z.string(),
   status: T3SessionStatusSchema,
+  stopped: z.boolean().optional(),
+  notStarted: z.boolean().optional(),
   botName: z.string(),
   startedAt: z.iso.datetime(),
   nextPosition: z.number().int().nonnegative().nullable(),
@@ -98,5 +120,6 @@ export type T3SessionInterruptInput = z.infer<typeof T3SessionInterruptInputSche
 export const T3SessionControlResultSchema = z.object({
   ok: z.literal(true),
   status: z.string(),
+  verificationPending: z.literal(true).optional(),
 });
 export type T3SessionControlResult = z.infer<typeof T3SessionControlResultSchema>;

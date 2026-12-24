@@ -1,17 +1,22 @@
 import { useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
-import type { T3SessionEntry, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
-import { t3SessionLink } from "@rakazo/contracts";
+import type { T3SessionPage, T3SessionRef } from "@rakazo/contracts";
+import { offlineT3Computer, t3SessionLink } from "@rakazo/contracts";
+import { createT3Timeline, t3SessionPhase } from "@rakazo/core";
 import { Button, cn, Input } from "@rakazo/ui-web";
 import { ExternalLink, Send, Square, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../lib/rpc";
 import { transcriptIsNearEnd } from "../lib/transcript-scroll";
+import { useT3SessionLabels } from "../lib/use-t3-session-labels";
+import { scheduleAdaptivePoll } from "../lib/visibility-poll";
 import { T3ActivityEntry, T3CommandGroup } from "./T3ActivityEntry";
 import { groupT3Activity } from "./t3-activity";
 
-const statusColor: Record<T3SessionPage["status"], string> = {
+const statusColor: Record<ReturnType<typeof t3SessionPhase>, string> = {
+  idle: "bg-muted-foreground",
+  stopped: "bg-muted-foreground",
   running: "bg-foreground",
   blocked: "bg-warning",
   completed: "bg-success",
@@ -21,17 +26,21 @@ const statusColor: Record<T3SessionPage["status"], string> = {
 export function T3SessionPanel({
   session,
   spaceId,
+  onOpenComputer,
   onClose,
 }: {
   session: T3SessionRef;
   spaceId: string;
+  onOpenComputer: (botId: string) => Promise<boolean>;
   onClose: () => void;
 }) {
   const { t, i18n } = useLingui();
   const { open, dialog } = useExternalLinkOpener();
   const titleId = useId();
   const [page, setPage] = useState<T3SessionPage>();
-  const [error, setError] = useState<"denied" | "connection">();
+  const [error, setError] = useState<
+    "denied" | "connection" | ReturnType<typeof offlineT3Computer>
+  >();
   const [retrying, setRetrying] = useState(false);
   const [steerInput, setSteerInput] = useState("");
   const [steering, setSteering] = useState(false);
@@ -45,11 +54,10 @@ export function T3SessionPanel({
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let idlePoll: ReturnType<typeof scheduleAdaptivePoll> | undefined;
     let inFlight = false;
     let rerunRequested = false;
-    let afterPosition = -1;
-    let finalSweep = false;
-    const entries = new Map<number, T3SessionEntry>();
+    const timeline = createT3Timeline();
     setError(undefined);
     setPage(undefined);
     setRetrying(false);
@@ -80,40 +88,32 @@ export function T3SessionPanel({
       let nextDelayMs: number | undefined;
       try {
         const next = await rpc.mcp.t3Session(
-          { environmentId, threadId, afterPosition },
+          { environmentId, threadId, afterPosition: timeline.afterPosition },
           { signal: controller.signal, context: { spaceId } },
         );
         if (controller.signal.aborted) return;
         setError(undefined);
-        for (const entry of next.entries) entries.set(entry.position, entry);
-        const timeline = [...entries.values()].sort((a, b) => a.position - b.position);
-        const live = next.status === "running" || next.status === "blocked";
-        if (live) finalSweep = false;
-        const skippedActive = timeline.find(
-          (entry) => entry.active && entry.position <= afterPosition,
-        );
-        const rewind = !live && !finalSweep && skippedActive;
-        const reconciling = Boolean(rewind || (finalSweep && next.nextPosition !== null));
+        const { page, reconciling, delay } = timeline.accept(next);
         setPage((previous) => ({
-          ...next,
-          status: reconciling ? (previous?.status ?? "running") : next.status,
-          entries: timeline,
+          ...page,
+          stopped: reconciling ? previous?.stopped : page.stopped,
+          status: reconciling ? (previous?.status ?? "running") : page.status,
         }));
-        if (rewind) {
-          // Re-read once before showing the terminal state, even if T3 still marks an item active.
-          finalSweep = true;
-          afterPosition = rewind.position - 1;
-          nextDelayMs = 0;
-        } else if (next.nextPosition !== null) {
-          afterPosition = next.nextPosition;
-          nextDelayMs = 0;
-        } else if (live) {
-          // An earlier command can finish after we have paged past it.
-          if (skippedActive) afterPosition = skippedActive.position - 1;
-          nextDelayMs = 2_500;
+        if (t3SessionPhase(page) === "idle" && delay) {
+          idlePoll ??= scheduleAdaptivePoll({
+            activeMs: delay,
+            refreshOnWakeIfStale: true,
+            onTick: () => void read(),
+          });
+        } else {
+          idlePoll?.dispose();
+          idlePoll = undefined;
+          nextDelayMs = delay;
         }
       } catch (cause) {
         if (controller.signal.aborted) return;
+        idlePoll?.dispose();
+        idlePoll = undefined;
         if (
           cause instanceof ORPCError &&
           (cause.code === "NOT_FOUND" ||
@@ -124,7 +124,9 @@ export function T3SessionPanel({
           setError("denied");
           return;
         }
-        setError("connection");
+        const computer = offlineT3Computer(cause);
+        if (computer) setPage(undefined);
+        setError(computer ?? "connection");
       } finally {
         inFlight = false;
         if (!controller.signal.aborted) {
@@ -150,6 +152,7 @@ export function T3SessionPanel({
     void read();
     return () => {
       retry.current = null;
+      idlePoll?.dispose();
       controller.abort();
       if (timer !== undefined) clearTimeout(timer);
     };
@@ -160,12 +163,10 @@ export function T3SessionPanel({
       scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [page]);
 
-  const labels = {
-    running: t`In progress`,
-    blocked: t`Blocked`,
-    completed: t`Completed`,
-    failed: t`Failed`,
-  };
+  const computer = typeof error === "object" ? error : undefined;
+  const phase = page && t3SessionPhase(page);
+  const live = phase === "running" || phase === "blocked";
+  const labels = useT3SessionLabels();
 
   const handleSteerSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -249,9 +250,9 @@ export function T3SessionPanel({
             >
               <span
                 aria-hidden="true"
-                className={cn("size-1.5 rounded-full", statusColor[page.status])}
+                className={cn("size-1.5 rounded-full", statusColor[t3SessionPhase(page)])}
               />
-              {labels[page.status]}
+              {labels[t3SessionPhase(page)]}
             </span>
             <span aria-hidden="true">·</span>
             <span dir="auto" className="min-w-0 truncate" title={page.botName}>
@@ -281,13 +282,30 @@ export function T3SessionPanel({
       {!page ? (
         <div className="grid flex-1 place-content-center gap-2 px-4 text-center text-sm text-muted-foreground">
           <p role="status">
-            {error === "denied"
-              ? t`You don’t have access to this T3 session.`
-              : error === "connection"
-                ? t`Could not refresh the T3 session.`
-                : t`Loading…`}
+            {computer ? (
+              <>
+                <bdi>{computer.botName}</bdi> · {t`Computer is not running.`}
+              </>
+            ) : error === "denied" ? (
+              t`You don’t have access to this T3 session.`
+            ) : error === "connection" ? (
+              t`Could not refresh the T3 session.`
+            ) : (
+              t`Loading…`
+            )}
           </p>
-          {error === "connection" ? (
+          {computer ? (
+            <Button
+              size="sm"
+              disabled={retrying}
+              onClick={async () => {
+                setRetrying(true);
+                if (await onOpenComputer(computer.botId)) retry.current?.();
+                else setRetrying(false);
+              }}
+            >{t`Open`}</Button>
+          ) : null}
+          {error === "connection" || computer ? (
             <Button size="sm" variant="ghost" disabled={retrying} onClick={() => retry.current?.()}>
               {retrying ? t`Loading…` : t`Retry`}
             </Button>
@@ -306,9 +324,7 @@ export function T3SessionPanel({
         <ol
           className={cn(
             "flex min-h-full flex-col gap-4",
-            (page?.status === "running" || page?.status === "blocked") &&
-              error !== "connection" &&
-              "justify-end",
+            live && error !== "connection" && "justify-end",
           )}
         >
           {page
@@ -353,7 +369,7 @@ export function T3SessionPanel({
               disabled={steering}
               className="h-8 min-w-0 flex-1"
             />
-            {page.status === "running" || page.status === "blocked" ? (
+            {live ? (
               <Button
                 type="button"
                 size="sm"

@@ -1810,6 +1810,14 @@ export function ShellPage() {
             pendingBotOrderRef.current === null
           )
             setBotOrderStatus(null);
+        } else {
+          // A pending reorder owns only the order. The server requires the latest membership.
+          const position = new Map(botsRef.current.map((bot, index) => [bot.id, index]));
+          const next = [...list].sort(
+            (a, b) => (position.get(a.id) ?? position.size) - (position.get(b.id) ?? position.size),
+          );
+          setBots(next);
+          if (pendingBotOrderRef.current) pendingBotOrderRef.current = reorderableBotIds(next);
         }
         setBotSections(sections);
         setGroups(groupList);
@@ -1834,15 +1842,7 @@ export function ShellPage() {
           return;
         }
         if (inNewChatRef.current) return;
-        const currentGroupId = routeGroupId.current;
-        if (currentGroupId) {
-          if (!groupList.some((group) => group.id === currentGroupId)) {
-            navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
-          }
-          return;
-        }
-        const currentBotId = routeBotId.current;
-        if (!currentBotId || !list.some((bot) => bot.id === currentBotId)) {
+        if (!hasThreadRoute(list, groupList, routeBotId.current, routeGroupId.current)) {
           navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
         }
       } finally {
@@ -3056,6 +3056,11 @@ export function ShellPage() {
         pendingBotOrderRef.current = null;
         const settleAnnouncement = pendingBotOrderAnnouncement.current;
         pendingBotOrderAnnouncement.current = null;
+        if (botIds.length < 2) {
+          settleAnnouncement?.(false);
+          setBotOrderStatus(null);
+          continue;
+        }
         try {
           await rpc.bots.reorder({ botIds });
           settleAnnouncement?.(true);
@@ -3095,9 +3100,7 @@ export function ShellPage() {
       sidebarAnnouncements.start(current.find((bot) => bot.id === sourceId)?.name ?? sourceId);
       sidebarAnnouncements.target(current.find((bot) => bot.id === targetId)?.name ?? targetId);
       pendingBotOrderAnnouncement.current = sidebarAnnouncements.accept();
-      pendingBotOrderRef.current = next
-        .filter((bot) => bot.chatAccess?.kind !== "member")
-        .map((bot) => bot.id);
+      pendingBotOrderRef.current = reorderableBotIds(next);
       void flushBotOrder();
     },
     [
@@ -5150,6 +5153,13 @@ export function ShellPage() {
   function closeNewChat() {
     const params = new URLSearchParams(searchParams);
     params.delete("new-chat");
+    if (initialBotsLoaded && !hasThreadRoute(bots, groups, botId, groupId)) {
+      navigate(
+        { pathname: firstThreadRoute(bots, groups), search: params.toString() },
+        { replace: true },
+      );
+      return;
+    }
     setSearchParams(params);
   }
 
@@ -7759,6 +7769,7 @@ export function ShellPage() {
             key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
+            onOpenComputer={openComputer}
             onClose={() => setPanel(null)}
           />
         ) : null}
@@ -9216,6 +9227,21 @@ export function ShellPage() {
 function privatePageSearch(params: URLSearchParams): string {
   const page = params.get(PAGE_PARAM);
   return page ? `?${new URLSearchParams({ [PAGE_PARAM]: page })}` : "";
+}
+
+function reorderableBotIds(bots: readonly Bot[]) {
+  return bots.filter((bot) => bot.chatAccess?.kind !== "member").map((bot) => bot.id);
+}
+
+function hasThreadRoute(
+  bots: readonly Pick<Bot, "id">[],
+  groups: readonly Pick<Group, "id">[],
+  botId: string | undefined,
+  groupId: string | undefined,
+): boolean {
+  return groupId
+    ? groups.some((group) => group.id === groupId)
+    : bots.some((bot) => bot.id === botId);
 }
 
 function firstThreadRoute(

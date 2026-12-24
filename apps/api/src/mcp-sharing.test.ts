@@ -247,6 +247,7 @@ describe("shared registered MCP settings", () => {
       allowedTools: [],
       revision: 2,
     });
+    expect(f.server).toMatchObject({ t3PolicyFrom: 1, t3PolicyThrough: 2 });
     const kept = await f.client.mcp.servers.setTools({
       id: f.server.id,
       revision: 2,
@@ -531,7 +532,13 @@ describe("shared registered MCP settings", () => {
     const { client, server, messages } = fixture();
     const approve = { botId: "bot-1", serverId: "server", threadId: "thread-bot-1", revision: 1 };
     await client.mcp.assignments.approve(approve);
-    expect(server).toMatchObject({ allowAllTools: true, allowedTools: [], revision: 2 });
+    expect(server).toMatchObject({
+      allowAllTools: true,
+      allowedTools: [],
+      revision: 2,
+      t3PolicyFrom: 1,
+      t3PolicyThrough: 2,
+    });
     expect(statuses(messages)).toEqual(["connected", "connected", "connected"]);
     await expect(client.mcp.assignments.approve(approve)).rejects.toMatchObject({
       code: "CONFLICT",

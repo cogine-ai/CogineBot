@@ -462,6 +462,13 @@ function AccountSettings() {
             accessibilityRole="button"
             chevron="right"
             disabled={pending}
+            onPress={() => router.push("/approvals")}
+            title={t("Approvals and permissions")}
+          />
+          <SettingsRow
+            accessibilityRole="button"
+            chevron="right"
+            disabled={pending}
             onPress={() => router.push("/models")}
             title={t("Models")}
           />

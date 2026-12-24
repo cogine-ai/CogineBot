@@ -59,6 +59,8 @@ import * as ComputerLifecycleModule from "./computer-lifecycle.js";
 import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import * as ComputerWorkspaceModule from "./computer-workspace.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
+import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import { DestinationEmulator } from "./destination-emulator.js";
 import type { ExecutorDeps } from "./executor.js";
 import {
@@ -2124,7 +2126,9 @@ describe("Run progress delivery", () => {
       },
     });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding", status: "registered" });
     const published = publication();
     const acquire = vi
       .spyOn(ComputerLifecycleModule, "acquireDedicatedScreenLeaseFence")
@@ -12297,7 +12301,7 @@ describe("watching T3 threads after a launch or send", () => {
     const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
     if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
     else {
-      record.mockResolvedValue("binding-1");
+      record.mockResolvedValue({ id: "binding-1", status: "registered" });
       if (recordResult === "retry")
         record.mockRejectedValueOnce(
           Object.assign(new Error("Database conflict"), { code: "P2034" }),
@@ -12340,6 +12344,207 @@ describe("watching T3 threads after a launch or send", () => {
     });
   });
 
+  it("arms first-send recovery before a Bot dispatch even when the receipt is lost", async () => {
+    const f = fixture({ name: "mcp__t3__t3_thread_send" });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    Object.assign(f.prisma, { t3ThreadBinding: { updateManyAndReturn: arm } });
+    const send = vi.fn();
+    f.execute.mockImplementationOnce(async function* (call) {
+      await call.beforeDispatch!();
+      await call.beforeDispatch!();
+      send();
+      yield { type: "error" as const, message: "receipt lost", uncertain: true };
+    });
+    f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+    await f.run();
+    expect(arm).toHaveBeenCalledOnce();
+    expect(arm).toHaveBeenCalledBefore(send);
+    expect(arm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          botId: f.runRecord.botId,
+          t3ThreadId: "prepared",
+          serverId: "server-t3",
+        }),
+      }),
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_interrupt", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_send", preDispatch: false, uncertain: false, released: false },
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: true, released: false },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "rollback",
+      released: false,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "committed",
+      released: true,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: false,
+      uncertain: true,
+      managed: "lost receipt",
+      released: false,
+    },
+  ])(
+    "releases a Bot $toolName only for a committed reservation rejected before dispatch (%#)",
+    async ({ toolName, preDispatch, uncertain, released, managed }) => {
+      const f = fixture({ name: `mcp__t3__${toolName}` });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
+      const reserve = vi
+        .fn()
+        .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        const check = call.beforeDispatch as ConnectorDispatchCheck;
+        if (managed) {
+          const tx = { actionApprovalRule: f.prisma.actionApprovalRule };
+          await check[dispatchTransaction]!(tx as unknown as DbModule.Prisma.TransactionClient);
+          expect(reserve).not.toHaveBeenCalled();
+        }
+        if (managed !== "rollback") await check();
+        yield {
+          type: "error",
+          message: "Request aborted",
+          ...(preDispatch && { preDispatch: true as const }),
+          uncertain,
+        };
+      });
+      const send = toolName === "t3_thread_send";
+      f.setCalls([
+        {
+          args: { threadId: "prepared", ...(send && { message: "Start" }) },
+          executionId: "call-1",
+        },
+      ]);
+      await f.run();
+      expect(reserve).toHaveBeenCalledTimes(managed === "rollback" ? 0 : 1);
+      expect(release).toHaveBeenCalledTimes(released ? 1 : 0);
+      if (released)
+        expect(release).toHaveBeenCalledWith({
+          where: expect.objectContaining({ id: "binding", controlSequence: 1 }),
+          data: send
+            ? expect.objectContaining({
+                controlLeaseUntil: null,
+                watching: false,
+                nextCheckAt: null,
+              })
+            : { controlLeaseUntil: null },
+        });
+    },
+  );
+
+  it.each([true, false])(
+    "retains recovery only for an uncertain T3 dispatch when the next check blocks (uncertain %s)",
+    async (uncertain) => {
+      const name = "mcp__t3__t3_thread_send";
+      const rules: ActionApprovalRule[] = [];
+      const f = fixture({ name, rules });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: arm, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        rules.push({ effect: "deny", matchKind: "tool", matchValue: name });
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "Blocked before completion", uncertain };
+        }
+      });
+      f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+      await f.run();
+      expect(arm).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledTimes(uncertain ? 0 : 1);
+      expect(f.results.at(-1)).toMatchObject(
+        uncertain ? { uncertain: true } : { code: "action_rule_blocked" },
+      );
+    },
+  );
+
+  it("disarms a prepared T3 send when delegated approval expires between admission and transport", async () => {
+    const name = "mcp__t3__t3_thread_send";
+    const f = fixture({
+      name,
+      readOnly: false,
+      rules: [{ effect: "require_approval", matchKind: "tool", matchValue: name }],
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const reserve = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    const release = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(f.prisma, {
+      t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+    });
+    f.tool.inputSchema = {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    };
+    const args = { threadId: "prepared", message: "Start" };
+    f.setCalls([{ args, executionId: "ask" }]);
+    await f.run();
+    expect(f.execute).not.toHaveBeenCalled();
+    const effect = f.effects[0]!;
+    Object.assign(effect, { status: "approved", requiresPeerApprovalRecheck: true });
+    const claim = vi
+      .spyOn(DbModule, "claimDelegatedApprovedEffect")
+      .mockImplementation(async () => {
+        effect.status = "executing";
+        return true;
+      });
+    const check = vi
+      .spyOn(DbModule, "recheckDelegatedApprovalDispatch")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    try {
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "The delegated action is no longer authorized." };
+        }
+      });
+      f.setCalls([{ args, executionId: "approved" }]);
+      await f.run();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            controlLeaseUntil: null,
+            watching: false,
+            nextCheckAt: null,
+          }),
+        }),
+      );
+      expect(f.results.at(-1)).toMatchObject({
+        error: "The delegated action is no longer authorized.",
+      });
+    } finally {
+      check.mockRestore();
+      claim.mockRestore();
+    }
+  });
+
   it("carries the verified owner correction claimed before the launch", async () => {
     const { calls } = await call("t3_thread_launch", "result", "ok", [
       {
@@ -12375,6 +12580,145 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.execute).toHaveBeenCalledOnce();
     expect(f.results).toEqual([receipt]);
   });
+
+  it.each([
+    ["registered", false],
+    ["pending", false],
+    ["untracked", false],
+    ["registered", true],
+    ["pending", true],
+  ] as const)(
+    "replays a %s T3 send without resending it (registration reply lost: %s)",
+    async (status, loseReply) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = {
+        connectorId: "mcp",
+        resourceId: "server-t3",
+        resourceRevision: 7,
+        toolName: "t3_thread_send",
+      };
+      const { spaceId, userId, botId, threadId } = f.runRecord;
+      const pending = status === "pending";
+      const completed: boolean[] = [];
+      let replyLost = false;
+      const save = vi.fn(async () => {
+        completed.push(f.effects.some((e) => e.status === "completed"));
+        if (status === "untracked") throw new Error("Registration unavailable");
+        return { id: "binding", updatedAt: new Date(), nextCheckAt: new Date() };
+      });
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        $transaction: async (callback: (tx: typeof f.prisma) => Promise<unknown>) => {
+          const committed = await callback(f.prisma);
+          if (loseReply && !replyLost && save.mock.calls.length) {
+            replyLost = true;
+            throw new Error("Registration reply lost after commit");
+          }
+          return committed;
+        },
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ id: "binding", runId: "prior", controlSequence: 1 }]),
+          updateMany: release,
+          findUnique: vi.fn().mockResolvedValue({
+            id: "binding",
+            spaceId,
+            userId,
+            botId,
+            threadId,
+            environmentId: "mac",
+            runId: "prior",
+            controlSequence: pending ? 2 : 1,
+            appliedControlSequence: pending ? 2 : 0,
+            stoppedAt: pending ? new Date() : null,
+          }),
+          update: save,
+          upsert: save,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        yield { type: "result" as const, data: receipt };
+      });
+      f.setCalls([{ args: { threadId: "t3-1", message: "Continue" }, executionId: "call-1" }]);
+      await f.run();
+      if (pending)
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              pendingSend: expect.objectContaining({ runId: "run-1" }),
+            }),
+          }),
+        );
+      const expected = pending
+        ? { receipt, verificationPending: true, note: expect.stringContaining("Do not resend") }
+        : status === "untracked"
+          ? { receipt, note: expect.stringContaining("could not register a wake") }
+          : receipt;
+      expect(replyLost).toBe(loseReply);
+      expect(f.results).toEqual([expected]);
+      if (loseReply)
+        expect(f.prisma.externalEffect.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              id: f.effects[0]!.id,
+              runId: f.runRecord.id,
+              spaceId,
+            }),
+          }),
+        );
+      expect(save).toHaveBeenCalledBefore(release);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      expect(completed).toEqual([false]);
+      expect(f.results).toEqual([expected, expected]);
+      expect(f.effects).toMatchObject([{ status: "completed", result: expected }]);
+    },
+  );
+
+  it.each([true, false])(
+    "checks the untracked T3 receipt after a write error (committed: %s)",
+    async (committed) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]),
+          updateMany: release,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        const update = f.prisma.externalEffect.updateMany.getMockImplementation()!;
+        f.prisma.externalEffect.updateMany.mockImplementationOnce(async (input) => {
+          if (committed) await update(input);
+          throw new Error("Receipt write not acknowledged");
+        });
+        yield { type: "result" as const, data: receipt };
+      });
+      // A receipt for a different thread cannot be watched.
+      f.setCalls([
+        { args: { threadId: "another-thread", message: "Continue" }, executionId: "call-1" },
+      ]);
+      await f.run();
+      const expected = committed
+        ? { receipt, note: expect.stringContaining("could not register a wake") }
+        : expect.objectContaining({ uncertain: true });
+      expect(f.results).toEqual([expected]);
+      expect(release).toHaveBeenCalledTimes(committed ? 1 : 0);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.results).toEqual([expected, expected]);
+    },
+  );
 
   it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
@@ -12421,7 +12765,9 @@ describe("shaping a Bot's T3 calls before they are sent", () => {
       lazy?: boolean;
     } = {},
   ) {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding-1", status: "registered" });
     const sent: ConnectorCall[] = [];
     const threadId = options.reviewThread ?? "t3-new";
     const respond = async function* (call: ConnectorCall) {
@@ -12532,7 +12878,15 @@ describe("stopping a T3 thread the Bot started", () => {
     const result = { structuredContent: { threadId: "t3-1", status: "interrupted" }, content: [] };
     const f = fixture({ name: "mcp__t3__t3_thread_interrupt" });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
-    f.execute.mockImplementation(async function* () {
+    const dispatch = { id: "binding", runId: "run-1", controlSequence: 7 };
+    Object.assign(f.prisma, {
+      t3ThreadBinding: {
+        updateManyAndReturn: vi.fn().mockResolvedValue([dispatch]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    });
+    f.execute.mockImplementation(async function* (call) {
+      await call.beforeDispatch!();
       yield outcome === "result"
         ? { type: "result" as const, data: result }
         : { type: "error" as const, message: "denied" };
@@ -12550,9 +12904,11 @@ describe("stopping a T3 thread the Bot started", () => {
     const { calls, f, result } = await interrupt();
     expect(calls).toHaveLength(1);
     expect(calls[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
       botId: f.runRecord.botId,
       serverId: "server-t3",
       toolName: "t3_thread_interrupt",
+      dispatch: { id: "binding", runId: "run-1", controlSequence: 7 },
       args: { threadId: "t3-1", runId: "run-1" },
       result,
     });

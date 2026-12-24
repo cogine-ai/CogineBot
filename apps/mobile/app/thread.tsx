@@ -118,6 +118,7 @@ import { ThreadComposer } from "../components/thread-composer";
 import { TimeSeparator } from "../components/time-separator";
 import { VoiceChatCard } from "../components/VoiceChatCard";
 import { WorkingIndicator } from "../components/WorkingIndicator";
+import { WorkProgress } from "../components/work-progress";
 import type {
   MobileBot,
   MobileGroup,
@@ -646,7 +647,7 @@ function Thread({
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
   const nativeHeaderHeight = useHeaderHeight();
-  const headerHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
+  const overlayHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const {
@@ -1191,6 +1192,8 @@ function Thread({
   const currentBot = botId ? mentionBots.find((bot) => bot.id === botId) : undefined;
   const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
   const canManageBot = !memberChat && Boolean(botId && (currentBot || snap?.botId === botId));
+  const showWork = !!botId && !groupId && !readOnly && canManageBot && !!snap && !showingSaved;
+  const headerHeight = showWork ? 0 : overlayHeight;
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
@@ -3555,6 +3558,11 @@ function Thread({
       keyboardVerticalOffset={Platform.OS === "android" ? nativeHeaderHeight : 0}
       style={{ flex: 1, backgroundColor: tokens.background, paddingHorizontal: 20 }}
     >
+      {showWork ? (
+        <View style={{ paddingTop: overlayHeight }}>
+          <WorkProgress botId={botId} />
+        </View>
+      ) : null}
       {error && error !== "platform_model_forbidden" ? (
         <Text style={{ color: tokens.mutedForeground, marginTop: headerHeight + 28 }}>
           {showingSaved ? t("Couldn't refresh — showing the last loaded messages.") : error}

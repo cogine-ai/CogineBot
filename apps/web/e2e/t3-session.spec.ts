@@ -211,6 +211,38 @@ for (const { colorScheme, idFormat, prompt, threadSegment } of [
     await panel.getByRole("button", { name: "Close panel" }).click();
     await expect(panel).toHaveAttribute("data-panel", "closed");
 
+    // A suspended computer needs an explicit action. Reopening the transcript must not boot it.
+    await page.route(
+      "**/rpc/mcp/t3Session",
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: {
+            json: {
+              defined: false,
+              code: "CONFLICT",
+              status: 409,
+              message: "Computer is not running.",
+              data: {
+                reason: "t3_computer_offline",
+                botId: activeBotId(page),
+                botName: "Developer",
+              },
+            },
+          },
+        }),
+      { times: 1 },
+    );
+    await link.click();
+    await expect(panel.getByRole("status")).toContainText("Computer is not running.");
+    await expect(panel.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+    await expect(panel.getByPlaceholder("Steer or follow up directly in T3…")).toHaveCount(0);
+    await captureScreenshot(page, testInfo, `t3-session-computer-offline-${colorScheme}`);
+    await panel.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(panel.getByRole("status")).toHaveText("Completed");
+    await panel.getByRole("button", { name: "Close panel" }).click();
+    await expect(panel).toHaveAttribute("data-panel", "closed");
+
     const other = await browser.newContext({
       baseURL: testInfo.project.use.baseURL,
       colorScheme,

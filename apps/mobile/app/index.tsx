@@ -33,6 +33,7 @@ import { HomeErrorState } from "../components/home-error-state";
 import { InboxContextMenu } from "../components/inbox-context-menu";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
+import { Chevron } from "../components/row-accessories";
 import { SectionNamePrompt } from "../components/section-name-prompt";
 import { WorkingIndicator } from "../components/WorkingIndicator";
 import { adoptDeviceTimezone } from "../lib/account-timezone";
@@ -164,7 +165,10 @@ function Home() {
   const [groups, setGroups] = useState<MobileGroup[]>([]);
   const [botSections, setBotSections] = useState<MobileBotSection[]>([]);
   const [spaces, setSpaces] = useState<MobileSpace[]>([]);
-  const [me, setMe] = useState<Pick<MobileMe, "userId" | "spaceId" | "name"> | null>(null);
+  const [me, setMe] = useState<Pick<
+    MobileMe,
+    "userId" | "spaceId" | "name" | "ticketBoardEnabled"
+  > | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadFailure, setLoadFailure] = useState<LoadFailureKind | null>(null);
   const [ready, setReady] = useState(false);
@@ -1422,6 +1426,35 @@ function Home() {
                 style={styles.recoveryAction}
               >
                 <Text style={styles.spaceTitle}>{t("Try again.")}</Text>
+              </Pressable>
+            ) : null}
+            {me?.ticketBoardEnabled === true &&
+            !loadFailure &&
+            !spaceRecoveryId &&
+            !activityMode &&
+            selectedSpaceId() === me.spaceId ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={spaceBusy}
+                accessibilityLabel={t("Task board")}
+                onPress={() => router.push("/board")}
+                style={({ pressed }) => ({
+                  minHeight: 46,
+                  marginVertical: 8,
+                  marginHorizontal: 16,
+                  borderRadius: 15,
+                  paddingHorizontal: 14,
+                  alignItems: "center",
+                  gap: 10,
+                  flexDirection: "row",
+                  backgroundColor: pressed ? native.fillPressed : native.fill,
+                })}
+              >
+                <NativeSymbol ios="rectangle.split.3x1" android="albums-outline" />
+                <Text style={{ flex: 1, color: native.label, fontSize: 16, fontWeight: "500" }}>
+                  {t("Task board")}
+                </Text>
+                <Chevron />
               </Pressable>
             ) : null}
             {activityMode && (activity.active.length > 0 || activity.recent.length > 0) ? (

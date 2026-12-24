@@ -271,6 +271,7 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(r1?.updatedBindingAt).toBeInstanceOf(Date);
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(sendSpy.mock.calls[0]![3]).toEqual({
+      retryUpdatedAt: r1?.updatedBindingAt,
       recordOwnerSteering: false,
       enforceApprovalPolicy: true,
     });

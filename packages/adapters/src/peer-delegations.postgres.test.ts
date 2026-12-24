@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import type { AgentRunRequest, ConnectorCall } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { BOT_MESSAGE_MAX_LENGTH, teammateResultPreview } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import { ActionRuleDispatchError } from "./connector-dispatch.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import type { ExecutorDeps } from "./executor.js";
 import { createRunExecutor } from "./executor.js";
@@ -20,7 +21,6 @@ import { createJobReconciler } from "./job-reconciler.js";
 import { NotifyOwnerDeduper, notifyOwnerFromTool } from "./notify-owner.js";
 import {
   describeOutstandingDelegations,
-  linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
   MAX_OUTSTANDING_DELEGATIONS,
@@ -31,8 +31,23 @@ import {
 } from "./peer-delegations.js";
 import { ScriptedAgentRuntime } from "./scripted-runtime.js";
 import { EncryptedSecretStore } from "./secrets.js";
-import { recordT3ThreadBinding } from "./t3-thread-binding.js";
-import { T3_WAKE_MAX_ATTEMPTS, t3WakeAttemptNonce, t3WakeNonce } from "./t3-thread-wake.js";
+import { createT3SessionController } from "./t3-session-control.js";
+import {
+  applyT3Observation,
+  beginT3Control,
+  finishT3Control,
+  loadT3ContinuationContext,
+  reconcileT3Send,
+  recordT3ThreadBinding,
+  recordT3ThreadStop,
+} from "./t3-thread-binding.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
+import {
+  T3_MAX_READ_ERRORS,
+  T3_WAKE_MAX_ATTEMPTS,
+  t3WakeAttemptNonce,
+  t3WakeNonce,
+} from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
 import { taskCatalogFromTool } from "./task-catalog.js";
 
@@ -604,6 +619,1437 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     },
   );
 
+  function registerT3Server(binding: { serverId: string; spaceId: string; userId: string }) {
+    return prisma.mcpServer.create({
+      data: {
+        id: binding.serverId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        name: "Test T3",
+        slug: "t3",
+        transport: "http",
+        revision: 7,
+      },
+    });
+  }
+
+  it.each([false, true])(
+    "receives an early T3 result on the first peer send (owner replied first: %s)",
+    async (overlap) => {
+      const f = await fixture();
+      const request = await f.start((await f.request()).id);
+      const binding = await f.binding(f.tester, {
+        status: "idle",
+        watching: false,
+        serverId: randomUUID(),
+      });
+      const server = await registerT3Server(binding);
+      const deps = {
+        ...f.deps,
+        events: { ...f.deps.events, append: vi.fn() },
+        serverRevision: server.revision,
+      };
+      const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
+      await finishT3Control(prisma, dispatch!, false);
+      const send = {
+        spaceId: f.spaceId,
+        userId: f.spaceId,
+        botId: binding.botId,
+        threadId: binding.threadId,
+        serverId: binding.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: binding.t3ThreadId },
+      };
+      const owner = overlap ? await beginT3Control(prisma, binding, "t3_thread_send") : undefined;
+      if (owner) await finishT3Control(prisma, owner, false);
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "push",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
+      const where = { id: binding.id };
+      const { wakeRunId } = await prisma.t3ThreadBinding.findUniqueOrThrow({ where });
+      expect(wakeRunId).toBeTruthy();
+      if (owner) {
+        await recordT3ThreadBinding(deps, {
+          ...send,
+          dispatch: owner,
+          result: { runId: "first", status: "running", messageId: "newer" },
+        });
+      }
+      expect(
+        await recordT3ThreadBinding(deps, {
+          ...send,
+          result: { runId: "first", status: "queued", messageId: "older" },
+          dispatch,
+          requestRunId: request.id,
+        }),
+      ).toEqual({ id: binding.id, status: "registered" });
+      expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where })).toMatchObject({
+        requestRunId: request.id,
+        wakeRunId,
+        messageId: overlap ? "newer" : "older",
+        appliedControlSequence: overlap ? 2 : 1,
+        terminalRunId: "first",
+      });
+      const wake = await prisma.run.findUniqueOrThrow({ where: { id: wakeRunId! } });
+      expect(wake.peerRequestRunId).toBe(request.id);
+      expect(await loadT3ContinuationContext(prisma, wake)).toMatchObject({
+        bindingId: binding.id,
+      });
+      await f.finish(request.id);
+      await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.");
+      await f.finish(wake.id);
+      await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Early result", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toContain("Early result");
+    },
+  );
+
+  describe("delayed peer receipts", () => {
+    async function peerSends() {
+      const f = await fixture();
+      const peer = await f.start((await f.request()).id);
+      const binding = await f.binding(f.tester, {
+        serverId: randomUUID(),
+        runId: "prior",
+        environmentId: "test",
+      });
+      const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() }, serverRevision: 7 };
+      const scope = {
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        botId: binding.botId,
+        threadId: binding.threadId,
+        serverId: binding.serverId,
+        args: { threadId: binding.t3ThreadId },
+      };
+      const state = () => prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } });
+      // T3 has accepted the operation. Its local registration can still finish out of order.
+      const dispatch = async (tool: "t3_thread_send" | "t3_thread_interrupt") => {
+        const call = await beginT3Control(prisma, binding, tool);
+        await finishT3Control(prisma, call!, false);
+        return call!;
+      };
+      const send = async (runId: string, requestRunId?: string, unbound = false) => {
+        const call = unbound ? undefined : await dispatch("t3_thread_send");
+        return () =>
+          recordT3ThreadBinding(deps, {
+            ...scope,
+            toolName: "t3_thread_send",
+            dispatch: call,
+            requestRunId,
+            sourceRunId: requestRunId ?? "owner",
+            result: { runId, status: "running", messageId: requestRunId ? "peer" : "owner" },
+          });
+      };
+      const stop = async (runId: string) =>
+        recordT3ThreadStop(deps, {
+          ...scope,
+          toolName: "t3_thread_interrupt",
+          dispatch: await dispatch("t3_thread_interrupt"),
+          result: { runId, status: "interrupted" },
+        });
+      return { f, peer, binding, deps, scope, state, send, stop };
+    }
+
+    it.each(["no_active_run", "completed"])(
+      "returns the original result when a stop arrives after completion (%s)",
+      async (status) => {
+        const { f, peer, binding, deps, scope, state, send } = await peerSends();
+        await (await send("first", peer.id))();
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+        const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
+        const runId = status === "completed" ? "first" : null;
+        await recordT3ThreadStop(deps, {
+          ...scope,
+          toolName: "t3_thread_interrupt",
+          dispatch,
+          args: { ...scope.args, ...(runId && { runId }) },
+          result: { structuredContent: { threadId: binding.t3ThreadId, runId, status } },
+        });
+        await finishT3Control(prisma, dispatch!, false);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        await applyT3Observation(deps, binding.id, {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        });
+        const wake = await f.finish((await state()).wakeRunId!);
+        await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+          continuationBindingId: binding.id,
+          outcome: { text: "Tests passed.", intent: "result" },
+        });
+        expect((await f.coderInbox()).map((item) => item.received?.text)).toEqual([
+          "Tests passed.",
+        ]);
+      },
+    );
+
+    it.each(["registered", "pending"])(
+      "suppresses late notices after recall without touching a %s successor",
+      async (status) => {
+        const { f, peer, state, send, stop } = await peerSends();
+        const late = await send("earlier", peer.id);
+        const successor = await send("successor");
+        if (status === "pending") expect(await stop("prior")).toBe(true);
+        expect(await successor()).toMatchObject({ status });
+        await f.finish(peer.id);
+        expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+          ok: true,
+          recalled: "detached",
+        });
+        const before = await state();
+        f.deps.events.notify.mockClear();
+        await Promise.all([late(), late()]);
+        expect(await state()).toEqual(before);
+        expect(await f.coderInbox()).toEqual([]);
+        expect(f.deps.events.notify).not.toHaveBeenCalled();
+        expect(
+          await prisma.message.count({
+            where: { threadId: peer.threadId, clientNonce: { startsWith: "t3-unverified:" } },
+          }),
+        ).toBe(0);
+      },
+    );
+
+    it.each([
+      ["live", "replacement"],
+      ["live", "disconnected"],
+      ["blocked", "replacement"],
+      ["blocked", "legacy"],
+      ["blocked", "previous connection"],
+      ["live", "policy only"],
+      ["blocked", "policy only"],
+      ["blocked", "original"],
+    ] as const)("checks the connection before adopting a %s watch (%s)", async (phase, change) => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      const original = await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      const where = { id: binding.serverId };
+      const current =
+        change === "replacement" || change === "policy only"
+          ? await prisma.mcpServer.update({
+              where,
+              data: {
+                revision: 8,
+                ...(change === "policy only"
+                  ? { t3PolicyFrom: 7, t3PolicyThrough: 8 }
+                  : { endpoint: "https://replacement.example.test" }),
+              },
+            })
+          : original;
+      deps.serverRevision = current.revision;
+      await (await send("shared"))();
+      if (phase === "blocked") {
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "running",
+            latestRunId: "shared",
+            activeRunId: "shared",
+            pending: { id: "confirm", kind: "approval", blocking: true, userOnly: false },
+            latestMessage: null,
+          },
+          {
+            serverRevision:
+              change === "legacy"
+                ? undefined
+                : change === "previous connection"
+                  ? 6
+                  : current.revision,
+          },
+        );
+      }
+      if (change === "disconnected") await prisma.mcpServer.delete({ where });
+      const before = await state();
+      expect(Boolean(before.wakeRunId)).toBe(phase === "blocked");
+      deps.serverRevision = original.revision;
+      await Promise.all([late(), late()]);
+      const adopted = change === "original" || change === "policy only";
+      if (before.wakeRunId) {
+        const wake = await prisma.run.findUniqueOrThrow({ where: { id: before.wakeRunId } });
+        expect(wake.peerRequestRunId).toBe(adopted ? peer.id : null);
+      }
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      if (adopted) {
+        expect(await state()).toMatchObject({
+          requestRunId: peer.id,
+          messageId: before.messageId,
+          nextCheckAt: before.nextCheckAt,
+          wakeRunId: before.wakeRunId,
+        });
+        expect(await f.coderInbox()).toEqual([]);
+      } else {
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      }
+      if (change === "disconnected") return;
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "shared",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: current.revision },
+      );
+      const terminal = await f.finish((await state()).wakeRunId!);
+      await returnDeferredPeerOutcome(f.deps, terminal, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Final report", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received).toMatchObject(
+        adopted ? { text: "Final report" } : { outcomeUnknown: true },
+      );
+    });
+
+    it.each(["active", "pending", "unbound", "in order"] as const)(
+      "keeps the first registered peer when two requests share one T3 run (%s)",
+      async (phase) => {
+        const { f, peer, binding, deps, state, send, stop } = await peerSends();
+        const server = await registerT3Server(binding);
+        const other = await f.start((await f.request("Check the other change")).id);
+        const first = await send("shared", peer.id, phase === "unbound");
+        const second = await send("shared", other.id);
+        const [accept, displaced, recipient, waiting] =
+          phase === "in order"
+            ? ([first, second, peer, other] as const)
+            : ([second, first, other, peer] as const);
+        if (phase === "pending") await stop("prior");
+        await accept();
+        const before = await state();
+        await Promise.all([displaced(), displaced()]);
+        expect(await state()).toEqual(before);
+        for (const request of [waiting, recipient]) {
+          await f.finish(request.id);
+          await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.", "status");
+        }
+        const early = await f.coderInbox();
+        expect(early).toHaveLength(1);
+        expect(early[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+        expect(early[0]?.run.sourceMessage?.replyToMessageId).toBe(waiting.collaborationMessageId);
+        if (phase === "pending") await reconcileT3Send(deps, before, async () => true);
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "completed",
+            latestRunId: "shared",
+            activeRunId: null,
+            pending: null,
+            latestMessage: null,
+          },
+          { serverRevision: server.revision },
+        );
+        const result = await f.finish((await state()).wakeRunId!);
+        await returnDeferredPeerOutcome(f.deps, result, f.tester.bot, {
+          continuationBindingId: binding.id,
+          outcome: { text: "Confirmed report", intent: "result" },
+        });
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(2);
+        expect(inbox[1]?.run.sourceMessage?.replyToMessageId).toBe(
+          recipient.collaborationMessageId,
+        );
+        expect(inbox[1]?.received?.text).toBe("Confirmed report");
+      },
+    );
+
+    it("returns an unknown result when a late peer joins an unreadable owner run", async () => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      await (await send("shared"))();
+      await prisma.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { errorCount: T3_MAX_READ_ERRORS - 1, nextCheckAt: null },
+      });
+      await pollT3Thread(
+        { ...deps, readThread: async () => ({ ok: false, reason: "Timed out" }) },
+        binding.id,
+      );
+      await f.finish((await state()).wakeRunId!);
+      await settleT3WakeDelivery(deps, binding.id);
+      const before = await state();
+      expect(before).toMatchObject({
+        runId: "shared",
+        watching: false,
+        stoppedAt: null,
+        status: "unverified",
+        requestRunId: null,
+      });
+      await Promise.all([late(), late()]);
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      expect(await state()).toEqual(before);
+    });
+
+    it("preserves both recipients when a shared run stops being readable before registration", async () => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      const other = await f.start((await f.request("Check the other change")).id);
+      await (await send("shared", other.id))();
+      await prisma.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { errorCount: T3_MAX_READ_ERRORS - 1, nextCheckAt: null },
+      });
+      await pollT3Thread(
+        { ...deps, readThread: async () => ({ ok: false, reason: "Timed out" }) },
+        binding.id,
+      );
+      const report = await f.finish((await state()).wakeRunId!);
+      await settleT3WakeDelivery(deps, binding.id);
+      const before = await state();
+      expect(before).toMatchObject({
+        watching: false,
+        status: "unverified",
+        requestRunId: other.id,
+      });
+      await Promise.all([late(), late()]);
+      for (const request of [peer, other]) {
+        await f.finish(request.id);
+        await returnBotMessageOutcome(f.deps, request, f.tester.bot, "Dispatched.", "status");
+      }
+      await returnDeferredPeerOutcome(f.deps, report, f.tester.bot, { outcome: null });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(2);
+      for (const request of [peer, other]) {
+        const entry = inbox.find(
+          ({ run }) => run.sourceMessage?.replyToMessageId === request.collaborationMessageId,
+        );
+        expect(entry?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      }
+      expect(await state()).toEqual(before);
+    });
+
+    async function displacedReport() {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      const server = await registerT3Server(binding);
+      const late = await send("first", peer.id);
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
+      const wake = await f.start((await state()).wakeRunId!);
+      const recipient = await f.start((await f.request("Check the other change")).id);
+      await (await send("second", recipient.id))();
+      const before = await state();
+      expect(await servedPeerRequest(prisma, wake, binding.id)).toBeUndefined();
+      await Promise.all([late(), late()]);
+      expect((await servedPeerRequest(prisma, wake, binding.id))?.request.id).toBe(peer.id);
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      return { f, peer, wake, recipient, state, before, reconciler };
+    }
+
+    it.each(["failed", "cancelled", "already deferred", "another task"] as const)(
+      "returns one outcome after a linked report fails (%s)",
+      async (scenario) => {
+        const { f, peer, wake, state, before, reconciler } = await displacedReport();
+        const other =
+          scenario === "another task" ? await f.binding(f.tester, { requestRunId: peer.id }) : null;
+        const finish = async () => {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        };
+        if (scenario === "already deferred") await finish();
+        await prisma.run.update({
+          where: { id: wake.id },
+          data: {
+            status: scenario === "cancelled" ? "cancelled" : "failed",
+            completedAt: new Date(),
+          },
+        });
+        await reconciler.reconcileOnce();
+        if (scenario !== "already deferred") await finish();
+        await reconciler.reconcileOnce();
+        if (other) {
+          expect(await f.coderInbox()).toEqual([]);
+          await prisma.t3ThreadBinding.update({
+            where: { id: other.id },
+            data: { watching: false },
+          });
+          const result = await f.startRun(f.tester, {
+            trigger: "cloud_agent",
+            peerRequestRunId: peer.id,
+          });
+          await f.finish(result.id);
+          await returnDeferredPeerOutcome(f.deps, result, f.tester.bot, {
+            outcome: { text: "Confirmed.", intent: "result" },
+          });
+        }
+        await reconciler.reconcileOnce();
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+        expect(inbox[0]?.received).toMatchObject(
+          other ? { text: "Confirmed." } : { intent: "result", outcomeUnknown: true },
+        );
+        expect(await state()).toEqual(before);
+      },
+    );
+
+    it.each(["failed", "cancelled"])(
+      "returns a saved report when the last displaced report is %s",
+      async (status) => {
+        const { f, peer, wake, state, before, reconciler } = await displacedReport();
+        const other = await f.startRun(f.tester, {
+          trigger: "cloud_agent",
+          peerRequestRunId: peer.id,
+          clientNonce: t3WakeNonce("other-binding", "terminal:other"),
+        });
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        await prisma.message.create({
+          data: {
+            threadId: peer.threadId,
+            runId: other.id,
+            seq: 701,
+            role: "bot",
+            blocks: [{ kind: "text", text: "Saved report." }],
+          },
+        });
+        await f.finish(other.id);
+        await reconciler.reconcileOnce();
+        expect(await f.coderInbox()).toEqual([]);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({
+          peerOutcomeText: "Saved report.",
+          botOutcomeReturnedAt: expect.any(Date),
+        });
+        await prisma.run.update({
+          where: { id: wake.id },
+          data: { status, completedAt: new Date() },
+        });
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+        expect(inbox[0]?.received).toMatchObject({ intent: "result", text: "Saved report." });
+        expect(inbox[0]?.received?.outcomeUnknown).not.toBe(true);
+        expect(await state()).toEqual(before);
+      },
+    );
+
+    it("keeps a started report linked after its watch moves to another peer", async () => {
+      const { f, peer, wake, recipient, state, before, reconciler } = await displacedReport();
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      expect(await f.coderInbox()).toEqual([]);
+      await prisma.message.create({
+        data: {
+          threadId: peer.threadId,
+          runId: wake.id,
+          seq: 701,
+          role: "bot",
+          blocks: [{ kind: "text", text: "Verified the first run." }],
+        },
+      });
+      await f.finish(wake.id);
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toBe("Verified the first run.");
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+      expect(await state()).toEqual(before);
+      expect((await state()).requestRunId).toBe(recipient.id);
+    });
+
+    async function completedPeerSend(scenario: string) {
+      const { f, peer, binding, deps, state, send, stop } = await peerSends();
+      let server = await registerT3Server(binding);
+      const late = await send("first", peer.id);
+      if (scenario === "replacement" || scenario === "policy only") {
+        server = await prisma.mcpServer.update({
+          where: { id: binding.serverId },
+          data: {
+            revision: 8,
+            ...(scenario === "policy only"
+              ? { t3PolicyFrom: 7, t3PolicyThrough: 8 }
+              : { endpoint: "https://replacement.example.test" }),
+          },
+        });
+      }
+      if (scenario !== "early") await (await send("first"))();
+      await applyT3Observation(
+        deps,
+        binding.id,
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        },
+        { serverRevision: server.revision },
+      );
+      if (scenario === "retry") {
+        await prisma.run.update({
+          where: { id: (await state()).wakeRunId! },
+          data: { status: "failed", completedAt: new Date() },
+        });
+        await settleT3WakeDelivery(deps, binding.id, new Date(Date.now() + 60 * 60_000));
+      }
+      const wake = (await state()).wakeRunId!;
+      await f.finish(wake);
+      if (scenario !== "no report") {
+        await prisma.message.create({
+          data: {
+            threadId: peer.threadId,
+            runId: wake,
+            seq: 701,
+            role: "bot",
+            blocks: [{ kind: "text", text: "Verified the first run." }],
+          },
+        });
+      }
+      expect(await settleT3WakeDelivery(deps, binding.id)).toBe("settled");
+      expect(await state()).toMatchObject({ terminalRunId: "first", wakeRunId: null });
+      if (scenario === "replaced") await (await send("second"))();
+      if (scenario === "pending successor") {
+        const next = await send("second");
+        expect(await stop("first")).toBe(true);
+        expect(await next()).toMatchObject({ status: "pending" });
+      }
+      const before = await state();
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      return { f, peer, deps, state, late, before, wake, reconciler };
+    }
+
+    it.each([true, false])(
+      "keeps an observed run separate when a newer send is refused (verified report: %s)",
+      async (verified) => {
+        const { f, peer, deps, state, late, wake, reconciler } = await completedPeerSend("early");
+        if (!verified) {
+          await prisma.run.update({ where: { id: wake }, data: { t3WakeServerRevision: null } });
+        }
+        const binding = await state();
+        const next = await beginT3Control(prisma, binding, "t3_thread_send");
+        await applyT3Observation(
+          deps,
+          binding.id,
+          {
+            source: "read",
+            status: "running",
+            latestRunId: "external",
+            activeRunId: "external",
+            pending: null,
+            latestMessage: null,
+          },
+          { serverRevision: deps.serverRevision },
+        );
+        await finishT3Control(prisma, next!, true);
+        const before = await state();
+        expect(before).toMatchObject({ runId: "external", appliedControlSequence: 0 });
+        await Promise.all([late(), late()]);
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          ...(verified ? { text: "Verified the first run." } : { outcomeUnknown: true }),
+        });
+      },
+    );
+
+    it.each([
+      "settled",
+      "early",
+      "replaced",
+      "pending successor",
+      "retry",
+      "recalled",
+      "no report",
+      "deferred",
+      "policy only",
+    ] as const)(
+      "returns the matching completed wake to a late peer exactly once (%s)",
+      async (scenario) => {
+        const { f, peer, state, late, before, reconciler } = await completedPeerSend(scenario);
+        if (scenario === "deferred") {
+          await f.finish(peer.id);
+          await prisma.run.update({
+            where: { id: peer.id },
+            data: { botOutcomeReturnedAt: new Date() },
+          });
+        }
+        await Promise.all([late(), late()]);
+        if (scenario !== "deferred") {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+        }
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        if (scenario === "recalled") {
+          expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject(
+            { ok: true, recalled: "detached" },
+          );
+        }
+        await reconciler.reconcileOnce();
+        await late();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        const inbox = await f.coderInbox();
+        if (scenario === "recalled") {
+          expect(inbox).toEqual([]);
+          return;
+        }
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          ...(scenario === "no report"
+            ? { outcomeUnknown: true, text: expect.stringContaining("outcome is unknown") }
+            : { text: "Verified the first run." }),
+        });
+        expect(
+          await prisma.message.count({
+            where: { threadId: peer.threadId, clientNonce: { startsWith: "t3-unverified:" } },
+          }),
+        ).toBe(0);
+      },
+    );
+
+    it.each([
+      "older",
+      "claimed",
+      "steered",
+      "replacement",
+      "previous connection",
+      "legacy",
+      "disconnected",
+    ] as const)("never borrows a terminal report marked %s for a late peer", async (scenario) => {
+      const { f, peer, state, late, before, wake, reconciler } = await completedPeerSend(scenario);
+      if (scenario === "disconnected") {
+        await prisma.mcpServer.delete({ where: { id: before.serverId } });
+      } else if (scenario !== "replacement") {
+        const change = {
+          older: { createdAt: new Date(peer.createdAt.getTime() - 1) },
+          claimed: { peerRequestRunId: "another-request" },
+          steered: { receivedOutsideMessage: true },
+          "previous connection": { t3WakeServerRevision: 6 },
+          legacy: { t3WakeServerRevision: null },
+        };
+        await prisma.run.update({ where: { id: wake }, data: change[scenario] });
+      }
+      await late();
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      await reconciler.reconcileOnce();
+      expect(await state()).toEqual(before);
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received).toMatchObject({
+        intent: "result",
+        outcomeUnknown: true,
+        text: expect.stringContaining("outcome is unknown"),
+      });
+    });
+
+    it.each([
+      ["reading messages", "replacement"],
+      ["resolving target", "replacement"],
+      ["reading messages", "settled"],
+      ["resolving target", "settled"],
+    ] as const)(
+      "honors late registration while the return worker is %s (%s)",
+      async (phase, scenario) => {
+        const { f, peer, state, late, before, reconciler } = await completedPeerSend(scenario);
+        await f.finish(peer.id);
+        // Let registration commit between the initial snapshot and the delivery lock.
+        const register = vi.fn(late);
+        const worker = prisma.$extends({
+          query: {
+            message: {
+              async findMany({ args, query }) {
+                if (phase === "reading messages" && !register.mock.calls.length) await register();
+                return query(args);
+              },
+            },
+            bot: {
+              async findMany({ args, query }) {
+                if (phase === "resolving target" && !register.mock.calls.length) await register();
+                return query(args);
+              },
+            },
+          },
+        });
+        await returnBotMessageOutcome(
+          { ...f.deps, prisma: worker as unknown as PrismaClient },
+          peer,
+          f.tester.bot,
+          "Dispatched.",
+          "status",
+        );
+        expect(register).toHaveBeenCalledTimes(1);
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          ...(scenario === "replacement"
+            ? { outcomeUnknown: true, text: expect.stringContaining("outcome is unknown") }
+            : { text: "Verified the first run." }),
+        });
+      },
+    );
+
+    it.each([
+      ["active", "registered"],
+      ["orphaned", "registered"],
+      ["recalled", "registered"],
+      ["waiting elsewhere", "registered"],
+      ["active", "pending"],
+      ["orphaned", "pending"],
+      ["recalled", "pending"],
+      ["waiting elsewhere", "pending"],
+    ] as const)(
+      "keeps a request that is %s separate from a %s successor",
+      async (phase, status) => {
+        const { f, peer, state, send, stop } = await peerSends();
+        const late = await send("earlier", peer.id);
+        const successor = await send("successor");
+        if (status === "pending") expect(await stop("prior")).toBe(true);
+        expect(await successor()).toMatchObject({ status });
+        const current = await state();
+        expect(current).toMatchObject(
+          status === "pending"
+            ? { runId: "prior", pendingSend: { runId: "successor" }, watching: false }
+            : { runId: "successor", requestRunId: null, watching: true },
+        );
+        if (phase !== "active") {
+          const other = await f.binding(f.tester, {
+            requestRunId: peer.id,
+            runId: "other",
+            watching: true,
+          });
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+          expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+          if (phase === "orphaned" || phase === "recalled") {
+            await prisma.message.create({
+              data: {
+                threadId: peer.threadId,
+                runId: peer.id,
+                seq: 701,
+                role: "bot",
+                clientNonce: "user-progress:dispatched",
+                blocks: [{ kind: "text", text: "Dispatched." }],
+              },
+            });
+            await prisma.t3ThreadBinding.update({
+              where: { id: other.id },
+              data: { watching: false, requestRunId: null },
+            });
+          }
+        }
+        f.deps.events.notify.mockClear();
+        expect(await late()).toBeUndefined();
+        expect(await state()).toEqual(current);
+        expect(f.deps.events.notify).toHaveBeenCalledWith(f.tester.thread.id, expect.any(Number));
+        if (phase === "active") {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "");
+        }
+        if (phase === "recalled") {
+          expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject(
+            {
+              ok: true,
+              recalled: "detached",
+            },
+          );
+        }
+        const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+        await reconciler.reconcileOnce();
+        await late();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(current);
+        if (phase === "waiting elsewhere" || phase === "recalled")
+          expect(await f.coderInbox()).toEqual([]);
+        else {
+          const inbox = await f.coderInbox();
+          expect(inbox).toHaveLength(1);
+          expect(inbox[0]?.received).toMatchObject({
+            intent: "result",
+            outcomeUnknown: true,
+            text: expect.stringContaining("outcome is unknown"),
+          });
+        }
+        expect((await f.receipt()).block).toMatchObject({
+          deliveryStatus: phase === "waiting elsewhere" ? "waiting_peer" : "completed",
+        });
+      },
+    );
+
+    async function delayed(ownerFirst = false, inFlightRun?: string) {
+      const { f, peer, binding, deps, scope, state, send, stop } = await peerSends();
+      const register = await send("next", peer.id);
+      const owner = ownerFirst && (await send("next"));
+      expect(await stop("prior")).toBe(true);
+      const inFlight = inFlightRun ? await send(inFlightRun) : undefined;
+      if (owner) expect(await owner()).toEqual({ id: binding.id, status: "pending" });
+      const ownerSnapshot = owner ? await state() : undefined;
+      expect(await register()).toEqual({ id: binding.id, status: "pending" });
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+      expect(await f.coderInbox()).toEqual([]);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      f.deps.events.notify.mockClear();
+      return {
+        f,
+        peer,
+        binding,
+        deps,
+        scope,
+        state,
+        send,
+        stop,
+        register,
+        ownerSnapshot,
+        inFlight,
+      };
+    }
+
+    it.each(["send", "launch"])(
+      "keeps the pending return when a late %s names another run",
+      async (tool) => {
+        const { f, deps, scope, state, inFlight } = await delayed(
+          false,
+          tool === "send" ? "other" : undefined,
+        );
+        const pending = await state();
+        const registered =
+          tool === "send"
+            ? await inFlight!()
+            : await recordT3ThreadBinding(deps, {
+                ...scope,
+                toolName: "t3_thread_launch",
+                result: { threadId: scope.args.threadId, runId: "other" },
+              });
+        expect(registered).toBeUndefined();
+        expect(await state()).toEqual(pending);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        if (tool === "send") {
+          expect(f.deps.events.notify).toHaveBeenCalledExactlyOnceWith(
+            f.tester.thread.id,
+            expect.any(Number),
+          );
+        } else expect(f.deps.events.notify).not.toHaveBeenCalled();
+      },
+    );
+
+    async function expectUnknownOutcome(f: Awaited<ReturnType<typeof fixture>>) {
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      await reconciler.reconcileOnce();
+      await reconciler.reconcileOnce();
+      const receipt = await f.receipt();
+      expect(receipt.block).toMatchObject({ deliveryStatus: "completed" });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(receipt.id);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+    }
+
+    it.each([true, false])(
+      "accounts for an accepted send when another run is current (deferred: %s)",
+      async (deferred) => {
+        const { f, peer, binding, deps, state, send, stop } = await peerSends();
+        const register = await send("next", peer.id);
+        await stop("prior");
+        await register();
+        const saved = await state();
+        expect(saved.pendingSend).toMatchObject({ runId: "next" });
+        const finish = async () => {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        };
+        if (deferred) await finish();
+        await registerT3Server(binding);
+        await prisma.mcpServer.update({
+          where: { id: binding.serverId },
+          data: { allowAllTools: true },
+        });
+        const { verifySend } = createT3SessionController({
+          ...deps,
+          connector: {
+            async *execute(call: ConnectorCall) {
+              await call.beforeDispatch?.();
+              yield {
+                type: "result",
+                data: {
+                  thread: { threadId: binding.t3ThreadId, status: "running", activeRunId: "other" },
+                },
+              };
+            },
+          },
+        });
+        await reconcileT3Send(deps, saved, verifySend);
+        await reconcileT3Send(deps, saved, verifySend);
+        expect(await state()).toMatchObject({ watching: false, pendingSend: null, runId: "prior" });
+        if (!deferred) await finish();
+        await expectUnknownOutcome(f);
+      },
+    );
+
+    it("settles an explicit stop without sending an automatic result", async () => {
+      const { f, peer, state, stop } = await delayed();
+      expect(await stop("next")).toBe(true);
+      expect((await state()).pendingSend).toBeNull();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+        collaborationStatus: "completed",
+      });
+      expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
+      expect(await f.coderInbox()).toEqual([]);
+    });
+
+    it("honors a narrower Bot scope when a verification read reaches transport", async () => {
+      const { deps, binding, state } = await delayed();
+      const { spaceId, userId, botId, serverId, t3ThreadId } = binding;
+      await prisma.mcpServer.create({
+        data: {
+          id: serverId,
+          spaceId,
+          userId,
+          name: "Test T3",
+          slug: "t3",
+          transport: "http",
+          revision: 7,
+          enabled: true,
+          allowAllTools: true,
+        },
+      });
+      const dispatched = vi.fn();
+      const { verifySend } = createT3SessionController({
+        ...deps,
+        connector: {
+          async *execute(call: ConnectorCall) {
+            if (call.route?.resourceRevision === 7) {
+              await prisma.mcpServer.update({
+                where: { id: serverId },
+                data: { revision: 8, botScope: "selected", t3PolicyFrom: 7, t3PolicyThrough: 8 },
+              });
+            }
+            await call.beforeDispatch?.();
+            dispatched(call.route?.resourceRevision);
+            yield {
+              type: "result",
+              data: { thread: { threadId: t3ThreadId, status: "running", activeRunId: "next" } },
+            };
+          },
+        },
+      });
+      await reconcileT3Send(deps, await state(), verifySend);
+      expect(dispatched).not.toHaveBeenCalled();
+      expect(await state()).toMatchObject({ watching: false, pendingSend: { runId: "next" } });
+      await prisma.botMcpServer.create({ data: { spaceId, userId, botId, serverId } });
+      await reconcileT3Send(deps, await state(), verifySend);
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(8);
+      expect(await state()).toMatchObject({ watching: true, runId: "next", pendingSend: null });
+    });
+
+    it.each(["missing", "disabled", "replaced"])(
+      "notifies the original chat once when the connection is %s before verification",
+      async (change) => {
+        const { f, deps, binding, state } = await delayed();
+        if (change !== "missing")
+          await prisma.mcpServer.create({
+            data: {
+              id: binding.serverId,
+              spaceId: binding.spaceId,
+              userId: binding.userId,
+              name: "Test T3",
+              slug: "t3",
+              transport: "http",
+              revision: change === "disabled" ? 7 : 8,
+              enabled: change !== "disabled",
+              t3PolicyFrom: 7,
+              t3PolicyThrough: 7,
+              allowAllTools: true,
+            },
+          });
+        const execute = vi.fn();
+        const { verifySend } = createT3SessionController({ ...deps, connector: { execute } });
+        const pending = await state();
+        await reconcileT3Send(deps, pending, verifySend);
+        await reconcileT3Send(deps, pending, verifySend);
+        expect(execute).not.toHaveBeenCalled();
+        expect(await state()).toMatchObject({
+          status: "unverified",
+          pendingSend: null,
+          nextCheckAt: null,
+          watching: false,
+        });
+        const warnings = await prisma.message.findMany({
+          where: { threadId: binding.threadId, role: "bot" },
+          select: { blocks: true },
+        });
+        expect(
+          warnings.filter((row) => JSON.stringify(row.blocks).includes("outcome is unknown")),
+        ).toHaveLength(1);
+        expect(f.deps.events.notify).toHaveBeenCalledWith(binding.threadId, expect.any(Number));
+        await expectUnknownOutcome(f);
+      },
+    );
+
+    it("ends tracking once after repeated policy denials without replaying or stopping the remote run", async () => {
+      const { f, deps, state, send } = await delayed();
+      const deny = async () => {
+        throw new ActionRuleDispatchError("T3 read denied");
+      };
+      const binding = await state();
+      await reconcileT3Send(deps, binding, deny);
+      await expect(send("later")).rejects.toThrow("in progress");
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      const retry = await state();
+      expect(retry).toMatchObject({ errorCount: 1, pendingSend: binding.pendingSend });
+      await reconcileT3Send(deps, retry, deny);
+      await reconcileT3Send(deps, retry, deny);
+      expect(await state()).toMatchObject({
+        status: "unverified",
+        pendingSend: null,
+        nextCheckAt: null,
+        watching: false,
+      });
+      await expectUnknownOutcome(f);
+      const notices = await prisma.message.findMany({
+        where: { threadId: binding.threadId, role: "bot" },
+        select: { blocks: true },
+      });
+      expect(
+        notices.filter((m) => JSON.stringify(m.blocks).includes("Tracking stopped.")),
+      ).toHaveLength(1);
+      expect(f.deps.events.notify).toHaveBeenCalledWith(binding.threadId, expect.any(Number));
+      expect(await (await send("later"))()).toMatchObject({ status: "registered" });
+    });
+
+    it.each(["queued", "unreachable", "confirmed"] as const)(
+      "bounds a pending send while honoring the final authorized read (%s)",
+      async (outcome) => {
+        const { f, deps, state, send } = await delayed();
+        const pending = await state();
+        const verify = vi.fn(async () => {
+          if (outcome === "unreachable") throw new Error("Timed out");
+          return undefined;
+        });
+        const registeredAt = Date.now();
+        const now = vi.spyOn(Date, "now");
+        try {
+          now.mockReturnValue(registeredAt + 14 * 60_000);
+          await reconcileT3Send(deps, pending, verify);
+          await expect(send("later")).rejects.toThrow("in progress");
+          expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+          const retry = await state();
+          expect(retry.errorCount).toBe(0);
+          now.mockReturnValue(registeredAt + 16 * 60_000);
+          if (outcome === "confirmed") {
+            await reconcileT3Send(deps, retry, async () => true);
+            expect(await state()).toMatchObject({
+              watching: true,
+              runId: "next",
+              pendingSend: null,
+            });
+            expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+            return;
+          }
+          await reconcileT3Send(deps, retry, verify);
+          await reconcileT3Send(deps, retry, verify);
+          expect(await state()).toMatchObject({
+            status: "unverified",
+            pendingSend: null,
+            nextCheckAt: null,
+            watching: false,
+          });
+          await expectUnknownOutcome(f);
+          const notices = await prisma.message.findMany({
+            where: { threadId: pending.threadId, role: "bot" },
+            select: { blocks: true },
+          });
+          const warnings = notices.filter((m) =>
+            JSON.stringify(m.blocks).includes("Tracking stopped."),
+          );
+          expect(warnings).toHaveLength(1);
+          expect(JSON.stringify(warnings)).toContain("outcome is unknown");
+          expect(f.deps.events.notify).toHaveBeenCalledWith(pending.threadId, expect.any(Number));
+          expect(await (await send("later"))()).toMatchObject({ status: "registered" });
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
+    it("restores verification after an inconclusive read breaks a series of policy denials", async () => {
+      const { f, deps, state } = await delayed();
+      const deny = async () => {
+        throw new ActionRuleDispatchError("T3 read denied");
+      };
+      await reconcileT3Send(deps, await state(), deny);
+      await reconcileT3Send(deps, await state(), async () => undefined);
+      await reconcileT3Send(deps, await state(), deny);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(await reconcileT3Send(deps, await state(), async () => true)).toMatchObject({
+        status: "registered",
+      });
+      expect(await state()).toMatchObject({ watching: true, pendingSend: null, errorCount: 0 });
+    });
+
+    it("carries the wait into a same-run owner send despite a stale verifier", async () => {
+      const { f, peer, deps, state, inFlight } = await delayed(false, "next");
+      await reconcileT3Send(deps, await state(), async () => {
+        await inFlight!();
+        return false;
+      });
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        requestRunId: peer.id,
+        pendingSend: null,
+      });
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(f.deps.events.notify).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      "keeps the same-run return only across tool-only edits (%s)",
+      async (toolsOnly) => {
+        const { f, peer, binding, deps, inFlight, state } = await delayed(false, "next");
+        await prisma.mcpServer.create({
+          data: {
+            id: binding.serverId,
+            spaceId: binding.spaceId,
+            userId: binding.userId,
+            slug: "t3",
+            name: "Test T3",
+            transport: "http",
+            revision: 8,
+            t3PolicyFrom: 7,
+            t3PolicyThrough: toolsOnly ? 8 : 7,
+          },
+        });
+        deps.serverRevision = 8;
+        const pending = await state();
+        const result = await inFlight!();
+        if (toolsOnly) {
+          expect(result?.status).toBe("registered");
+          expect(await state()).toMatchObject({ requestRunId: peer.id, pendingSend: null });
+        } else {
+          expect(result).toBeUndefined();
+          expect(await state()).toEqual(pending);
+        }
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      },
+    );
+
+    it.each(["pending", "stopped", "superseded", "new send", "launch"])(
+      "keeps a recalled request detached from a late receipt (%s)",
+      async (path) => {
+        const { f, peer, deps, scope, state, send, register } = await delayed(true);
+        const receipt = await f.receipt();
+        expect(await recallBotRequest(f.deps, f.coder.bot, receipt.id)).toMatchObject({
+          ok: true,
+          recalled: "detached",
+        });
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+          collaborationStatus: "completed",
+        });
+        if (path !== "pending") {
+          await reconcileT3Send(deps, await state(), async () => path !== "stopped");
+        }
+        if (path === "launch") {
+          await recordT3ThreadBinding(deps, {
+            ...scope,
+            toolName: "t3_thread_launch",
+            requestRunId: peer.id,
+            result: { threadId: scope.args.threadId, runId: "later" },
+          });
+        } else if (path === "new send") {
+          await (await send("later", peer.id))();
+        } else {
+          await register();
+        }
+        const saved = await state();
+        expect(saved.requestRunId).toBeNull();
+        if (path === "pending" || path === "stopped") {
+          expect(saved.pendingSend).toMatchObject({
+            runId: "next",
+            messageId: path === "pending" ? "owner" : "peer",
+          });
+          expect(saved.pendingSend).not.toHaveProperty("requestRunId");
+          await reconcileT3Send(deps, saved, async () => true);
+        }
+        expect(await state()).toMatchObject({
+          watching: true,
+          requestRunId: null,
+          runId: path === "new send" || path === "launch" ? "later" : "next",
+        });
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        expect(await f.coderInbox()).toEqual([]);
+      },
+    );
+
+    it("keeps a late launch visible to the executing Bot without reviving the peer", async () => {
+      const { f, peer, deps, scope } = await delayed();
+      expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+        ok: true,
+        recalled: "detached",
+      });
+      const launch = {
+        ...scope,
+        toolName: "t3_thread_launch",
+        args: { environmentId: "test" },
+        requestRunId: peer.id,
+        result: { threadId: "fresh", runId: "later" },
+      };
+      expect(
+        await recordT3ThreadBinding(deps, { ...launch, threadId: f.coder.thread.id }),
+      ).toBeUndefined();
+      const id = (await recordT3ThreadBinding(deps, launch))?.id;
+      expect(id).toBeTruthy();
+      expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        watching: true,
+        threadId: scope.threadId,
+        requestRunId: null,
+        runId: "later",
+      });
+    });
+
+    it("does not reattach a recalled request when verification succeeds", async () => {
+      const { f, deps, state } = await delayed();
+      expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+        ok: true,
+        recalled: "detached",
+      });
+      await reconcileT3Send(deps, await state(), async () => true);
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        requestRunId: null,
+        pendingSend: null,
+      });
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    });
+
+    it.each(["next", "following"])("retires a confirmed peer watch stopped on %s", async (id) => {
+      const { f, binding, deps, state, stop } = await delayed();
+      await reconcileT3Send(deps, await state(), async () => true);
+      await stop(id);
+      if (id === "following") {
+        expect((await state()).watching).toBe(true);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        await applyT3Observation(deps, binding.id, {
+          source: "read",
+          status: "interrupted",
+          latestRunId: id,
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        });
+      }
+      expect((await state()).watching).toBe(false);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await f.coderInbox()).toHaveLength(0);
+    });
+
+    it("preserves a wait still served by a second thread", async () => {
+      const { f, peer, deps, state } = await delayed();
+      await f.binding(f.tester, { requestRunId: peer.id });
+      await reconcileT3Send(deps, await state(), async () => false);
+      expect((await state()).pendingSend).toBeNull();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(f.deps.events.notify).not.toHaveBeenCalled();
+    });
+
+    it("adopts the late peer address without overwriting the owner's pending cursor", async () => {
+      const { f, peer, binding, deps, state, ownerSnapshot } = await delayed(true);
+      // The owner read began before the peer supplied its return address.
+      expect(await reconcileT3Send(deps, ownerSnapshot!, async () => true)).toEqual({
+        id: binding.id,
+        status: "pending",
+      });
+      const saved = await state();
+      expect(saved).toMatchObject({
+        watching: false,
+        runId: "prior",
+        pendingSend: { runId: "next", messageId: "owner", requestRunId: peer.id },
+      });
+      await reconcileT3Send(deps, saved, async () => true);
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        messageId: "owner",
+        requestRunId: peer.id,
+      });
+      await applyT3Observation(deps, binding.id, {
+        source: "read",
+        status: "completed",
+        latestRunId: "next",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      });
+      const wake = await f.finish((await state()).wakeRunId!);
+      expect(wake.peerRequestRunId).toBe(peer.id);
+      await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Confirmed", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toBe("Confirmed");
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+    });
+  });
+
   async function reusePeerThread(otherWork?: "another-thread" | "queued-wake" | "running-wake") {
     const f = await fixture();
     const first = await f.start((await f.request()).id);
@@ -739,14 +2185,9 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   it("returns a teammate's verdict when its own T3 work ends, not when it dispatches", async () => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
-    const t3 = await f.binding(f.tester);
     const served = await servedPeerRequest(prisma, delivery);
     expect(served).toMatchObject({ requesterId: f.coder.bot.id, deferred: false });
-    await linkT3BindingToPeerRequest(prisma, {
-      bindingId: t3.id,
-      botId: f.tester.bot.id,
-      requestRunId: delivery.id,
-    });
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
 
     await f.finish(delivery.id);
     await expect(

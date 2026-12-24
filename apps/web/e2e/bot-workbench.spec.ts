@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Bot, ScratchpadItem } from "@rakazo/contracts";
+import type { Bot, HoldingListItem, ScratchpadItem } from "@rakazo/contracts";
 import { GAZE_BOT_COLORS, GAZE_SHAPE_KEYS } from "@rakazo/core";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
@@ -225,4 +225,29 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await page.getByRole("button", { name: "Replay today" }).click();
   await page.getByRole("button", { name: "Back to live" }).click();
   await expect(target.getByText("Pin messages")).toBeVisible();
+});
+
+test("Bots shows a stopped session instead of a failed run", async ({ page }, testInfo) => {
+  await signup(page, `desks-session-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Review the release notes";
+  await rpc(page, "scratchpad/create", { botId, title });
+  const rows = await rpc<HoldingListItem[]>(page, "holdings/list", { botId });
+  const item = rows.find((row) => row.title === title);
+  if (!item) throw new Error("Missing release task");
+  item.t3Session = {
+    id: "review",
+    title: "Release review",
+    status: "failed",
+    stopped: true,
+    startedAt: new Date().toISOString(),
+    durationMs: 1000,
+    session: null,
+  };
+  await page.route("**/rpc/holdings/list", (route) => route.fulfill({ json: { json: rows } }));
+  await page.getByTestId("bot-workbench").click();
+  await page.getByRole("button", { name: title }).click();
+  await expect(page.getByRole("complementary")).toContainText("T3 · Release review · Stopped");
+  await captureScreenshot(page, testInfo, "bot-workbench-stopped-session");
 });

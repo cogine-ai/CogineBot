@@ -201,7 +201,7 @@ export function eligibleCloudComputer(
     | "stopRequestedAt"
     | "state"
   > & { providerRef?: string | null },
-  context: AdapterContext,
+  context: Pick<AdapterContext, "botId" | "spaceId" | "userId">,
   options?: { sandboxKind?: string },
 ) {
   const supportedKind =
