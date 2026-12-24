@@ -41,10 +41,9 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { lockActiveMembership } from "../active-membership.js";
 import {
-  connectPendingMcpApprovals,
   dismissMcpServerApprovals,
+  reconcileMcpServerApprovals,
   resolveMcpApprovalCards,
-  revertConnectedMcpApprovals,
 } from "../mcp-approval.js";
 import type { McpMaterialUpdate, McpSecretMaterial } from "../mcp-material.js";
 import {
@@ -883,15 +882,13 @@ export function createMcpRoutes({
                   },
                 },
               });
-              const seqs =
-                row.enabled && hasMcpTools(row)
-                  ? await connectPendingMcpApprovals(tx, context.actor, { serverId: row.id })
-                  : await revertConnectedMcpApprovals(
-                      onboardingDeps,
-                      context.actor,
-                      { serverId: row.id, status: "pending" },
-                      tx,
-                    );
+              const seqs = await reconcileMcpServerApprovals(tx, context.actor, {
+                serverId: row.id,
+                enabled: row.enabled,
+                hasTools: hasMcpTools(row),
+                botScope: row.botScope === "selected" ? "selected" : "all",
+                allowedBotIds: row.assignments.map((assignment) => assignment.botId),
+              });
               const before = new Set(mcpToolNames(existing.allowedTools));
               const after = new Set(mcpToolNames(row.allowedTools));
               const botScopeChanged =
@@ -1377,20 +1374,35 @@ export function createMcpRoutes({
                         userId: context.actor.userId,
                       },
                     });
-                  const seqs = replaceCredentials
-                    ? await dismissMcpServerApprovals(onboardingDeps, context.actor, updated.id, tx)
-                    : current.enabled === updated.enabled
-                      ? []
-                      : updated.enabled && hasMcpTools(updated)
-                        ? await connectPendingMcpApprovals(tx, context.actor, {
-                            serverId: updated.id,
+                  let seqs: Awaited<ReturnType<typeof dismissMcpServerApprovals>> = [];
+                  if (replaceCredentials) {
+                    seqs = await dismissMcpServerApprovals(
+                      onboardingDeps,
+                      context.actor,
+                      updated.id,
+                      tx,
+                    );
+                  } else if (current.enabled !== updated.enabled) {
+                    const allowedAssignments =
+                      updated.botScope === "selected"
+                        ? await tx.botMcpServer.findMany({
+                            where: {
+                              serverId: updated.id,
+                              spaceId: context.actor.spaceId,
+                              userId: context.actor.userId,
+                              bot: { archivedAt: null },
+                            },
+                            select: { botId: true },
                           })
-                        : await revertConnectedMcpApprovals(
-                            onboardingDeps,
-                            context.actor,
-                            { serverId: updated.id, status: "pending" },
-                            tx,
-                          );
+                        : [];
+                    seqs = await reconcileMcpServerApprovals(tx, context.actor, {
+                      serverId: updated.id,
+                      enabled: updated.enabled,
+                      hasTools: hasMcpTools(updated),
+                      botScope: updated.botScope === "selected" ? "selected" : "all",
+                      allowedBotIds: allowedAssignments.map((assignment) => assignment.botId),
+                    });
+                  }
                   let credentialAction: ReturnType<typeof remoteStaticCredentialChange>;
                   if (
                     current.endpoint !== null &&

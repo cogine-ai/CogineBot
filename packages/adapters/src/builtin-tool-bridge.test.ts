@@ -324,5 +324,19 @@ describe("built-in tool bridge", () => {
       skills?: unknown;
     };
     expect(otherGroup.skills).toBeUndefined();
+
+    // Catalogs larger than 200 skills remain fully searchable before results are capped.
+    const largeCatalog = Array.from({ length: 225 }, (_, index) => ({
+      id: `skill-${index}`,
+      name: index === 215 ? "Needle Deployment Runbook" : `Routine Skill ${index}`,
+      description: index === 215 ? "Unique marker alpha-215-zeta" : `Standard procedure ${index}`,
+      source: "user",
+    }));
+    const deepMatch = findTools(
+      deferred,
+      { group: "skills", query: "alpha-215-zeta" },
+      largeCatalog,
+    ) as { skills?: Array<{ skillId: string }> };
+    expect(deepMatch.skills?.map((item) => item.skillId)).toEqual(["skill-215"]);
   });
 });

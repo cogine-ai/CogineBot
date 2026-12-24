@@ -222,7 +222,6 @@ export interface FindToolSkillMatch {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII and C1 controls in untrusted skill labels
 const SKILL_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 const MAX_BROWSE_SKILLS = 20;
-const MAX_INDEXED_SKILLS = 200;
 
 function sanitizeSkillLabel(value: string, maxChars: number): string {
   const cleaned = value.replace(SKILL_CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").trim();
@@ -242,7 +241,7 @@ function toSkillMatch(skill: DiscoverableSkillSummary): FindToolSkillMatch {
 
 function buildSkillDiscoveryEntries(skills: readonly DiscoverableSkillSummary[]) {
   const skillByWireName = new Map<string, DiscoverableSkillSummary>();
-  const pseudoTools: ConnectorTool[] = skills.slice(0, MAX_INDEXED_SKILLS).map((skill, index) => {
+  const pseudoTools: ConnectorTool[] = skills.map((skill, index) => {
     const cleanName = sanitizeSkillLabel(skill.name, 80);
     const cleanDesc = sanitizeSkillLabel(skill.description, 280);
     const wireName = `skill__${index}__${cleanName}`;

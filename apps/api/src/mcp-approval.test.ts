@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   connectPendingMcpApprovals,
   dismissMcpServerApprovals,
+  reconcileMcpServerApprovals,
   resolveMcpApprovalCards,
   revertConnectedMcpApprovals,
 } from "./mcp-approval.js";
@@ -414,5 +415,50 @@ describe("resolveMcpApprovalCards", () => {
       threadId: "other-thread",
     });
     expect(tx.message.update).not.toHaveBeenCalled();
+  });
+
+  it("reconciles pending and connected cards per bot when botScope restricts visibility", async () => {
+    const rows = [
+      {
+        id: "msg-allowed",
+        seq: 1,
+        botId: "bot-allowed",
+        threadId: "t-allowed",
+        thread: { botId: "bot-allowed" },
+        blocks: [{ kind: "mcp_approval", name: "A", serverId: "srv-a", status: "pending" }],
+      },
+      {
+        id: "msg-excluded",
+        seq: 2,
+        botId: "bot-excluded",
+        threadId: "t-excluded",
+        thread: { botId: "bot-excluded" },
+        blocks: [{ kind: "mcp_approval", name: "A", serverId: "srv-a", status: "connected" }],
+      },
+    ];
+    const { actor, tx } = fixture([]);
+    tx.message.findMany = vi.fn(async () => rows);
+
+    const seqs = await reconcileMcpServerApprovals(tx as never, actor, {
+      serverId: "srv-a",
+      enabled: true,
+      hasTools: true,
+      botScope: "selected",
+      allowedBotIds: ["bot-allowed"],
+    });
+
+    expect(seqs).toHaveLength(2);
+    expect(tx.message.update).toHaveBeenCalledWith({
+      where: { id: "msg-allowed" },
+      data: {
+        blocks: [{ kind: "mcp_approval", name: "A", serverId: "srv-a", status: "connected" }],
+      },
+    });
+    expect(tx.message.update).toHaveBeenCalledWith({
+      where: { id: "msg-excluded" },
+      data: {
+        blocks: [{ kind: "mcp_approval", name: "A", serverId: "srv-a", status: "pending" }],
+      },
+    });
   });
 });
