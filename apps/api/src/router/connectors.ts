@@ -286,6 +286,8 @@ function mcpServerDto(
     allowServerGuidance?: boolean;
     approvedGuidanceHash?: string | null;
     observedGuidanceHash?: string | null;
+    botScope?: string;
+    assignments?: ReadonlyArray<{ botId: string }>;
     allowAllTools: boolean;
     allowedTools: unknown;
     revision: number;
@@ -330,6 +332,11 @@ function mcpServerDto(
     verbatimResults: row.verbatimResults ?? false,
     allowServerGuidance: row.allowServerGuidance ?? false,
     guidanceChanged: isGuidanceChanged(row),
+    botScope: row.botScope === "selected" ? "selected" : "all",
+    botIds:
+      row.botScope === "selected"
+        ? (row.assignments ?? []).map((assignment) => assignment.botId)
+        : [],
     allowAllTools: row.allowAllTools,
     allowedTools: mcpToolNames(row.allowedTools),
     revision: row.revision,
@@ -551,6 +558,13 @@ export function createMcpRoutes({
       list: authed.mcp.servers.list.handler(async ({ context }) => {
         const rows = await deps.prisma.mcpServer.findMany({
           where: { spaceId: context.actor.spaceId, userId: context.actor.userId },
+          include: {
+            assignments: {
+              where: { bot: { archivedAt: null } },
+              select: { botId: true },
+              orderBy: { botId: "asc" },
+            },
+          },
           orderBy: [{ name: "asc" }, { createdAt: "asc" }],
         });
         const secretIds = rows.flatMap((row) => (row.secretId ? [row.secretId] : []));
@@ -751,6 +765,13 @@ export function createMcpRoutes({
                   spaceId: context.actor.spaceId,
                   userId: context.actor.userId,
                 },
+                include: {
+                  assignments: {
+                    where: { bot: { archivedAt: null } },
+                    select: { botId: true },
+                    orderBy: { botId: "asc" },
+                  },
+                },
               });
               if (!existing) throw new IsolationError();
               await lockActivePluginChild(tx, existing, context.actor);
@@ -770,6 +791,36 @@ export function createMcpRoutes({
                   message:
                     "Refresh tools from the server before enabling server instructions & workflows",
                 });
+              }
+              const existingBotScope = existing.botScope === "selected" ? "selected" : "all";
+              const nextBotScope = input.botScope ?? existingBotScope;
+              const existingBotIds = (existing.assignments ?? []).map((a) => a.botId).sort();
+              let nextBotIds = existingBotIds;
+              const botScopeInputProvided =
+                input.botScope !== undefined || input.botIds !== undefined;
+              if (botScopeInputProvided) {
+                if (nextBotScope === "all") {
+                  nextBotIds = [];
+                } else {
+                  const requestedIds = [...new Set(input.botIds ?? existingBotIds)].sort();
+                  if (requestedIds.length > 0) {
+                    const ownedBots = await tx.bot.findMany({
+                      where: {
+                        id: { in: requestedIds },
+                        spaceId: context.actor.spaceId,
+                        userId: context.actor.userId,
+                        archivedAt: null,
+                      },
+                      select: { id: true },
+                    });
+                    if (ownedBots.length !== requestedIds.length) {
+                      throw new ORPCError("BAD_REQUEST", {
+                        message: "One or more selected Bots are not available in this space.",
+                      });
+                    }
+                  }
+                  nextBotIds = requestedIds;
+                }
               }
               const updated = await tx.mcpServer.updateMany({
                 where: {
@@ -791,6 +842,7 @@ export function createMcpRoutes({
                     : !nextAllowServerGuidance
                       ? { observedGuidanceHash: null }
                       : {}),
+                  ...(botScopeInputProvided ? { botScope: nextBotScope } : {}),
                   revision: { increment: 1 },
                 },
               });
@@ -798,11 +850,37 @@ export function createMcpRoutes({
                 throw new ORPCError("CONFLICT", {
                   message: "MCP server changed; reload its tool settings",
                 });
+              if (botScopeInputProvided) {
+                await tx.botMcpServer.deleteMany({
+                  where: {
+                    serverId: existing.id,
+                    spaceId: context.actor.spaceId,
+                    userId: context.actor.userId,
+                  },
+                });
+                if (nextBotScope === "selected" && nextBotIds.length > 0) {
+                  await tx.botMcpServer.createMany({
+                    data: nextBotIds.map((botId) => ({
+                      spaceId: context.actor.spaceId,
+                      userId: context.actor.userId,
+                      serverId: existing.id,
+                      botId,
+                    })),
+                  });
+                }
+              }
               const row = await tx.mcpServer.findFirstOrThrow({
                 where: {
                   id: existing.id,
                   spaceId: context.actor.spaceId,
                   userId: context.actor.userId,
+                },
+                include: {
+                  assignments: {
+                    where: { bot: { archivedAt: null } },
+                    select: { botId: true },
+                    orderBy: { botId: "asc" },
+                  },
                 },
               });
               const seqs =
@@ -816,10 +894,15 @@ export function createMcpRoutes({
                     );
               const before = new Set(mcpToolNames(existing.allowedTools));
               const after = new Set(mcpToolNames(row.allowedTools));
+              const botScopeChanged =
+                existingBotScope !== nextBotScope ||
+                existingBotIds.length !== nextBotIds.length ||
+                existingBotIds.some((id, index) => id !== nextBotIds[index]);
               const policyChanged =
                 existing.allowAllTools !== row.allowAllTools ||
                 existing.allowServerGuidance !== row.allowServerGuidance ||
                 existing.approvedGuidanceHash !== row.approvedGuidanceHash ||
+                botScopeChanged ||
                 (!row.allowAllTools &&
                   (before.size !== after.size || [...before].some((name) => !after.has(name))));
               return {
@@ -1245,6 +1328,13 @@ export function createMcpRoutes({
                         revision: { increment: 1 },
                         ...(stored ? { secretId: stored.id } : clearing ? { secretId: null } : {}),
                       },
+                      include: {
+                        assignments: {
+                          where: { bot: { archivedAt: null } },
+                          select: { botId: true },
+                          orderBy: { botId: "asc" },
+                        },
+                      },
                     })
                     .catch((error: unknown) => {
                       if (
@@ -1441,11 +1531,19 @@ export function createMcpRoutes({
           }),
           deps.prisma.mcpServer.findMany({
             where: { spaceId: context.actor.spaceId, userId: context.actor.userId },
+            include: { assignments: { select: { botId: true } } },
             orderBy: { createdAt: "asc" },
           }),
         ]);
         return bots.flatMap((bot) =>
-          servers.filter(hasMcpTools).map((server) => sharedMcpAssignmentDto(server, bot.id)),
+          servers
+            .filter(hasMcpTools)
+            .filter(
+              (server) =>
+                server.botScope !== "selected" ||
+                (server.assignments ?? []).some((assignment) => assignment.botId === bot.id),
+            )
+            .map((server) => sharedMcpAssignmentDto(server, bot.id)),
         );
       }),
       list: authed.mcp.assignments.list.handler(async ({ context, input }) => {
@@ -1460,9 +1558,17 @@ export function createMcpRoutes({
         if (!bot) throw new IsolationError();
         const servers = await deps.prisma.mcpServer.findMany({
           where: { spaceId: context.actor.spaceId, userId: context.actor.userId },
+          include: { assignments: { select: { botId: true } } },
           orderBy: { createdAt: "asc" },
         });
-        return servers.filter(hasMcpTools).map((server) => sharedMcpAssignmentDto(server, bot.id));
+        return servers
+          .filter(hasMcpTools)
+          .filter(
+            (server) =>
+              server.botScope !== "selected" ||
+              (server.assignments ?? []).some((assignment) => assignment.botId === bot.id),
+          )
+          .map((server) => sharedMcpAssignmentDto(server, bot.id));
       }),
       approve: authed.mcp.assignments.approve.handler(async ({ context, input }) => {
         if (input.revision === undefined)
@@ -1500,9 +1606,20 @@ export function createMcpRoutes({
                   userId: context.actor.userId,
                   enabled: true,
                 },
+                include: {
+                  assignments: { where: { botId: input.botId }, select: { botId: true } },
+                },
               }),
             ]);
             if (!bot || !server) throw new IsolationError();
+            if (
+              server.botScope === "selected" &&
+              !(server.assignments ?? []).some((assignment) => assignment.botId === input.botId)
+            ) {
+              throw new ORPCError("FORBIDDEN", {
+                message: "This MCP server is restricted to other Bots in this space.",
+              });
+            }
             if (server.revision !== input.revision)
               throw new ORPCError("CONFLICT", {
                 message: "MCP server changed; open its shared settings",

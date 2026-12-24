@@ -859,6 +859,8 @@ export const ZH_MESSAGES: Record<string, string> = {
     "服务端说明与工作流当前未开启。请在网页端预览并启用。",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "服务端说明或工作流已变更，已暂停读取。请在网页端复核并重新批准，或关闭开关后保存。",
+  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
+    "已限制为仅部分 Bot 可用。请在网页端调整可见 Bot 范围。",
   Language: "语言",
   "Live update settings": "实时更新设置",
   "Live working status": "实时工作状态",

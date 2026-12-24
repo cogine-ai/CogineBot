@@ -749,14 +749,25 @@ describe("recent turn images follow model vision", () => {
     expect(request.tools.some((tool) => tool.route?.connectorId === "mcp")).toBe(false);
     expect(request.verbatimMcpServers).toEqual({ ids: ["mcp-research"], slugs: ["research"] });
     expect(prisma.mcpServer.findMany).toHaveBeenCalledExactlyOnceWith({
-      where: { userId: "user-1", spaceId: "space-1", enabled: true, verbatimResults: true },
+      where: {
+        userId: "user-1",
+        spaceId: "space-1",
+        enabled: true,
+        verbatimResults: true,
+        OR: [
+          { botScope: "all" },
+          { botScope: "selected", assignments: { some: { botId: "bot-1" } } },
+        ],
+      },
       select: {
         id: true,
         slug: true,
+        botScope: true,
         allowAllTools: true,
         allowedTools: true,
         verbatimResults: true,
         installId: true,
+        assignments: { where: { botId: "bot-1" }, select: { botId: true } },
       },
     });
   });

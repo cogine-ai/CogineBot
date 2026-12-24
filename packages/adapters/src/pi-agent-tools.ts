@@ -761,6 +761,7 @@ function toAgentTool(
             const found = findTools(
               names ? deferred.filter((entry) => names.has(entry.name)) : deferred,
               args,
+              host.request.availableSkills,
             );
             return { content: [{ type: "text", text: JSON.stringify(found) }], details: found };
           }

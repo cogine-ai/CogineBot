@@ -389,6 +389,20 @@ function hasAllowedTools(
   );
 }
 
+function serverVisibleToBot(
+  server: Partial<Pick<McpServer, "botScope">> & {
+    assignments?: ReadonlyArray<{ botId: string }>;
+  },
+  botId: string | undefined,
+  allowSystemProbe = false,
+): boolean {
+  if (server.botScope === undefined || server.botScope === "all") return true;
+  if (server.botScope !== "selected") return false;
+  if (allowSystemProbe && !botId) return true;
+  if (!botId) return false;
+  return Boolean(server.assignments?.some((assignment) => assignment.botId === botId));
+}
+
 function unavailableTool(server: McpServer): ConnectorTool {
   return {
     name: `mcp__${server.slug}__unavailable`,
@@ -599,9 +613,17 @@ export class McpConnector implements ConnectorProvider {
         spaceId: context.spaceId,
         userId: context.userId,
         enabled: true,
+        OR: [
+          { botScope: "all" },
+          { botScope: "selected", assignments: { some: { botId: context.botId } } },
+        ],
+      },
+      include: {
+        assignments: { where: { botId: context.botId }, select: { botId: true } },
       },
     });
     const eligible = servers
+      .filter((server) => serverVisibleToBot(server, context.botId))
       .filter(hasAllowedTools)
       .filter((server) =>
         permitsCloud(cloudRegistration(this.options.cloud, context), server, context),
@@ -1192,11 +1214,19 @@ export class McpConnector implements ConnectorProvider {
         userId: context.userId,
         enabled: true,
       },
+      ...(context.botId
+        ? {
+            include: {
+              assignments: { where: { botId: context.botId }, select: { botId: true } },
+            },
+          }
+        : {}),
     });
     const statusOnly = call.route.toolName === UNAVAILABLE_ROUTE;
     const isGuidanceCall = MCP_GUIDANCE_ROUTES.has(call.route.toolName);
     if (
       !server ||
+      !serverVisibleToBot(server, context.botId, t3Origin !== undefined) ||
       !permitsCloud(cloudRegistration(this.options.cloud, context), server, context, {
         name: call.route.toolName,
         args: call.args,
@@ -1396,9 +1426,17 @@ export class McpConnector implements ConnectorProvider {
                 userId: context.userId,
                 enabled: true,
               },
+              ...(context.botId
+                ? {
+                    include: {
+                      assignments: { where: { botId: context.botId }, select: { botId: true } },
+                    },
+                  }
+                : {}),
             });
             if (
               !current?.enabled ||
+              !serverVisibleToBot(current, context.botId, t3Origin !== undefined) ||
               current.revision !== call.route!.resourceRevision ||
               (isGuidanceCall
                 ? !current.allowServerGuidance || isGuidanceChanged(current)

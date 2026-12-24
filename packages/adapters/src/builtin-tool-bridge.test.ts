@@ -275,4 +275,54 @@ describe("built-in tool bridge", () => {
       describeToolActivity(USE_TOOL, { name: "create_space", arguments: { name: "Finance" } }),
     ).toBe("Creating space: Finance");
   });
+
+  it("discovers matching skills alongside deferred tools via findTools (CJK + group='skills')", () => {
+    const { deferred } = partitionTools(ownerChat);
+    const skills = [
+      {
+        id: "skill-feishu",
+        name: "飞书多维表格指南",
+        description: "如何创建和更新飞书多维表格记录与字段",
+        source: "plugin",
+      },
+      {
+        id: "skill-k8s",
+        name: "Kubernetes Rollout",
+        description: "Safe canary deployment steps for production clusters",
+        source: "user",
+      },
+    ];
+    const queried = findTools(deferred, { query: "飞书 多维表格" }, skills) as {
+      tools: unknown[];
+      skills?: Array<{ skillId: string; name: string; invoke: string }>;
+    };
+    expect(queried.skills?.[0]).toMatchObject({
+      skillId: "skill-feishu",
+      name: "飞书多维表格指南",
+    });
+    expect(queried.skills?.[0]?.invoke).toContain("skill_read");
+
+    const browsed = findTools(deferred, { group: "skills" }, skills) as {
+      tools: Array<{ name: string }>;
+      group?: string;
+      skillsTotalCount?: number;
+      skills?: Array<{ skillId: string }>;
+    };
+    expect(browsed.group).toBe("skills");
+    expect(browsed.tools.map((item) => item.name)).toContain("skill_create");
+    expect(browsed.skillsTotalCount).toBe(2);
+    expect(browsed.skills?.map((item) => item.skillId)).toEqual(["skill-feishu", "skill-k8s"]);
+
+    // Scoped group="skills" + query filters skills instead of dumping unfiltered catalog.
+    const filtered = findTools(deferred, { group: "skills", query: "Kubernetes" }, skills) as {
+      skills?: Array<{ skillId: string }>;
+    };
+    expect(filtered.skills?.map((item) => item.skillId)).toEqual(["skill-k8s"]);
+
+    // Unrelated group queries do not leak skills.
+    const otherGroup = findTools(deferred, { group: "schedules", query: "Kubernetes" }, skills) as {
+      skills?: unknown;
+    };
+    expect(otherGroup.skills).toBeUndefined();
+  });
 });

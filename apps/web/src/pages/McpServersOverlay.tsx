@@ -577,6 +577,15 @@ export function McpServersOverlay({
                               <Trans>Guidance changed · Review</Trans>
                             </span>
                           ) : null}
+                          {server.botScope === "selected" ? (
+                            <span className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                              {(server.botIds?.length ?? 0) === 1 ? (
+                                <Trans>1 Bot only</Trans>
+                              ) : (
+                                <Trans>{server.botIds?.length ?? 0} Bots only</Trans>
+                              )}
+                            </span>
+                          ) : null}
                         </div>
                         <Badge variant="secondary" className="uppercase">
                           {server.transport.replace("_", " ")}

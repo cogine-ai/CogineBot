@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   ActionApprovalRule,
+  McpBotScope,
   McpDiscoveredTool,
   McpServer,
   McpServerCapabilities,
@@ -110,6 +111,11 @@ function ToolAccessEditor({
   );
   const [capabilities, setCapabilities] = useState<McpServerCapabilities | null>(null);
   const [reapproveGuidance, setReapproveGuidance] = useState(false);
+  const [botScope, setBotScope] = useState<McpBotScope>(server.botScope ?? "all");
+  const [selectedBotIds, setSelectedBotIds] = useState<string[]>(server.botIds ?? []);
+  const [spaceBots, setSpaceBots] = useState<Array<{ id: string; name: string }>>([]);
+  const [loadingBots, setLoadingBots] = useState(false);
+  const [botsError, setBotsError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,8 +142,11 @@ function ToolAccessEditor({
     t`Could not load approval rules — refresh before changing per-tool approvals.`,
   );
   rulesLoadErrorRef.current = t`Could not load approval rules — refresh before changing per-tool approvals.`;
+  const botsLoadErrorRef = useRef(t`Could not load Bots in this space.`);
+  botsLoadErrorRef.current = t`Could not load Bots in this space.`;
 
   const hasListTools = typeof rpc.mcp?.servers?.listTools === "function";
+  const hasBotsList = typeof rpc.bots?.list === "function";
   const hasApprovalRules =
     Boolean(server.slug) &&
     typeof rpc.approvalRules?.list === "function" &&
@@ -216,6 +225,34 @@ function ToolAccessEditor({
       loadController.current = null;
     };
   }, [loadCatalog]);
+
+  useEffect(() => {
+    if (!hasBotsList) return;
+    let cancelled = false;
+    setLoadingBots(true);
+    setBotsError(null);
+    void rpcRef.current.bots
+      .list()
+      .then((rows) => {
+        if (cancelled || !scopeCurrentRef.current()) return;
+        const owned = rows
+          .filter((bot) => bot.chatAccess?.kind !== "member")
+          .map((bot) => ({ id: bot.id, name: bot.name }));
+        setSpaceBots(owned);
+        const ownedIds = new Set(owned.map((bot) => bot.id));
+        setSelectedBotIds((prev) => prev.filter((id) => ownedIds.has(id)));
+      })
+      .catch((reason: unknown) => {
+        if (cancelled || !scopeCurrentRef.current()) return;
+        setBotsError(errorText(reason, botsLoadErrorRef.current));
+      })
+      .finally(() => {
+        if (!cancelled && scopeCurrentRef.current()) setLoadingBots(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasBotsList]);
 
   const selectedList = useMemo(() => parseToolNames(names), [names]);
   const selectedSet = useMemo(() => new Set(selectedList), [selectedList]);
@@ -324,6 +361,12 @@ function ToolAccessEditor({
   const guidanceDirty =
     allowServerGuidance !== Boolean(server.allowServerGuidance) ||
     (allowServerGuidance && reapproveGuidance);
+  const initialBotScope: McpBotScope = server.botScope ?? "all";
+  const initialBotIdsKey = [...new Set(server.botIds ?? [])].sort().join("\0");
+  const currentBotIdsKey = [...new Set(selectedBotIds)].sort().join("\0");
+  const botScopeDirty =
+    botScope !== initialBotScope ||
+    (botScope === "selected" && currentBotIdsKey !== initialBotIdsKey);
 
   async function save() {
     if (busy || revisionChanged || selectedExceedsLimit || guidanceNeedsLiveHash) return;
@@ -350,6 +393,9 @@ function ToolAccessEditor({
               allowServerGuidance,
               ...(approvedGuidanceHash === undefined ? {} : { approvedGuidanceHash }),
             }
+          : {}),
+        ...(botScopeDirty
+          ? { botScope, botIds: botScope === "selected" ? [...new Set(selectedBotIds)] : [] }
           : {}),
         allowedTools: all ? [] : parseToolNames(names),
       });
@@ -497,6 +543,95 @@ function ToolAccessEditor({
             </div>
           ) : null}
         </div>
+
+        {hasBotsList || initialBotScope === "selected" ? (
+          <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                <Trans>Available to Bots</Trans>
+              </span>
+              <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-xs">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setBotScope("all")}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    botScope === "all"
+                      ? "bg-foreground text-background"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Trans>All Bots</Trans>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setBotScope("selected")}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    botScope === "selected"
+                      ? "bg-foreground text-background"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Trans>Selected Bots</Trans>
+                </button>
+              </div>
+            </div>
+            {botScope === "selected" ? (
+              loadingBots ? (
+                <p className="text-xs text-muted-foreground">
+                  <Trans>Loading Bots…</Trans>
+                </p>
+              ) : botsError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {botsError}
+                </p>
+              ) : spaceBots.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  <Trans>No active Bots in this space.</Trans>
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  <div
+                    className="flex flex-wrap gap-x-4 gap-y-1.5"
+                    data-testid="mcp-bot-scope-list"
+                  >
+                    {spaceBots.map((bot) => {
+                      const checked = selectedBotIds.includes(bot.id);
+                      return (
+                        <div key={bot.id} className="flex items-center gap-1.5">
+                          <Checkbox
+                            id={`mcp-bot-${server.id}-${bot.id}`}
+                            checked={checked}
+                            disabled={busy}
+                            onCheckedChange={(value) => {
+                              if (value) {
+                                setSelectedBotIds((prev) => [...new Set([...prev, bot.id])]);
+                              } else {
+                                setSelectedBotIds((prev) => prev.filter((id) => id !== bot.id));
+                              }
+                            }}
+                          />
+                          <label
+                            htmlFor={`mcp-bot-${server.id}-${bot.id}`}
+                            className="cursor-pointer text-xs text-foreground"
+                          >
+                            {bot.name}
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {selectedBotIds.length === 0 ? (
+                    <p className="text-xs text-warning">
+                      <Trans>No Bots selected — this server will not be visible to any Bot.</Trans>
+                    </p>
+                  ) : null}
+                </div>
+              )
+            ) : null}
+          </div>
+        ) : null}
 
         {hasListTools && server.enabled ? (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

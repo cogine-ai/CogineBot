@@ -119,6 +119,7 @@ import {
   IntegrationCatalogResultSchema,
   LarkMessagingConfigInputSchema,
   LarkMessagingConfigSummarySchema,
+  McpBotScopeSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
   McpServerSchema,
@@ -1292,6 +1293,8 @@ export const appContract = {
             verbatimResults: z.boolean().optional(),
             allowServerGuidance: z.boolean().optional(),
             approvedGuidanceHash: z.string().min(1).max(128).nullable().optional(),
+            botScope: McpBotScopeSchema.optional(),
+            botIds: z.array(Id).max(200).optional(),
           }),
         )
         .output(McpServerSchema),

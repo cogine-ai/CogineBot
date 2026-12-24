@@ -232,6 +232,8 @@ it("displays persisted server health status and runs on-demand Check", async () 
       verbatimResults: false,
       allowServerGuidance: true,
       guidanceChanged: true,
+      botScope: "selected",
+      botIds: ["bot-1"],
       allowAllTools: false,
       allowedTools: [],
       revision: 1,

@@ -246,6 +246,13 @@ export default function McpSettings() {
                 )}
               </Text>
             )}
+            {selected.botScope === "selected" ? (
+              <Text style={styles.secondary}>
+                {t(
+                  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.",
+                )}
+              </Text>
+            ) : null}
             {!all ? (
               <>
                 <Text style={styles.secondary}>{t("Tool names, one per line")}</Text>
