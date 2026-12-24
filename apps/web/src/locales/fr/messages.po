@@ -8425,3 +8425,47 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "Chat multimodal (/v1/chat/completions)"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "Sélectionner et demander"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "Capturer l’écran"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "Ouvrir une capture"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "Vous pouvez aussi coller une capture d’écran ici."
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "Sélectionner une zone"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "Cliquez ou faites glisser pour sélectionner une zone"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "Posez une question sur la sélection"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "Ouvrez une capture au format PNG, JPEG ou WebP."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "Capture d’écran indisponible. Ouvrez une capture existante."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "Sélectionnez une zone plus petite."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "Attendez la fin de la réponse en cours."

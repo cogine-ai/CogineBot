@@ -5085,6 +5085,14 @@ export function ShellPage() {
     if (!id) return;
     await refreshThreadRef.current(id);
   }, []);
+  const screenQuestionSent = useCallback(
+    (seq: number) => {
+      if (!draftScopeKey || draftScopeKeyRef.current !== draftScopeKey) return;
+      setSentMessageScroll({ scope: draftScopeKey, seq });
+      void refreshActiveThread().catch(() => undefined);
+    },
+    [draftScopeKey, refreshActiveThread],
+  );
   // Teach chrome needs skills applied before this resolves — refreshThread only
   // kicks skills.list off in the background, so Stop teaching would never mount
   // if that background call failed or lagged behind local recovery.
@@ -7614,6 +7622,21 @@ export function ShellPage() {
               }
               running={composerRunning}
               disconnected={threadDisconnected}
+              screenQuestionTarget={
+                !inNewChat &&
+                !inGroup &&
+                !peerFullPage &&
+                !cachedTranscript &&
+                active &&
+                active.chatAccess?.kind !== "member" &&
+                activeSnapshot?.botId === active.id &&
+                activeSnapshot.threadId &&
+                !activeSnapshot.memberGrant &&
+                !activeSnapshot.sharedChat
+                  ? { botId: active.id, threadId: activeSnapshot.threadId, name: active.name }
+                  : undefined
+              }
+              onScreenQuestionSent={screenQuestionSent}
               disabled={
                 !draftScopeKey ||
                 Boolean(recordingSkill) ||

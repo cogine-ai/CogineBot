@@ -55,6 +55,7 @@ import {
   rendererPageShareDocumentHeaders,
   rendererViewerDocumentHeaders,
 } from "./renderer-assets.js";
+import { pickScreen, screenPickerMenu } from "./screen-picker.js";
 import { revealSecondInstanceWindow, secondInstanceWindow } from "./second-instance.js";
 import { installSessionPermissions } from "./session-permissions.js";
 import {
@@ -765,6 +766,11 @@ async function showLocalSettings() {
 }
 
 function installApplicationMenu() {
+  const screenItems = screenPickerMenu(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const target = appWindowTargets.get(mainWindow);
+    return target ? { owner: mainWindow, target } : null;
+  });
   const localSettings: Electron.MenuItemConstructorOptions = {
     id: "local-server-settings",
     label: "Local Server Settings…",
@@ -798,6 +804,7 @@ function installApplicationMenu() {
             submenu: [
               { role: "about" },
               { type: "separator" },
+              ...screenItems,
               localSettings,
               changeServer,
               stopStack,
@@ -816,6 +823,7 @@ function installApplicationMenu() {
           {
             label: "File",
             submenu: [
+              ...screenItems,
               localSettings,
               changeServer,
               stopStack,
@@ -1324,6 +1332,10 @@ app.whenReady().then(async () => {
       );
     },
   );
+  ipcMain.handle("desktop.screen.pick", (event) => {
+    const target = mainWindow && appWindowTargets.get(mainWindow);
+    return mainWindow && target ? pickScreen(mainWindow, target, event) : { status: "cancelled" };
+  });
   ipcMain.handle("desktop.platform", () => process.platform);
   ipcMain.handle("desktop.window.close", (event) => {
     windowFrom(event)?.close();

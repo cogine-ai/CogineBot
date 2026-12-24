@@ -8425,3 +8425,47 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "Çok modlu sohbet (/v1/chat/completions)"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "Seç ve sor"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "Ekranı yakala"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "Ekran görüntüsü aç"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "Buraya ekran görüntüsü de yapıştırabilirsiniz."
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "Alan seç"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "Alan seçmek için tıklayın veya sürükleyin"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "Seçim hakkında soru sorun"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "PNG, JPEG veya WebP biçiminde bir ekran görüntüsü açın."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "Ekran yakalanamıyor. Kayıtlı bir ekran görüntüsü açın."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "Daha küçük bir alan seçin."
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "Mevcut yanıtın tamamlanmasını bekleyin."

@@ -4,23 +4,28 @@ import vm from "node:vm";
 import type { RakazoDesktop, RakazoSetup } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-function runPreload(file: string, ipc: { invoke?: unknown; on?: unknown; off?: unknown } = {}) {
+function runPreload(
+  file: string,
+  ipc: { invoke?: unknown; on?: unknown; off?: unknown; active?: boolean } = {},
+) {
   const invoke =
     (ipc.invoke as ReturnType<typeof vi.fn>) ?? vi.fn(async (channel: string) => ({ channel }));
   const on = (ipc.on as ReturnType<typeof vi.fn>) ?? vi.fn();
   const off = (ipc.off as ReturnType<typeof vi.fn>) ?? vi.fn();
+  const send = vi.fn();
   const exposeInMainWorld = vi.fn();
   const source = readFileSync(path.join(import.meta.dirname, file), "utf8");
 
   vm.runInNewContext(source, {
     process: { platform: "linux" },
+    navigator: { userActivation: { isActive: ipc.active === true } },
     require(moduleName: string) {
       if (moduleName !== "electron") throw new Error(`Unexpected preload import: ${moduleName}`);
-      return { contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke, on, off } };
+      return { contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke, on, off, send } };
     },
   });
 
-  return { invoke, on, off, exposeInMainWorld };
+  return { invoke, on, off, send, exposeInMainWorld };
 }
 
 describe("desktop preload bridge", () => {
@@ -35,6 +40,7 @@ describe("desktop preload bridge", () => {
       "localSettings",
       "oauth",
       "platform",
+      "pointAndAsk",
       "update",
       "window",
     ]);
@@ -77,9 +83,30 @@ describe("desktop preload bridge", () => {
       "localSettings",
       "oauth",
       "platform",
+      "pointAndAsk",
       "update",
       "window",
     ]);
+  });
+
+  it("requires a user gesture to request the picker and never forwards shortcut event data", async () => {
+    const idle = runPreload("preload.cjs");
+    const idleDesktop = idle.exposeInMainWorld.mock.calls[0]![1] as RakazoDesktop;
+    expect(await idleDesktop.pointAndAsk!.pick()).toEqual({ status: "cancelled" });
+    expect(idle.invoke).not.toHaveBeenCalled();
+    const active = runPreload("preload.cjs", { active: true });
+    const desktop = active.exposeInMainWorld.mock.calls[0]![1] as RakazoDesktop;
+    const listener = vi.fn();
+    const unsubscribe = desktop.pointAndAsk!.onRequest(listener);
+    const [channel, handler] = active.on.mock.calls[0]!;
+    expect(active.send).toHaveBeenCalledWith("desktop.screen.available", true);
+    handler({ sender: "privileged" }, { status: "unavailable" });
+    expect(listener).toHaveBeenCalledWith({ status: "unavailable" });
+    unsubscribe();
+    expect(active.send).toHaveBeenCalledWith("desktop.screen.available", false);
+    expect(active.off).toHaveBeenCalledWith(channel, handler);
+    await desktop.pointAndAsk!.pick();
+    expect(active.invoke).toHaveBeenCalledWith("desktop.screen.pick");
   });
 
   it("forwards captured codes without leaking the IPC event to the renderer", () => {

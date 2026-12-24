@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Locator, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Me, MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import type { Me, MessageBlock, RakazoDesktop, ThreadSnapshot } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -249,6 +249,114 @@ async function seedCards(
     await db.pool.end();
   }
 }
+
+test("a confirmed desktop region is ready for typing without a second click", async ({ page }) => {
+  const png = await readFile(new URL("../public/icon-512.png", import.meta.url));
+  await page.addInitScript(
+    (bytes) => {
+      const pointAndAsk: NonNullable<RakazoDesktop["pointAndAsk"]> = {
+        pick: async () => ({ status: "selected", png: new Uint8Array(bytes) }),
+        onRequest: (listener) => {
+          const receive = () => listener({ status: "selected", png: new Uint8Array(bytes) });
+          window.addEventListener("test:screen-selection", receive);
+          return () => window.removeEventListener("test:screen-selection", receive);
+        },
+      };
+      Object.defineProperty(window, "rakazoDesktop", {
+        value: { platform: "darwin", pointAndAsk },
+      });
+    },
+    [...png],
+  );
+  await signup(page, `screen-desktop-${Date.now()}@example.test`, "password12", "Viewer");
+  await completeOnboarding(page);
+  const open = page.getByRole("button", { name: "Point and Ask" });
+  await expect(open).toBeEnabled();
+  const composer = page.getByRole("combobox", { name: "Message Chief" });
+  await composer.fill("A separate draft");
+  const question = page.getByRole("textbox", { name: "Ask about the selection" });
+  await page.evaluate(() => window.dispatchEvent(new Event("test:screen-selection")));
+  await expect(question).toBeFocused();
+  await page.keyboard.type("Which shapes are visible?");
+  await expect(question).toHaveValue("Which shapes are visible?");
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(composer).toHaveValue("A separate draft");
+  await open.click();
+  await page.getByRole("button", { name: "Capture screen" }).click();
+  await expect(question).toBeFocused();
+  await expect(question).toHaveValue("");
+});
+
+test("Point and Ask sends only the chosen region and preserves a separate draft", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signup(page, `screen-${Date.now()}@example.test`, "password12", "Viewer");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  const composer = page.getByRole("combobox", { name: "Message Chief" });
+  const draft = "Keep this draft for later";
+  await composer.fill(draft);
+  const open = page.getByRole("button", { name: "Point and Ask" });
+  const dialog = page.getByRole("dialog", { name: "Point and Ask" });
+  const source = await readFile(new URL("../public/icon-512.png", import.meta.url));
+  const load = async () => {
+    await open.click();
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: "window.png",
+      mimeType: "image/png",
+      buffer: source,
+    });
+    await expect(dialog.getByRole("button", { name: "Select a region" })).toBeVisible();
+  };
+  const writes: string[] = [];
+  page.on("request", (req) => {
+    if (/\/rpc\/(artifacts\/create|threads\/(send|askAboutScreen))$/.test(req.url()))
+      writes.push(new URL(req.url()).pathname);
+  });
+  await load();
+  const send = dialog.getByRole("button", { name: "Send", exact: true });
+  const question = dialog.getByRole("textbox", { name: "Ask about the selection" });
+  const image = dialog.getByRole("button", { name: "Select a region" });
+  await question.fill("Do not send this");
+  await expect(send).toBeDisabled();
+  await image.click();
+  await expect(send).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toHaveValue(draft);
+  await load();
+  await expect(question).toHaveValue("");
+  await image.hover();
+  const box = await image.boundingBox();
+  if (!box) throw new Error("Missing screen selection surface");
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25, { steps: 8 });
+  await page.mouse.up();
+  await expect(send).toBeDisabled();
+  await question.fill("Which shapes are visible?");
+  await expect(send).toBeEnabled();
+  await cardScreenshot(dialog, info, "b-point-and-ask");
+  expect(writes).toEqual([]);
+  const posted = page.waitForRequest("**/rpc/threads/askAboutScreen");
+  await send.click();
+  const { json } = (await posted).postDataJSON();
+  expect(json).toMatchObject({ botId, threadId, question: "Which shapes are visible?" });
+  const crop = Buffer.from(json.contentBase64, "base64");
+  for (const offset of [16, 20]) {
+    expect(
+      Math.abs(crop.readUInt32BE(offset) - source.readUInt32BE(offset) / 2),
+    ).toBeLessThanOrEqual(2);
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("message-image-card").getByRole("img")).toBeVisible();
+  await expect(composer).toHaveValue(draft);
+  expect(writes).toEqual(["/rpc/threads/askAboutScreen"]);
+  await captureScreenshot(page, info, "b-point-and-ask-sent");
+});
 
 for (const theme of ["light", "dark"] as const) {
   test(`conversation card shells in ${theme}`, async ({ page }, testInfo) => {

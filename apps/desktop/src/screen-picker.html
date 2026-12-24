@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; img-src blob:; form-action 'none'; base-uri 'none'" />
+    <title>CogineBot</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="screen-picker.css" />
+  </head>
+  <body>
+    <img id="frame" alt="" draggable="false" />
+    <div id="selection" hidden></div>
+    <div id="tools">
+      <strong>CogineBot</strong>
+      <span id="destination"></span>
+      <button id="cancel" type="button">Cancel</button>
+      <button id="use" type="button" disabled>Use selection</button>
+    </div>
+  </body>
+</html>

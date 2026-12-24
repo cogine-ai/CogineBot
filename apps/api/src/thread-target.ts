@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import type { JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
+import type { ArtifactStore, JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import {
   cancelComputerRunWork,
@@ -87,6 +87,7 @@ import {
   buildUserMessageBlocks,
   resolveGroupSendAttachments,
   resolveSendAttachments,
+  stageScreenSelection,
 } from "./artifacts.js";
 import { lockBotModelSetting } from "./bot-update.js";
 import { resolveBusyBotName, toComputerStatus } from "./computer-status.js";
@@ -1243,6 +1244,7 @@ export async function sendThreadMessage(
   input: {
     text?: string;
     artifactIds?: string[];
+    screenSelection?: { threadId: string; contentBase64: string; store: ArtifactStore };
     imageHandling?: ImageHandling;
     mentions?: MentionTargetInput[];
     replyToMessageId?: string;
@@ -1253,6 +1255,17 @@ export async function sendThreadMessage(
   },
 ) {
   const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
+  const selection = input.screenSelection;
+  if (
+    selection &&
+    (target.kind !== "bot" ||
+      !target.checkMode ||
+      target.memberGrant ||
+      target.sharedChat ||
+      (target.bot.teamAccessKey && target.bot.sharedChat) ||
+      target.threadId !== selection.threadId)
+  )
+    throw new ORPCError("FORBIDDEN");
   if (target.kind === "bot" && target.sharedChat && input.clientNonce)
     input = {
       ...input,
@@ -1277,6 +1290,11 @@ export async function sendThreadMessage(
       message: "Page context is only valid without a reply target.",
     });
   }
+
+  const screen =
+    selection && target.kind === "bot"
+      ? await stageScreenSelection(selection.store, actor, target.botId, selection.contentBase64)
+      : undefined;
 
   const commit = () =>
     deps.prisma.$transaction(async (tx) => {
@@ -1380,11 +1398,14 @@ export async function sendThreadMessage(
       const routineRuns = (await createRoutineRuns?.(tx)) ?? [];
       if (target.kind === "bot") {
         const mentionTargets = splitMentionTargets(input.mentions);
+        const crop = screen
+          ? await tx.artifact.create({ data: screen.data, select: { id: true } })
+          : undefined;
         const { blocks: attachmentBlocks, artifacts } = await resolveSendAttachments(
           { prisma: tx },
           actor,
           target.botId,
-          input.artifactIds,
+          crop ? [crop.id] : input.artifactIds,
           target.memberGrant ? target.threadId : undefined,
         );
         const connectorNames = await resolveOwnedConnectorDisplayNames(
@@ -1412,9 +1433,13 @@ export async function sendThreadMessage(
         if (needsImageAdmission)
           await lockImageRecipients(tx, actor, target.threadId, [target.botId]);
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
+        // A crop is a new question, never an answer or a steering message for other work.
+        if (screen && imageRuns?.length) {
+          throw new ORPCError("CONFLICT", { data: { reason: "screen_chat_busy" } });
+        }
         const workScope = { spaceId: actor.spaceId, userId: actor.userId };
         const selectWork = (runs: ImageAdmissionRun[]) =>
-          !target.memberGrant && ownerText.trim()
+          !screen && !target.memberGrant && ownerText.trim()
             ? resolveOwnerMessageWork(tx, workScope, {
                 text: ownerText,
                 replyRunId,
@@ -1857,6 +1882,11 @@ export async function sendThreadMessage(
 
   const dbCommitPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const committed = await withSerializableRetry(commit).catch(async (error) => {
+    if (screen) {
+      await screen.discardIfUncommitted(deps.prisma).catch(() => {
+        getLogger().error("Failed to clean up a screen selection");
+      });
+    }
     const winner = await replayExistingSend(deps, target.threadId, input.clientNonce);
     if (winner) return { replay: winner } as const;
     throw error;

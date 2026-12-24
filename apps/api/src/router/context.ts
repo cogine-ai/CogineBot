@@ -585,7 +585,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
     const target = await resolveChatAction(deps.prisma, actor, input, {
-      allowPrivateOpen: !prepareRoutines,
+      allowPrivateOpen: !prepareRoutines && !input.screenSelection,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.memberGrant) {
@@ -602,7 +602,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
             actor,
             target,
             input,
-            !prepareRoutines && !callIdFromClientNonce(input.clientNonce),
+            !prepareRoutines && !input.screenSelection && !callIdFromClientNonce(input.clientNonce),
           ),
       },
       actor,

@@ -11,6 +11,7 @@ import {
   ARTIFACT_NAME_MAX_LENGTH,
   ATTACHMENT_MAX_BASE64_LENGTH,
   ATTACHMENT_MAX_COUNT,
+  SCREEN_QUESTION_MAX_LENGTH,
 } from "./attachments.js";
 import {
   BoardEventSchema,
@@ -833,6 +834,17 @@ export const appContract = {
       )
       .output(imageInputResult),
     send: oc.input(threadSendInput).output(threadSendResult),
+    askAboutScreen: oc
+      .input(
+        z.strictObject({
+          botId: Id,
+          threadId: Id,
+          question: z.string().trim().min(1).max(SCREEN_QUESTION_MAX_LENGTH),
+          contentBase64: z.string().min(1).max(ATTACHMENT_MAX_BASE64_LENGTH),
+          clientNonce: z.string().trim().min(1).max(128),
+        }),
+      )
+      .output(threadSendResult),
     sendWithRoutines: oc
       .input(
         threadSendInput.safeExtend({

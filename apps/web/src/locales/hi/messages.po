@@ -8425,3 +8425,47 @@ msgstr "Images API (/v1/images)"
 #: src/pages/model-settings-panel.tsx
 msgid "Chat multimodal (/v1/chat/completions)"
 msgstr "चैट मल्टीमॉडल (/v1/chat/completions)"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "चुनें और पूछें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "स्क्रीन कैप्चर करें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "स्क्रीनशॉट खोलें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "आप यहाँ स्क्रीनशॉट पेस्ट भी कर सकते हैं।"
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "क्षेत्र चुनें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "क्षेत्र चुनने के लिए क्लिक करें या खींचें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "चुने हुए हिस्से के बारे में पूछें"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "PNG, JPEG या WebP स्क्रीनशॉट खोलें।"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "स्क्रीन कैप्चर उपलब्ध नहीं है। कोई स्क्रीनशॉट खोलें।"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "छोटा क्षेत्र चुनें।"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "मौजूदा जवाब पूरा होने तक इंतज़ार करें।"

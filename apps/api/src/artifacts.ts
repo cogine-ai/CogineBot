@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { ORPCError } from "@orpc/server";
 import type { ArtifactPut, ArtifactStore } from "@rakazo/adapter-kit";
+import { normalizeScreenSelection } from "@rakazo/adapters";
 import type { Actor, PageTextContext } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
@@ -58,6 +60,41 @@ function adapterContext(
     userId: actor.userId,
     botId,
     signal: new AbortController().signal,
+  };
+}
+
+// Unlike a draft attachment, a selection must never appear in Files without its message.
+export async function stageScreenSelection(
+  store: ArtifactStore,
+  actor: Actor,
+  botId: string,
+  contentBase64: string,
+) {
+  let bytes: Uint8Array;
+  try {
+    bytes = await normalizeScreenSelection(decodeAttachmentBase64(contentBase64));
+  } catch {
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid screen selection." });
+  }
+  const id = randomUUID();
+  const name = `Screen-${id}.png`;
+  const mimeType = "image/png";
+  const context = adapterContext(actor, botId, `screen-selection:${id}`);
+  const stored = await store.put({ name, mimeType, bytes }, context);
+  const scope = { spaceId: actor.spaceId, userId: actor.userId, botId, storageKey: stored.id };
+  return {
+    data: {
+      ...scope,
+      name,
+      mimeType,
+      size: bytes.byteLength,
+      hash: createHash("sha256").update(bytes).digest("hex"),
+    },
+    async discardIfUncommitted(prisma: PrismaClient) {
+      // The database may have committed even if its acknowledgement was lost.
+      const saved = await prisma.artifact.findFirst({ where: scope, select: { id: true } });
+      if (!saved) await store.remove(stored.id, context);
+    },
   };
 }
 
