@@ -151,8 +151,11 @@ export async function beginT3Control(
   // A cloud verifier already claimed this exact version for its completion.
   // Its own lease writes may preserve the claim only while no other writer won.
   const version = scope.retryUpdatedAt ? { updatedAt: scope.retryUpdatedAt } : {};
+  const send = toolName === "t3_thread_send";
   const where = {
     ...version,
+    // Protect the accepted run until its authorized read settles. Stops must still work.
+    ...(send && { pendingSend: { equals: Prisma.DbNull } }),
     OR: [{ controlLeaseUntil: null }, { controlLeaseUntil: { lte: now } }],
     spaceId: scope.spaceId,
     userId: scope.userId,
@@ -165,7 +168,6 @@ export async function beginT3Control(
   const select = { id: true, runId: true, controlSequence: true } as const;
   const controlSequence = { increment: 1 };
   const preparedState = { ...firstSendState, watching: false };
-  const send = toolName === "t3_thread_send";
   if (send) {
     const [prepared] = await store.t3ThreadBinding.updateManyAndReturn({
       where: { ...where, ...preparedState },
@@ -618,6 +620,9 @@ export async function recordT3ThreadBinding(
       (await sameT3Connection(tx, input, pending.serverRevision, deps.serverRevision))
         ? pending
         : undefined;
+    // A control dispatched before the pending receipt was saved can still finish late.
+    // Only a receipt for that same run and connection can take over its watch.
+    if (previous?.pendingSend && !samePending) return;
     const firstRequest =
       !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
         ? requestRunId

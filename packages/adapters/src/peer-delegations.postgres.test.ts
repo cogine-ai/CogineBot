@@ -683,7 +683,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   );
 
   describe("delayed peer receipts after a stop", () => {
-    async function delayed(ownerFirst = false) {
+    async function delayed(ownerFirst = false, inFlightRun?: string) {
       const f = await fixture();
       const peer = await f.start((await f.request()).id);
       const binding = await f.binding(f.tester, {
@@ -729,6 +729,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       const register = await send("next", peer.id);
       const owner = ownerFirst && (await send("next"));
       expect(await stop("prior")).toBe(true);
+      const inFlight = inFlightRun ? await send(inFlightRun) : undefined;
       if (owner) expect(await owner()).toEqual({ id: binding.id, status: "pending" });
       const ownerSnapshot = owner ? await state() : undefined;
       expect(await register()).toEqual({ id: binding.id, status: "pending" });
@@ -737,36 +738,61 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(await f.coderInbox()).toEqual([]);
       expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
       f.deps.events.notify.mockClear();
-      return { f, peer, binding, deps, scope, state, send, stop, register, ownerSnapshot };
+      return {
+        f,
+        peer,
+        binding,
+        deps,
+        scope,
+        state,
+        send,
+        stop,
+        register,
+        ownerSnapshot,
+        inFlight,
+      };
     }
 
-    it.each(["rejection", "stop", "replacement", "launch"])(
-      "settles the last pending request on %s",
-      async (end) => {
-        const { f, peer, deps, scope, state, send, stop } = await delayed();
-        if (end === "rejection") await reconcileT3Send(deps, await state(), async () => false);
-        if (end === "stop") expect(await stop("next")).toBe(true);
-        if (end === "replacement") await (await send("other"))();
-        if (end === "launch")
-          await recordT3ThreadBinding(deps, {
-            ...scope,
-            toolName: "t3_thread_launch",
-            result: { threadId: scope.args.threadId, runId: "other" },
-          });
-        expect((await state()).pendingSend).toBeNull();
-        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
-        expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
-          collaborationStatus: "completed",
-        });
-        expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
-        expect(await f.coderInbox()).toEqual([]);
+    it.each(["send", "launch"])(
+      "keeps the pending return when a late %s names another run",
+      async (tool) => {
+        const { f, deps, scope, state, inFlight } = await delayed(
+          false,
+          tool === "send" ? "other" : undefined,
+        );
+        const pending = await state();
+        const registered =
+          tool === "send"
+            ? await inFlight!()
+            : await recordT3ThreadBinding(deps, {
+                ...scope,
+                toolName: "t3_thread_launch",
+                result: { threadId: scope.args.threadId, runId: "other" },
+              });
+        expect(registered).toBeUndefined();
+        expect(await state()).toEqual(pending);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        expect(f.deps.events.notify).not.toHaveBeenCalled();
       },
     );
 
+    it.each(["rejection", "stop"])("settles the last pending request on %s", async (end) => {
+      const { f, peer, deps, state, stop } = await delayed();
+      if (end === "rejection") await reconcileT3Send(deps, await state(), async () => false);
+      if (end === "stop") expect(await stop("next")).toBe(true);
+      expect((await state()).pendingSend).toBeNull();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+        collaborationStatus: "completed",
+      });
+      expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
+      expect(await f.coderInbox()).toEqual([]);
+    });
+
     it("carries the wait into a same-run owner send despite a stale verifier", async () => {
-      const { f, peer, deps, state, send } = await delayed();
+      const { f, peer, deps, state, inFlight } = await delayed(false, "next");
       await reconcileT3Send(deps, await state(), async () => {
-        await (await send("next"))();
+        await inFlight!();
         return false;
       });
       expect(await state()).toMatchObject({
@@ -782,7 +808,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
     it.each([true, false])(
       "keeps the same-run return only across tool-only edits (%s)",
       async (toolsOnly) => {
-        const { f, peer, binding, deps, send, state } = await delayed();
+        const { f, peer, binding, deps, inFlight, state } = await delayed(false, "next");
         await prisma.mcpServer.create({
           data: {
             id: binding.serverId,
@@ -797,11 +823,16 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
           },
         });
         deps.serverRevision = 8;
-        await (await send("next"))();
-        expect((await state()).requestRunId).toBe(toolsOnly ? peer.id : null);
-        expect((await f.receipt()).block).toMatchObject({
-          deliveryStatus: toolsOnly ? "waiting_peer" : "completed",
-        });
+        const pending = await state();
+        const result = await inFlight!();
+        if (toolsOnly) {
+          expect(result?.status).toBe("registered");
+          expect(await state()).toMatchObject({ requestRunId: peer.id, pendingSend: null });
+        } else {
+          expect(result).toBeUndefined();
+          expect(await state()).toEqual(pending);
+        }
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
       },
     );
 

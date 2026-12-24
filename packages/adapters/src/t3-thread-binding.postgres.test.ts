@@ -584,7 +584,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           await (await t.send())("previous");
           const late = await t.send(async (runId) => {
             expect(runId).toBe("successor");
-            if (outcome === "changed") await (await t.send())("latest");
+            if (outcome === "changed") expect(await (await t.stop())("successor")).toBe(true);
             return outcome !== "gone";
           });
           expect(await (await t.stop())("previous")).toBe(true);
@@ -596,20 +596,29 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           const current = await t.state(t.id);
           if (outcome === "gone")
             expect(current).toEqual({ ...stopped, updatedAt: current.updatedAt });
+          else if (outcome === "changed")
+            expect(current).toMatchObject({
+              watching: false,
+              stoppedAt: expect.any(Date),
+              runId: "successor",
+              nextCheckAt: null,
+              pendingSend: null,
+              appliedControlSequence: 4,
+            });
           else
             expect(current).toMatchObject({
               watching: true,
               stoppedAt: null,
-              runId: outcome === "active" ? "successor" : "latest",
+              runId: "successor",
               nextCheckAt: expect.any(Date),
-              appliedControlSequence: outcome === "active" ? 3 : 4,
+              appliedControlSequence: 3,
             });
         },
       );
 
       it.each([true, false])(
-        "retries a delayed owner receipt without replaying it (newer send: %s)",
-        async (replaced) => {
+        "protects a delayed owner receipt until verification finishes (confirmed: %s)",
+        async (confirmed) => {
           const t = await prepare();
           await (await t.send())("prior");
           const late = await t.send(async () => undefined);
@@ -624,31 +633,39 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
             pendingSend: { runId: "accepted", serverRevision: 7, messageId: "sent-accepted" },
           });
           expect(await requiresT3ControlRecovery(prisma)).toBe(true);
-          if (replaced) await (await t.send())("replacement");
+          await expect(t.send()).rejects.toThrow("A T3 request is in progress");
+          expect(await t.state(t.id)).toEqual(pending);
           const readThread = vi.fn();
-          const verifySend = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(true);
-          for (let i = 0; !replaced && i < 2; i++) {
+          const verifySend = vi
+            .fn()
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(confirmed);
+          for (let i = 0; i < 2; i++) {
             await prisma.t3ThreadBinding.update({
               where: { id: t.id },
               data: { nextCheckAt: new Date(0) },
             });
             await pollT3Thread({ ...t.deps, readThread, verifySend }, t.id);
-            if (i === 0)
+            if (i === 0) {
+              await expect(t.send()).rejects.toThrow("A T3 request is in progress");
               expect(await t.state(t.id)).toMatchObject({
                 watching: false,
+                pendingSend: pending.pendingSend,
                 nextCheckAt: expect.any(Date),
               });
+            }
           }
-          if (replaced) await pollT3Thread({ ...t.deps, readThread, verifySend }, t.id);
           expect(readThread).not.toHaveBeenCalled();
-          expect(verifySend).toHaveBeenCalledTimes(replaced ? 0 : 2);
+          expect(verifySend).toHaveBeenCalledTimes(2);
           expect(await t.state(t.id)).toMatchObject({
             pendingSend: null,
-            watching: true,
-            stoppedAt: null,
-            runId: replaced ? "replacement" : "accepted",
-            messageId: replaced ? "sent-replacement" : "sent-accepted",
+            watching: confirmed,
+            stoppedAt: confirmed ? null : expect.any(Date),
+            runId: confirmed ? "accepted" : "prior",
+            messageId: confirmed ? "sent-accepted" : "sent-prior",
           });
+          await (await t.send())("replacement");
+          expect(await t.state(t.id)).toMatchObject({ runId: "replacement", watching: true });
           expect(await t.wakes()).toHaveLength(0);
         },
       );
