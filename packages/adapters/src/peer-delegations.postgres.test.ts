@@ -984,6 +984,39 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       },
     );
 
+    it("returns an unknown result when a late peer joins an unreadable owner run", async () => {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      await registerT3Server(binding);
+      const late = await send("shared", peer.id);
+      await (await send("shared"))();
+      await prisma.t3ThreadBinding.update({
+        where: { id: binding.id },
+        data: { errorCount: T3_MAX_READ_ERRORS - 1, nextCheckAt: null },
+      });
+      await pollT3Thread(
+        { ...deps, readThread: async () => ({ ok: false, reason: "Timed out" }) },
+        binding.id,
+      );
+      await f.finish((await state()).wakeRunId!);
+      await settleT3WakeDelivery(deps, binding.id);
+      const before = await state();
+      expect(before).toMatchObject({
+        runId: "shared",
+        watching: false,
+        stoppedAt: null,
+        status: "unverified",
+        requestRunId: null,
+      });
+      await Promise.all([late(), late()]);
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+      expect(inbox[0]?.received).toMatchObject({ intent: "result", outcomeUnknown: true });
+      expect(await state()).toEqual(before);
+    });
+
     it("preserves both recipients when a shared run stops being readable before registration", async () => {
       const { f, peer, binding, deps, state, send } = await peerSends();
       await registerT3Server(binding);

@@ -947,7 +947,8 @@ export async function recordT3ThreadBinding(
         if (requestRunId && requestRunId !== oldId) {
           // An owner can continue the peer's run before its receipt arrives.
           // Adopt only the return address, never the superseded state or cursor.
-          if (!firstRequest || !previous.watching) return;
+          if (!firstRequest) return;
+          if (!previous.watching) return reportDisplaced();
           await tx.t3ThreadBinding.update({
             where: { id: previous.id },
             data: { requestRunId: firstRequest },
