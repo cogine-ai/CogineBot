@@ -5206,7 +5206,6 @@ export function ShellPage() {
     setBots((current) =>
       current.some((item) => item.id === bot.id) ? current : [bot, ...current],
     );
-    void refreshBots().catch(() => undefined);
     if (receipt.submitted.template && receipt.exampleNonce) {
       creationScope.examples.remember({
         scopeKey: creationScope.scopeKey,

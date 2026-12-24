@@ -736,6 +736,8 @@ test("archiving a recipient keeps the draft and creates the group with its curre
     description: "",
     notifyOnFinish: true,
   });
+  // Trigger an explicit focus wake instead of waiting for the 30s background roster poll.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(sidebar.locator(`[data-roster-bot-id="${replacement.id}"]`)).toBeVisible();
   await recipients.getByTestId("recipient-search").click();
   await page.getByTestId(`recipient-option-${replacement.id}`).click();
