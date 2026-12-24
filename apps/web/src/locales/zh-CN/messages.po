@@ -9841,3 +9841,19 @@ msgstr "一键启用飞书 MCP"
 #: src/components/integrations/AppBundleDetail.tsx
 msgid "Or connect a custom MCP bridge URL"
 msgstr "或连接自定义 MCP 桥接地址"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "24h: {0, plural, one {# call} other {# calls}}"
+msgstr "24 小时：{0} 次调用"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{successRate}% ok"
+msgstr "成功率 {successRate}%"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{0} failed"
+msgstr "{0} 次失败"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "avg {latencyLabel}"
+msgstr "平均 {latencyLabel}"

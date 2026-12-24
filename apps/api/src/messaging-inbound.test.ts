@@ -2213,3 +2213,145 @@ describe("teamChatSenderCanWakeMessageRoutines", () => {
     );
   });
 });
+
+describe("messaging waiting_input cancel and reminder", () => {
+  it("sends a one-time DM reminder without typing when steering a waiting_input run", async () => {
+    const deps = createDeps({
+      // Real sendUserMessage returns taskId: null and runId: busy.id when steering a busy run.
+      sendResult: { messageId: "msg-steer", taskId: null, runId: "run-waiting-1", seq: 4 } as never,
+    });
+    const runFindFirst = vi.fn(async () => ({ id: "run-waiting-1" }));
+    (deps.prisma as unknown as Record<string, unknown>).run = { findFirst: runFindFirst };
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-steer-1",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "你们自己决定",
+      mediaUrl: null,
+    });
+
+    const reminders = deps.outboundRows.filter(
+      (row) => row.idempotencyKey === "waiting_reminder:run-waiting-1",
+    );
+    expect(reminders).toHaveLength(1);
+    expect(String(reminders[0]!.body)).toContain("CANCEL");
+    expect(deps.typing).not.toHaveBeenCalled();
+    expect(deps.jobs.enqueue).toHaveBeenCalledTimes(1);
+    expect(deps.jobs.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "messaging.deliver" }),
+    );
+  });
+
+  it("does not emit a waiting reminder when sendUserMessage throws MessagingRouteAlreadyChosen", async () => {
+    const deps = createDeps({});
+    deps.sendUserMessage.mockRejectedValueOnce(new MessagingRouteAlreadyChosen());
+    const runFindFirst = vi.fn(async () => ({ id: "run-waiting-1" }));
+    (deps.prisma as unknown as Record<string, unknown>).run = { findFirst: runFindFirst };
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-dup-route",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "duplicate",
+      mediaUrl: null,
+    });
+
+    expect(runFindFirst).not.toHaveBeenCalled();
+    expect(
+      deps.outboundRows.some((row) => String(row.idempotencyKey).startsWith("waiting_reminder:")),
+    ).toBe(false);
+  });
+
+  it("cancels a pending waiting_input run with thread lock and steering cleanup on CANCEL/取消", async () => {
+    const deps = createDeps({});
+    const waitingRun = { id: "run-waiting-2", taskId: "task-2" };
+    const runFindFirst = vi.fn(async () => waitingRun);
+    const updateManyAndReturn = vi.fn(async () => [
+      { id: waitingRun.id, spaceId: "ws-1", userId: "user-1" },
+    ]);
+    const runUpdate = vi.fn(async () => ({}));
+    const attemptUpdateMany = vi.fn(async () => ({ count: 1 }));
+    const taskUpdateMany = vi.fn(async () => ({ count: 1 }));
+    const externalEffectUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const externalEffectDeleteMany = vi.fn(async () => ({ count: 0 }));
+    const secretDeleteMany = vi.fn(async () => ({ count: 0 }));
+    const steeringDeleteMany = vi.fn(async () => ({ count: 2 }));
+    const eventCreate = vi.fn(async () => ({ seq: 9 }));
+    const eventDeleteMany = vi.fn(async () => ({ count: 1 }));
+    const queryRaw = vi.fn(async () => [{ id: "thread-1" }]);
+
+    const prismaRec = deps.prisma as unknown as Record<string, unknown>;
+    prismaRec.$queryRaw = queryRaw;
+    prismaRec.run = {
+      findFirst: runFindFirst,
+      findUnique: vi.fn(async () => ({ status: "cancelled" })),
+      updateManyAndReturn,
+      update: runUpdate,
+    };
+    prismaRec.attempt = { updateMany: attemptUpdateMany };
+    prismaRec.task = { updateMany: taskUpdateMany };
+    prismaRec.externalEffect = {
+      updateMany: externalEffectUpdateMany,
+      deleteMany: externalEffectDeleteMany,
+    };
+    prismaRec.secret = { deleteMany: secretDeleteMany };
+    prismaRec.steeringMessage = { deleteMany: steeringDeleteMany };
+    prismaRec.event = { create: eventCreate, deleteMany: eventDeleteMany };
+    const origThread = prismaRec.thread as Record<string, unknown>;
+    prismaRec.thread = {
+      ...origThread,
+      update: vi.fn(async () => ({ nextEventSeq: 9 })),
+    };
+    prismaRec.$transaction = vi.fn(async (work: (tx: unknown) => unknown) => work(prismaRec));
+
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-cancel-1",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "取消",
+      mediaUrl: null,
+    });
+
+    expect(queryRaw).toHaveBeenCalledOnce();
+    expect(updateManyAndReturn).toHaveBeenCalledOnce();
+    expect(steeringDeleteMany).toHaveBeenCalledOnce();
+    expect(eventDeleteMany).toHaveBeenCalledOnce();
+    expect(runUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "run-waiting-2" },
+        data: { error: "Cancelled by owner from messaging" },
+      }),
+    );
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.events.notify).toHaveBeenCalledWith("thread-1", 9);
+    expect(
+      deps.outboundRows.some(
+        (row) =>
+          row.idempotencyKey === "command:cancel:run-waiting-2" &&
+          String(row.body).includes("Cancelled the pending request"),
+      ),
+    ).toBe(true);
+  });
+});
