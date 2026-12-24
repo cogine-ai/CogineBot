@@ -188,7 +188,7 @@ export const BUILTIN_APP_BUNDLES: readonly AppBundleManifest[] = [
   {
     appKey: "deepwiki",
     displayName: "DeepWiki",
-    iconId: "github",
+    iconId: "deepwiki",
     category: "docs",
     summary: "AI-indexed GitHub repository documentation and Q&A",
     facets: {
