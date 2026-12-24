@@ -1818,6 +1818,7 @@ export function ShellPage() {
         botsRefreshApplied.current = request;
         void refreshHoldingSummaries();
         const pageSearch = privatePageSearch(searchParamsRef.current);
+        if (inNewChatRef.current) return;
         if (
           !pageSearch &&
           includeArchived &&
@@ -1833,7 +1834,6 @@ export function ShellPage() {
           navigate("/onboarding", { replace: true });
           return;
         }
-        if (inNewChatRef.current) return;
         const currentGroupId = routeGroupId.current;
         if (currentGroupId) {
           if (!groupList.some((group) => group.id === currentGroupId)) {
@@ -5142,6 +5142,19 @@ export function ShellPage() {
   function closeNewChat() {
     const params = new URLSearchParams(searchParams);
     params.delete("new-chat");
+    const nextSearch = params.toString() ? `?${params.toString()}` : "";
+    if (initialBotsLoaded) {
+      const currentGroupId = routeGroupId.current;
+      const currentBotId = routeBotId.current;
+      const missingGroup =
+        Boolean(currentGroupId) && !groups.some((group) => group.id === currentGroupId);
+      const missingBot =
+        !currentGroupId && Boolean(currentBotId) && !bots.some((bot) => bot.id === currentBotId);
+      if (missingGroup || missingBot) {
+        navigate(`${firstThreadRoute(bots, groups)}${nextSearch}`, { replace: true });
+        return;
+      }
+    }
     setSearchParams(params);
   }
 
