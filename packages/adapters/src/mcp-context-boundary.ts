@@ -55,7 +55,6 @@ export interface SanitizedMcpResourceSummary {
 
 export interface SanitizedMcpGuidanceSnapshot {
   readonly instructions?: string;
-  readonly instructionsTruncated: boolean;
   readonly prompts: readonly SanitizedMcpPromptSummary[];
   readonly resources: readonly SanitizedMcpResourceSummary[];
   readonly capabilities: McpServerCapabilities;
@@ -203,7 +202,6 @@ export function sanitizeGuidanceSnapshot(
   redaction?: GuidanceRedactionContext,
 ): SanitizedMcpGuidanceSnapshot {
   let instructions: string | undefined;
-  let instructionsTruncated = false;
   if (typeof raw.instructions === "string") {
     const cleaned = stripControlChars(raw.instructions).trim();
     if (cleaned) {
@@ -211,7 +209,6 @@ export function sanitizeGuidanceSnapshot(
       if (redacted !== undefined) {
         const bounded = truncateUtf8(redacted, MCP_INSTRUCTIONS_MAX_BYTES);
         instructions = bounded.text;
-        instructionsTruncated = bounded.truncated;
       }
     }
   }
@@ -261,7 +258,6 @@ export function sanitizeGuidanceSnapshot(
   const guidanceHash = computeGuidanceHash({ instructions, prompts, resources });
   return {
     instructions,
-    instructionsTruncated,
     prompts,
     resources,
     capabilities: {
@@ -342,7 +338,6 @@ function redactMetadataLabel(
 export function formatInstructionsContext(
   serverSlug: string,
   instructions: string,
-  truncated: boolean,
   secrets: readonly string[] = [],
   matches?: ConnectorCredentialMatches,
 ): Record<string, unknown> {
@@ -350,7 +345,7 @@ export function formatInstructionsContext(
   const bounded = truncateUtf8(redacted, MCP_INSTRUCTIONS_MAX_BYTES);
   return frameUntrustedMcpContext("instructions", serverSlug, {
     instructions: bounded.text,
-    truncated: truncated || bounded.truncated,
+    truncated: bounded.truncated,
   });
 }
 

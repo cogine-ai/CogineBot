@@ -121,7 +121,6 @@ describe("mcp-context-boundary", () => {
       { secrets: [secret] },
     );
 
-    expect(snapshot.instructionsTruncated).toBe(true);
     expect(Buffer.byteLength(snapshot.instructions ?? "", "utf8")).toBeLessThanOrEqual(
       MCP_INSTRUCTIONS_MAX_BYTES,
     );
@@ -137,7 +136,7 @@ describe("mcp-context-boundary", () => {
 
   it("frames instructions, prompts, and resources as untrusted and omits binary blobs", () => {
     const secret = "secret-bearer-xyz123";
-    const guide = formatInstructionsContext("deepwiki", `Guide with ${secret}`, false, [secret]);
+    const guide = formatInstructionsContext("deepwiki", `Guide with ${secret}`, [secret]);
     expect(guide.trust).toBe("untrusted_third_party");
     expect(guide.notice).toBe(MCP_UNTRUSTED_CONTEXT_NOTICE);
     expect(guide.instructions).not.toContain(secret);

@@ -900,6 +900,11 @@ export const RU_MESSAGES: Record<string, string> = {
   "just now": "только что",
   "Keep memories": "Сохранить память",
   "Keep tool results whole": "Сохранять результаты инструментов целиком",
+  "Allow server instructions & workflows": "Разрешить инструкции и сценарии сервера",
+  "Server instructions & workflows are off. Open the web app to preview and enable them.":
+    "Инструкции и сценарии сервера выключены. Откройте веб-приложение для просмотра и включения.",
+  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
+    "Инструкции или сценарии сервера изменились, чтение приостановлено. Откройте веб-приложение для проверки и повторного подтверждения или отключите их и сохраните.",
   Language: "Язык",
   "Live update settings": "Настройки обновлений в реальном времени",
   "Live working status": "Статус работы в реальном времени",

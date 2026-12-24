@@ -839,7 +839,14 @@ export class McpConnector implements ConnectorProvider {
           offeredTools: [],
         };
       }
-      listed = await withAbort(entry.session.listTools({ signal }), signal);
+      const caps = entry.session.serverCapabilities();
+      const supportsTools = !caps || caps.tools !== undefined || (!caps.prompts && !caps.resources);
+      listed = supportsTools
+        ? await withAbort(entry.session.listTools({ signal }), signal).catch((error: unknown) => {
+            if (isMcpMethodNotFound(error)) return { tools: [] };
+            throw error;
+          })
+        : { tools: [] };
       const {
         fileSecrets,
         launchSecrets,
@@ -997,20 +1004,13 @@ export class McpConnector implements ConnectorProvider {
       .map((tool) => tool.name.toUpperCase());
     const offeredToolNames = new Set(safeListedTools.map((tool) => tool.name));
     let guidanceTools: ConnectorTool[] = [];
-    if (server.allowServerGuidance && guidanceSnapshot) {
-      if (
-        isGuidancePinnedMismatch(
-          server.approvedGuidanceHash,
-          guidanceSnapshot.capabilities.guidanceHash,
-        )
-      ) {
-        getLogger().warn(
-          `mcp guidance changed on ${server.slug}; pausing server guidance until re-approved`,
-          { spaceId: context.spaceId, botId: context.botId },
-        );
-      } else {
-        guidanceTools = buildGuidanceTools(server, guidanceSnapshot, offeredToolNames);
-      }
+    if (rugPullDetected) {
+      getLogger().warn(
+        `mcp guidance changed on ${server.slug}; pausing server guidance until re-approved`,
+        { spaceId: context.spaceId, botId: context.botId },
+      );
+    } else if (server.allowServerGuidance && guidanceSnapshot) {
+      guidanceTools = buildGuidanceTools(server, guidanceSnapshot, offeredToolNames);
     }
     const tools = [
       ...safeListedTools
@@ -1216,7 +1216,7 @@ export class McpConnector implements ConnectorProvider {
       yield { type: "error", message: "MCP tool is not enabled for this space" };
       return;
     }
-    if (isGuidanceCall && (!server.approvedGuidanceHash || isGuidanceChanged(server))) {
+    if (isGuidanceCall && isGuidanceChanged(server)) {
       yield {
         type: "error",
         message: "MCP server guidance changed; review and re-approve it in Integrations settings",
@@ -1465,7 +1465,6 @@ export class McpConnector implements ConnectorProvider {
               ? formatInstructionsContext(
                   server.slug,
                   typed.rawInstructions,
-                  false,
                   guidanceSecrets,
                   matches,
                 )

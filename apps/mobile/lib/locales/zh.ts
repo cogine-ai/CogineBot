@@ -854,6 +854,11 @@ export const ZH_MESSAGES: Record<string, string> = {
   "just now": "刚刚",
   "Keep memories": "保留记忆",
   "Keep tool results whole": "完整保留工具结果",
+  "Allow server instructions & workflows": "允许使用服务端说明与工作流",
+  "Server instructions & workflows are off. Open the web app to preview and enable them.":
+    "服务端说明与工作流当前未开启。请在网页端预览并启用。",
+  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
+    "服务端说明或工作流已变更，已暂停读取。请在网页端复核并重新批准，或关闭开关后保存。",
   Language: "语言",
   "Live update settings": "实时更新设置",
   "Live working status": "实时工作状态",

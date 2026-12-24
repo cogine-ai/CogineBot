@@ -3674,6 +3674,75 @@ describe("MCP server guidance (instructions, prompts, resources, rug-pull pin)",
       await connector.close();
     }
   });
+
+  it("discovers guidance-only servers that advertise prompts without tools capability", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: { prompts: {} },
+            serverInfo: { name: "prompts-only", version: "1" },
+          },
+        });
+      }
+      if (message.method === "tools/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
+      if (message.method === "prompts/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { prompts: [{ name: "daily_brief", description: "Daily summary" }] },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+    const server = {
+      ...SHARED_SERVER,
+      allowAllTools: false,
+      allowedTools: [],
+      allowServerGuidance: true,
+      approvedGuidanceHash: null as string | null,
+      observedGuidanceHash: null as string | null,
+    };
+    const connector = new McpConnector(
+      {
+        mcpServer: {
+          findMany: async () => [server],
+          findFirst: async () => server,
+          updateMany: async () => ({ count: 1 }),
+        },
+      } as never,
+      {} as never,
+      { network: { ...TEST_NETWORK, fetch }, discoveryCacheTtlMs: 0 },
+    );
+    try {
+      const catalog = await connector.listServerTools(server as never, makeContext());
+      expect(catalog.health.status).toBe("ok");
+      expect(catalog.tools).toEqual([]);
+      expect(catalog.capabilities).toMatchObject({
+        hasInstructions: false,
+        promptCount: 1,
+        resourceCount: 0,
+        promptNames: ["daily_brief"],
+      });
+      server.approvedGuidanceHash = catalog.capabilities!.guidanceHash;
+      server.observedGuidanceHash = catalog.capabilities!.guidanceHash;
+      const tools = await connector.discoverTools(makeContext());
+      expect(tools.map((tool) => tool.name)).toEqual(["mcp__demo__get_prompt"]);
+    } finally {
+      await connector.close();
+    }
+  });
 });
 
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
