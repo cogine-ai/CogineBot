@@ -73,7 +73,7 @@ async function main(): Promise<void> {
       let requireT3Writer = false;
       if (rollback) {
         const [schema] = await prisma.$queryRaw<
-          Array<{ present: boolean; teams: boolean; controls: boolean }>
+          Array<{ present: boolean; teams: boolean; controls: boolean; policy: boolean }>
         >`
           SELECT EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.computers'::pg_catalog.regclass
@@ -87,8 +87,15 @@ async function main(): Promise<void> {
               AND attname IN ('controlSequence', 'appliedControlSequence', 'controlLeaseUntil',
                               'pendingSend', 'interruptedRunId')
               AND NOT attisdropped
-          ) AS controls`;
-        if (t3Target && !schema?.controls) throw new Error("T3 control migrations are missing");
+          ) AS controls, (
+            SELECT count(*) = 2 FROM pg_catalog.pg_attribute
+            WHERE attrelid = pg_catalog.to_regclass('public.mcp_servers')
+              AND attname IN ('t3PolicyFrom', 't3PolicyThrough') AND NOT attisdropped
+          ) AS policy`;
+        // Planning can detect a pending receipt before the separate policy migration commits.
+        // This writer reads both column sets when verifying that receipt.
+        if (t3Target && (!schema?.controls || !schema.policy))
+          throw new Error("T3 control migrations are missing");
         if (schema?.controls && !t3Target && (await requiresT3ControlRecovery(prisma))) {
           if (!plan) throw new Error("T3 controls require a compatible rollback target");
           requireT3Writer = true;

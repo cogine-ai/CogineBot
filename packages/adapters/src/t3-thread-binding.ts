@@ -491,7 +491,11 @@ export async function recordT3ThreadBinding(
     : {};
   const upsert = (
     store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
-    { newAssignment = false, keepDelivery = false, requestRunId = input.requestRunId } = {},
+    {
+      newAssignment,
+      keepDelivery,
+      requestRunId,
+    }: { newAssignment: boolean; keepDelivery: boolean; requestRunId?: string },
   ) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
@@ -505,7 +509,7 @@ export async function recordT3ThreadBinding(
         ...(title ? { title } : {}),
         ...(input.pullRequestKey ? { pullRequestKey: input.pullRequestKey } : {}),
         ...(input.holdingId ? { holdingId: input.holdingId } : {}),
-        ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+        ...(requestRunId ? { requestRunId } : {}),
         ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
         ...(input.ownerMessageIds?.length ? { ownerMessageIds: input.ownerMessageIds } : {}),
         ...state,
@@ -517,7 +521,7 @@ export async function recordT3ThreadBinding(
         ...(newAssignment
           ? {
               holdingId: input.holdingId ?? null,
-              requestRunId: input.requestRunId ?? null,
+              requestRunId: requestRunId ?? null,
               sourceRunId: input.sourceRunId ?? null,
               ownerMessageIds: input.ownerMessageIds ?? [],
             }
@@ -543,6 +547,16 @@ export async function recordT3ThreadBinding(
       botId: input.botId,
       threadId: input.threadId,
     };
+    // Dispatch can precede a recall. Only the still-open request may receive a
+    // result, but keep tracking the accepted run in the executing Bot's own chat.
+    const request = input.requestRunId
+      ? await tx.run.findFirst({
+          where: { ...scope, id: input.requestRunId, origin: "bot_peer", trigger: "bot_message" },
+          select: { id: true, collaborationStatus: true },
+        })
+      : null;
+    if (input.requestRunId && !request) return;
+    const requestRunId = request?.collaborationStatus === "waiting_peer" ? request.id : undefined;
     // Lock both bindings in a consistent order. A launch may register a new target.
     await tx.$queryRaw`
             SELECT id FROM t3_thread_bindings
@@ -577,7 +591,7 @@ export async function recordT3ThreadBinding(
         : undefined;
     const firstRequest =
       !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
-        ? input.requestRunId
+        ? requestRunId
         : undefined;
     // There is no longer a result to adopt after a terminal wake has settled.
     if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) return;
@@ -612,20 +626,11 @@ export async function recordT3ThreadBinding(
             (environmentId && previous.environmentId !== environmentId)
           )
             return;
-          // Keep the peer address with the accepted run until the worker verifies it.
-          if (
-            input.requestRunId &&
-            !(await tx.run.findFirst({
-              where: { ...scope, id: input.requestRunId, origin: "bot_peer" },
-              select: { id: true },
-            }))
-          )
-            return;
           if (previous.pendingSend) {
             // Two sends can describe the same successor. Adopt only its missing
             // return address, leaving the owner's cursor and retry schedule intact.
-            if (!input.requestRunId || !samePending || samePending.requestRunId) return;
-            const pendingSend = { ...samePending, requestRunId: input.requestRunId };
+            if (!requestRunId || !samePending || samePending.requestRunId) return;
+            const pendingSend = { ...samePending, requestRunId };
             const saved = await tx.t3ThreadBinding.update({
               where: { id: previous.id },
               data: { pendingSend },
@@ -636,7 +641,7 @@ export async function recordT3ThreadBinding(
           }
           const pendingSend = {
             runId,
-            ...(input.requestRunId && { requestRunId: input.requestRunId }),
+            ...(requestRunId && { requestRunId }),
             serverRevision: deps.serverRevision,
             ...(messageId ? { messageId } : {}),
             ownerMessageIds: input.ownerMessageIds ?? [],
@@ -653,7 +658,7 @@ export async function recordT3ThreadBinding(
           };
         }
         if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
-        if (input.requestRunId && input.requestRunId !== oldId) {
+        if (requestRunId && requestRunId !== oldId) {
           // An owner can continue the peer's run before its receipt arrives.
           // Adopt only the return address, never the superseded state or cursor.
           if (!firstRequest || !previous.watching) return;
@@ -673,13 +678,13 @@ export async function recordT3ThreadBinding(
         send &&
           !newAssignment &&
           previous?.wakeKey &&
-          (!input.requestRunId || oldId === input.requestRunId || firstRequest) &&
+          (!requestRunId || oldId === requestRunId || firstRequest) &&
           (!runId || !previous.runId || previous.runId === runId),
       );
       const binding = await upsert(tx, {
         newAssignment,
         keepDelivery,
-        requestRunId: input.requestRunId ?? samePending?.requestRunId,
+        requestRunId: requestRunId ?? samePending?.requestRunId,
       });
       if (keepDelivery) await linkEarlyWake();
       const notices = [];

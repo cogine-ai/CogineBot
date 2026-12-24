@@ -20,7 +20,6 @@ import { createJobReconciler } from "./job-reconciler.js";
 import { NotifyOwnerDeduper, notifyOwnerFromTool } from "./notify-owner.js";
 import {
   describeOutstandingDelegations,
-  linkT3BindingToPeerRequest,
   loadOutstandingDelegations,
   loadTeammateDirectory,
   MAX_OUTSTANDING_DELEGATIONS,
@@ -737,7 +736,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(await f.coderInbox()).toEqual([]);
       expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
       f.deps.events.notify.mockClear();
-      return { f, peer, binding, deps, scope, state, send, stop };
+      return { f, peer, binding, deps, scope, state, send, stop, register };
     }
 
     it.each(["rejection", "stop", "replacement", "launch"])(
@@ -804,6 +803,79 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
         });
       },
     );
+
+    it.each(["pending", "stopped", "superseded", "new send", "launch"])(
+      "keeps a recalled request detached from a late receipt (%s)",
+      async (path) => {
+        const { f, peer, deps, scope, state, send, register } = await delayed(true);
+        const receipt = await f.receipt();
+        expect(await recallBotRequest(f.deps, f.coder.bot, receipt.id)).toMatchObject({
+          ok: true,
+          recalled: "detached",
+        });
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+          collaborationStatus: "completed",
+        });
+        if (path !== "pending") {
+          await reconcileT3Send(deps, await state(), async () => path !== "stopped");
+        }
+        if (path === "launch") {
+          await recordT3ThreadBinding(deps, {
+            ...scope,
+            toolName: "t3_thread_launch",
+            requestRunId: peer.id,
+            result: { threadId: scope.args.threadId, runId: "later" },
+          });
+        } else if (path === "new send") {
+          await (await send("later", peer.id))();
+        } else {
+          await register();
+        }
+        const saved = await state();
+        expect(saved.requestRunId).toBeNull();
+        if (path === "pending" || path === "stopped") {
+          expect(saved.pendingSend).toMatchObject({
+            runId: "next",
+            messageId: path === "pending" ? "owner" : "peer",
+          });
+          expect(saved.pendingSend).not.toHaveProperty("requestRunId");
+          await reconcileT3Send(deps, saved, async () => true);
+        }
+        expect(await state()).toMatchObject({
+          watching: true,
+          requestRunId: null,
+          runId: path === "new send" || path === "launch" ? "later" : "next",
+        });
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        expect(await f.coderInbox()).toEqual([]);
+      },
+    );
+
+    it("keeps a late launch visible to the executing Bot without reviving the peer", async () => {
+      const { f, peer, deps, scope } = await delayed();
+      expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+        ok: true,
+        recalled: "detached",
+      });
+      const launch = {
+        ...scope,
+        toolName: "t3_thread_launch",
+        args: { environmentId: "test" },
+        requestRunId: peer.id,
+        result: { threadId: "fresh", runId: "later" },
+      };
+      expect(
+        await recordT3ThreadBinding(deps, { ...launch, threadId: f.coder.thread.id }),
+      ).toBeUndefined();
+      const id = await recordT3ThreadBinding(deps, launch);
+      expect(id).toBeTruthy();
+      expect(await prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        watching: true,
+        threadId: scope.threadId,
+        requestRunId: null,
+        runId: "later",
+      });
+    });
 
     it("does not reattach a recalled request when verification succeeds", async () => {
       const { f, deps, state } = await delayed();
@@ -1022,14 +1094,9 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
   it("returns a teammate's verdict when its own T3 work ends, not when it dispatches", async () => {
     const f = await fixture();
     const delivery = await f.start((await f.request()).id);
-    const t3 = await f.binding(f.tester);
     const served = await servedPeerRequest(prisma, delivery);
     expect(served).toMatchObject({ requesterId: f.coder.bot.id, deferred: false });
-    await linkT3BindingToPeerRequest(prisma, {
-      bindingId: t3.id,
-      botId: f.tester.bot.id,
-      requestRunId: delivery.id,
-    });
+    const t3 = await f.binding(f.tester, { requestRunId: delivery.id });
 
     await f.finish(delivery.id);
     await expect(

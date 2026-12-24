@@ -13,6 +13,7 @@ import {
   loadDirectPeerInputs,
   lockSpaceLifecycle,
   Prisma,
+  settleCollaborationReturnInTransaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
@@ -22,7 +23,7 @@ import {
   peerRequestWorkInFlight,
 } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
-import { settlePeerDelivery } from "./collaboration-policy.js";
+import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
 import { isT3PendingWake } from "./t3-thread-wake.js";
 
@@ -220,17 +221,6 @@ export async function formatServedRequestFact(
   });
   const name = clip(requester?.name ?? "", 60) || "a teammate";
   return `This task works on a request from ${name} (bot id ${served.requesterId}).`;
-}
-
-/** Record that a T3 thread the Bot started or steered works on this teammate request. */
-export async function linkT3BindingToPeerRequest(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: { bindingId: string; botId: string; requestRunId: string },
-): Promise<void> {
-  await prisma.t3ThreadBinding.updateMany({
-    where: { id: input.bindingId, botId: input.botId },
-    data: { requestRunId: input.requestRunId },
-  });
 }
 
 /** Return the request's outcome after the last linked task has settled. */
@@ -651,7 +641,13 @@ export async function recallBotRequest(
           AND "botId" = ${current.botId} AND "threadId" = ${current.threadId}
           AND "pendingSend" ->> 'requestRunId' = ${current.id}
       `;
-      return { kind: "detached" as const };
+      // Close the return path before releasing the Space lock. An accepted T3 call can
+      // still carry the original request id when its receipt arrives after recall.
+      const notices =
+        current.origin === "bot_peer"
+          ? await settleCollaborationReturnInTransaction(tx, current.id)
+          : undefined;
+      return { kind: "detached" as const, notices };
     }
     const unstarted =
       !current.startedAt && (current.status === "queued" || current.status === "leased");
@@ -706,7 +702,8 @@ export async function recallBotRequest(
 
   if (outcome.kind === "error") return { ok: false, error: outcome.error };
   if (outcome.kind === "detached") {
-    await settlePeerDelivery(deps, run.id, "completed");
+    if (outcome.notices) await notifyCollaborationNotices(deps.events, outcome.notices);
+    else await settlePeerDelivery(deps, run.id, "completed");
     return {
       ok: true,
       recalled: "detached",

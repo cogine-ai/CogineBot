@@ -773,6 +773,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
             taskId: task.id,
             trigger: "bot_message",
             origin: "bot_peer",
+            collaborationStatus: "waiting_peer",
             status: "running",
           },
         });

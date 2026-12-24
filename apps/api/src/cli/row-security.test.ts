@@ -179,14 +179,19 @@ describe("row-security maintenance command", () => {
     },
   );
 
-  it.each([true, false])(
-    "checks the T3 control schema before admitting a writer (ready %s)",
-    async (controls) => {
+  it.each([
+    { controls: true, policy: true },
+    { controls: true, policy: false },
+    { controls: false, policy: true },
+    { controls: false, policy: false },
+  ])(
+    "requires both T3 migrations before admitting a writer (controls=$controls, policy=$policy)",
+    async ({ controls, policy }) => {
       mocks.queryRaw
-        .mockResolvedValueOnce([{ present: true, teams: true, controls }])
+        .mockResolvedValueOnce([{ present: true, teams: true, controls, policy }])
         .mockResolvedValueOnce([{ pending: false }]);
       await run("verify", "--t3-control-rollback");
-      expect(process.exitCode).toBe(controls ? undefined : 1);
+      expect(process.exitCode).toBe(controls && policy ? undefined : 1);
       expect(mocks.verify).toHaveBeenCalledWith(
         prisma,
         expect.objectContaining({
@@ -194,7 +199,8 @@ describe("row-security maintenance command", () => {
           allowPreTeamConversations: false,
         }),
       );
-      if (!controls) expect(output(stderr)).toContain("T3 control");
+      if (!controls || !policy)
+        expect(output(stderr)).toContain("T3 control migrations are missing");
     },
   );
 
