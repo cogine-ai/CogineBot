@@ -15,12 +15,24 @@ export const T3_FIRST_SEND_STATE = {
   requestRunId: null,
 };
 
-/** A connection change breaks the range even if the next edit only changes tool sharing. */
-export function nextT3ToolPolicy(server: {
+type T3ToolPolicy = {
   revision: number;
   t3PolicyFrom: number | null;
   t3PolicyThrough: number | null;
-}) {
+};
+
+export function matchesT3Connection(server: T3ToolPolicy, revision: number) {
+  return (
+    server.revision === revision ||
+    (server.t3PolicyThrough === server.revision &&
+      server.t3PolicyFrom != null &&
+      revision >= server.t3PolicyFrom &&
+      revision < server.revision)
+  );
+}
+
+/** A connection change breaks the range even if the next edit only changes tool sharing. */
+export function nextT3ToolPolicy(server: T3ToolPolicy) {
   return {
     revision: { increment: 1 },
     t3PolicyFrom:

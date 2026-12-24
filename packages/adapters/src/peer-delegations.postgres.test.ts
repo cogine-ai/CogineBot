@@ -36,7 +36,9 @@ import {
   beginT3Control,
   finishT3Control,
   loadT3ContinuationContext,
+  reconcileT3Send,
   recordT3ThreadBinding,
+  recordT3ThreadStop,
 } from "./t3-thread-binding.js";
 import { T3_WAKE_MAX_ATTEMPTS, t3WakeAttemptNonce, t3WakeNonce } from "./t3-thread-wake.js";
 import { settleT3WakeDelivery } from "./t3-wake-delivery.js";
@@ -680,6 +682,210 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(inbox[0]?.received?.text).toContain("Early result");
     },
   );
+
+  describe("delayed peer receipts after a stop", () => {
+    async function delayed(ownerFirst = false) {
+      const f = await fixture();
+      const peer = await f.start((await f.request()).id);
+      const binding = await f.binding(f.tester, {
+        serverId: randomUUID(),
+        runId: "prior",
+        environmentId: "test",
+      });
+      const deps = { ...f.deps, events: { ...f.deps.events, append: vi.fn() }, serverRevision: 7 };
+      const scope = {
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        botId: binding.botId,
+        threadId: binding.threadId,
+        serverId: binding.serverId,
+        args: { threadId: binding.t3ThreadId },
+      };
+      const state = () => prisma.t3ThreadBinding.findUniqueOrThrow({ where: { id: binding.id } });
+      // T3 has accepted the operation. Its local registration can still finish out of order.
+      const dispatch = async (tool: "t3_thread_send" | "t3_thread_interrupt") => {
+        const call = await beginT3Control(prisma, binding, tool);
+        await finishT3Control(prisma, call!, false);
+        return call!;
+      };
+      const send = async (runId: string, requestRunId?: string) => {
+        const call = await dispatch("t3_thread_send");
+        return () =>
+          recordT3ThreadBinding(deps, {
+            ...scope,
+            toolName: "t3_thread_send",
+            dispatch: call,
+            requestRunId,
+            sourceRunId: requestRunId ?? "owner",
+            result: { runId, status: "running", messageId: requestRunId ? "peer" : "owner" },
+          });
+      };
+      const stop = async (runId: string) =>
+        recordT3ThreadStop(deps, {
+          ...scope,
+          toolName: "t3_thread_interrupt",
+          dispatch: await dispatch("t3_thread_interrupt"),
+          result: { runId, status: "interrupted" },
+        });
+      const register = await send("next", peer.id);
+      const owner = ownerFirst && (await send("next"));
+      expect(await stop("prior")).toBe(true);
+      if (owner) await owner();
+      await register();
+      await f.finish(peer.id);
+      await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+      expect(await f.coderInbox()).toEqual([]);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      f.deps.events.notify.mockClear();
+      return { f, peer, binding, deps, scope, state, send, stop };
+    }
+
+    it.each(["rejection", "stop", "replacement", "launch"])(
+      "settles the last pending request on %s",
+      async (end) => {
+        const { f, peer, deps, scope, state, send, stop } = await delayed();
+        if (end === "rejection") await reconcileT3Send(deps, await state(), async () => false);
+        if (end === "stop") expect(await stop("next")).toBe(true);
+        if (end === "replacement") await (await send("other"))();
+        if (end === "launch")
+          await recordT3ThreadBinding(deps, {
+            ...scope,
+            toolName: "t3_thread_launch",
+            result: { threadId: scope.args.threadId, runId: "other" },
+          });
+        expect((await state()).pendingSend).toBeNull();
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: peer.id } })).toMatchObject({
+          collaborationStatus: "completed",
+        });
+        expect(f.deps.events.notify).toHaveBeenCalledWith(f.coder.thread.id, expect.any(Number));
+        expect(await f.coderInbox()).toEqual([]);
+      },
+    );
+
+    it("carries the wait into a same-run owner send despite a stale verifier", async () => {
+      const { f, peer, deps, state, send } = await delayed();
+      await reconcileT3Send(deps, await state(), async () => {
+        await (await send("next"))();
+        return false;
+      });
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        requestRunId: peer.id,
+        pendingSend: null,
+      });
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(f.deps.events.notify).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      "keeps the same-run return only across tool-only edits (%s)",
+      async (toolsOnly) => {
+        const { f, peer, binding, deps, send, state } = await delayed();
+        await prisma.mcpServer.create({
+          data: {
+            id: binding.serverId,
+            spaceId: binding.spaceId,
+            userId: binding.userId,
+            slug: "t3",
+            name: "Test T3",
+            transport: "http",
+            revision: 8,
+            t3PolicyFrom: 7,
+            t3PolicyThrough: toolsOnly ? 8 : 7,
+          },
+        });
+        deps.serverRevision = 8;
+        await (await send("next"))();
+        expect((await state()).requestRunId).toBe(toolsOnly ? peer.id : null);
+        expect((await f.receipt()).block).toMatchObject({
+          deliveryStatus: toolsOnly ? "waiting_peer" : "completed",
+        });
+      },
+    );
+
+    it("does not reattach a recalled request when verification succeeds", async () => {
+      const { f, deps, state } = await delayed();
+      expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+        ok: true,
+        recalled: "detached",
+      });
+      await reconcileT3Send(deps, await state(), async () => true);
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        requestRunId: null,
+        pendingSend: null,
+      });
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+    });
+
+    it.each(["next", "following"])("retires a confirmed peer watch stopped on %s", async (id) => {
+      const { f, binding, deps, state, stop } = await delayed();
+      await reconcileT3Send(deps, await state(), async () => true);
+      await stop(id);
+      if (id === "following") {
+        expect((await state()).watching).toBe(true);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        await applyT3Observation(deps, binding.id, {
+          source: "read",
+          status: "interrupted",
+          latestRunId: id,
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        });
+      }
+      expect((await state()).watching).toBe(false);
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+      expect(await f.coderInbox()).toHaveLength(0);
+    });
+
+    it("preserves a wait still served by a second thread", async () => {
+      const { f, peer, deps, state } = await delayed();
+      await f.binding(f.tester, { requestRunId: peer.id });
+      await reconcileT3Send(deps, await state(), async () => false);
+      expect((await state()).pendingSend).toBeNull();
+      expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+      expect(f.deps.events.notify).not.toHaveBeenCalled();
+    });
+
+    it("adopts the late peer address without overwriting the owner's pending cursor", async () => {
+      const { f, peer, binding, deps, state } = await delayed(true);
+      const saved = await state();
+      expect(saved).toMatchObject({
+        watching: false,
+        runId: "prior",
+        pendingSend: { runId: "next", messageId: "owner", requestRunId: peer.id },
+      });
+      await reconcileT3Send(deps, saved, async () => true);
+      expect(await state()).toMatchObject({
+        watching: true,
+        runId: "next",
+        messageId: "owner",
+        requestRunId: peer.id,
+      });
+      await applyT3Observation(deps, binding.id, {
+        source: "read",
+        status: "completed",
+        latestRunId: "next",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      });
+      const wake = await f.finish((await state()).wakeRunId!);
+      expect(wake.peerRequestRunId).toBe(peer.id);
+      await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+        continuationBindingId: binding.id,
+        outcome: { text: "Confirmed", intent: "result" },
+      });
+      const inbox = await f.coderInbox();
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]?.received?.text).toBe("Confirmed");
+      expect(inbox[0]?.run.sourceMessage?.replyToMessageId).toBe(peer.collaborationMessageId);
+    });
+  });
 
   async function reusePeerThread(otherWork?: "another-thread" | "queued-wake" | "running-wake") {
     const f = await fixture();

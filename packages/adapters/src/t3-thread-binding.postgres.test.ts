@@ -528,6 +528,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           await finishT3Control(prisma, dispatch!, false);
           return (runId?: string) =>
             recordT3ThreadStop(t.deps, {
+              spaceId: t.id,
               botId: t.bot.id,
               serverId: t.serverId,
               toolName: "t3_thread_interrupt",
@@ -1863,6 +1864,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       botId = t.bot.id,
     ) =>
       recordT3ThreadStop(t.deps, {
+        spaceId: t.id,
         botId,
         serverId: t.serverId,
         toolName: "t3_thread_interrupt",
@@ -1956,6 +1958,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await interrupt(t, { structuredContent: {} }, {})).toBe(false);
       await expect(
         recordT3ThreadStop(t.deps, {
+          spaceId: t.id,
           botId: t.bot.id,
           serverId: t.serverId,
           toolName: "t3_thread_read",
@@ -2162,6 +2165,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const t = await setup();
       const bindingId = (await t.bind("t3-a"))!;
       await recordT3ThreadStop(t.deps, {
+        spaceId: t.id,
         botId: t.bot.id,
         serverId: t.serverId,
         toolName: "t3_thread_interrupt",

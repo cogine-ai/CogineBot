@@ -11286,6 +11286,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await recordT3ThreadStop(
                 { prisma: deps.prisma, events: deps.events },
                 {
+                  spaceId: run.spaceId,
                   botId: bot.id,
                   serverId: t3Route.resourceId,
                   ...(workPoolBindingId && { workPoolWake: true, workPoolRunId: workPoolRoot }),

@@ -12762,6 +12762,7 @@ describe("stopping a T3 thread the Bot started", () => {
     const { calls, f, result } = await interrupt();
     expect(calls).toHaveLength(1);
     expect(calls[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
       botId: f.runRecord.botId,
       serverId: "server-t3",
       toolName: "t3_thread_interrupt",

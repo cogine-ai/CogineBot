@@ -368,6 +368,7 @@ describePostgres("delivering a T3 wake to the Bot (PostgreSQL)", () => {
       const { bindingId, first } = await t.woken();
       await t.end(first.id, "failed", new Date(Date.now() - 10 * MINUTE));
       await recordT3ThreadStop(t.deps, {
+        spaceId: t.id,
         botId: t.bot.id,
         serverId: t.serverId,
         toolName: "t3_thread_interrupt",

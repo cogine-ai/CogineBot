@@ -10,6 +10,8 @@ import { parseT3SessionLink } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import { resolveActionApprovalDetail } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import { matchesT3Connection } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import {
   cloudAccess,
   cloudComputer,
@@ -136,17 +138,7 @@ export function createT3SessionController(deps: {
     if (!binding.environmentId) return false;
     if (signal?.aborted) return;
     const server = await enabledServer(binding);
-    if (!server) return false;
-    if (
-      server.revision !== revision &&
-      !(
-        server.t3PolicyThrough === server.revision &&
-        server.t3PolicyFrom != null &&
-        revision >= server.t3PolicyFrom &&
-        revision < server.revision
-      )
-    )
-      return false;
+    if (!server || !matchesT3Connection(server, revision)) return false;
     if (!allowsTool(server, readTool)) return;
     if (
       !(await deps.prisma.bot.findFirst({
@@ -366,7 +358,11 @@ export function createT3SessionController(deps: {
       deps.prisma,
       { ...binding, ownerBindingId: binding.id, retryUpdatedAt: options?.retryUpdatedAt },
       toolName,
-    ).catch((error: unknown) => (error instanceof T3ControlBusyError ? error : undefined));
+    ).catch((error: unknown) => {
+      if (error instanceof T3ControlBusyError) return error;
+      getLogger().warn("T3 control reservation failed before dispatch");
+      return undefined;
+    });
     if (dispatch instanceof T3ControlBusyError) {
       return { ok: false, code: "CONFLICT", message: dispatch.message, preDispatch: true };
     }
@@ -494,6 +490,7 @@ export function createT3SessionController(deps: {
     const stopped = await recordT3ThreadStop(
       { prisma: deps.prisma, events: deps.events },
       {
+        spaceId: binding.spaceId,
         botId: binding.botId,
         serverId: binding.serverId,
         toolName: T3_STOP_TOOL,

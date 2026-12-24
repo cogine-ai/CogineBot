@@ -757,6 +757,7 @@ describePostgres("T3 thread polling (PostgreSQL)", () => {
         reason === "interrupted"
           ? () =>
               recordT3ThreadStop(t.deps, {
+                spaceId: binding.spaceId,
                 botId: binding.botId,
                 serverId: binding.serverId,
                 toolName: "t3_thread_interrupt",

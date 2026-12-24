@@ -5,6 +5,7 @@ import { isConversationalRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   lockSpaceLifecycle,
+  matchesT3Connection,
   Prisma,
   runAsSystem,
   runAsTenant,
@@ -266,10 +267,20 @@ async function scheduleWatch(
 async function settleDisplacedRequest(
   tx: Prisma.TransactionClient,
   scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
-  oldId: string,
+  oldId: string | null | undefined,
 ) {
+  if (!oldId) return [];
+  const { spaceId, userId, botId, threadId } = scope;
   const deferred = await tx.run.findFirst({
-    where: { ...scope, id: oldId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
+    where: {
+      spaceId,
+      userId,
+      botId,
+      threadId,
+      id: oldId,
+      origin: "bot_peer",
+      ...DEFERRED_PEER_REQUEST,
+    },
     select: { id: true },
   });
   return deferred && !(await peerRequestWorkInFlight(tx, oldId))
@@ -316,6 +327,21 @@ const pendingSendSchema = z.object({
   ownerMessageIds: z.array(z.string()),
 });
 
+/** A grant edit between sends need not split one run across two owners. */
+async function sameT3Connection(
+  tx: Prisma.TransactionClient,
+  { spaceId, userId, serverId }: T3BindingInput,
+  first: number,
+  second: number,
+) {
+  if (first === second) return true;
+  const server = await tx.mcpServer.findFirst({
+    where: { id: serverId, spaceId, userId, enabled: true },
+    select: { revision: true, t3PolicyFrom: true, t3PolicyThrough: true },
+  });
+  return !!server && matchesT3Connection(server, first) && matchesT3Connection(server, second);
+}
+
 /** Undefined means the provider could not be consulted. Never infer permission to read from a send. */
 export type T3SendVerifier = (
   binding: T3ControlBinding,
@@ -325,7 +351,7 @@ export type T3SendVerifier = (
 
 /** A stop stays in force while an accepted send waits for an authorized read. */
 export async function reconcileT3Send(
-  deps: Pick<T3WatchDeps, "prisma" | "jobs">,
+  deps: Pick<T3WatchDeps, "prisma" | "jobs"> & Partial<Pick<T3WatchDeps, "events">>,
   binding: T3ControlBinding & {
     pendingSend: unknown;
     stoppedAt: Date | null;
@@ -344,36 +370,43 @@ export async function reconcileT3Send(
     confirmed === false
       ? null
       : new Date(Date.now() + (confirmed ? T3_POLL_MS : T3_PUSH_RECONCILE_MS));
-  const updated = await deps.prisma.t3ThreadBinding.updateMany({
-    where: {
-      id,
-      stoppedAt,
-      updatedAt,
-      controlSequence,
-      watching: false,
-      workPoolRunId: null,
-      pendingSend: { equals: pending.data },
-    },
-    data: {
-      nextCheckAt,
-      ...(confirmed !== undefined && { pendingSend: Prisma.DbNull }),
-      ...(confirmed && {
-        watching: true,
-        stoppedAt: null,
-        runId,
-        status: "running",
-        terminalRunId: null,
-        pendingKey: null,
-        pendingRequestId: null,
-        errorCount: 0,
-        ...NO_DELIVERY,
-        ...(requestRunId && { requestRunId }),
-        ...(messageId && { messageId, messagePosition: null }),
-        ...(ownerMessageIds.length && { ownerMessageIds: { push: ownerMessageIds } }),
-      }),
-    },
+  const committed = await deps.prisma.$transaction(async (tx) => {
+    // Serialize a discarded receipt with the peer's decision to defer its response.
+    if (requestRunId) await lockSpaceLifecycle(tx, binding.spaceId);
+    const updated = await tx.t3ThreadBinding.updateMany({
+      where: {
+        id,
+        stoppedAt,
+        updatedAt,
+        controlSequence,
+        watching: false,
+        workPoolRunId: null,
+        pendingSend: { equals: pending.data },
+      },
+      data: {
+        nextCheckAt,
+        ...(confirmed !== undefined && { pendingSend: Prisma.DbNull }),
+        ...(confirmed && {
+          watching: true,
+          stoppedAt: null,
+          runId,
+          status: "running",
+          terminalRunId: null,
+          pendingKey: null,
+          pendingRequestId: null,
+          errorCount: 0,
+          ...NO_DELIVERY,
+          ...(requestRunId && { requestRunId }),
+          ...(messageId && { messageId, messagePosition: null }),
+          ...(ownerMessageIds.length && { ownerMessageIds: { push: ownerMessageIds } }),
+        }),
+      },
+    });
+    if (!updated.count) return;
+    return confirmed === false ? settleDisplacedRequest(tx, binding, requestRunId) : [];
   });
-  if (!updated.count) return;
+  if (!committed) return;
+  if (deps.events) await notifyCollaborationNotices(deps.events, committed);
   await scheduleWatch(deps, id, nextCheckAt);
   return confirmed ? id : undefined;
 }
@@ -458,7 +491,7 @@ export async function recordT3ThreadBinding(
     : {};
   const upsert = (
     store: Pick<Prisma.TransactionClient, "t3ThreadBinding">,
-    { newAssignment = false, keepDelivery = false } = {},
+    { newAssignment = false, keepDelivery = false, requestRunId = input.requestRunId } = {},
   ) =>
     store.t3ThreadBinding.upsert({
       where: { botId_serverId_t3ThreadId: key },
@@ -490,7 +523,7 @@ export async function recordT3ThreadBinding(
             }
           : {
               ...(input.holdingId ? { holdingId: input.holdingId } : {}),
-              ...(input.requestRunId ? { requestRunId: input.requestRunId } : {}),
+              ...(requestRunId ? { requestRunId } : {}),
               ...ownerMessages,
             }),
         ...(input.dispatch ? { appliedControlSequence: input.dispatch.controlSequence } : {}),
@@ -500,195 +533,221 @@ export async function recordT3ThreadBinding(
       },
       select: { id: true, requestRunId: true, nextCheckAt: true },
     });
-  const delegated = input.workPoolRunId || input.workPoolWakeBindingId || input.requestRunId;
   const send = input.toolName === "t3_thread_send";
-  const committed =
-    delegated || send
-      ? await deps.prisma.$transaction(async (tx) => {
-          // Serialize peer deferral and reassignment, including the first insert for a thread.
-          if (delegated) await lockSpaceLifecycle(tx, input.spaceId);
-          const scope = {
-            spaceId: input.spaceId,
-            userId: input.userId,
-            botId: input.botId,
-            threadId: input.threadId,
-          };
-          // Lock both bindings in a consistent order. A launch may register a new target.
-          await tx.$queryRaw`
+  const committed = await deps.prisma.$transaction(async (tx) => {
+    // Owner sends and launches can also displace a deferred peer receipt.
+    await lockSpaceLifecycle(tx, input.spaceId);
+    const scope = {
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+      threadId: input.threadId,
+    };
+    // Lock both bindings in a consistent order. A launch may register a new target.
+    await tx.$queryRaw`
             SELECT id FROM t3_thread_bindings
             WHERE id = ${input.workPoolWakeBindingId ?? null}
                OR ("botId" = ${key.botId} AND "serverId" = ${key.serverId} AND "t3ThreadId" = ${key.t3ThreadId})
             ORDER BY id FOR UPDATE
           `;
-          const previous = await tx.t3ThreadBinding.findUnique({
-            where: { botId_serverId_t3ThreadId: key },
-          });
+    const previous = await tx.t3ThreadBinding.findUnique({
+      where: { botId_serverId_t3ThreadId: key },
+    });
+    if (
+      previous &&
+      (previous.spaceId !== scope.spaceId ||
+        previous.userId !== scope.userId ||
+        previous.threadId !== scope.threadId ||
+        (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId))
+    )
+      return;
+    const oldId = previous?.requestRunId;
+    const pending = previous?.pendingSend
+      ? pendingSendSchema.safeParse(previous.pendingSend).data
+      : undefined;
+    const samePending =
+      send &&
+      !input.workPoolRunId &&
+      pending &&
+      pending.runId === runId &&
+      (!environmentId || environmentId === previous?.environmentId) &&
+      deps.serverRevision != null &&
+      (await sameT3Connection(tx, input, pending.serverRevision, deps.serverRevision))
+        ? pending
+        : undefined;
+    const firstRequest =
+      !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
+        ? input.requestRunId
+        : undefined;
+    // There is no longer a result to adopt after a terminal wake has settled.
+    if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) return;
+    const linkEarlyWake = async () => {
+      if (!firstRequest || !previous?.wakeRunId) return;
+      await tx.run.updateMany({
+        where: {
+          ...scope,
+          id: previous.wakeRunId,
+          trigger: "cloud_agent",
+          peerRequestRunId: null,
+        },
+        data: { peerRequestRunId: firstRequest },
+      });
+    };
+    if (input.dispatch) {
+      if (!previous || previous.id !== input.dispatch.id) return;
+      if (superseded(previous, input.dispatch, runId)) {
+        if (runId && previous.interruptedRunId === runId) return;
+        if (previous.stoppedAt) {
+          // A late response cannot by itself undo a stop or prove the run is watched.
           if (
-            previous &&
-            (previous.spaceId !== scope.spaceId ||
-              previous.userId !== scope.userId ||
-              previous.threadId !== scope.threadId ||
-              (input.workPoolWakeBindingId && previous.workPoolRunId !== input.workPoolRunId))
+            !send ||
+            !runId ||
+            !previous.environmentId ||
+            (!deps.verifySend && !input.sourceRunId) ||
+            deps.serverRevision == null ||
+            previous.runId === runId ||
+            previous.workPoolRunId ||
+            input.workPoolRunId ||
+            input.workPoolWakeBindingId ||
+            (environmentId && previous.environmentId !== environmentId)
           )
             return;
-          const oldId = previous?.requestRunId;
-          const firstRequest =
-            !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
-              ? input.requestRunId
-              : undefined;
-          // There is no longer a result to adopt after a terminal wake has settled.
-          if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) return;
-          const linkEarlyWake = async () => {
-            if (!firstRequest || !previous?.wakeRunId) return;
-            await tx.run.updateMany({
-              where: {
-                ...scope,
-                id: previous.wakeRunId,
-                trigger: "cloud_agent",
-                peerRequestRunId: null,
-              },
-              data: { peerRequestRunId: firstRequest },
-            });
-          };
-          if (input.dispatch) {
-            if (!previous || previous.id !== input.dispatch.id) return;
-            if (superseded(previous, input.dispatch, runId)) {
-              if (runId && previous.interruptedRunId === runId) return;
-              if (previous.stoppedAt) {
-                // A late response cannot by itself undo a stop or prove the run is watched.
-                if (
-                  !send ||
-                  !runId ||
-                  !previous.environmentId ||
-                  (!deps.verifySend && !input.sourceRunId) ||
-                  deps.serverRevision == null ||
-                  previous.pendingSend ||
-                  previous.runId === runId ||
-                  previous.workPoolRunId ||
-                  input.workPoolRunId ||
-                  input.workPoolWakeBindingId ||
-                  (environmentId && previous.environmentId !== environmentId)
-                )
-                  return;
-                // Keep the peer address with the accepted run until the worker verifies it.
-                if (
-                  input.requestRunId &&
-                  !(await tx.run.findFirst({
-                    where: { ...scope, id: input.requestRunId, origin: "bot_peer" },
-                    select: { id: true },
-                  }))
-                )
-                  return;
-                const pendingSend = {
-                  runId,
-                  ...(input.requestRunId && { requestRunId: input.requestRunId }),
-                  serverRevision: deps.serverRevision,
-                  ...(messageId ? { messageId } : {}),
-                  ownerMessageIds: input.ownerMessageIds ?? [],
-                };
-                // Save first so the worker can finish if the caller disconnects.
-                const saved = await tx.t3ThreadBinding.update({
-                  where: { id: previous.id },
-                  data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
-                  select: { updatedAt: true, nextCheckAt: true },
-                });
-                return {
-                  stopped: { ...previous, pendingSend, ...saved },
-                  verify: previous.controlLeaseUntil ? undefined : deps.verifySend,
-                };
-              }
-              if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
-              if (input.requestRunId && input.requestRunId !== oldId) {
-                // An owner can continue the peer's run before its receipt arrives.
-                // Adopt only the return address, never the superseded state or cursor.
-                if (!firstRequest || !previous.watching) return;
-                await tx.t3ThreadBinding.update({
-                  where: { id: previous.id },
-                  data: { requestRunId: firstRequest },
-                });
-                await linkEarlyWake();
-              }
-              return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
-            }
-          }
-          const bind = async (newAssignment = false) => {
-            // A push may have queued a wake before the send receipt arrived. Only a
-            // different run or assignment can supersede that outstanding delivery.
-            const keepDelivery = Boolean(
-              send &&
-                !newAssignment &&
-                previous?.wakeKey &&
-                (!input.requestRunId || oldId === input.requestRunId || firstRequest) &&
-                (!runId || !previous.runId || previous.runId === runId),
-            );
-            const binding = await upsert(tx, { newAssignment, keepDelivery });
-            if (keepDelivery) await linkEarlyWake();
-            if (!oldId || oldId === binding.requestRunId) return { binding, notices: [] };
-
-            const notices = await settleDisplacedRequest(tx, scope, oldId);
-            return { binding, notices };
-          };
-          if (!input.workPoolRunId) {
-            if (input.workPoolWakeBindingId) return;
-            return bind();
-          }
-          if (input.workPoolWakeBindingId) {
-            const source = await tx.t3ThreadBinding.findFirst({
-              where: {
-                id: input.workPoolWakeBindingId,
-                ...scope,
-                workPoolRunId: input.workPoolRunId,
-                watching: true,
-                stoppedAt: null,
-              },
+          // Keep the peer address with the accepted run until the worker verifies it.
+          if (
+            input.requestRunId &&
+            !(await tx.run.findFirst({
+              where: { ...scope, id: input.requestRunId, origin: "bot_peer" },
               select: { id: true },
-            });
-            if (!source) return;
-          }
-          if (!(await lockReachableBinding(tx, scope))) return;
-          const dispatch = await tx.run.findFirst({
-            where: {
-              ...scope,
-              id: input.workPoolRunId,
-              trigger: WORK_POOL_TRIGGER,
-              origin: WORK_POOL_TRIGGER,
-              workPoolSourceRunId: null,
-              workPoolConclusionMessageId: null,
-              status: { notIn: ["cancelled", "failed"] },
-            },
-            select: { id: true },
-          });
-          if (!dispatch) return;
-          if (idle) {
-            await tx.run.updateMany({
-              where: {
-                id: dispatch.id,
-                workPoolDeliveryOutcome: null,
-                workPoolBindings: { none: {} },
-              },
-              data: { workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE },
-            });
+            }))
+          )
             return;
+          if (previous.pendingSend) {
+            // Two sends can describe the same successor. Adopt only its missing
+            // return address, leaving the owner's cursor and retry schedule intact.
+            if (!input.requestRunId || !samePending || samePending.requestRunId) return;
+            const pendingSend = { ...samePending, requestRunId: input.requestRunId };
+            const saved = await tx.t3ThreadBinding.update({
+              where: { id: previous.id },
+              data: { pendingSend },
+              select: { updatedAt: true },
+            });
+            // An owner verification already in flight will lose its conditional write.
+            return { stopped: { ...previous, pendingSend, ...saved }, verify: undefined };
           }
-          const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
-          const notice =
-            previous?.workPoolRunId &&
-            previous.workPoolRunId !== dispatch.id &&
-            previous.watching &&
-            (!previous.terminalRunId || previous.wakeKey)
-              ? await concludeWorkPoolDelivery(
-                  tx,
-                  previous,
-                  (previous.terminalRunId && workPoolExecutorOutcome(previous.status)) ||
-                    "cancelled",
-                )
-              : undefined;
-          return {
-            binding: result.binding,
-            notices: notice ? [...result.notices, notice] : result.notices,
+          const pendingSend = {
+            runId,
+            ...(input.requestRunId && { requestRunId: input.requestRunId }),
+            serverRevision: deps.serverRevision,
+            ...(messageId ? { messageId } : {}),
+            ownerMessageIds: input.ownerMessageIds ?? [],
           };
-        })
-      : { binding: await upsert(deps.prisma), notices: [] };
+          // Save first so the worker can finish if the caller disconnects.
+          const saved = await tx.t3ThreadBinding.update({
+            where: { id: previous.id },
+            data: { pendingSend, nextCheckAt: new Date(Date.now() + T3_PUSH_RECONCILE_MS) },
+            select: { updatedAt: true, nextCheckAt: true },
+          });
+          return {
+            stopped: { ...previous, pendingSend, ...saved },
+            verify: previous.controlLeaseUntil ? undefined : deps.verifySend,
+          };
+        }
+        if (input.workPoolRunId && previous.workPoolRunId !== input.workPoolRunId) return;
+        if (input.requestRunId && input.requestRunId !== oldId) {
+          // An owner can continue the peer's run before its receipt arrives.
+          // Adopt only the return address, never the superseded state or cursor.
+          if (!firstRequest || !previous.watching) return;
+          await tx.t3ThreadBinding.update({
+            where: { id: previous.id },
+            data: { requestRunId: firstRequest },
+          });
+          await linkEarlyWake();
+        }
+        return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
+      }
+    }
+    const bind = async (newAssignment = false) => {
+      // A push may have queued a wake before the send receipt arrived. Only a
+      // different run or assignment can supersede that outstanding delivery.
+      const keepDelivery = Boolean(
+        send &&
+          !newAssignment &&
+          previous?.wakeKey &&
+          (!input.requestRunId || oldId === input.requestRunId || firstRequest) &&
+          (!runId || !previous.runId || previous.runId === runId),
+      );
+      const binding = await upsert(tx, {
+        newAssignment,
+        keepDelivery,
+        requestRunId: input.requestRunId ?? samePending?.requestRunId,
+      });
+      if (keepDelivery) await linkEarlyWake();
+      const notices = [];
+      for (const id of new Set([oldId, pending?.requestRunId])) {
+        if (id && id !== binding.requestRunId)
+          notices.push(...(await settleDisplacedRequest(tx, scope, id)));
+      }
+      return { binding, notices };
+    };
+    if (!input.workPoolRunId) {
+      if (input.workPoolWakeBindingId) return;
+      return bind();
+    }
+    if (input.workPoolWakeBindingId) {
+      const source = await tx.t3ThreadBinding.findFirst({
+        where: {
+          id: input.workPoolWakeBindingId,
+          ...scope,
+          workPoolRunId: input.workPoolRunId,
+          watching: true,
+          stoppedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!source) return;
+    }
+    if (!(await lockReachableBinding(tx, scope))) return;
+    const dispatch = await tx.run.findFirst({
+      where: {
+        ...scope,
+        id: input.workPoolRunId,
+        trigger: WORK_POOL_TRIGGER,
+        origin: WORK_POOL_TRIGGER,
+        workPoolSourceRunId: null,
+        workPoolConclusionMessageId: null,
+        status: { notIn: ["cancelled", "failed"] },
+      },
+      select: { id: true },
+    });
+    if (!dispatch) return;
+    if (idle) {
+      await tx.run.updateMany({
+        where: {
+          id: dispatch.id,
+          workPoolDeliveryOutcome: null,
+          workPoolBindings: { none: {} },
+        },
+        data: { workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE },
+      });
+      return;
+    }
+    const result = await bind(Boolean(previous && previous.workPoolRunId !== dispatch.id));
+    const notice =
+      previous?.workPoolRunId &&
+      previous.workPoolRunId !== dispatch.id &&
+      previous.watching &&
+      (!previous.terminalRunId || previous.wakeKey)
+        ? await concludeWorkPoolDelivery(
+            tx,
+            previous,
+            (previous.terminalRunId && workPoolExecutorOutcome(previous.status)) || "cancelled",
+          )
+        : undefined;
+    return {
+      binding: result.binding,
+      notices: notice ? [...result.notices, notice] : result.notices,
+    };
+  });
   if (!committed) return;
   if (!committed.binding) {
     if (committed.verify) return reconcileT3Send(deps, committed.stopped, committed.verify);
@@ -873,6 +932,7 @@ export async function loadT3ContinuationContext(
 
 export type T3StopInput = {
   dispatch?: T3ControlDispatch;
+  spaceId: string;
   botId: string;
   serverId: string;
   toolName: string;
@@ -908,6 +968,7 @@ export async function recordT3ThreadStop(
     (receipt.success ? receipt.data.runId : undefined) ??
     (typeof input.args.runId === "string" ? input.args.runId : undefined);
   const result = await deps.prisma.$transaction(async (tx) => {
+    await lockSpaceLifecycle(tx, input.spaceId);
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE "botId" = ${input.botId} AND "serverId" = ${input.serverId} AND "t3ThreadId" = ${t3ThreadId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({
       where: {
@@ -916,17 +977,18 @@ export async function recordT3ThreadStop(
     });
     if (
       !binding ||
+      binding.spaceId !== input.spaceId ||
       (input.dispatch &&
         (input.dispatch.id !== binding.id || superseded(binding, input.dispatch, stoppedRunId))) ||
       (input.workPoolWake &&
         (!input.workPoolRunId || binding.workPoolRunId !== input.workPoolRunId))
     )
       return;
-    if (stoppedRunId && binding.pendingSend) {
-      // A repeated stop for the predecessor cannot discard a different accepted send.
-      const pending = pendingSendSchema.safeParse(binding.pendingSend);
-      if (!pending.success || pending.data.runId !== stoppedRunId) return;
-    }
+    const pending = binding.pendingSend
+      ? pendingSendSchema.safeParse(binding.pendingSend).data
+      : undefined;
+    // A repeated stop for the predecessor cannot discard a different accepted send.
+    if (stoppedRunId && binding.pendingSend && pending?.runId !== stoppedRunId) return;
     if (stoppedRunId && binding.runId && binding.runId !== stoppedRunId) {
       if (!input.dispatch || binding.workPoolRunId) return;
       // The remote run can advance before its send receipt is registered locally.
@@ -968,9 +1030,15 @@ export async function recordT3ThreadStop(
       },
     });
     return {
+      notices: await settleDisplacedRequest(
+        tx,
+        binding,
+        pending?.requestRunId ?? binding.requestRunId,
+      ),
       notice: reachable ? await concludeWorkPoolDelivery(tx, binding, "cancelled") : undefined,
     };
   });
+  if (result && deps.events) await notifyCollaborationNotices(deps.events, result.notices);
   if (result?.notice) {
     await deps.events?.notify(result.notice.threadId, result.notice.seq).catch(() => {
       getLogger().warn("Work pool stop notice deferred to catch-up");
@@ -1036,7 +1104,18 @@ export async function applyT3Observation(
   options: { pushHealthy?: boolean; observedBindingAt?: Date } = {},
 ): Promise<T3ApplyResult | undefined> {
   const committed = await deps.prisma.$transaction(async (tx) => {
-    // Push and poll both land here; the row lock orders them.
+    const endedByStop =
+      !observation.activeRunId && ["interrupted", "cancelled"].includes(observation.status);
+    if (endedByStop) {
+      // A named stop may end the peer's last wait. Lock in the same order as a direct stop.
+      const target = await tx.t3ThreadBinding.findUnique({
+        where: { id: bindingId },
+        select: { spaceId: true },
+      });
+      if (!target) return;
+      await lockSpaceLifecycle(tx, target.spaceId);
+    }
+    // The row lock orders pushes and polls.
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE id = ${bindingId} FOR UPDATE`;
     const binding = await tx.t3ThreadBinding.findUnique({ where: { id: bindingId } });
     // A thread the Bot stopped itself is not watched; its interrupted state is not news to it.
@@ -1048,10 +1127,9 @@ export async function applyT3Observation(
     )
       return undefined;
     if (
+      endedByStop &&
       binding.interruptedRunId &&
-      observation.latestRunId === binding.interruptedRunId &&
-      !observation.activeRunId &&
-      ["interrupted", "cancelled"].includes(observation.status)
+      observation.latestRunId === binding.interruptedRunId
     ) {
       await tx.t3ThreadBinding.update({
         where: { id: bindingId },
@@ -1065,7 +1143,7 @@ export async function applyT3Observation(
           ...NO_DELIVERY,
         },
       });
-      return;
+      return { notices: await settleDisplacedRequest(tx, binding, binding.requestRunId) };
     }
     const stillEmpty = emptyT3Watch(binding, observation);
     // Empty pushes cannot confirm a failed send or postpone its recovery read.
@@ -1154,6 +1232,10 @@ export async function applyT3Observation(
     return { binding, decision, wakeRunId, watching, nextCheckAt };
   });
   if (!committed) return undefined;
+  if (committed.notices) {
+    await notifyCollaborationNotices(deps.events, committed.notices);
+    return;
+  }
   const { binding, wakeRunId, watching, nextCheckAt } = committed;
   if (wakeRunId) {
     // The existing run reconciler recovers a queued wake after an enqueue failure.

@@ -11,6 +11,7 @@ import {
   appendEventInTransaction,
   cancelRunsInTransaction,
   loadDirectPeerInputs,
+  lockSpaceLifecycle,
   Prisma,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -615,6 +616,8 @@ export async function recallBotRequest(
     };
 
   const outcome = await deps.prisma.$transaction(async (tx) => {
+    // A pending T3 receipt may become a live binding while the requester detaches it.
+    await lockSpaceLifecycle(tx, run.spaceId);
     // Thread row first, then run row — matching messageBot, clearThread, and run lifecycle locks.
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${run.id} FOR UPDATE`;
@@ -640,6 +643,14 @@ export async function recallBotRequest(
         where: { requestRunId: current.id },
         data: { requestRunId: null },
       });
+      // Keep the accepted run and its cursor. A late verification must not reattach the peer.
+      await tx.$executeRaw`
+        UPDATE t3_thread_bindings
+        SET "pendingSend" = "pendingSend" - 'requestRunId', "updatedAt" = NOW()
+        WHERE "spaceId" = ${current.spaceId} AND "userId" = ${current.userId}
+          AND "botId" = ${current.botId} AND "threadId" = ${current.threadId}
+          AND "pendingSend" ->> 'requestRunId' = ${current.id}
+      `;
       return { kind: "detached" as const };
     }
     const unstarted =

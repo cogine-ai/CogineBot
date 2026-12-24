@@ -110,6 +110,7 @@ function makeDeps(
         $queryRaw: vi.fn().mockResolvedValue([]),
         t3ThreadBinding: {
           upsert: bindingUpsert,
+          updateMany: releaseWatch,
           findUnique: vi.fn().mockResolvedValue({
             id: "bind-1",
             watching: false,
