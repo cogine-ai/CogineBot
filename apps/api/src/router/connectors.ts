@@ -269,6 +269,112 @@ async function lockProviderConnectionScope(
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('connection-provider'), hashtext(${scope}))`;
 }
 
+const MCP_TELEMETRY_WINDOW_MS = 24 * 60 * 60_000;
+const MCP_TELEMETRY_MAX_ROWS = 2_000;
+const SYNTHETIC_MCP_TOOLS = new Set(["unavailable", "discovery"]);
+
+function isFailedMcpEffectResult(status: string, result: unknown): boolean {
+  if (status === "uncertain" || status === "failed") return true;
+  if (status !== "completed" || !result || typeof result !== "object" || Array.isArray(result)) {
+    return false;
+  }
+  const record = result as Record<string, unknown>;
+  if (record.isError === true) return true;
+  return typeof record.error === "string" && record.error.trim().length > 0;
+}
+
+export async function loadMcpServerTelemetry24h(
+  prisma: Pick<PrismaClient, "externalEffect">,
+  spaceId: string,
+  userId: string,
+  slugs: readonly string[],
+  now: Date = new Date(),
+): Promise<Map<string, NonNullable<McpServer["telemetry"]>>> {
+  const result = new Map<string, NonNullable<McpServer["telemetry"]>>();
+  if (slugs.length === 0 || typeof prisma.externalEffect?.findMany !== "function") {
+    return result;
+  }
+  const since = new Date(now.getTime() - MCP_TELEMETRY_WINDOW_MS);
+  // Exclude "denied" (never dispatched to the MCP server) and in-flight ("intended"/"executing").
+  // Include "uncertain" so real transport/timeout failures are surfaced.
+  const rows = await prisma.externalEffect.findMany({
+    where: {
+      spaceId,
+      kind: { startsWith: "mcp__" },
+      createdAt: { gte: since },
+      status: { in: ["completed", "uncertain"] },
+      run: { userId },
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: MCP_TELEMETRY_MAX_ROWS,
+    select: {
+      kind: true,
+      status: true,
+      result: true,
+      reviewDecision: true,
+      approvalReceipt: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+  // Match longest slugs first so prefixes or slugs containing underscores resolve unambiguously.
+  const orderedPrefixes = [...new Set(slugs)]
+    .sort((a, b) => b.length - a.length)
+    .map((slug) => ({ slug, prefix: `mcp__${slug}__` }));
+  const accumulators = new Map<
+    string,
+    {
+      calls24h: number;
+      succeeded24h: number;
+      failed24h: number;
+      latencySamples: number;
+      totalLatencyMs: number;
+      lastCalledAt: string | null;
+    }
+  >();
+  for (const row of rows) {
+    const matched = orderedPrefixes.find((entry) => row.kind.startsWith(entry.prefix));
+    if (!matched) continue;
+    const toolName = row.kind.slice(matched.prefix.length);
+    if (SYNTHETIC_MCP_TOOLS.has(toolName)) continue;
+    let acc = accumulators.get(matched.slug);
+    if (!acc) {
+      acc = {
+        calls24h: 0,
+        succeeded24h: 0,
+        failed24h: 0,
+        latencySamples: 0,
+        totalLatencyMs: 0,
+        lastCalledAt: null,
+      };
+      accumulators.set(matched.slug, acc);
+    }
+    acc.calls24h += 1;
+    if (isFailedMcpEffectResult(row.status, row.result)) acc.failed24h += 1;
+    else acc.succeeded24h += 1;
+    // Approval-gated calls include human wait time between createdAt and updatedAt,
+    // so exclude them from average MCP execution latency.
+    const waitedForApproval = row.approvalReceipt !== null || row.reviewDecision === "ask";
+    if (!waitedForApproval) {
+      acc.latencySamples += 1;
+      acc.totalLatencyMs += Math.max(0, row.updatedAt.getTime() - row.createdAt.getTime());
+    }
+    const iso = row.createdAt.toISOString();
+    if (!acc.lastCalledAt || iso > acc.lastCalledAt) acc.lastCalledAt = iso;
+  }
+  for (const [slug, acc] of accumulators) {
+    result.set(slug, {
+      calls24h: acc.calls24h,
+      succeeded24h: acc.succeeded24h,
+      failed24h: acc.failed24h,
+      avgLatencyMs:
+        acc.latencySamples > 0 ? Math.round(acc.totalLatencyMs / acc.latencySamples) : null,
+      lastCalledAt: acc.lastCalledAt,
+    });
+  }
+  return result;
+}
+
 function mcpServerDto(
   row: {
     id: string;
@@ -304,6 +410,7 @@ function mcpServerDto(
   },
   oauthStatus: McpServer["oauthStatus"] = "none",
   stdioOAuthConfigured?: boolean,
+  telemetry?: McpServer["telemetry"],
 ): McpServer {
   const args = Array.isArray(row.args)
     ? row.args.filter((item): item is string => typeof item === "string")
@@ -330,6 +437,7 @@ function mcpServerDto(
     oauthStatus,
     ...(stdioOAuthConfigured === undefined ? {} : { stdioOAuthConfigured }),
     health: mcpServerHealthDto(row),
+    ...(telemetry ? { telemetry } : {}),
     enabled: row.enabled,
     verbatimResults: row.verbatimResults ?? false,
     allowServerGuidance: row.allowServerGuidance ?? false,
@@ -845,6 +953,15 @@ export function createMcpRoutes({
             })
           : [];
         const ciphertextById = new Map(secrets.map((secret) => [secret.id, secret.ciphertext]));
+        const telemetryBySlug = await loadMcpServerTelemetry24h(
+          deps.prisma,
+          context.actor.spaceId,
+          context.actor.userId,
+          rows.map((row) => row.slug),
+        ).catch((error) => {
+          getLogger().warn("mcp telemetry load failed", error);
+          return new Map<string, NonNullable<McpServer["telemetry"]>>();
+        });
         return Promise.all(
           rows.map(async (row) => {
             let oauthStatus: McpServer["oauthStatus"] = "none";
@@ -867,7 +984,12 @@ export function createMcpRoutes({
                 }
               }
             }
-            return mcpServerDto(row, oauthStatus, stdioOAuthConfigured);
+            return mcpServerDto(
+              row,
+              oauthStatus,
+              stdioOAuthConfigured,
+              telemetryBySlug.get(row.slug),
+            );
           }),
         );
       }),

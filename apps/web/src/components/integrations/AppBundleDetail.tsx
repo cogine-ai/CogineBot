@@ -10,6 +10,7 @@ import { useSpaceRpc, useSpaceRpcCurrent } from "../../lib/space-rpc";
 import { errorText } from "../../lib/user-error";
 import { LarkMessagingSettings } from "../../pages/LarkMessagingSettings";
 import { IntegrationAppIcon } from "./IntegrationAppIcon";
+import { McpTelemetryBar } from "./McpTelemetryBar";
 import { McpToolAccess } from "./McpToolAccess";
 import { MCP_SERVER_PRESETS } from "./mcp-presets";
 
@@ -349,6 +350,7 @@ export function AppBundleDetail({
                       {server.health?.status === "error" && server.health.message ? (
                         <p className="text-xs text-destructive">{server.health.message}</p>
                       ) : null}
+                      <McpTelemetryBar telemetry={server.telemetry} />
                       <McpToolAccess server={server} onSaved={onRefresh} />
                       <div className="flex flex-wrap gap-2 pt-1">
                         {isBuiltinFeishu &&

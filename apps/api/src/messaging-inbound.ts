@@ -27,6 +27,8 @@ import type {
   ThreadEvents,
 } from "@rakazo/db";
 import {
+  appendEventInTransaction,
+  cancelRunsInTransaction,
   createThreadMessage,
   MessageRoutineSelectionChanged,
   MessagingRouteAlreadyChosen,
@@ -413,7 +415,8 @@ async function handleDirectEvent(
     )
       return;
     if (!active || !thread || !hasContent) return;
-    if (command && (await applyOwnerCommand(deps, existing, command, deliveryKey))) return;
+    if (command && (await applyOwnerCommand(deps, existing, command, deliveryKey, thread.id)))
+      return;
     ids = {
       provider: existing.provider,
       address: existing.address,
@@ -478,7 +481,44 @@ async function handleDirectEvent(
         messagingOwnerIdentityId: owner.id,
       }),
   });
-  if (sent?.runId) {
+  if (!sent) return;
+  const steeredBusyRun = "taskId" in sent && sent.taskId === null;
+  if (
+    (steeredBusyRun || !sent.runId) &&
+    owner &&
+    typeof deps.prisma.run?.findFirst === "function"
+  ) {
+    // When a DM arrives while an earlier conversational run is paused waiting for an in-app
+    // approval card, send a one-time-per-waiting-run reminder instead of typing into a black hole.
+    const waitingRun = await deps.prisma.run.findFirst({
+      where: {
+        ...(sent.runId ? { id: sent.runId } : {}),
+        threadId: ids.threadId,
+        botId: ids.botId,
+        spaceId: ids.spaceId,
+        userId: ids.userId,
+        status: "waiting_input",
+      },
+      orderBy: [{ createdAt: "desc" }],
+      select: { id: true },
+    });
+    if (waitingRun) {
+      const claim = await deps.prisma.messagingOutbound.createMany({
+        data: [
+          {
+            idempotencyKey: `waiting_reminder:${waitingRun.id}`,
+            kind: "dm",
+            identityId: owner.id,
+            body: "Your previous request is still waiting for your confirmation in CogineBot. Open CogineBot to review it, or reply CANCEL to drop it and continue.",
+          },
+        ],
+        skipDuplicates: true,
+      });
+      if (claim.count > 0) await enqueueDeliverJob(deps);
+      return;
+    }
+  }
+  if (sent.runId) {
     // Typing bubbles only make sense once a reply is actually coming. Fire
     // before the enqueue so they land ahead of a fast reply, and never await:
     // a stalled vendor typing call must not hold the webhook open. The bubbles
@@ -850,9 +890,111 @@ async function tryRedeemLinkCode(
 async function applyOwnerCommand(
   deps: MessagingInboundDeps,
   identity: IdentityRow,
-  command: "approve" | "decline" | "leave",
+  command: "approve" | "decline" | "leave" | "cancel",
   commandKey: string,
+  threadId?: string,
 ): Promise<boolean> {
+  if (command === "cancel") {
+    if (!threadId || typeof deps.prisma.run?.findFirst !== "function") return false;
+    // Scope IM CANCEL to human-initiated conversational turns so it cannot bypass
+    // work-pool conclusions or strand peer-bot delegation handoffs.
+    const cancellableWaitingWhere = {
+      threadId,
+      botId: identity.botId,
+      spaceId: identity.spaceId,
+      userId: identity.userId,
+      status: "waiting_input" as const,
+      origin: "human" as const,
+      trigger: { in: ["user", "messaging", "follow_up", "call_end"] },
+    };
+    const waitingRun = await deps.prisma.run.findFirst({
+      where: cancellableWaitingWhere,
+      orderBy: [{ createdAt: "desc" }],
+      select: { id: true, taskId: true },
+    });
+    if (!waitingRun) return false;
+    let cancelledEventSeq: number | null = null;
+    const processed = await deps.prisma.$transaction(async (tx) => {
+      if (!(await markInboundCommand(tx, commandKey, identity.provider))) return true;
+      // Lock the thread before runs, matching stopThreadRuns/pauseRunForInput lock order.
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`
+          SELECT id FROM public.threads
+          WHERE id = ${threadId} AND "spaceId" = ${identity.spaceId} AND "userId" = ${identity.userId}
+          FOR UPDATE
+        `;
+      }
+      const stillWaiting = await tx.run.findFirst({
+        where: { id: waitingRun.id, ...cancellableWaitingWhere },
+        select: { id: true, taskId: true },
+      });
+      if (!stillWaiting) {
+        await tx.messagingOutbound.deleteMany({
+          where: { idempotencyKey: commandKey, status: "inbound_command" },
+        });
+        return false;
+      }
+      const now = new Date();
+      const cancelled = await cancelRunsInTransaction(tx, [stillWaiting], now);
+      if (cancelled.length === 0) {
+        await tx.messagingOutbound.deleteMany({
+          where: { idempotencyKey: commandKey, status: "inbound_command" },
+        });
+        return false;
+      }
+      const winner = cancelled[0]!;
+      await tx.run.update({
+        where: { id: winner.id },
+        data: { error: "Cancelled by owner from messaging" },
+      });
+      if (typeof tx.steeringMessage?.deleteMany === "function") {
+        await tx.steeringMessage.deleteMany({
+          where: {
+            OR: [
+              { runId: winner.id },
+              {
+                runId: null,
+                botId: identity.botId,
+                message: { threadId },
+              },
+            ],
+          },
+        });
+      }
+      const event = await appendEventInTransaction(tx, {
+        spaceId: identity.spaceId,
+        threadId,
+        botId: identity.botId,
+        runId: winner.id,
+        type: "run.cancelled",
+        payload: {},
+      });
+      cancelledEventSeq = event.seq;
+      if (typeof tx.event?.deleteMany === "function") {
+        await tx.event.deleteMany({
+          where: {
+            type: { in: ["thread.progress", "run.activity"] },
+            runId: winner.id,
+          },
+        });
+      }
+      await writeConfirmation(
+        tx,
+        identity,
+        `command:cancel:${winner.id}`,
+        "Cancelled the pending request. Send your next message whenever you're ready.",
+      );
+      return true;
+    });
+    if (!processed) return false;
+    if (cancelledEventSeq !== null) {
+      await deps.events.notify(threadId, cancelledEventSeq).catch((error) => {
+        getLogger().error("messaging cancel notify error", error);
+      });
+    }
+    await enqueueDeliverJob(deps);
+    return true;
+  }
   if (command === "leave") {
     const membership = await deps.prisma.messagingChannelMember.findFirst({
       where: { identityId: identity.id, status: "approved" },

@@ -27,6 +27,7 @@ import {
 } from "@rakazo/ui-web";
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { McpTelemetryBar } from "../components/integrations/McpTelemetryBar";
 import { McpToolAccess } from "../components/integrations/McpToolAccess";
 import type { McpServerPreset } from "../components/integrations/mcp-presets";
 import { MCP_SERVER_PRESETS } from "../components/integrations/mcp-presets";
@@ -613,6 +614,7 @@ export function McpServersOverlay({
                           {statusText}
                         </p>
                       ) : null}
+                      <McpTelemetryBar telemetry={server.telemetry} className="mt-1.5" />
                       <McpToolAccess server={server} onSaved={refresh} />
                       <div className="mt-3 flex flex-wrap gap-2">
                         {typeof rpc.mcp.servers.check === "function" && server.enabled ? (
