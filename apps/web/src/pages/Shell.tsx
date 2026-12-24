@@ -1833,6 +1833,7 @@ export function ShellPage() {
           navigate("/onboarding", { replace: true });
           return;
         }
+        if (inNewChatRef.current) return;
         const currentGroupId = routeGroupId.current;
         if (currentGroupId) {
           if (!groupList.some((group) => group.id === currentGroupId)) {
@@ -2469,8 +2470,12 @@ export function ShellPage() {
           return;
         }
         const selectedBotId = bootstrap.thread?.botId ?? bootstrap.bots[0]?.id;
-        if (selectedBotId && selectedBotId !== requestedBotId) {
-          navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+        if (selectedBotId) {
+          if (selectedBotId !== requestedBotId) {
+            navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+          }
+        } else if (requestedBotId || groupList.length > 0) {
+          navigate(firstThreadRoute(bootstrap.bots, groupList) + pageSearch, { replace: true });
         }
       } catch (error) {
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
