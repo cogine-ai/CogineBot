@@ -1397,8 +1397,8 @@ export class McpConnector implements ConnectorProvider {
           context.signal,
         );
       } else if (server.transport === "stdio") {
-        if (server.installId) throw new Error("Plugin MCP servers require a remote endpoint");
         if (!this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
+        if (server.installId) throw new Error("Plugin MCP servers require a remote endpoint");
         const command = server.command?.trim() ?? "";
         const allowedCommands = this.options.allowedCommands ?? [];
         if (!allowedCommands.includes(command))

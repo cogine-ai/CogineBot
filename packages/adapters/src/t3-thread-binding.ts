@@ -1,7 +1,7 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { runContinueJob, t3ThreadWatchJob } from "@rakazo/adapter-kit";
 import { parseT3SessionLink, WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { isConversationalRun } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, isConversationalRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   EMPTY_WORK_POOL_LAUNCH,
@@ -32,10 +32,12 @@ import {
   isT3TerminalStatus,
   T3_POLL_MS,
   T3_PUSH_RECONCILE_MS,
+  T3_WAKE_MAX_ATTEMPTS,
   T3_WAKE_SETTLE_MS,
   type T3Observation,
   type T3WakeEvent,
   t3CheckRoutineThreadId,
+  t3WakeAttemptNonce,
   t3WakeBindingId,
   t3WakeEventIsCurrent,
   t3WakeNonce,
@@ -265,6 +267,48 @@ async function scheduleWatch(
   await deps.jobs.enqueue(t3ThreadWatchJob({ bindingId }, availableAt)).catch(() => {
     getLogger().warn("T3 thread watch scheduling deferred to reconciliation");
   });
+}
+
+// Settling clears the binding's wake pointer, but the terminal run is still
+// keyed by binding and executor run. Let the ordinary outcome job deliver it.
+async function linkSettledPeerWake(
+  tx: Prisma.TransactionClient,
+  scope: Pick<T3BindingInput, "spaceId" | "userId" | "botId" | "threadId">,
+  bindingId: string,
+  runId: string,
+  request: { id: string; createdAt: Date; collaborationStatus: string | null },
+) {
+  // An executor ID ending in a retry suffix is ambiguous after the pointer is gone.
+  if (/#\d+$/.test(runId)) return false;
+  const nonces = Array.from({ length: T3_WAKE_MAX_ATTEMPTS }, (_, index) =>
+    t3WakeAttemptNonce(bindingId, `terminal:${runId}`, index + 1),
+  );
+  const attempts = await tx.run.findMany({
+    where: {
+      ...scope,
+      trigger: "cloud_agent",
+      clientNonce: { in: nonces },
+      createdAt: { gte: request.createdAt },
+      receivedOutsideMessage: false,
+      memberGrant: null,
+    },
+    select: { id: true, status: true, clientNonce: true, peerRequestRunId: true },
+  });
+  for (const nonce of nonces) {
+    const attempt = attempts.find((row) => row.clientNonce === nonce);
+    if (!attempt || (attempt.peerRequestRunId && attempt.peerRequestRunId !== request.id))
+      return false;
+    if (attempt.status === "failed") continue;
+    if (attempt.status !== "completed") return false;
+    if (attempt.peerRequestRunId === request.id) return true;
+    if (request.collaborationStatus !== "waiting_peer") return false;
+    const attached = await tx.run.updateMany({
+      where: { id: attempt.id, peerRequestRunId: null, botOutcomeReturnedAt: null },
+      data: { peerRequestRunId: request.id },
+    });
+    return attached.count === 1;
+  }
+  return false;
 }
 
 // Retire only an orphaned wait. A displaced wake can still owe a result until it ends.
@@ -617,7 +661,7 @@ export async function recordT3ThreadBinding(
     const request = input.requestRunId
       ? await tx.run.findFirst({
           where: { ...scope, id: input.requestRunId, origin: "bot_peer", trigger: "bot_message" },
-          select: { id: true, collaborationStatus: true },
+          select: { id: true, collaborationStatus: true, createdAt: true },
         })
       : null;
     if (input.requestRunId && !request) return;
@@ -675,17 +719,28 @@ export async function recordT3ThreadBinding(
         select: { id: true },
       });
       if (existing) return;
+      if (request && (await linkSettledPeerWake(tx, scope, previous.id, runId, request))) {
+        return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
+      }
       const notice = await postStallNoticeInTransaction(
         tx,
         scope,
         "T3 accepted an earlier message, but its outcome is unknown. Check the session before sending again.",
         clientNonce,
       );
-      // An orphaned request already deferred its reply. Return it to the ordinary
-      // outcome reconciler, without replaying the Bot's earlier progress as a result.
+      // The request may still be running or may have deferred its reply. Neither
+      // path should present dispatch progress as the missing terminal report.
       if (requestRunId && !(await peerRequestWorkInFlight(tx, requestRunId))) {
         await tx.run.updateMany({
-          where: { ...scope, id: requestRunId, origin: "bot_peer", ...DEFERRED_PEER_REQUEST },
+          where: {
+            ...scope,
+            id: requestRunId,
+            origin: "bot_peer",
+            trigger: "bot_message",
+            collaborationStatus: "waiting_peer",
+            status: { in: [...ACTIVE_RUN_STATUSES, "completed"] },
+            peerOutcomeText: null,
+          },
           data: { botOutcomeReturnedAt: null, peerOutcomeText: "" },
         });
       }
@@ -707,8 +762,10 @@ export async function recordT3ThreadBinding(
       !oldId && runId && previous?.runId === runId && !previous.workPoolRunId
         ? requestRunId
         : undefined;
-    // There is no longer a result to adopt after a terminal wake has settled.
-    if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) return;
+    // A completed owner's watch has no live pointer to adopt. Preserve its cursor.
+    if (firstRequest && previous?.terminalRunId === runId && !previous?.wakeRunId) {
+      return input.dispatch && reportDisplaced(input.dispatch);
+    }
     const linkEarlyWake = async () => {
       if (!firstRequest || !previous?.wakeRunId) return;
       await tx.run.updateMany({

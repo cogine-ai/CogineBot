@@ -731,6 +731,122 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       return { f, peer, binding, deps, scope, state, send, stop };
     }
 
+    async function completedPeerSend(scenario: string) {
+      const { f, peer, binding, deps, state, send } = await peerSends();
+      const late = await send("first", peer.id);
+      await (await send("first"))();
+      await applyT3Observation(deps, binding.id, {
+        source: "push",
+        status: "completed",
+        latestRunId: "first",
+        activeRunId: null,
+        pending: null,
+        latestMessage: null,
+      });
+      if (scenario === "retry") {
+        await prisma.run.update({
+          where: { id: (await state()).wakeRunId! },
+          data: { status: "failed", completedAt: new Date() },
+        });
+        await settleT3WakeDelivery(deps, binding.id, new Date(Date.now() + 60 * 60_000));
+      }
+      const wake = (await state()).wakeRunId!;
+      await f.finish(wake);
+      if (scenario !== "no report") {
+        await prisma.message.create({
+          data: {
+            threadId: peer.threadId,
+            runId: wake,
+            seq: 701,
+            role: "bot",
+            blocks: [{ kind: "text", text: "Verified the first run." }],
+          },
+        });
+      }
+      expect(await settleT3WakeDelivery(deps, binding.id)).toBe("settled");
+      expect(await state()).toMatchObject({ terminalRunId: "first", wakeRunId: null });
+      if (scenario === "replaced") await (await send("second"))();
+      const before = await state();
+      const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
+      return { f, peer, state, late, before, wake, reconciler };
+    }
+
+    it.each(["settled", "replaced", "retry", "recalled", "no report", "deferred"] as const)(
+      "returns the matching completed wake to a late peer exactly once (%s)",
+      async (scenario) => {
+        const { f, peer, state, late, before, reconciler } = await completedPeerSend(scenario);
+        if (scenario === "deferred") {
+          await f.finish(peer.id);
+          await prisma.run.update({
+            where: { id: peer.id },
+            data: { botOutcomeReturnedAt: new Date() },
+          });
+        }
+        await Promise.all([late(), late()]);
+        if (scenario !== "deferred") {
+          await f.finish(peer.id);
+          await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+        }
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        if (scenario === "recalled") {
+          expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject(
+            { ok: true, recalled: "detached" },
+          );
+        }
+        await reconciler.reconcileOnce();
+        await late();
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "completed" });
+        const inbox = await f.coderInbox();
+        if (scenario === "recalled") {
+          expect(inbox).toEqual([]);
+          return;
+        }
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          ...(scenario === "no report"
+            ? { outcomeUnknown: true, text: expect.stringContaining("outcome is unknown") }
+            : { text: "Verified the first run." }),
+        });
+        expect(
+          await prisma.message.count({
+            where: { threadId: peer.threadId, clientNonce: { startsWith: "t3-unverified:" } },
+          }),
+        ).toBe(0);
+      },
+    );
+
+    it.each(["older", "claimed", "steered"] as const)(
+      "never borrows a terminal report marked %s for a late peer",
+      async (scenario) => {
+        const { f, peer, state, late, before, wake, reconciler } =
+          await completedPeerSend(scenario);
+        await prisma.run.update({
+          where: { id: wake },
+          data:
+            scenario === "older"
+              ? { createdAt: new Date(peer.createdAt.getTime() - 1) }
+              : scenario === "claimed"
+                ? { peerRequestRunId: "another-request" }
+                : { receivedOutsideMessage: true },
+        });
+        await late();
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.", "status");
+        await reconciler.reconcileOnce();
+        expect(await state()).toEqual(before);
+        const inbox = await f.coderInbox();
+        expect(inbox).toHaveLength(1);
+        expect(inbox[0]?.received).toMatchObject({
+          intent: "result",
+          outcomeUnknown: true,
+          text: expect.stringContaining("outcome is unknown"),
+        });
+      },
+    );
+
     it.each([
       ["active", "registered"],
       ["orphaned", "registered"],
