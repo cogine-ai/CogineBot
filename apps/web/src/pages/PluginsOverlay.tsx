@@ -1,10 +1,12 @@
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type {
+  AgentSkillCatalogEntry,
   CapabilityInstall,
   Connection,
   ConnectionCatalogItem,
   IntegrationCatalogResult,
   IntegrationCatalogSurface,
+  McpServer,
   NativeAppId,
   NativeBeginInput,
 } from "@rakazo/contracts";
@@ -12,6 +14,7 @@ import { NativeAppIdSchema } from "@rakazo/contracts";
 import type { ConnectionApp, OpenApiImportReviewState } from "@rakazo/core";
 import {
   abortableDelay,
+  BUILTIN_APP_BUNDLES,
   CONNECTION_CATALOG_PAGE_SIZE,
   catalogAccounts,
   catalogUninstallAccounts,
@@ -20,6 +23,8 @@ import {
   connectionMatchesCatalog,
   connectionRemovalState,
   createOpenApiImportReview,
+  deriveAppBundleState,
+  filterAppBundleStates,
   filterConnectionApps,
   groupConnectionCatalog,
   humanizeToolName,
@@ -70,6 +75,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AppBundleDetail } from "../components/integrations/AppBundleDetail";
 import { GithubRepositoryPicker } from "../components/integrations/GithubRepositoryPicker";
 import {
   IntegrationAppIcon,
@@ -231,7 +237,12 @@ export function PluginsOverlay({
     const authority = {};
     sourceAuthority.current = authority;
     sourceListGeneration.current += 1;
+    bundleGeneration.current += 1;
     setSources([]);
+    setActiveBundleKey(null);
+    setBundleMcpServers([]);
+    setBundleSkills([]);
+    setLarkConfigured(false);
     invalidateSourceReview();
     setCredential("");
     setSourceKind(null);
@@ -239,6 +250,7 @@ export function PluginsOverlay({
     return () => {
       if (sourceAuthority.current === authority) sourceAuthority.current = null;
       sourceFormGeneration.current += 1;
+      bundleGeneration.current += 1;
       sourceAbort.current?.abort();
     };
   }, [ownerKey, spaceId, selectedSourceSpace, sourceSpaceGeneration]);
@@ -265,6 +277,11 @@ export function PluginsOverlay({
     account: boolean;
   } | null>(null);
   const [detailKey, setDetailKey] = useState<{ connectorId: string; slug: string } | null>(null);
+  const [activeBundleKey, setActiveBundleKey] = useState<string | null>(null);
+  const [bundleMcpServers, setBundleMcpServers] = useState<McpServer[]>([]);
+  const [bundleSkills, setBundleSkills] = useState<AgentSkillCatalogEntry[]>([]);
+  const [larkConfigured, setLarkConfigured] = useState(false);
+  const bundleGeneration = useRef(0);
   const [nativeAccount, setNativeAccount] = useState<{
     appId: NativeAppId;
     previous?: Connection;
@@ -279,7 +296,33 @@ export function PluginsOverlay({
   const nativeAttempt = useRef<NativeAttempt | null>(null);
   const initialSelection = useRef(initialNativeApp);
 
+  async function refreshBundles() {
+    const generation = ++bundleGeneration.current;
+    const targetSpace = connectionSpace();
+    const [mcpRows, skillRows, larkSummary] = await Promise.all([
+      typeof rpc.mcp?.servers?.list === "function"
+        ? rpc.mcp.servers.list().catch(() => null)
+        : Promise.resolve(null),
+      typeof rpc.agentSkills?.list === "function"
+        ? rpc.agentSkills.list().catch(() => null)
+        : Promise.resolve(null),
+      typeof rpc.messaging?.lark?.get === "function"
+        ? rpc.messaging.lark.get().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (
+      !spaceCurrent() ||
+      generation !== bundleGeneration.current ||
+      connectionSpace() !== targetSpace
+    )
+      return;
+    if (mcpRows) setBundleMcpServers(mcpRows);
+    if (skillRows) setBundleSkills(skillRows);
+    if (larkSummary !== null) setLarkConfigured(Boolean(larkSummary.configured));
+  }
+
   async function refresh() {
+    const bundlesPromise = refreshBundles();
     const generation = ++connectionGeneration.current;
     const spaceId = connectionSpace();
     const sourceGeneration = ++sourceListGeneration.current;
@@ -318,6 +361,7 @@ export function PluginsOverlay({
         ),
       );
     setCatalogFeedEnabled(catalogFeed.enabled);
+    await bundlesPromise;
     if (connectionSpace() === spaceId) onConnectionsChanged?.();
     return { items, rows };
   }
@@ -470,12 +514,55 @@ export function PluginsOverlay({
   useLayoutEffect(() => {
     detailBack.current = closeDetail;
   });
+  const appBundleStates = useMemo(() => {
+    const messagingConnectedProviders = new Set<string>(larkConfigured ? ["lark"] : []);
+    return BUILTIN_APP_BUNDLES.map((manifest) =>
+      deriveAppBundleState(manifest, {
+        mcpServers: bundleMcpServers,
+        messagingConnectedProviders,
+        skills: bundleSkills,
+      }),
+    );
+  }, [bundleMcpServers, bundleSkills, larkConfigured]);
+  const visibleBundles = useMemo(
+    () =>
+      filterAppBundleStates(appBundleStates, {
+        query,
+        connectedOnly: catalogFilter === "connected",
+      }),
+    [appBundleStates, catalogFilter, query],
+  );
+  const activeBundle = activeBundleKey
+    ? (appBundleStates.find((state) => state.manifest.appKey === activeBundleKey) ?? null)
+    : null;
+  const catalogAppIds = useMemo(() => new Set(apps.map((app) => app.id)), [apps]);
+  const connectedCatalogAppIds = useMemo(
+    () => new Set(Array.from(connectedApps, (app) => app.id)),
+    [connectedApps],
+  );
+  const extraAllBundlesCount = appBundleStates.filter(
+    (bundle) => !catalogAppIds.has(bundle.manifest.iconId),
+  ).length;
+  const extraConnectedBundlesCount = appBundleStates.filter(
+    (bundle) => bundle.connected && !connectedCatalogAppIds.has(bundle.manifest.iconId),
+  ).length;
   const detailTitle = detailApp?.name;
   const detailIconId = detailApp?.id;
   const addMcpTitle = t`Add MCP server`;
   useLayoutEffect(() => {
     if (!onSubpageChange) return;
     if (addingMcp) onSubpageChange({ title: addMcpTitle, back: () => setAddingMcp(false) });
+    else if (activeBundle)
+      onSubpageChange({
+        title: activeBundle.manifest.displayName,
+        back: () => setActiveBundleKey(null),
+        icon: (
+          <IntegrationAppIcon
+            appId={activeBundle.manifest.iconId}
+            name={activeBundle.manifest.displayName}
+          />
+        ),
+      });
     else if (detailTitle)
       onSubpageChange({
         title: detailTitle,
@@ -486,7 +573,7 @@ export function PluginsOverlay({
       });
     else onSubpageChange(null);
     return () => onSubpageChange(null);
-  }, [onSubpageChange, addingMcp, addMcpTitle, detailTitle, detailIconId]);
+  }, [onSubpageChange, addingMcp, addMcpTitle, activeBundle, detailTitle, detailIconId]);
 
   function openMcpSources() {
     if (embedded) setCatalogFilter("sources");
@@ -1903,11 +1990,13 @@ export function PluginsOverlay({
       value={catalogFilter}
       className="@container flex min-h-0 flex-1 flex-col gap-0"
       onValueChange={(value) => {
-        setCatalogFilter(value as typeof catalogFilter);
+        const next = value as typeof catalogFilter;
+        setCatalogFilter(next);
         setVisibleCount(CONNECTION_CATALOG_PAGE_SIZE);
+        if (next === "all" || next === "connected") void refreshBundles();
       }}
     >
-      {!detailItem && !addingMcp ? (
+      {!detailItem && !activeBundle && !addingMcp ? (
         <div className="flex flex-col gap-3 border-b border-border px-4 py-3 @xl:flex-row-reverse @xl:items-center @xl:justify-between @xl:px-8">
           <div className="relative flex min-w-0 items-center gap-3 @xl:w-56">
             <Search
@@ -1932,10 +2021,12 @@ export function PluginsOverlay({
             aria-label={t`Application filter`}
           >
             <TabsTrigger value="all">
-              <Trans>All apps</Trans> · {apps.length + Number(Boolean(localT3))}
+              <Trans>All apps</Trans> ·{" "}
+              {apps.length + Number(Boolean(localT3)) + extraAllBundlesCount}
             </TabsTrigger>
             <TabsTrigger value="connected">
-              <Trans>Connected</Trans> · {connectedApps.size + Number(localT3 === "connected")}
+              <Trans>Connected</Trans> ·{" "}
+              {connectedApps.size + Number(localT3 === "connected") + extraConnectedBundlesCount}
             </TabsTrigger>
             {embedded ? (
               <TabsTrigger value="sources">
@@ -1954,11 +2045,14 @@ export function PluginsOverlay({
           <McpServersOverlay
             view="add"
             onClose={() => setAddingMcp(false)}
-            onAdded={() => setAddingMcp(false)}
+            onAdded={() => {
+              setAddingMcp(false);
+              void refreshBundles();
+            }}
           />
         ) : (
           <>
-            {!embedded && !detailItem ? (
+            {!embedded && !detailItem && !activeBundle ? (
               <Button
                 variant="outline"
                 className="mb-4"
@@ -1967,7 +2061,10 @@ export function PluginsOverlay({
                 <Trans>Browse MCP servers</Trans>
               </Button>
             ) : null}
-            {setupOpen && !detailItem && (!embedded || catalogFilter === "sources") ? (
+            {setupOpen &&
+            !detailItem &&
+            !activeBundle &&
+            (!embedded || catalogFilter === "sources") ? (
               <div className="mb-6">
                 <IntegrationSetup
                   botId={activeBotId}
@@ -2001,7 +2098,25 @@ export function PluginsOverlay({
               </p>
             ) : null}
 
-            {detailItem ? (
+            {activeBundle ? (
+              <AppBundleDetail
+                key={activeBundle.manifest.appKey}
+                state={activeBundle}
+                onRefresh={async () => {
+                  await refreshBundles();
+                  onConnectionsChanged?.();
+                }}
+                onOpenPlugins={
+                  embedded && ownerKey && spaceId
+                    ? () => {
+                        setActiveBundleKey(null);
+                        setCatalogFilter("sources");
+                        setPluginsOpen(true);
+                      }
+                    : undefined
+                }
+              />
+            ) : detailItem ? (
               nativeAccount ? (
                 <NativeAccountConnect
                   key={`${itemKey(detailItem)}:${nativeAccount.previous?.id ?? "new"}`}
@@ -2023,15 +2138,16 @@ export function PluginsOverlay({
                         <Trans>Loading integrations…</Trans>
                       </p>
                     ) : null}
-                    {!loading && !catalog.length && !localT3 ? (
+                    {!loading && !catalog.length && !localT3 && appBundleStates.length === 0 ? (
                       <p className="text-muted-foreground">
                         <Trans>Configure a plugin catalog on the server to connect apps.</Trans>
                       </p>
                     ) : null}
                     {!loading &&
-                    (catalog.length > 0 || localT3) &&
+                    (catalog.length > 0 || localT3 || appBundleStates.length > 0) &&
                     !visible.length &&
-                    !showLocalT3 ? (
+                    !showLocalT3 &&
+                    visibleBundles.length === 0 ? (
                       <p className="text-muted-foreground">
                         {query.trim() ? (
                           <Trans>No apps match your search.</Trans>
@@ -2039,6 +2155,69 @@ export function PluginsOverlay({
                           <Trans>No connected apps.</Trans>
                         )}
                       </p>
+                    ) : null}
+                    {visibleBundles.length > 0 ? (
+                      <div className="space-y-2.5" data-testid="app-bundles-section">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            <Trans>App bundles · Channel, MCP & Skills</Trans>
+                          </h3>
+                        </div>
+                        <div className="-mx-2 grid grid-cols-1 gap-x-9 gap-y-1 @xl:grid-cols-2 @5xl:grid-cols-3">
+                          {visibleBundles.map((bundle) => {
+                            const statusParts: string[] = [];
+                            if (bundle.messagingConnected) statusParts.push(t`Messaging`);
+                            if (bundle.mcpServers.length > 0) {
+                              statusParts.push(
+                                bundle.activeToolCount > 0
+                                  ? t`${bundle.activeToolCount} tools`
+                                  : t`MCP`,
+                              );
+                            }
+                            if (bundle.skills.length > 0) {
+                              statusParts.push(
+                                bundle.skills.length === 1
+                                  ? t`1 skill`
+                                  : t`${bundle.skills.length} skills`,
+                              );
+                            }
+                            return (
+                              <Button
+                                key={bundle.manifest.appKey}
+                                type="button"
+                                variant="ghost"
+                                data-testid={`app-bundle-card-${bundle.manifest.appKey}`}
+                                className="h-full min-h-16 w-full justify-start gap-3 overflow-hidden rounded-lg px-2 py-2 text-left text-sm font-semibold hover:bg-muted/60"
+                                onClick={() => setActiveBundleKey(bundle.manifest.appKey)}
+                              >
+                                <IntegrationAppIcon
+                                  appId={bundle.manifest.iconId}
+                                  name={bundle.manifest.displayName}
+                                />
+                                <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                                  <span className="flex max-w-full flex-wrap items-center gap-1.5">
+                                    <span className="truncate">{bundle.manifest.displayName}</span>
+                                    {bundle.hasGuidanceDrift ? (
+                                      <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                                        <Trans>Needs review</Trans>
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  <span className="w-full truncate text-xs font-normal text-muted-foreground">
+                                    {statusParts.length > 0
+                                      ? statusParts.join(" · ")
+                                      : bundle.manifest.summary}
+                                  </span>
+                                </span>
+                                <ChevronRight
+                                  aria-hidden
+                                  className="ms-auto me-2 size-4 shrink-0 text-muted-foreground"
+                                />
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     ) : null}
                     <div
                       data-testid="featured-connectors"
@@ -2207,7 +2386,9 @@ export function PluginsOverlay({
   if (embedded)
     return (
       <>
-        {headerActions && !detailItem && !addingMcp ? createPortal(addMenu, headerActions) : null}
+        {headerActions && !detailItem && !activeBundle && !addingMcp
+          ? createPortal(addMenu, headerActions)
+          : null}
         {content}
         {confirmation}
       </>
@@ -2229,14 +2410,36 @@ export function PluginsOverlay({
       >
         <DialogHeader className="flex-row items-center justify-between px-6 pt-6 sm:px-8">
           <div className="flex min-w-0 items-center gap-3">
-            {detailItem ? (
+            {activeBundle ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t`Back`}
+                onClick={() => setActiveBundleKey(null)}
+              >
+                <ChevronLeft />
+              </Button>
+            ) : detailItem ? (
               <Button variant="ghost" size="icon-sm" aria-label={t`Back`} onClick={closeDetail}>
                 <ChevronLeft />
               </Button>
             ) : null}
-            {detailApp ? <IntegrationAppIcon appId={detailApp.id} name={detailApp.name} /> : null}
+            {activeBundle ? (
+              <IntegrationAppIcon
+                appId={activeBundle.manifest.iconId}
+                name={activeBundle.manifest.displayName}
+              />
+            ) : detailApp ? (
+              <IntegrationAppIcon appId={detailApp.id} name={detailApp.name} />
+            ) : null}
             <DialogTitle className="truncate">
-              {detailApp ? detailApp.name : <Trans>Integrations</Trans>}
+              {activeBundle ? (
+                activeBundle.manifest.displayName
+              ) : detailApp ? (
+                detailApp.name
+              ) : (
+                <Trans>Integrations</Trans>
+              )}
             </DialogTitle>
           </div>
           <DialogClose
