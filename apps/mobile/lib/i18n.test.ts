@@ -53,6 +53,16 @@ describe("mobile i18n", () => {
     expect(t(state)).toBe("Needs you");
   });
 
+  it("localizes the answer conflict without replacing unrelated errors", async () => {
+    const { resetI18nForTests } = await import("./i18n");
+    const { errorText } = await import("./user-error");
+    resetI18nForTests("zh-CN");
+    expect(errorText(new Error("This prompt is no longer awaiting an answer"))).toBe(
+      "这个问题已无需回答",
+    );
+    expect(errorText(new Error("Other issue"))).toBe("Other issue");
+  });
+
   it("falls back to the English source message when a translation is missing", async () => {
     const { resetI18nForTests, t } = await import("./i18n");
     resetI18nForTests("zh-CN");

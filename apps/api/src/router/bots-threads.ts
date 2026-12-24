@@ -1568,7 +1568,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             includeArchived: true,
           });
           return projectThreadPageFallbacks(
-            await threadSnapshot(deps, target, input.includeRunActivity),
+            await threadSnapshot(deps, target, input),
             context.supportsWebsiteLoginCard,
           );
         } catch (error) {

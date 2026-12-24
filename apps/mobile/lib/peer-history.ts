@@ -1,5 +1,5 @@
 import type { ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
-import { mergePeerHistory } from "@rakazo/core";
+import { mergePeerHistory, openThreadWindow, threadWindowMessages } from "@rakazo/core";
 import type { WorkRequest } from "./use-work-resource";
 
 export type Cursor = { target: { botId: string } | { groupId: string }; before?: number };
@@ -25,6 +25,66 @@ function collect(pages: Page[]) {
 }
 
 export type History = ReturnType<typeof collect>;
+
+function receiptsFor(messages: readonly ThreadMessage[], botId: string, peerBotId: string) {
+  return messages.filter(
+    (m) =>
+      (!m.botId || m.botId === botId) &&
+      m.blocks.some(
+        (b) =>
+          (b.kind === "bot_message_sent" && b.toBotId === peerBotId) ||
+          (b.kind === "bot_message_received" && b.fromBotId === peerBotId),
+      ),
+  );
+}
+
+// Workbench exchanges identify the sender's direct receipt. Never substitute the
+// latest page when the original has been removed or belongs to another pair.
+export async function exchangeHistory(
+  call: WorkRequest,
+  botId: string,
+  peerBotId: string,
+  messageId: string,
+) {
+  const recent = await call<ThreadMessagePage>("threads/messages", {
+    botId,
+    includePeerRuns: true,
+  });
+  const matches = (row: ThreadMessage) =>
+    row.id === messageId &&
+    row.threadId === recent.threadId &&
+    row.role === "bot" &&
+    row.botId === botId &&
+    row.blocks.some((b) => b.kind === "bot_message_sent" && b.toBotId === peerBotId);
+  let snapshot = recent;
+  let newerCursor: number | null = null;
+  if (!recent.messages.some(matches) && recent.olderCursor !== null) {
+    const around = await call<ThreadMessagePage>("threads/messages", {
+      botId,
+      includePeerRuns: true,
+      around: { messageId },
+    });
+    ({ snapshot, newerCursor } = openThreadWindow(recent, around));
+  }
+  const visible = threadWindowMessages(snapshot.messages, newerCursor);
+  const original = visible.find(matches);
+  if (!original) return { latest: collect([]), jump: true };
+  const receipts = receiptsFor(visible, botId, peerBotId);
+  const earlier = snapshot.olderCursor !== null || receipts.some((m) => m.seq < original.seq);
+  return {
+    latest: collect([
+      {
+        target: { botId },
+        threadId: snapshot.threadId,
+        through: visible.at(-1)?.seq ?? original.seq,
+        floor: 0,
+        olderCursor: earlier ? original.seq : null,
+        receipts: receipts.filter((m) => m.seq >= original.seq),
+      },
+    ]),
+    jump: newerCursor !== null,
+  };
+}
 
 // A clear deletes the entire transcript without reusing sequence numbers.
 // Only a disjoint refresh needs to check whether any old message survives.
@@ -68,15 +128,7 @@ export async function history(
         if (before !== undefined && page.olderCursor !== null && page.olderCursor >= before)
           throw new Error("Invalid history cursor");
         through ??= page.messages.at(-1)?.seq ?? -1;
-        const receipts = page.messages.filter(
-          (m) =>
-            (!m.botId || m.botId === botId) &&
-            m.blocks.some(
-              (b) =>
-                (b.kind === "bot_message_sent" && b.toBotId === peerBotId) ||
-                (b.kind === "bot_message_received" && b.fromBotId === peerBotId),
-            ),
-        );
+        const receipts = receiptsFor(page.messages, botId, peerBotId);
         if (receipts.length || page.olderCursor === null || remaining === 1) {
           return {
             ...cursor,

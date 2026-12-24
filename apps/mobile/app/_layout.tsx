@@ -278,6 +278,11 @@ export default function Layout() {
                     name="peer-chat"
                     options={glassHeaderOptions(t("Collaboration chat"))}
                   />
+                  <Stack.Screen name="workbench" options={glassHeaderOptions(t("Bot workbench"))} />
+                  <Stack.Screen
+                    name="collaboration-today"
+                    options={glassHeaderOptions(t("Today’s collaboration"))}
+                  />
                   <Stack.Screen name="on-hand" options={glassHeaderOptions(t("On hand"))} />
                   <Stack.Screen name="holding" options={glassHeaderOptions(t("Task details"))} />
                   <Stack.Screen name="t3-session" options={glassHeaderOptions(t("T3 session"))} />

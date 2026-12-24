@@ -39,7 +39,7 @@ export function WorkScreen({
   state: {
     error: string;
     valid: boolean;
-    loading: boolean;
+    refreshing: boolean;
     refresh: () => void;
     busy: boolean;
     data: unknown;
@@ -110,7 +110,7 @@ export function WorkScreen({
       refreshControl={
         <RefreshControl
           enabled={state.valid && !state.busy}
-          refreshing={state.loading && !!state.data}
+          refreshing={state.refreshing && !!state.data}
           onRefresh={state.refresh}
         />
       }

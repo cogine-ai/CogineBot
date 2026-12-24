@@ -7,7 +7,10 @@ export function errorText(
   error: unknown,
   fallback = t("Something went wrong. Try again."),
 ): string {
-  return userErrorMessage(error, { fallback, offline: t("Could not reach the server") });
+  const message = userErrorMessage(error, { fallback, offline: t("Could not reach the server") });
+  return message === "This prompt is no longer awaiting an answer"
+    ? t("This prompt is no longer awaiting an answer")
+    : message;
 }
 
 export function credentialIssueText(field: CredentialField): string {

@@ -5,14 +5,8 @@ import type {
   HoldingListItem,
   ScratchpadItem,
 } from "@rakazo/contracts";
-import {
-  askUserBatchQuestions,
-  isApprovalAskBlock,
-  isSecretAskBlock,
-  latestAnswerableAskMessageId,
-} from "@rakazo/core";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { useCallback, useEffect } from "react";
 import { Text, View } from "react-native";
 import { MenuPicker } from "../components/menu-picker";
 import { NativeSymbol } from "../components/native-symbol";
@@ -20,12 +14,13 @@ import { SessionRows } from "../components/session-rows";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "../components/thread/AskBlock";
 import { confirmAction, WorkScreen } from "../components/work-screen";
-import type { MobileBot, MobileSnapshot } from "../lib/api";
+import type { MobileBot } from "../lib/api";
 import { activityTitle, closedTitle } from "../lib/holding-activity";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
+import { inlineQuestions, readHoldingQuestion, requestedQuestion } from "../lib/workbench";
 
 type Timeline = {
   events: HoldingActivity[];
@@ -33,7 +28,14 @@ type Timeline = {
   waitingRunId: string | null;
 };
 export default function Holding() {
-  const { botId, itemId } = useLocalSearchParams<{ botId: string; itemId: string }>();
+  const { botId, itemId, runId, messageId } = useLocalSearchParams<{
+    botId: string;
+    itemId: string;
+    runId?: string;
+    messageId?: string;
+  }>();
+  const focused = useIsFocused();
+  const navigation = useNavigation();
   const { t } = useI18n();
   const router = useRouter();
   const state = useWorkResource(
@@ -42,19 +44,24 @@ export default function Holding() {
         const [items, bots, timeline] = await Promise.all([
           call<HoldingListItem[]>("holdings/list", { botId }),
           call<MobileBot[]>("bots/list"),
-          call<Timeline>("holdings/timeline", { botId, itemId }),
+          call<Timeline>("holdings/timeline", { botId, itemId }).catch((error) => {
+            if (error?.status === 404) return null;
+            throw error;
+          }),
         ]);
-        const item = items.find((i) => i.id === itemId);
-        const snapshot = timeline.waitingRunId
-          ? await call<MobileSnapshot>("threads/get", { botId })
-          : null;
-        const answerable = latestAnswerableAskMessageId(snapshot);
-        const question = snapshot?.messages.find(
-          (m) => m.id === answerable && m.runId === timeline.waitingRunId,
-        );
+        const item = timeline && items.find((i) => i.id === itemId);
+        const waitingRunId = timeline?.waitingRunId;
+        const question = waitingRunId
+          ? await readHoldingQuestion(
+              call,
+              botId,
+              waitingRunId,
+              waitingRunId === runId ? messageId : undefined,
+            )
+          : undefined;
         return { item, bots, timeline, question };
       },
-      [botId, itemId],
+      [botId, itemId, runId, messageId],
     ),
     workRefreshDelay,
   );
@@ -76,13 +83,29 @@ export default function Holding() {
     state.mutate((call) =>
       call("scratchpad/update", { itemId, status, expectedStatus: item?.status }),
     );
-  const questions = question && askUserBatchQuestions(question.blocks);
-  const ask = question?.blocks.find((b) => b.kind === "ask");
+  const matches = requestedQuestion({ runId, messageId }, question);
+  const questions = question && matches && active ? inlineQuestions(question.blocks) : null;
+  const ask = questions?.[0];
+  // A deep link belongs to one request, even if a new one arrives for the same task.
+  const fallback = !!state.data && !!messageId && !questions;
+  useEffect(() => {
+    if (focused && fallback && messageId && !state.busy && !state.loading) {
+      router.replace({ pathname: "/thread", params: { botId, messageId } });
+    }
+  }, [focused, fallback, messageId, botId, router, state.busy, state.loading]);
+
+  function leaveIfVisible() {
+    if (navigation.isFocused() && router.canGoBack()) router.back();
+  }
+
   async function answer(answer: string) {
-    if (!question?.runId) return;
-    const call = await state.request();
-    await call("threads/answer", { botId, runId: question.runId, messageId: question.id, answer });
-    state.refresh();
+    if (!question?.runId || !questions || !navigation.isFocused() || state.busy || state.loading)
+      return;
+    await state.mutate(
+      (call) =>
+        call("threads/answer", { botId, runId: question.runId, messageId: question.id, answer }),
+      messageId ? leaveIfVisible : undefined,
+    );
   }
   return (
     <>
@@ -116,7 +139,7 @@ export default function Holding() {
                       () =>
                         void state.mutate(
                           (call) => call("scratchpad/remove", { itemId }),
-                          () => router.back(),
+                          leaveIfVisible,
                         ),
                       true,
                     );
@@ -136,7 +159,15 @@ export default function Holding() {
       />
       <WorkScreen state={state}>
         {!item ? (
-          <Text style={{ color: native.secondaryLabel }}>{t("Task unavailable")}</Text>
+          <SettingsGroup>
+            <SettingsRow title={t("Task unavailable")} />
+            <SettingsRow
+              accessibilityRole="button"
+              title={t("On hand")}
+              chevron="right"
+              onPress={() => router.replace({ pathname: "/on-hand", params: { botId } })}
+            />
+          </SettingsGroup>
         ) : (
           <>
             <Text selectable style={{ fontSize: 24, fontWeight: "600", color: native.label }}>
@@ -169,7 +200,11 @@ export default function Holding() {
                 <SettingsRow
                   accessibilityRole="button"
                   title={t("Assignee")}
-                  value={recipient?.name ?? owner?.name}
+                  value={
+                    recipient
+                      ? [owner?.name, recipient.name].filter(Boolean).join(" → ")
+                      : owner?.name
+                  }
                   chevron={recipient ? "right" : undefined}
                   onPress={
                     recipient
@@ -200,8 +235,8 @@ export default function Holding() {
                 />
               ) : null}
             </SettingsGroup>
-            {timeline?.waitingRunId ? (
-              questions ? (
+            {timeline?.waitingRunId && !fallback ? (
+              questions && questions.length > 1 ? (
                 <AskBatchCard
                   actionProps={{}}
                   key={question?.id}
@@ -209,14 +244,7 @@ export default function Holding() {
                   canAnswer
                   onAnswer={answer}
                 />
-              ) : ask &&
-                !isSecretAskBlock(ask) &&
-                !ask.credential &&
-                !ask.approvalEffectId &&
-                ask.status !== "answered" &&
-                !ask.botSettings &&
-                !ask.reviewMode &&
-                !isApprovalAskBlock(ask) ? (
+              ) : ask ? (
                 ask.actions?.length ? (
                   <ChoiceAskCard key={question?.id} ask={ask} canAnswer onAnswer={answer} />
                 ) : (

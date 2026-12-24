@@ -9,17 +9,21 @@ import type { MobileBot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { Cursor, History } from "../lib/peer-history";
-import { history, updateHistory } from "../lib/peer-history";
+import { exchangeHistory, history, updateHistory } from "../lib/peer-history";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 
-type PeerRoute = { botId: string; peerBotId: string; groupId?: string };
+type PeerRoute = { botId: string; peerBotId: string; groupId?: string; messageId?: string };
 
 export default function PeerChat() {
-  const { botId, peerBotId, groupId } = useLocalSearchParams<PeerRoute>();
+  const { botId, peerBotId, groupId, messageId } = useLocalSearchParams<PeerRoute>();
+  const [dismissed, setDismissed] = useState<string>();
+  const focus = !groupId && messageId !== dismissed ? messageId : undefined;
   return (
     <PeerViewer
-      key={JSON.stringify([botId, peerBotId, groupId])}
+      key={JSON.stringify([botId, peerBotId, groupId, focus])}
+      messageId={focus}
+      onLatest={() => setDismissed(focus)}
       botId={botId}
       peerBotId={peerBotId}
       groupId={groupId}
@@ -27,9 +31,15 @@ export default function PeerChat() {
   );
 }
 
-function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
+function PeerViewer({
+  botId,
+  peerBotId,
+  groupId,
+  messageId,
+  onLatest,
+}: PeerRoute & { onLatest: () => void }) {
   const loaded = useRef<History | undefined>(undefined);
-  const following = useRef(true);
+  const following = useRef(!messageId);
   const { t } = useI18n();
   const router = useRouter();
   const state = useWorkResource(
@@ -37,22 +47,28 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
       async (call: WorkRequest) => {
         const cursors: Cursor[] = [{ target: { botId } }];
         if (groupId) cursors.push({ target: { groupId } });
-        const [bots, latest] = await Promise.all([
+        const [bots, result] = await Promise.all([
           call<MobileBot[]>("bots/list"),
-          history(call, botId, peerBotId, cursors, loaded.current),
+          messageId
+            ? exchangeHistory(call, botId, peerBotId, messageId)
+            : history(call, botId, peerBotId, cursors, loaded.current).then((latest) => ({
+                latest,
+                jump: false,
+              })),
         ]);
         return {
-          latest,
+          ...result,
           source: bots.find((b) => b.id === botId),
           peer: bots.find((b) => b.id === peerBotId),
         };
       },
-      [botId, peerBotId, groupId],
+      [botId, peerBotId, groupId, messageId],
     ),
     workRefreshDelay,
   );
-  const { latest, source, peer } = state.data ?? {};
-  const [current, setCurrent] = useState<History>();
+  const { latest, source, peer, jump } = state.data ?? {};
+  const [merged, setCurrent] = useState<History>();
+  const current = merged ?? latest;
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     loaded.current = latest;
@@ -78,7 +94,7 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
   const name = peer?.name ?? conversation?.peerBotName ?? t("Bot");
   return (
     // Skip the participant card and paging control when anchoring the first visible message.
-    <WorkScreen state={state} followOutput={following} anchorFrom={2}>
+    <WorkScreen state={state} followOutput={messageId ? false : following} anchorFrom={2}>
       <SettingsGroup>
         <SettingsRow title={[source?.name ?? t("Bot"), name].join(" ↔ ")} detail={t("Read only")} />
         {peer ? (
@@ -100,7 +116,9 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
         />
       ) : null}
       {!conversation ? (
-        <Text style={{ color: native.secondaryLabel }}>{t("No messages")}</Text>
+        <Text style={{ color: native.secondaryLabel }}>
+          {messageId ? t("Original message unavailable") : t("No messages")}
+        </Text>
       ) : (
         conversation.messages.map((m) => (
           <View
@@ -115,7 +133,14 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
               {m.direction === "sent" ? (source?.name ?? t("Bot")) : name} ·{" "}
               {new Date(m.createdAt).toLocaleString()}
             </Text>
-            <View style={{ borderRadius: 16, padding: 14, backgroundColor: native.groupedCell }}>
+            <View
+              style={{
+                borderRadius: 16,
+                padding: 14,
+                backgroundColor: native.groupedCell,
+                ...(m.messageId === messageId && { borderWidth: 1, borderColor: native.label }),
+              }}
+            >
               <Text selectable style={{ color: native.label, fontSize: 16, lineHeight: 23 }}>
                 {m.text}
               </Text>
@@ -123,6 +148,9 @@ function PeerViewer({ botId, peerBotId, groupId }: PeerRoute) {
           </View>
         ))
       )}
+      {jump ? (
+        <NativeActionButton label={t("Jump to latest")} prominence="plain" onPress={onLatest} />
+      ) : null}
     </WorkScreen>
   );
 }

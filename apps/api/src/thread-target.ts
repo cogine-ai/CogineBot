@@ -481,7 +481,13 @@ export async function threadHead(prisma: PrismaClient, target: ThreadTarget) {
 export async function threadSnapshot(
   deps: { prisma: PrismaClient; sandbox?: SandboxProvider },
   target: ThreadTarget,
-  includeRunActivity = false,
+  {
+    includeRunActivity,
+    includeWaitingQuestions,
+  }: {
+    includeRunActivity?: boolean;
+    includeWaitingQuestions?: boolean;
+  } = {},
 ): Promise<ThreadSnapshot> {
   const eventTypes = [
     "thread.progress",
@@ -540,7 +546,7 @@ export async function threadSnapshot(
                 target.viewerId,
               )
             : null;
-          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
+          const [messagePage, last, waitingRuns, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
               sharedPage ??
                 loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
@@ -551,12 +557,14 @@ export async function threadSnapshot(
               }),
               // Waiting asks win over a concurrent busy run, including peer bot_message
               // and ticket runs. Busy ticket work stays off the transcript below.
-              tx.run.findFirst({
+              tx.run.findMany({
                 where: {
                   botId: target.botId,
                   threadId: target.threadId,
                   status: { in: ["waiting_input", "waiting_takeover"] },
                 },
+                // Single-prompt clients use activeRuns to choose their answer target.
+                take: includeWaitingQuestions ? undefined : 1,
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
               }),
               tx.run.findFirst({
@@ -592,7 +600,7 @@ export async function threadSnapshot(
             ]);
           const poolRun = poolRuns.find((run) => run.status === "running") ?? poolRuns[0];
           const run =
-            waitingRun ??
+            waitingRuns[0] ??
             (busyOrFailed && busyOrFailed.status !== "failed"
               ? busyOrFailed
               : (poolRun ?? busyOrFailed));
@@ -653,7 +661,15 @@ export async function threadSnapshot(
             last,
             clearGeneration: cleanupState?.historyCompactionGeneration ?? 0,
             run: currentRun,
-            supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
+            supplementalRuns: [
+              ...concurrentRuns,
+              // Each waiting task can have its own question. Pool runs are already included below.
+              ...waitingRuns.filter(
+                (row) => row.status === "waiting_input" && row.trigger !== WORK_POOL_TRIGGER,
+              ),
+              ...quotaRuns,
+              ...poolRuns,
+            ],
             liveRun,
             liveEvents,
             attention,

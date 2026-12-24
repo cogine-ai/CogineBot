@@ -25,7 +25,7 @@ import { MessageContextMenu } from "../message-context-menu";
 import { NewestPageCards, PagePreviewRowBounds } from "../pages/page-card";
 import { ReplyLine } from "../reply-line";
 import { TimeSeparator } from "../time-separator";
-import { ChoiceAskCard } from "./AskBlock";
+import { ChoiceAskCard, pendingChoiceMode } from "./AskBlock";
 import { MessageBubble } from "./MessageBubble";
 import { speakerColorFor } from "./message-speaker";
 
@@ -440,6 +440,7 @@ export const MessageRow = memo(function MessageRow({
           )}
           <MessageContextMenu
             actions={menu}
+            stretch={canAnswer && message.blocks.some(pendingChoiceMode)}
             maxWidth={
               isCenteredAgentEvent(message.blocks)
                 ? windowWidth - 40

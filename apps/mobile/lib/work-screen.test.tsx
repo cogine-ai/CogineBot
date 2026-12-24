@@ -26,13 +26,24 @@ vi.mock("react-native-keyboard-controller", () => ({
 }));
 vi.mock("react-native", () => ({
   Platform: platform,
-  ScrollView: ({ children }: { children: ReactNode }) => <section>{children}</section>,
+  ScrollView: ({
+    children,
+    refreshControl,
+  }: {
+    children: ReactNode;
+    refreshControl: ReactNode;
+  }) => (
+    <section>
+      {refreshControl}
+      {children}
+    </section>
+  ),
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   TextInput: ({ editable, value }: { editable: boolean; value: string }) => (
     <textarea disabled={!editable} value={value} readOnly />
   ),
-  RefreshControl: () => null,
+  RefreshControl: ({ refreshing }: { refreshing: boolean }) => (refreshing ? <progress /> : null),
   ActivityIndicator: () => null,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -61,7 +72,14 @@ it.each([
   const host = document.createElement("div");
   const root = createRoot(host);
   const onSend = vi.fn();
-  const state = { valid: true, loading: false, busy: false, data: {}, error: "", refresh: vi.fn() };
+  const state = {
+    valid: true,
+    refreshing: false,
+    busy: false,
+    data: {},
+    error: "",
+    refresh: vi.fn(),
+  };
   const render = (value: string, changes: Partial<typeof state> = {}) => {
     act(() => {
       root.render(
@@ -81,7 +99,12 @@ it.each([
     });
   };
   try {
-    render("draft", { loading: true, data: undefined });
+    render("draft", { refreshing: true });
+    expect(host.querySelector("progress")).not.toBeNull();
+    render("draft");
+    expect(host.querySelector("progress")).toBeNull();
+    render("draft", { refreshing: true, data: undefined });
+    expect(host.querySelector("progress")).toBeNull();
     expect(host.querySelector("textarea")).toBeNull();
     render("draft", { error: "Unavailable" });
     expect(host.querySelector("textarea")).toBeNull();

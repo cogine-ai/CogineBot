@@ -56,6 +56,7 @@ import {
   subscribeSpaceSelectionPending,
   subscribeSubscriptionRequired,
   subscribeThread,
+  subscribeWorkbench,
 } from "./api.js";
 import {
   AVATAR_STYLE_KEY,
@@ -3674,6 +3675,61 @@ describe("mobile thread subscription", () => {
     });
     await subscription;
     expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it("decodes only workbench invalidations in the Space that opened the screen", async () => {
+    const context = await captureApiRequestContext("work");
+    const invalidate = vi.fn();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"json":"ref'));
+        controller.enqueue(encoder.encode('resh"}\r\n\r\ndata: {"json":{"type":"refresh"}}\n\n'));
+        controller.enqueue(
+          encoder.encode('data: {"json":"other"}\n\ndata: {"json":"refresh"}\n\n'),
+        );
+        controller.close();
+      },
+    });
+    const fetch = vi.fn(async () => new Response(stream));
+    vi.stubGlobal("fetch", fetch);
+    await subscribeWorkbench(context, invalidate, new AbortController().signal);
+    expect(fetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:3100/rpc/holdings/watchWorkbench",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-rakazo-space-id": "work",
+          accept: "text/event-stream",
+        }),
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a revoked workbench and drops frames buffered during a Space change", async () => {
+    const context = await captureApiRequestContext("work");
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('data: {"json":{"code":"FORBIDDEN"}}\n\n'))
+      .mockResolvedValueOnce(
+        new Response('data: {"json":"refresh"}\n\ndata: {"json":"refresh"}\n\n'),
+      );
+    vi.stubGlobal("fetch", fetch);
+    let current = true;
+    const invalidate = vi.fn(() => {
+      current = false;
+    });
+    const watch = () =>
+      subscribeWorkbench(
+        { ...context, isCurrent: () => current },
+        invalidate,
+        new AbortController().signal,
+      );
+    await expect(watch()).resolves.toBe("denied");
+    await watch();
+    await watch();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(1);
   });
 
   it("parses fragmented SSE frames and ignores malformed data and completion markers", async () => {

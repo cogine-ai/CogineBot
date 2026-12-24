@@ -1636,14 +1636,40 @@ export async function subscribeThread(
   signal: AbortSignal,
   onHeartbeat?: () => void,
 ) {
-  const selectionGeneration = currentSpaceSelectionGeneration();
   const context = await captureApiRequestContext();
+  return subscribeRpc(context, "threads/subscribe", { ...target, cursor }, signal, (event) => {
+    if (typeof event !== "object" || !event?.type) return;
+    // A heartbeat must never advance the conversation cursor.
+    if (event.type === "heartbeat") onHeartbeat?.();
+    else onEvent(event);
+  });
+}
+
+export function subscribeWorkbench(
+  context: ApiRequestContext,
+  invalidate: () => void,
+  signal: AbortSignal,
+) {
+  return subscribeRpc(context, "holdings/watchWorkbench", {}, signal, (event) => {
+    if (event === "refresh") invalidate();
+  });
+}
+
+async function subscribeRpc(
+  context: ApiRequestContext,
+  proc: "threads/subscribe" | "holdings/watchWorkbench",
+  input: object,
+  signal: AbortSignal,
+  receive: (event: ThreadEvent | string) => void,
+) {
   const current = () =>
+    context.isCurrent?.() !== false &&
     context.apiBase === currentApiBase() &&
+    context.apiGeneration === currentApiBaseGeneration() &&
     context.sessionGeneration === currentSessionGeneration() &&
-    selectionGeneration === currentSpaceSelectionGeneration();
+    context.spaceGeneration === currentSpaceSelectionGeneration();
   if (signal.aborted || !current()) return;
-  const res = await fetch(`${context.apiBase}/rpc/threads/subscribe`, {
+  const res = await fetch(`${context.apiBase}/rpc/${proc}`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1652,7 +1678,7 @@ export async function subscribeThread(
       ...context.headers,
       [WEBSITE_LOGIN_CARD_HEADER]: "1",
     },
-    body: JSON.stringify({ json: { ...target, cursor } }),
+    body: JSON.stringify({ json: input }),
     signal,
   }).catch((error: unknown) => {
     if (current() && !signal.aborted && isServerUnreachable(error)) noteServerReachable(false);
@@ -1660,7 +1686,7 @@ export async function subscribeThread(
   });
   if (current()) noteServerReachable(!isUnreachableStatus(res.status));
   if (res.status === 401 || res.status === 403) return "denied" as const;
-  if (!res.ok || !res.body) throw new Error(`rpc threads/subscribe failed (${res.status})`);
+  if (!res.ok || !res.body) throw new Error(`rpc ${proc} failed (${res.status})`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -1683,7 +1709,7 @@ export async function subscribeThread(
     const { done, value } = read;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
+    const chunks = buffer.split(/\r?\n\r?\n/);
     buffer = chunks.pop() ?? "";
     for (const chunk of chunks) {
       if (signal.aborted || !current()) return;
@@ -1694,15 +1720,16 @@ export async function subscribeThread(
         .join("");
       if (!data || data === "[DONE]") continue;
       try {
-        const parsed = JSON.parse(data) as { json?: ThreadEvent & { code?: string } };
+        const { json } = JSON.parse(data) as { json?: (ThreadEvent & { code?: string }) | string };
         // oRPC may reject a grant after the HTTP response has started.
-        if (parsed.json?.code === "UNAUTHORIZED" || parsed.json?.code === "FORBIDDEN") {
+        if (
+          typeof json === "object" &&
+          (json?.code === "UNAUTHORIZED" || json?.code === "FORBIDDEN")
+        ) {
           void reader.cancel().catch(() => undefined);
           return "denied" as const;
         }
-        // Heartbeats prove liveness only; forwarding one would advance the caller's cursor.
-        if (parsed.json?.type === "heartbeat") onHeartbeat?.();
-        else if (parsed.json?.type) onEvent(parsed.json);
+        if (json) receive(json);
       } catch {
         // ignore keepalives and partial frames
       }

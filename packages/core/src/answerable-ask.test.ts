@@ -1,6 +1,7 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
+  answerableAskMessageIds,
   askUserActions,
   askUserBatchQuestions,
   customAskChoiceAnswer,
@@ -114,7 +115,7 @@ it("checks the same card again without resubmitting when the first read fails", 
   ).resolves.toBe(false);
 });
 
-describe("latestAnswerableAskMessageId", () => {
+describe("answerable questions", () => {
   it("finds a waiting prompt even when a newer group run is active", () => {
     expect(
       latestAnswerableAskMessageId({
@@ -132,6 +133,69 @@ describe("latestAnswerableAskMessageId", () => {
         ],
       }),
     ).toBe("ask-1");
+  });
+
+  it("keeps the requested question independent of transcript order and page boundaries", () => {
+    const primary = { id: "newer", status: "waiting_input" };
+    const older = { id: "older", status: "waiting_input" };
+    const blocks = [{ kind: "ask", status: "pending" }];
+    const messages = [
+      { id: "primary-ask", runId: primary.id, blocks },
+      { id: "later-ask", runId: older.id, blocks },
+    ];
+    const direct = { botId: "bot", run: primary, activeRuns: [primary, older], messages };
+    expect(latestAnswerableAskMessageId({ ...direct, activeRuns: undefined })).toBe("primary-ask");
+    expect(latestAnswerableAskMessageId(direct, primary.id)).toBe("primary-ask");
+    expect(latestAnswerableAskMessageId(direct, older.id)).toBe("later-ask");
+    const otherPage = { ...direct, messages: messages.slice(1) };
+    expect(latestAnswerableAskMessageId(otherPage)).toBe("later-ask");
+    expect(latestAnswerableAskMessageId(otherPage, primary.id)).toBeNull();
+  });
+
+  function concurrentQuestions() {
+    const ask = (id: string, runId: string, status = "pending") => ({
+      id,
+      runId,
+      blocks: [{ kind: "ask", status }],
+    });
+    const run = { id: "first", status: "waiting_input" };
+    return {
+      run,
+      activeRuns: [
+        run,
+        { id: "second", status: "waiting_input" },
+        { id: "finished", status: "completed" },
+      ],
+      messages: [
+        ask("outdated", "first"),
+        ask("target", "first"),
+        ask("answered", "first", "answered"),
+        ask("latest", "second"),
+        ask("stale", "finished"),
+      ],
+    };
+  }
+
+  it("offers one answer per waiting run in a Bot chat but only one in a group", () => {
+    const snapshot = concurrentQuestions();
+    expect(answerableAskMessageIds({ ...snapshot, botId: "bot" })).toEqual(
+      new Set(["target", "latest"]),
+    );
+    expect(answerableAskMessageIds({ ...snapshot, groupId: "group" })).toEqual(new Set(["latest"]));
+    expect(answerableAskMessageIds({ ...snapshot, botId: "bot", activeRuns: [] }).size).toBe(0);
+    expect(answerableAskMessageIds(null).size).toBe(0);
+  });
+
+  it("selects only the newest open question of a requested waiting run", () => {
+    const snapshot = concurrentQuestions();
+    expect(latestAnswerableAskMessageId(snapshot)).toBe("latest");
+    expect(latestAnswerableAskMessageId(snapshot, "first")).toBe("target");
+    expect(latestAnswerableAskMessageId(snapshot, "finished")).toBeNull();
+    expect(latestAnswerableAskMessageId(snapshot, "missing")).toBeNull();
+    expect(latestAnswerableAskMessageId({ ...snapshot, activeRuns: [] }, "first")).toBeNull();
+    expect(
+      latestAnswerableAskMessageId({ run: snapshot.run, messages: snapshot.messages }, "first"),
+    ).toBe("target");
   });
 
   it("ignores answered prompts and prompts from non-waiting runs", () => {

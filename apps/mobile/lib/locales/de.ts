@@ -1,4 +1,16 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "This prompt is no longer awaiting an answer": "Diese Frage erfordert keine Antwort mehr",
+  "Bot workbench": "Bot-Arbeitsbereich",
+  "Waiting for you": "Wartet auf dich",
+  "Waiting for you · {count}": "Wartet auf dich · {count}",
+  "All caught up": "Alles erledigt",
+  "Today’s collaboration": "Zusammenarbeit heute",
+  "Approval required": "Genehmigung erforderlich",
+  "Secure input": "Geschützte Eingabe",
+  Request: "Anfrage",
+  Question: "Frage",
+  Assigned: "Zugewiesen",
+  "No collaboration today": "Heute noch keine Zusammenarbeit",
   Box: "Rahmen",
   "Change {number}": "Änderung {number}",
   "Could not send edits. Try again.":

@@ -789,7 +789,13 @@ export const appContract = {
         }),
       ),
     get: oc
-      .input(threadTarget.safeExtend({ includeRunActivity: z.boolean().optional() }))
+      .input(
+        threadTarget.safeExtend({
+          includeRunActivity: z.boolean().optional(),
+          /** The client can render independent questions from concurrent Bot runs. */
+          includeWaitingQuestions: z.boolean().optional(),
+        }),
+      )
       .output(ThreadSnapshotSchema),
     messages: oc
       .input(

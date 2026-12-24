@@ -21,6 +21,7 @@ import {
 import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
 import {
   abortableDelay,
+  answerableAskMessageIds,
   appendNewerThreadPage,
   applyThreadClearReceipt,
   attachmentLabels,
@@ -32,7 +33,6 @@ import {
   hasNewThreadWork,
   isPeerReceiptBlocks,
   isRunTerminalEvent,
-  latestAnswerableAskMessageId,
   leaveThreadWindow,
   messageAttachmentLabels,
   newestPageCards,
@@ -1879,7 +1879,9 @@ function Thread({
     };
     const generation = ++refreshGeneration.current;
     const next = await rpc<MobileSnapshot>("threads/get", {
-      ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+      ...(targetGroupId
+        ? { groupId: targetGroupId }
+        : { botId: targetBotId!, includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     if (
@@ -1943,6 +1945,7 @@ function Thread({
     if (!scope || !isIntegrationsScopeCurrent(scope)) return;
     const snap = await rpc<MobileSnapshot>("threads/get", {
       ...threadTarget,
+      ...(!target.groupId && { includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch); the
@@ -2242,7 +2245,7 @@ function Thread({
       // Pending search jumps load the around-page separately; avoid replacing it with latest.
       const next = messageId
         ? await rpc<MobileSnapshot>("threads/get", {
-            ...(groupId ? { groupId } : { botId: botId! }),
+            ...(groupId ? { groupId } : { botId: botId!, includeWaitingQuestions: true }),
             includeRunActivity: true,
           }).catch((err: unknown) => {
             setError(errorText(err));
@@ -2981,7 +2984,7 @@ function Thread({
     );
   }
 
-  const answerableAskMessageId = latestAnswerableAskMessageId(snap);
+  const answerableIds = useMemo(() => answerableAskMessageIds(snap), [snap]);
   const modelPolicyRefusal =
     error === "platform_model_forbidden" ||
     feedback.unsentSends.some((attempt) => attempt.error === "platform_model_forbidden");
@@ -3399,7 +3402,7 @@ function Thread({
           readOnly={readOnly}
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
-          canAnswer={!readOnly && message.id === answerableAskMessageId}
+          canAnswer={!readOnly && answerableIds.has(message.id)}
           modelConnected={
             modelConnection?.scope === modelScope ? modelConnection.connected : undefined
           }
@@ -3441,7 +3444,7 @@ function Thread({
       readOnly,
       onCall,
       canSpeak,
-      answerableAskMessageId,
+      answerableIds,
       delegatedApprovals,
       answerDelegated,
       highlightedMessageId,

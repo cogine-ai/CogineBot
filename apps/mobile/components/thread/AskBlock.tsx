@@ -23,6 +23,7 @@ import { AskActions } from "../AskActions";
 import { ApprovalDetails } from "../approval-details";
 import { NativeActionButton } from "../native-action-button";
 import { WebsiteLoginSheet } from "../website-login-sheet";
+import { ChoiceRow } from "./ChoiceRow";
 import type { MessageActionProps } from "./MessageRow";
 
 type AskAction = NonNullable<Extract<MessageBlock, { kind: "ask" }>["actions"]>[number];
@@ -38,7 +39,6 @@ function ChoiceAnswerControls({
 }) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
-  const input = useRef<TextInput>(null);
   const [editing, setEditing] = useState(false);
   const [answer, setAnswer] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -59,8 +59,55 @@ function ChoiceAnswerControls({
     }
   }
 
+  if (editing) {
+    return (
+      <View style={{ marginTop: 12, marginBottom: 10 }}>
+        <TextInput
+          autoFocus
+          accessibilityLabel={t("Answer")}
+          value={answer}
+          onChangeText={setAnswer}
+          placeholder={t("Type your answer")}
+          placeholderTextColor={tokens.mutedForeground}
+          editable={!submitting}
+          returnKeyType="send"
+          onSubmitEditing={() => {
+            if (answer.trim()) void submit(custom);
+          }}
+          style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
+        />
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 8,
+            marginTop: 8,
+          }}
+        >
+          <NativeActionButton
+            label={t("Send answer")}
+            fill={false}
+            disabled={!answer.trim() || submitting}
+            busy={pending === custom}
+            onPress={() => void submit(custom)}
+          />
+          <NativeActionButton
+            label={t("Cancel")}
+            prominence="secondary"
+            disabled={submitting}
+            onPress={() => {
+              setAnswer("");
+              setEditing(false);
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
   return (
-    <View style={{ marginTop: 12, gap: 6 }}>
+    <View style={{ marginTop: 12, gap: multiple ? 6 : 0 }}>
       {multiple ? (
         <>
           <AskCheckboxes
@@ -86,63 +133,21 @@ function ChoiceAnswerControls({
         </>
       ) : (
         actions.map((action) => (
-          <NativeActionButton
+          <ChoiceRow
             key={action.id}
             label={action.label}
-            prominence="secondary"
-            fill
             disabled={submitting}
             busy={pending === action.id}
             onPress={() => void submit(action.id)}
           />
         ))
       )}
-      <NativeActionButton
+      <ChoiceRow
         label={t("Other, I’ll answer")}
-        prominence="quiet"
+        custom
         disabled={submitting}
-        onPress={() => {
-          setEditing(true);
-          input.current?.focus();
-        }}
+        onPress={() => setEditing(true)}
       />
-      {editing ? (
-        <>
-          <TextInput
-            ref={input}
-            autoFocus
-            accessibilityLabel={t("Answer")}
-            value={answer}
-            onChangeText={setAnswer}
-            placeholder={t("Type your answer")}
-            placeholderTextColor={tokens.mutedForeground}
-            editable={!submitting}
-            returnKeyType="send"
-            onSubmitEditing={() => {
-              if (answer.trim()) void submit(custom);
-            }}
-            style={[askInputStyles.field, { borderColor: tokens.border, color: tokens.foreground }]}
-          />
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <NativeActionButton
-              label={t("Send answer")}
-              fill={false}
-              disabled={!answer.trim() || submitting}
-              busy={pending === custom}
-              onPress={() => void submit(custom)}
-            />
-            <NativeActionButton
-              label={t("Cancel")}
-              prominence="secondary"
-              disabled={submitting}
-              onPress={() => {
-                setAnswer("");
-                setEditing(false);
-              }}
-            />
-          </View>
-        </>
-      ) : null}
     </View>
   );
 }
@@ -249,6 +254,20 @@ function formatApprovalAnswer(
   return t("Answered: {answer}", { answer: selectedAskActionLabel(answer, actions) });
 }
 
+export function pendingChoiceMode(block: MessageBlock) {
+  if (
+    block.kind !== "ask" ||
+    block.status === "answered" ||
+    isApprovalAskBlock(block) ||
+    isSecretAskBlock(block) ||
+    block.approvalEffectId ||
+    block.botSettings ||
+    block.reviewMode
+  )
+    return null;
+  return askUserSelectionMode(block.actions);
+}
+
 export function ChoiceAskCard({
   onManage,
   ask,
@@ -267,24 +286,30 @@ export function ChoiceAskCard({
   const actions = ask.actions ?? [];
   const approval = isApprovalAskBlock(ask);
   const draft = approval && ask.reviewMode === "screen" ? ask.outgoingDraft : undefined;
-  const choiceMode =
-    approval || isSecretAskBlock(ask) || ask.approvalEffectId || ask.botSettings || ask.reviewMode
-      ? null
-      : askUserSelectionMode(actions);
+  const choiceMode = pendingChoiceMode(ask);
+  const choosing = canAnswer && !!choiceMode;
   return (
     <View
       style={{
-        width: "90%",
+        width: choosing ? "100%" : "90%",
         borderRadius: 18,
         borderWidth: 1,
         borderColor: tokens.border,
         backgroundColor: tokens.card,
         paddingHorizontal: 16,
-        paddingVertical: 14,
+        paddingTop: 14,
+        paddingBottom: choosing ? 4 : 14,
       }}
     >
       {ask.text ? (
-        <Text {...actionProps} style={{ color: tokens.foreground, fontSize: 15.5, lineHeight: 23 }}>
+        <Text
+          {...actionProps}
+          style={[
+            askInputStyles.prompt,
+            choosing && askInputStyles.question,
+            { color: tokens.foreground },
+          ]}
+        >
           {ask.text}
           {draft ? <Text style={{ color: tokens.mutedForeground }}> · {draft.account}</Text> : null}
         </Text>
@@ -560,6 +585,8 @@ export function AskBlock({
 }
 
 const askInputStyles = StyleSheet.create({
+  prompt: { fontSize: 15.5, lineHeight: 23 },
+  question: { fontSize: 16, fontWeight: "600" },
   field: {
     minHeight: 42,
     borderRadius: 12,
@@ -584,7 +611,7 @@ function AskCheckboxes({
   const scheme = useResolvedAppearance();
   return (
     <Host colorScheme={scheme} seedColor={tokens.primary} matchContents={{ vertical: true }}>
-      <Column spacing={6}>
+      <Column spacing={12}>
         {actions.map((action) => (
           <Checkbox
             key={action.id}
@@ -622,7 +649,7 @@ export function AskBatchCard({
   return (
     <View
       style={{
-        width: "90%",
+        width: canAnswer && !answered ? "100%" : "90%",
         borderRadius: 18,
         borderWidth: 1,
         borderColor: tokens.border,
@@ -640,7 +667,11 @@ export function AskBatchCard({
           <View key={actions[0]?.id ?? index} style={{ gap: 6 }}>
             <Text
               {...actionProps}
-              style={{ color: tokens.foreground, fontSize: 15.5, lineHeight: 23 }}
+              style={[
+                askInputStyles.prompt,
+                canAnswer && !answered && askInputStyles.question,
+                { color: tokens.foreground },
+              ]}
             >
               {question.text}
             </Text>
@@ -658,21 +689,22 @@ export function AskBatchCard({
                     onChange={(id, selected) => choose(index, id, selected)}
                   />
                 ) : (
-                  actions.map((action) => (
-                    <NativeActionButton
-                      key={action.id}
-                      label={action.label}
-                      prominence="secondary"
-                      selected={checked(action.id)}
-                      fill
-                      disabled={submitting}
-                      onPress={() => choose(index, action.id, true)}
-                    />
-                  ))
+                  <View>
+                    {actions.map((action) => (
+                      <ChoiceRow
+                        key={action.id}
+                        label={action.label}
+                        selected={checked(action.id)}
+                        disabled={submitting}
+                        onPress={() => choose(index, action.id, true)}
+                      />
+                    ))}
+                  </View>
                 )}
-                <NativeActionButton
+                <ChoiceRow
                   label={t("Other, I’ll answer")}
-                  prominence="quiet"
+                  custom
+                  selected={draft?.kind === "text"}
                   disabled={submitting}
                   onPress={() => {
                     write(index);
