@@ -1,4 +1,5 @@
-import { IMAGE_EDIT_SCALE, type ImagePoint } from "@rakazo/contracts";
+import type { ImagePoint } from "@rakazo/contracts";
+import { IMAGE_EDIT_SCALE } from "@rakazo/contracts";
 import type { ImageBounds } from "@rakazo/core";
 
 /** Keep a little context around a mark. Only letterbox if the selection needs it. */
