@@ -453,6 +453,14 @@ export function SettingsOverlay({
                         headerActions={headerActions}
                         reviewServerId={mcpReviewId}
                         onSubpageChange={setSubpage}
+                        onOpenMessaging={
+                          messagingEnabled
+                            ? () => {
+                                setSubpage(null);
+                                setSection("messaging");
+                              }
+                            : undefined
+                        }
                         onClose={requestClose}
                         ownerKey={ownerKey}
                         spaceId={space?.id ?? null}

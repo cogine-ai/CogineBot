@@ -163,6 +163,7 @@ export function PluginsOverlay({
   headerActions,
   onSubpageChange,
   onOpenMcp,
+  onOpenMessaging,
   activeBotId,
   initialNativeApp,
   onConnected,
@@ -177,6 +178,7 @@ export function PluginsOverlay({
   headerActions?: HTMLElement | null;
   onSubpageChange?: (page: SettingsSubpage | null) => void;
   onOpenMcp?: () => void;
+  onOpenMessaging?: () => void;
   activeBotId?: string;
   initialNativeApp?: NativeAppId;
   onConnected?: (item: ConnectionCatalogItem) => void;
@@ -2108,6 +2110,7 @@ export function PluginsOverlay({
                   await refreshBundles();
                   onConnectionsChanged?.();
                 }}
+                onOpenMessaging={onOpenMessaging}
                 onOpenPlugins={
                   embedded && ownerKey && spaceId
                     ? () => {

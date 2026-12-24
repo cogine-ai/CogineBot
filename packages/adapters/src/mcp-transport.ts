@@ -380,6 +380,11 @@ export class McpSession {
     if (this.connected || this.connecting)
       throw new Error("MCP session is already connected or connecting");
     const transport = new StdioClientTransport(stdioParams(options));
+    // Drain child stderr so verbose long-lived stdio servers cannot stall on a full pipe buffer.
+    const stderr = transport.stderr;
+    if (stderr && "resume" in stderr && typeof stderr.resume === "function") {
+      stderr.resume();
+    }
     this.transport = transport;
     const signal = combineSignals(options.signal, AbortSignal.timeout(options.timeoutMs ?? 15_000));
     this.connecting = this.connectTransport(transport, signal, options.timeoutMs ?? 15_000)

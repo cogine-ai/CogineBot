@@ -1,3 +1,6 @@
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   AdapterContext,
   ConnectorCall,
@@ -15,7 +18,7 @@ import {
   MCP_STDIO_OAUTH_REFERENCE_START,
   validateMcpStdioCredentials,
 } from "@rakazo/contracts";
-import { connectorToolRequiresApproval } from "@rakazo/core";
+import { BUILTIN_FEISHU_MCP_COMMAND, connectorToolRequiresApproval } from "@rakazo/core";
 import type { McpServer, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   assertManagedPluginActive,
@@ -2019,72 +2022,130 @@ export class McpConnector implements ConnectorProvider {
           context.signal,
         );
       } else if (server.transport === "stdio") {
-        if (!this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
         const command = server.command?.trim() ?? "";
-        const allowedCommands = this.options.allowedCommands ?? [];
-        if (!allowedCommands.includes(command))
-          throw new Error("MCP stdio command is not in the configured allowlist");
-        const invalid = validateMcpStdioCredentials({ ...material, env, args });
-        if (invalid) throw new Error(invalid);
-        const files = material.files ?? {};
-        let values: McpStdioOAuthValues = {};
-        if (
-          [...Object.values(env), ...Object.values(files)].some((value) =>
-            MCP_STDIO_OAUTH_REFERENCE_START.test(value),
-          )
-        ) {
-          const provider = await withAbort(
-            this.oauth?.providerFor(server, context, loaded, onPersisted) ??
-              Promise.resolve(undefined),
+        const isBuiltinFeishu = command === BUILTIN_FEISHU_MCP_COMMAND;
+        let launchCommand = command;
+        let launchArgs = args;
+        let launchAllowedCommands = this.options.allowedCommands ?? [];
+        if (isBuiltinFeishu) {
+          if (server.installId) {
+            throw new Error("Built-in Feishu MCP cannot be launched from a plugin server.");
+          }
+          const isOwner = await withAbort(
+            actorMayUsePrivateEndpoint(this.prisma, context.userId, false),
             context.signal,
           );
-          const tokens = await withAbort(Promise.resolve(provider?.tokens()), context.signal);
-          expiresAt = mcpOAuthAccessTokenExpiry(material);
-          if (!tokens || (expiresAt !== undefined && expiresAt <= Date.now()))
-            throw new McpReauthorizationRequiredError(server.id);
-          values = {
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-            client_id: material.oauthClient?.clientId,
-            client_secret: material.oauthClient?.clientSecret,
-            expires_at: expiresAt === undefined ? undefined : String(expiresAt),
-            scope: tokens.scope ?? material.oauthClient?.scope,
-            token_type: tokens.token_type,
-          };
+          if (!isOwner) {
+            throw new Error("Only the deployment owner can use built-in Feishu MCP.");
+          }
+          const appId = env.APP_ID?.trim() ?? "";
+          const appSecret = env.APP_SECRET?.trim() ?? "";
+          if (!appId || !appSecret) {
+            throw new Error(
+              "Built-in Feishu MCP credentials are missing; re-save Feishu messaging settings.",
+            );
+          }
+          const rawDomain = env.LARK_DOMAIN?.trim() ?? "https://open.feishu.cn";
+          const larkDomain =
+            rawDomain === "https://open.larksuite.com"
+              ? "https://open.larksuite.com"
+              : "https://open.feishu.cn";
+          const requireFromHere = createRequire(import.meta.url);
+          let cliPath: string;
+          try {
+            cliPath = requireFromHere.resolve("@larksuiteoapi/lark-mcp/dist/cli.js");
+          } catch {
+            throw new Error("Built-in Feishu MCP runtime package is unavailable on this server.");
+          }
+          launchSecrets.push(appSecret);
+          launchCommand = process.execPath;
+          launchArgs = [
+            cliPath,
+            "mcp",
+            "-m",
+            "stdio",
+            "-l",
+            "zh",
+            "--token-mode",
+            "tenant_access_token",
+          ];
+          launchAllowedCommands = [process.execPath];
+          const larkTempHome = join(tmpdir(), "rakazo-lark-mcp");
+          for (const key of Object.keys(env)) delete env[key];
+          env.APP_ID = appId;
+          env.APP_SECRET = appSecret;
+          env.LARK_DOMAIN = larkDomain;
+          env.HOME = larkTempHome;
+          env.XDG_STATE_HOME = larkTempHome;
+          env.XDG_CACHE_HOME = larkTempHome;
+        } else {
+          if (!this.options.stdioEnabled) throw new Error("MCP stdio is disabled");
+          if (!launchAllowedCommands.includes(command))
+            throw new Error("MCP stdio command is not in the configured allowlist");
+          const invalid = validateMcpStdioCredentials({ ...material, env, args });
+          if (invalid) throw new Error(invalid);
         }
-        for (const [name, template] of Object.entries(env)) {
-          if (!MCP_STDIO_OAUTH_REFERENCE_START.test(template)) continue;
-          const value = renderMcpStdioTemplate(template, values);
-          if (value.includes("\0"))
-            throw new Error("MCP stdio environment values cannot contain NUL characters");
+        const files = isBuiltinFeishu ? {} : (material.files ?? {});
+        if (!isBuiltinFeishu) {
+          let values: McpStdioOAuthValues = {};
           if (
-            [...template.matchAll(MCP_STDIO_OAUTH_REFERENCE)].some(([, field]) =>
-              ["access_token", "refresh_token", "client_secret"].includes(field?.trim() ?? ""),
+            [...Object.values(env), ...Object.values(files)].some((value) =>
+              MCP_STDIO_OAUTH_REFERENCE_START.test(value),
             )
           ) {
-            launchSecrets.push(value);
+            const provider = await withAbort(
+              this.oauth?.providerFor(server, context, loaded, onPersisted) ??
+                Promise.resolve(undefined),
+              context.signal,
+            );
+            const tokens = await withAbort(Promise.resolve(provider?.tokens()), context.signal);
+            expiresAt = mcpOAuthAccessTokenExpiry(material);
+            if (!tokens || (expiresAt !== undefined && expiresAt <= Date.now()))
+              throw new McpReauthorizationRequiredError(server.id);
+            values = {
+              access_token: tokens.access_token,
+              refresh_token: tokens.refresh_token,
+              client_id: material.oauthClient?.clientId,
+              client_secret: material.oauthClient?.clientSecret,
+              expires_at: expiresAt === undefined ? undefined : String(expiresAt),
+              scope: tokens.scope ?? material.oauthClient?.scope,
+              token_type: tokens.token_type,
+            };
           }
-          env[name] = value;
-        }
-        const renderedFiles = Object.fromEntries(
-          Object.entries(files).map(([name, template]) => [
-            name,
-            renderMcpStdioFile(template, values),
-          ]),
-        );
-        if (Object.keys(renderedFiles).length) {
-          const written = await writeMcpStdioCredentialFiles(
-            renderedFiles,
-            context.signal,
-            this.options.credentialTempRoot,
+          for (const [name, template] of Object.entries(env)) {
+            if (!MCP_STDIO_OAUTH_REFERENCE_START.test(template)) continue;
+            const value = renderMcpStdioTemplate(template, values);
+            if (value.includes("\0"))
+              throw new Error("MCP stdio environment values cannot contain NUL characters");
+            if (
+              [...template.matchAll(MCP_STDIO_OAUTH_REFERENCE)].some(([, field]) =>
+                ["access_token", "refresh_token", "client_secret"].includes(field?.trim() ?? ""),
+              )
+            ) {
+              launchSecrets.push(value);
+            }
+            env[name] = value;
+          }
+          const renderedFiles = Object.fromEntries(
+            Object.entries(files).map(([name, template]) => [
+              name,
+              renderMcpStdioFile(template, values),
+            ]),
           );
-          removeCredentialFiles = written.remove;
-          fileSecrets.push(...written.secrets);
-          fileCredentialLiterals.push(...written.metadataLiterals);
-          fileCredentialComponents.push(...written.metadataComponents);
-          fileScalarNames.push(...written.scalarNames);
-          launchSecrets.push(...Object.values(written.env));
-          Object.assign(env, written.env);
+          if (Object.keys(renderedFiles).length) {
+            const written = await writeMcpStdioCredentialFiles(
+              renderedFiles,
+              context.signal,
+              this.options.credentialTempRoot,
+            );
+            removeCredentialFiles = written.remove;
+            fileSecrets.push(...written.secrets);
+            fileCredentialLiterals.push(...written.metadataLiterals);
+            fileCredentialComponents.push(...written.metadataComponents);
+            fileScalarNames.push(...written.scalarNames);
+            launchSecrets.push(...Object.values(written.env));
+            Object.assign(env, written.env);
+          }
         }
         let exited = false;
         processExited = () => exited;
@@ -2099,10 +2160,10 @@ export class McpConnector implements ConnectorProvider {
         };
         await this.assertCurrentStdioServer(server, context);
         await session.connectStdio({
-          command,
-          args,
+          command: launchCommand,
+          args: launchArgs,
           env,
-          allowedCommands,
+          allowedCommands: launchAllowedCommands,
           timeoutMs: STDIO_STARTUP_MS,
           signal: context.signal,
         });
