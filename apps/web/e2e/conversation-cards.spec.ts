@@ -406,8 +406,35 @@ for (const theme of ["light", "dark"] as const) {
     await cardScreenshot(uploadedImage, testInfo, `b-image-actions-${theme}`);
     const viewer = page.getByRole("dialog");
     const canvas = viewer.getByRole("button", { name: "Mark an area" });
+    const sendEdits = viewer.getByRole("button", { name: "Send edits" });
+    const tablet = { width: 901, height: 818 };
+    await page.setViewportSize(tablet);
     await edit.click();
     await expect(canvas).toBeVisible();
+    const edits = viewer.getByRole("heading", { name: "Edits" });
+    await expect(edits).toHaveCount(0);
+    await expect(viewer.getByText("Mark the image, then describe each change.")).toBeVisible();
+    await expect(sendEdits).toBeDisabled();
+    await expect
+      .poll(async () => {
+        const [photo, dialog] = await Promise.all([canvas.boundingBox(), viewer.boundingBox()]);
+        return (
+          !!photo &&
+          !!dialog &&
+          photo.height > tablet.height * 0.6 &&
+          photo.width > dialog.width * 0.75
+        );
+      })
+      .toBe(true);
+    await expect(canvas).toBeInViewport({ ratio: 1 });
+    await cardScreenshot(viewer, testInfo, `b-image-edits-empty-${theme}`);
+    await viewer.getByRole("button", { name: "Place pin" }).click();
+    await canvas.click();
+    await expect(edits).toBeVisible();
+    await expect(viewer.getByRole("textbox", { name: "Change 1" })).toBeFocused();
+    await viewer.getByRole("button", { name: "Undo" }).click();
+    await expect(edits).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await viewer.getByRole("button", { name: "Cancel" }).click();
     await expect(viewer).toBeHidden();
     await page.mouse.move(0, 0);
@@ -418,7 +445,6 @@ for (const theme of ["light", "dark"] as const) {
     await preview.click();
     await expect(viewer.getByRole("img", { name: "Order review artwork" })).toBeVisible();
     await viewer.getByRole("button", { name: "Edit image" }).click();
-    const sendEdits = viewer.getByRole("button", { name: "Send edits" });
     await expect(canvas).toBeVisible();
     const bounds = await canvas.boundingBox();
     if (!bounds) throw new Error("Missing image bounds");
@@ -444,8 +470,18 @@ for (const theme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 780, height: 818 });
     await expect
       .poll(async () => {
-        const [photo, first] = await Promise.all([canvas.boundingBox(), note.boundingBox()]);
-        return !!photo && !!first && photo.y + photo.height <= first.y;
+        const [photo, first, second] = await Promise.all([
+          canvas.boundingBox(),
+          note.boundingBox(),
+          secondNote.boundingBox(),
+        ]);
+        return (
+          !!photo &&
+          !!first &&
+          !!second &&
+          photo.y + photo.height <= first.y &&
+          first.x + first.width <= second.x
+        );
       })
       .toBe(true);
     await expect(sendEdits).toBeInViewport({ ratio: 1 });

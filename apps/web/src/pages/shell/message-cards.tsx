@@ -841,7 +841,7 @@ export function ArtifactImage({
             showCloseButton={false}
             className={
               editing
-                ? "block h-dvh w-full max-w-none overflow-hidden rounded-none p-0 shadow-2xl sm:max-w-none lg:h-[min(91dvh,900px)] lg:w-[min(94vw,1280px)] lg:rounded-2xl"
+                ? "block w-max max-w-[calc(100%-1rem)] overflow-hidden rounded-2xl p-0 shadow-2xl sm:max-w-[min(94vw,1280px)]"
                 : "w-auto max-w-none bg-transparent p-0 shadow-none ring-0 select-none sm:max-w-none"
             }
           >
