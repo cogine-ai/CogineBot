@@ -31,6 +31,7 @@ import {
   recordT3ThreadStop,
   T3_STOP_TOOL,
   T3ControlBusyError,
+  t3InterruptReceipt,
   t3ToolPayload,
 } from "./t3-thread-binding.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
@@ -524,13 +525,14 @@ export function createT3SessionController(deps: {
         result,
       },
     ).finally(release);
-    if (!stopped)
-      return {
-        ok: false,
-        code: "SERVICE_UNAVAILABLE",
-        message: "T3 accepted the stop. Check the session before trying again.",
-      };
-    return { ok: true, status: "interrupted" };
+    if (stopped) return { ok: true, status: "interrupted" };
+    const unchanged = t3InterruptReceipt(result, args)?.unchanged;
+    if (unchanged) return { ok: true, status: unchanged };
+    return {
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: "T3 accepted the stop. Check the session before trying again.",
+    };
   }
 
   return {

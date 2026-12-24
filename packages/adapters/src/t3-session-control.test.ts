@@ -639,8 +639,42 @@ describe("t3-session-control authorization & binding sync", () => {
     expect(deps.executed).toHaveLength(0);
   });
 
+  it.each(["no_active_run", "completed", "failed", "cancelled", "rolled_back"])(
+    "refreshes an already idle session without claiming it was interrupted (%s)",
+    async (status) => {
+      const deps = makeDeps({
+        executeResult: {
+          structuredContent: {
+            threadId: "mcp:t1",
+            runId: status === "no_active_run" ? null : "run-2",
+            status,
+          },
+        },
+      });
+      expect(await deps.controller.interrupt(makeBinding())).toEqual({ ok: true, status });
+      expect(deps.bindingUpdate).not.toHaveBeenCalled();
+      expect(deps.releaseWatch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { threadId: "other", status: "no_active_run" },
+    { threadId: "mcp:t1", status: "running" },
+    { threadId: "mcp:t1", ok: false },
+    {},
+  ])("does not close a watch on an inconsistent interrupt receipt (%#)", async (receipt) => {
+    const deps = makeDeps({ executeResult: { structuredContent: receipt } });
+    expect(await deps.controller.interrupt(makeBinding())).toMatchObject({ ok: false });
+    expect(deps.bindingUpdate).not.toHaveBeenCalled();
+    expect(deps.releaseWatch).toHaveBeenCalledOnce();
+  });
+
   it("dispatches t3_thread_interrupt and marks binding stopped", async () => {
-    const deps = makeDeps();
+    const deps = makeDeps({
+      executeResult: {
+        structuredContent: { threadId: "mcp:t1", runId: "run-2", status: "interrupt_requested" },
+      },
+    });
     const res = await deps.controller.interrupt(makeBinding());
     expect(res).toEqual({ ok: true, status: "interrupted" });
     expect(deps.executed).toHaveLength(1);

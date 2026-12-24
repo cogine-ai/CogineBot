@@ -731,8 +731,72 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       return { f, peer, binding, deps, scope, state, send, stop };
     }
 
+    it.each(["no_active_run", "completed"])(
+      "returns the original result when a stop arrives after completion (%s)",
+      async (status) => {
+        const { f, peer, binding, deps, scope, state, send } = await peerSends();
+        await (await send("first", peer.id))();
+        await f.finish(peer.id);
+        await returnBotMessageOutcome(f.deps, peer, f.tester.bot, "Dispatched.");
+        const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
+        const runId = status === "completed" ? "first" : null;
+        await recordT3ThreadStop(deps, {
+          ...scope,
+          toolName: "t3_thread_interrupt",
+          dispatch,
+          args: { ...scope.args, ...(runId && { runId }) },
+          result: { structuredContent: { threadId: binding.t3ThreadId, runId, status } },
+        });
+        await finishT3Control(prisma, dispatch!, false);
+        expect((await f.receipt()).block).toMatchObject({ deliveryStatus: "waiting_peer" });
+        await applyT3Observation(deps, binding.id, {
+          source: "read",
+          status: "completed",
+          latestRunId: "first",
+          activeRunId: null,
+          pending: null,
+          latestMessage: null,
+        });
+        const wake = await f.finish((await state()).wakeRunId!);
+        await returnDeferredPeerOutcome(f.deps, wake, f.tester.bot, {
+          continuationBindingId: binding.id,
+          outcome: { text: "Tests passed.", intent: "result" },
+        });
+        expect((await f.coderInbox()).map((item) => item.received?.text)).toEqual([
+          "Tests passed.",
+        ]);
+      },
+    );
+
+    it.each(["registered", "pending"])(
+      "suppresses late notices after recall without touching a %s successor",
+      async (status) => {
+        const { f, peer, state, send, stop } = await peerSends();
+        const late = await send("earlier", peer.id);
+        const successor = await send("successor");
+        if (status === "pending") expect(await stop("prior")).toBe(true);
+        expect(await successor()).toMatchObject({ status });
+        await f.finish(peer.id);
+        expect(await recallBotRequest(f.deps, f.coder.bot, (await f.receipt()).id)).toMatchObject({
+          ok: true,
+          recalled: "detached",
+        });
+        const before = await state();
+        f.deps.events.notify.mockClear();
+        await Promise.all([late(), late()]);
+        expect(await state()).toEqual(before);
+        expect(await f.coderInbox()).toEqual([]);
+        expect(f.deps.events.notify).not.toHaveBeenCalled();
+        expect(
+          await prisma.message.count({
+            where: { threadId: peer.threadId, clientNonce: { startsWith: "t3-unverified:" } },
+          }),
+        ).toBe(0);
+      },
+    );
+
     async function completedPeerSend(scenario: string) {
-      const { f, peer, binding, deps, state, send } = await peerSends();
+      const { f, peer, binding, deps, state, send, stop } = await peerSends();
       const late = await send("first", peer.id);
       if (scenario !== "early") await (await send("first"))();
       await applyT3Observation(deps, binding.id, {
@@ -766,6 +830,11 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       expect(await settleT3WakeDelivery(deps, binding.id)).toBe("settled");
       expect(await state()).toMatchObject({ terminalRunId: "first", wakeRunId: null });
       if (scenario === "replaced") await (await send("second"))();
+      if (scenario === "pending successor") {
+        const next = await send("second");
+        expect(await stop("first")).toBe(true);
+        expect(await next()).toMatchObject({ status: "pending" });
+      }
       const before = await state();
       const reconciler = createJobReconciler({ ...f.deps, events: createThreadEvents(prisma) });
       return { f, peer, state, late, before, wake, reconciler };
@@ -775,6 +844,7 @@ describePostgres("Outstanding teammate delegations (PostgreSQL)", () => {
       "settled",
       "early",
       "replaced",
+      "pending successor",
       "retry",
       "recalled",
       "no report",

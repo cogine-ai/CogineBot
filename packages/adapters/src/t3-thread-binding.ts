@@ -722,6 +722,7 @@ export async function recordT3ThreadBinding(
       if (request && (await linkSettledPeerWake(tx, scope, previous.id, runId, request))) {
         return { binding: { id: previous.id, nextCheckAt: null }, notices: [] };
       }
+      if (request && !requestRunId) return;
       const notice = await postStallNoticeInTransaction(
         tx,
         scope,
@@ -746,6 +747,13 @@ export async function recordT3ThreadBinding(
       }
       return { displaced: true, notices: [notice] };
     };
+    const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
+    // A completed report can outlive its wake pointer. Claim only that report
+    // before handling a pending successor, without reopening the stopped watch.
+    if (request && sameRun && previous.terminalRunId === runId && !previous.wakeRunId) {
+      if (!requestRunId || !input.dispatch) return;
+      return reportDisplaced(input.dispatch);
+    }
     // A control dispatched before the pending receipt was saved can still finish late.
     if (previous?.pendingSend && !samePending) {
       if (
@@ -756,13 +764,6 @@ export async function recordT3ThreadBinding(
         previous.interruptedRunId === runId
       )
         return;
-      return reportDisplaced(input.dispatch);
-    }
-    const sameRun = runId && previous?.runId === runId && !previous.workPoolRunId;
-    // A settled wake has no live pointer. Even a replay after the peer received
-    // its report must leave the owner's completed cursor intact.
-    if (request && sameRun && previous.terminalRunId === runId && !previous.wakeRunId) {
-      if (!requestRunId || !input.dispatch || previous.stoppedAt) return;
       return reportDisplaced(input.dispatch);
     }
     const firstRequest = !oldId && sameRun ? requestRunId : undefined;
@@ -1158,6 +1159,26 @@ export type T3StopInput = {
   workPoolRunId?: string;
 };
 
+// An idle thread or a run that already ended only reports its state. In
+// either case the original watch still owes the Bot its final observation.
+export function t3InterruptReceipt(result: unknown, args: Record<string, unknown>) {
+  if (!result || typeof result !== "object" || isT3ToolError(result)) return;
+  const parsed = receiptSchema.safeParse(t3ToolPayload(result));
+  if (!parsed.success) return;
+  const { status, runId, ok } = parsed.data;
+  if (ok === false || (status == null && !parsed.data.threadId && !runId && ok !== true)) return;
+  const threadId = parsed.data.threadId ?? args.threadId;
+  if (typeof threadId !== "string" || !threadId || threadId.length > 512) return;
+  if (args.threadId != null && args.threadId !== threadId) return;
+  if (runId && args.runId != null && args.runId !== runId) return;
+  // Legacy servers can omit status or acknowledge the interruption directly.
+  if (status != null && status !== "interrupt_requested" && status !== "interrupted") {
+    if (status === "no_active_run" || isT3TerminalStatus(status)) return { unchanged: status };
+    return;
+  }
+  return { threadId, runId: runId ?? (typeof args.runId === "string" ? args.runId : undefined) };
+}
+
 /**
  * Mark a bound thread as stopped by the Bot when its own interrupt succeeded. The watch ends, so
  * the interrupted state it caused never wakes the Bot. A later send re-arms the binding.
@@ -1166,23 +1187,10 @@ export async function recordT3ThreadStop(
   deps: Pick<T3WatchDeps, "prisma"> & Partial<Pick<T3WatchDeps, "events">>,
   input: T3StopInput,
 ): Promise<boolean> {
-  if (
-    input.toolName !== T3_STOP_TOOL ||
-    !input.result ||
-    typeof input.result !== "object" ||
-    isT3ToolError(input.result)
-  )
-    return false;
-  const receipt = receiptSchema.safeParse(t3ToolPayload(input.result) ?? {});
-  const argThread =
-    typeof input.args.threadId === "string" && input.args.threadId.length <= 512
-      ? input.args.threadId
-      : undefined;
-  const t3ThreadId = (receipt.success ? receipt.data.threadId : undefined) ?? argThread;
-  if (!t3ThreadId || (argThread && argThread !== t3ThreadId)) return false;
-  const stoppedRunId =
-    (receipt.success ? receipt.data.runId : undefined) ??
-    (typeof input.args.runId === "string" ? input.args.runId : undefined);
+  if (input.toolName !== T3_STOP_TOOL) return false;
+  const receipt = t3InterruptReceipt(input.result, input.args);
+  if (!receipt?.threadId) return false;
+  const { threadId: t3ThreadId, runId: stoppedRunId } = receipt;
   const result = await deps.prisma.$transaction(async (tx) => {
     await lockSpaceLifecycle(tx, input.spaceId);
     await tx.$queryRaw`SELECT id FROM t3_thread_bindings WHERE "botId" = ${input.botId} AND "serverId" = ${input.serverId} AND "t3ThreadId" = ${t3ThreadId} FOR UPDATE`;
