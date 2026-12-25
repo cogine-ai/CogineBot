@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppMark } from "../../components/app-mark";
+import { MenuPicker } from "../../components/menu-picker";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
 import {
@@ -55,14 +56,13 @@ import {
   openPromotedNotificationSettings,
   setLiveNotificationSettings,
 } from "../../lib/live-notifications";
-import { presentMessageActionSheet } from "../../lib/message-action-sheet";
 import {
   captureMobileScope,
   isMobileScopeCurrent,
   mobileScopeKey,
   subscribeMobileScope,
 } from "../../lib/mobile-scope";
-import { native, useResolvedAppearance, useThemedStyles } from "../../lib/native";
+import { native, useThemedStyles } from "../../lib/native";
 import { registerPushToken } from "../../lib/push";
 import {
   getCachedRemoteImagesEnabled,
@@ -75,8 +75,7 @@ import {
   subscribeResponseStreaming,
 } from "../../lib/response-streaming";
 import { continueWithSso } from "../../lib/sso";
-import type { AccountUiLocale } from "../../lib/ui-locale";
-import { ACCOUNT_UI_LOCALES, UI_LOCALE_LABELS } from "../../lib/ui-locale";
+import { ACCOUNT_UI_LOCALES, isUiLocale, UI_LOCALE_LABELS } from "../../lib/ui-locale";
 import { errorText } from "../../lib/user-error";
 
 /** Render account settings, including the entry point for voice configuration. */
@@ -87,7 +86,6 @@ export default function Account() {
 
 function AccountSettings() {
   const { t, locale } = useI18n();
-  const colorScheme = useResolvedAppearance();
   const router = useRouter();
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const [me, setMe] = useState<MobileMe | null>(null);
@@ -278,8 +276,8 @@ function AccountSettings() {
     }
   }
 
-  function applyLocale(code: AccountUiLocale) {
-    if (code === locale || localeSaving) return;
+  function applyLocale(code: string) {
+    if (!isUiLocale(code) || code === locale || localeSaving) return;
     setLocaleSaving(true);
     setLocaleError(null);
     void setUiLocale(code)
@@ -287,20 +285,6 @@ function AccountSettings() {
         setLocaleError(t("Could not change language"));
       })
       .finally(() => setLocaleSaving(false));
-  }
-
-  function openLanguagePicker() {
-    if (localeSaving) return;
-    presentMessageActionSheet({
-      title: t("Language"),
-      actions: ACCOUNT_UI_LOCALES.map((code) => ({
-        text: UI_LOCALE_LABELS[code],
-        onPress: () => applyLocale(code),
-      })),
-      colorScheme,
-      cancel: t("Cancel"),
-      more: t("More"),
-    });
   }
 
   async function handleDeletion(password: string, hasPassword = security?.hasPassword === true) {
@@ -392,17 +376,13 @@ function AccountSettings() {
         </View>
 
         <SettingsGroup>
-          <SettingsRow
-            accessibilityRole="button"
-            accessibilityLabel={t("Language")}
-            accessibilityValue={{ text: UI_LOCALE_LABELS[locale] }}
-            accessibilityState={{ disabled: localeSaving }}
-            chevron="right"
-            dimmed={localeSaving}
+          <MenuPicker
+            label={t("Language")}
+            choices={ACCOUNT_UI_LOCALES.map((key) => ({ key, label: UI_LOCALE_LABELS[key] }))}
+            value={locale}
+            onChange={applyLocale}
             disabled={localeSaving}
-            onPress={openLanguagePicker}
-            title={t("Language")}
-            value={UI_LOCALE_LABELS[locale]}
+            fullWidth
           />
           {localeError ? <Text style={styles.error}>{localeError}</Text> : null}
         </SettingsGroup>

@@ -261,7 +261,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Share bot": "Bot teilen",
   "Turn off": "Deaktivieren",
   Role: "Rolle",
-  "computer.needsYou": "Deine Entscheidung ist gefragt",
+  "computer.needsYou": "Übernimm die Steuerung",
   "Needs you": "Deine Entscheidung ist gefragt",
   "Ready to check": "Bereit zur Prüfung",
   Stuck: "Blockiert",
