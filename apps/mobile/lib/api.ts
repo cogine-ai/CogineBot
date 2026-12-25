@@ -2127,6 +2127,7 @@ export function applyMobileThreadEvent(
     const agentId = String(event.payload?.agentId ?? event.id ?? "live");
     const streaming: MobileMessage = {
       id: `subagent:${agentId}`,
+      threadId: event.threadId ?? prev.threadId,
       role: "bot",
       ...(event.botId ? { botId: event.botId } : {}),
       ...(event.runId ? { runId: event.runId } : {}),

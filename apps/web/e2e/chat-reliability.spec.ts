@@ -502,9 +502,14 @@ test("subtask details follow the live result and switch to inline on narrow scre
   const card = page.getByTestId("subagent-card").filter({ has: details });
   await expect(card.getByText("Count orders in the East region", { exact: true })).toBeVisible();
   await expect(card.getByText("142 paid orders", { exact: true })).toBeVisible();
+  const extra = card.getByText("Refunded orders are excluded.", { exact: true });
+  await expect(extra).toBeVisible();
   await details.click();
   await expect(details).toHaveAttribute("aria-expanded", "false");
-  await expect(card.getByText("Count orders in the East region", { exact: true })).toHaveCount(0);
+  await expect(extra).toHaveCount(0);
+  await expect(details).toHaveAccessibleDescription(
+    "Count orders in the East region 142 paid orders",
+  );
   expect(state.sends).toEqual([]);
   expect(errors).toEqual([]);
 });

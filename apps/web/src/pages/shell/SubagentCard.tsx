@@ -75,7 +75,8 @@ export function SubagentCard({
   const [localOpen, setLocalOpen] = useState(false);
   const open = details ? details.active === block : localOpen;
   const inline = !details || details.inline;
-  const preview = subagentPreview(block);
+  const preview = open && inline ? "" : subagentPreview(block);
+  const descriptionId = useId();
   const title = `${t`Details`} · ${block.name}`;
   return (
     <div
@@ -90,6 +91,7 @@ export function SubagentCard({
         <button
           type="button"
           aria-label={title}
+          aria-describedby={preview ? descriptionId : undefined}
           aria-expanded={open}
           ref={open ? details?.trackTrigger : undefined}
           className="group flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-3.5 py-3 text-start transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
@@ -109,8 +111,15 @@ export function SubagentCard({
               </span>
               <Status status={block.status} />
             </span>
-            {preview && !(open && inline) && (
-              <span dir="auto" className="truncate text-[13px] text-muted-foreground">
+            {preview && (
+              <span
+                id={descriptionId}
+                dir="auto"
+                className="truncate text-[13px] text-muted-foreground"
+              >
+                {block.task && (block.result || block.progress) && block.task !== preview && (
+                  <span className="sr-only">{block.task} </span>
+                )}
                 {preview}
               </span>
             )}

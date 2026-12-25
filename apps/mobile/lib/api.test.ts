@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 vi.mock("./ai-consent", () => ({ promptAiConsent: vi.fn() }));
 
 import {
+  findSubagent,
   isServerUnreachable,
   observeMemoryCleanup,
   ReplyAnnouncements,
   selectRunStatus,
+  selectSubagent,
   threadClearCancelledRunIds,
   withLiveStreamingProgress,
 } from "@rakazo/core";
@@ -4107,6 +4109,33 @@ describe("mobile thread event reduction", () => {
     const cleared = applyMobileThreadEvent(shown, { type: "thread.cleared", seq: 5 });
     expect(applyMobileThreadEvent(cleared, handoff)?.messages).toEqual([]);
   });
+
+  it.each(["thread-1", undefined])(
+    "keeps an expanded live helper selected when its result replaces it (thread %s)",
+    (threadId) => {
+      const task = { agentId: "east", name: "East", task: "Check orders" };
+      const live = applyMobileThreadEvent(snapshot(), {
+        type: "thread.subagent",
+        seq: 4,
+        threadId,
+        runId: "report",
+        payload: { ...task, status: "running" },
+      })!;
+      const message = live.messages[0]!;
+      const block = message.blocks[0]!;
+      if (block.kind !== "subagent") throw new Error("Expected a live helper");
+      const selected = selectSubagent(message, block);
+      const result = { ...task, kind: "subagent", status: "completed", result: "142 orders" };
+      const saved = applyMobileThreadEvent(live, {
+        type: "thread.message.created",
+        seq: 5,
+        runId: "report",
+        threadId: "thread-1",
+        payload: { messageId: "east-result", role: "bot", blocks: [result] },
+      })!;
+      expect(findSubagent(saved.messages, selected)).toEqual(result);
+    },
+  );
 
   it("appends an emoji reply with its exact target", () => {
     const initial = snapshot([mobileMessage("message-1", [{ kind: "text", text: "Done" }])]);
