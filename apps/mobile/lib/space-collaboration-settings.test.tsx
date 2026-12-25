@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   params: { spaceId: "space-b", name: "Research" },
   selectedSpace: "space-a",
   sessionGeneration: 0,
+  focused: true,
   listeners: new Set<() => void>(),
 }));
 
@@ -42,8 +43,8 @@ vi.mock("./session", () => ({
   },
 }));
 vi.mock("expo-router", () => ({
+  useIsFocused: () => state.focused,
   useLocalSearchParams: () => state.params,
-  useIsFocused: () => true,
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
@@ -140,6 +141,7 @@ beforeEach(() => {
   state.params = { spaceId: "space-b", name: "Research" };
   state.selectedSpace = "space-a";
   state.sessionGeneration = 0;
+  state.focused = true;
   state.rpc.mockReset().mockImplementation(async (name: string) => {
     if (name === "me") return { userId: "user-1", spaceId: state.params.spaceId };
     if (name === "spaces/list") return { spaces: [{ ...ownerPolicy }] };
@@ -232,10 +234,21 @@ it("keeps private document reads, revisions and Markdown bound to the opened Spa
     editor.value = "Saved on mobile";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  state.focused = false;
+  await render();
+  expect(container.querySelector("textarea")).toBeNull();
+  state.focused = true;
+  await render();
+  expect(container.textContent).not.toContain("USER.md");
+  expect(container.querySelector("textarea")).toBeNull();
+  await act(async () => button("Your private memory").click());
+  await act(async () => button("USER.md").click());
+  expect(container.querySelector("textarea")?.value).toBe("Saved on mobile");
   await act(async () => button("Save").click());
   await act(async () => button("Export Markdown").click());
   const requests = state.rpc.mock.calls.filter(([name]) => name.startsWith("memory/"));
   expect(requests.map(([name, input]) => [name, input])).toEqual([
+    ["memory/list", { scope: "user" }],
     ["memory/list", { scope: "user" }],
     ["memory/update", { documentId: note.id, content: "Saved on mobile", expectedRevision: 2 }],
     ["memory/list", { scope: "user" }],

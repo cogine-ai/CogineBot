@@ -506,8 +506,8 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   expect(container.textContent).toContain("Collect useful references");
   expect(container.textContent).not.toContain("Chat settings");
   expect(container.textContent).not.toContain("Computer");
-  expect(toggle()?.disabled).toBe(true);
   expect(container.textContent).not.toContain("Memory");
+  expect(toggle()?.disabled).toBe(true);
   await act(async () => button("Morning review").click());
   expect(state.push).toHaveBeenCalledWith({
     pathname: "/routine",
