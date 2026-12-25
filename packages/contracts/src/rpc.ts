@@ -1696,6 +1696,18 @@ export const appContract = {
   },
   /** Pages bots built for the caller in this Space. */
   pages: {
+    fromReply: oc
+      .input(
+        threadTarget
+          .safeExtend({
+            messageId: Id,
+            includeCharts: z.boolean(),
+            clientNonce: z.string().min(1).max(200),
+            memberGrant: Id.optional(),
+          })
+          .strict(),
+      )
+      .output(z.strictObject({ id: Id })),
     /** Pinned first, then most recently updated. */
     list: oc
       .input(

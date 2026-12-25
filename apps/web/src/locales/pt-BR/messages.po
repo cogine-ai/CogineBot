@@ -7429,6 +7429,30 @@ msgstr ""
 msgid "Page link"
 msgstr ""
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "Compartilhar como página"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "Criar uma página privada?"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "Somente o texto desta resposta será copiado. Os arquivos e as outras mensagens ficarão na conversa."
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "A página incluirá o texto e os gráficos desta resposta. Quem receber a página poderá ver todos os dados dos gráficos, inclusive as colunas ocultas."
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "Criar página"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "Não foi possível criar a página"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"

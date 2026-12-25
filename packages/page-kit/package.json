@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@rakazo/contracts": "workspace:*",
+    "@rakazo/core": "workspace:*",
     "@rakazo/ui-tokens": "workspace:*",
     "esbuild": "0.28.2",
     "react": "19.2.3",

@@ -3428,6 +3428,7 @@ function Thread({
           artifactDescriptions={storedArtifactDescriptions}
           actions={rowActions}
           botId={botId}
+          memberGrant={snap?.memberGrant}
           bubbleBotId={botId ?? snap?.members?.[0]?.botId ?? ""}
           groupId={groupId}
           botName={
@@ -3462,6 +3463,7 @@ function Thread({
     [
       pageCards,
       messagesById,
+      snap?.memberGrant,
       snap?.members,
       snap?.activeRuns,
       snap?.run,

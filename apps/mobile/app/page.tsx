@@ -3,7 +3,14 @@ import { canOfferPageRoutine } from "@rakazo/contracts";
 import { tokensForAppearance } from "@rakazo/ui-tokens";
 import { uuid } from "expo-modules-core";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeActionButton } from "../components/native-action-button";
@@ -41,7 +48,7 @@ type Loaded =
 
 /** A private page full screen, with a native close button. */
 export default function PageScreen() {
-  const { pageId } = useLocalSearchParams<{ pageId: string }>();
+  const { pageId, share } = useLocalSearchParams<{ pageId: string; share?: string }>();
   const router = useRouter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -62,6 +69,43 @@ export default function PageScreen() {
   const drawnPage = useRef<symbol | null>(null);
   const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
+  const autoShared = useRef<string | null>(null);
+  const openSharing = useCallback(
+    (view: Extract<Loaded, { status: "ready" }>) => {
+      if (
+        drawnPage.current !== view.drawKey ||
+        scope !== pageScopeKey() ||
+        !navigation.isFocused() ||
+        AppState.currentState !== "active"
+      )
+        return;
+      const viewId = uuid.v4();
+      offerPageShareView(viewId, view.page);
+      router.push({ pathname: "/page-share", params: { pageId: view.page.id, viewId } });
+      autoShared.current = view.page.id;
+    },
+    [navigation, router, scope],
+  );
+  useEffect(() => {
+    if (
+      share !== "1" ||
+      autoShared.current === pageId ||
+      loaded.status !== "ready" ||
+      drawn !== loaded.drawKey
+    )
+      return;
+    const tryOpen = () => {
+      if (autoShared.current !== pageId) openSharing(loaded);
+    };
+    tryOpen();
+    if (autoShared.current === pageId) return;
+    const stopFocus = navigation.addListener("focus", tryOpen);
+    const state = AppState.addEventListener("change", tryOpen);
+    return () => {
+      stopFocus();
+      state.remove();
+    };
+  }, [share, loaded, drawn, pageId, navigation, openSharing]);
   useLayoutEffect(() => {
     currentPage.current = loaded;
     return () => {
@@ -323,18 +367,7 @@ export default function PageScreen() {
             icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
             prominence="secondary"
             style={round}
-            onPress={() => {
-              if (
-                drawnPage.current !== loaded.drawKey ||
-                scope !== pageScopeKey() ||
-                !navigation.isFocused() ||
-                AppState.currentState !== "active"
-              )
-                return;
-              const viewId = uuid.v4();
-              offerPageShareView(viewId, loaded.page);
-              router.push({ pathname: "/page-share", params: { pageId: loaded.page.id, viewId } });
-            }}
+            onPress={() => openSharing(loaded)}
           />
         ) : null}
       </View>

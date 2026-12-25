@@ -33,6 +33,7 @@ import {
   removePage,
   renamePage,
 } from "../../../apps/api/src/pages.js";
+import { createReplyPage } from "../../../apps/api/src/reply-page.js";
 import { TeamChatBridge } from "../../../apps/api/src/team-chat-bridge.js";
 import { prepareSharedPageUpdate } from "../../adapters/src/page-share-update.js";
 import type { PageToolContext } from "../../adapters/src/page-tools.js";
@@ -567,7 +568,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
             handle: eventId,
             threadId: "slack:fixture-channel:1",
             conversationKey: "fixture-channel",
-            workspaceId: "fixture-workspace",
+            workspaceId: `fixture-workspace-${eventId}`,
             isDirect: true,
             from: "fixture-sender",
             fromLabel: "Fixture sender",
@@ -1301,6 +1302,123 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       cardWhere,
     };
   }
+
+  it.each([false, true])(
+    "creates a private snapshot from one visible reply (group=%s)",
+    async (group) => {
+      const f = await setup("user", group);
+      const other = await setup();
+      const db = admin();
+      if (f.group) {
+        const peer = await db.bot.create({
+          data: {
+            spaceId: f.actor.spaceId,
+            userId: f.actor.userId,
+            name: "Second member",
+            color: f.bot.color,
+          },
+        });
+        await db.chatGroupMember.createMany({
+          data: [
+            { groupId: f.group.id, botId: f.bot.id },
+            { groupId: f.group.id, botId: peer.id },
+          ],
+        });
+      }
+      const message = async (seq: number, role: string, blocks: MessageBlock[]) =>
+        db.message.create({
+          data: { threadId: f.thread.id, runId: f.run.id, botId: f.bot.id, seq, role, blocks },
+        });
+      const user = await message(1, "user", [{ kind: "text", text: "Private question" }]);
+      const reply = await message(2, "bot", [
+        { kind: "text", text: "# Weekly sales\n\nSales rose." },
+        { kind: "chart", name: "Trend", spec: { marks: [{ type: "dot" }] }, data: [{ total: 7 }] },
+        {
+          kind: "file",
+          name: "draft.pdf",
+          mimeType: "application/pdf",
+          size: 5,
+          artifactId: "draft",
+        },
+        { kind: "text", text: "End of report" },
+      ]);
+      const target = f.group ? { groupId: f.group.id } : { botId: f.bot.id };
+      const input = {
+        ...target,
+        messageId: reply.id,
+        includeCharts: true,
+        clientNonce: randomUUID(),
+      };
+      const copy = (patch = {}) =>
+        f.tenant(() => createReplyPage(client(), f.actor, { ...input, ...patch }));
+      await expect(copy({ messageId: user.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(copy({ includeCharts: false })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(
+        other.tenant(() => createReplyPage(client(), other.actor, input)),
+      ).rejects.toThrow();
+      await expect(
+        other.tenant(() =>
+          createReplyPage(client(), other.actor, {
+            botId: other.bot.id,
+            messageId: reply.id,
+            includeCharts: true,
+            clientNonce: input.clientNonce,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      const where = { spaceId: f.actor.spaceId };
+      expect(await db.page.count({ where })).toBe(0);
+      const [{ id }, retry] = await Promise.all([copy(), copy()]);
+      expect(retry.id).toBe(id);
+      expect(await copy()).toEqual({ id });
+      expect(await db.page.count({ where })).toBe(1);
+      const saved = await db.page.findUniqueOrThrow({ where: { id }, include: { versions: true } });
+      expect(saved).toMatchObject({
+        userId: f.actor.userId,
+        ...where,
+        visibility: "private",
+        currentVersion: 1,
+        shareSecretId: null,
+        shareTokenHash: null,
+        title: "Weekly sales",
+        ...target,
+      });
+      expect(saved.versions).toHaveLength(1);
+      expect(saved.versions[0]!.source).toContain("plot={");
+      expect(saved.versions[0]!.source).toContain("End of report");
+      expect(saved.versions[0]!.source).not.toMatch(/draft|Private question/);
+      await db.page.update({ where: { id }, data: { title: "Edited" } });
+      await expect(copy()).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await copy({ clientNonce: randomUUID() })).id).not.toBe(id);
+      expect(await db.message.count({ where: { threadId: f.thread.id } })).toBe(2);
+      expect(await db.run.count({ where })).toBe(1);
+    },
+  );
+
+  it("cannot copy hidden background work into a Page", async () => {
+    const f = await setup("work_pool");
+    const row = await admin().message.create({
+      data: {
+        threadId: f.thread.id,
+        runId: f.run.id,
+        botId: f.bot.id,
+        seq: 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Background work" }],
+      },
+    });
+    await expect(
+      f.tenant(() =>
+        createReplyPage(client(), f.actor, {
+          botId: f.bot.id,
+          messageId: row.id,
+          includeCharts: false,
+          clientNonce: randomUUID(),
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await admin().page.count({ where: { userId: f.actor.userId } })).toBe(0);
+  });
 
   it("keeps an unapproved private write private across a concurrent share", async () => {
     const f = await setup();

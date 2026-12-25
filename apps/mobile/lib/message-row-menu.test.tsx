@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import type { ThreadMessage } from "@rakazo/contracts";
-import { replyableSubagent } from "@rakazo/core";
+import { replyableSubagent, replyPageBlocks } from "@rakazo/core";
 import type { EffectCallback } from "react";
 import {
   act,
@@ -95,6 +95,15 @@ function row(
     AppState: { currentState: "active" },
     message: helper ?? { id: "message", role: "bot", blocks: [{ kind: "text", text: "Original" }] },
     replyableSubagent,
+    replyPageBlocks,
+    artifactTarget: { botId: "bot" },
+    memberGrant: "displayed-grant",
+    creatingPage: { current: false },
+    replyPageNonce: { current: null },
+    newClientNonce: vi.fn(() => "copy-intent"),
+    createReplyPage: vi.fn(async () => ({ id: "page-1" })),
+    router: { push: vi.fn() },
+    Alert: { alert: vi.fn() },
     readOnly: false,
     onCall: false,
     canSpeak,
@@ -199,6 +208,57 @@ function useFixtureFocusEffect(effect: EffectCallback) {
 }
 
 describe("actual MessageRow callback lifetime", () => {
+  it("reuses the copy request on a retry and rotates it after success", async () => {
+    const { menu, env } = row(false);
+    env.createReplyPage.mockRejectedValueOnce(new Error("Response lost"));
+    const submit = async () => {
+      menu.onMenuAction("page");
+      env.Alert.alert.mock.calls.at(-1)![2][1].onPress();
+      await vi.waitFor(() => expect(env.creatingPage.current).toBe(false));
+    };
+    await submit();
+    expect(env.router.push).not.toHaveBeenCalled();
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(1);
+    expect(env.router.push).toHaveBeenCalledTimes(1);
+    env.createReplyPage.mockRejectedValueOnce(Object.assign(new Error("Changed"), { status: 409 }));
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(2);
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(3);
+  });
+
+  it("creates one private Page after confirmation and ignores a stale alert", async () => {
+    const value = row(false);
+    expect(names(value.menu.menu)).toContain("page");
+    value.menu.onMenuAction("page");
+    expect(value.env.createReplyPage).not.toHaveBeenCalled();
+    const confirm = value.env.Alert.alert.mock.calls[0]![2][1].onPress;
+    confirm();
+    confirm();
+    await Promise.resolve();
+    expect(value.env.createReplyPage).toHaveBeenCalledTimes(1);
+    expect(value.env.createReplyPage).toHaveBeenCalledWith(
+      {
+        botId: "bot",
+        memberGrant: "displayed-grant",
+        messageId: "message",
+        includeCharts: false,
+        clientNonce: "copy-intent",
+      },
+      expect.any(Function),
+    );
+    expect(value.env.router.push).toHaveBeenCalledWith({
+      pathname: "/page",
+      params: { pageId: "page-1", share: "1" },
+    });
+    const stale = row(false);
+    stale.menu.onMenuAction("page");
+    state.generation++;
+    stale.env.Alert.alert.mock.calls[0]![2][1].onPress();
+    expect(stale.env.createReplyPage).not.toHaveBeenCalled();
+  });
+
   it("targets the selected live helper and does not offer replies after it closes", () => {
     const block = {
       kind: "subagent",
@@ -242,6 +302,7 @@ describe("actual MessageRow callback lifetime", () => {
       "message",
       `${stripTypeScriptTypes(`function bindMenuVersion() {
         const readOnly = false, onCall = false, canAnswer = true, canSpeak = true;
+        const memberGrant = undefined;
         ${source.slice(versionStart, versionEnd)}
         return { version: menuVersion, current: currentMenuVersion, active: menuActive };
       }`)}; return bindMenuVersion();`,

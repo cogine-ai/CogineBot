@@ -122,6 +122,7 @@ import {
   removePage,
   renamePage,
 } from "./pages.js";
+import { createReplyPage } from "./reply-page.js";
 import { createApprovalRoutes } from "./router/approvals.js";
 import { createBotAndThreadRoutes } from "./router/bots-threads.js";
 import { createComputerRoutes } from "./router/computer.js";
@@ -1936,6 +1937,9 @@ export function createRouter(deps: RouterDeps) {
       }),
     },
     pages: {
+      fromReply: authed.pages.fromReply.handler(({ context, input }) =>
+        createReplyPage(deps.prisma, context.actor, input),
+      ),
       list: authed.pages.list.handler(async ({ context, input }) => {
         try {
           return await listPages(deps.prisma, context.actor, input);
