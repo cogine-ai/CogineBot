@@ -1,5 +1,6 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type { SubagentSelection } from "@rakazo/core";
 import {
   askUserBatchQuestions,
   cloudAgentHttpsUrl,
@@ -8,6 +9,8 @@ import {
   modelConnectionPrompt,
   peerReceiptStatus,
   pendingRoutineOffer,
+  selectSubagent,
+  subagentPreview,
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -38,6 +41,7 @@ import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
+import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
@@ -56,6 +60,8 @@ function collaborationDeliveryLabel(
 }
 
 type MessageBubbleProps = {
+  helperExpanded: boolean;
+  onSelectHelper: (helper: SubagentSelection | null) => void;
   onReplySubagent?: () => void;
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
@@ -206,6 +212,8 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
 });
 
 function MessageBubbleContent({
+  helperExpanded,
+  onSelectHelper,
   onReplySubagent,
   artifactDescriptions,
   botId,
@@ -229,6 +237,7 @@ function MessageBubbleContent({
   const router = useRouter();
   const readOnly = useThreadReadOnly();
   const [peerExpanded, setPeerExpanded] = useState(false);
+
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
 
@@ -392,51 +401,79 @@ function MessageBubbleContent({
   if (special?.kind === "subagent") {
     const running = special.status === "running";
     const failed = special.status === "failed";
+    const name = special.name || t("subagent");
+    const output = special.result || special.progress;
+    const preview = subagentPreview(special);
     return (
-      <Pressable
-        {...actionProps}
-        onPress={onReplySubagent}
-        accessibilityRole={onReplySubagent ? "button" : undefined}
+      <View
         style={{
           width: "90%",
           borderRadius: 18,
           borderWidth: 1,
           borderColor: tokens.border,
           backgroundColor: tokens.card,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
         }}
       >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <Text
-            numberOfLines={1}
-            style={{ color: tokens.foreground, flexShrink: 1, fontSize: 15, fontWeight: "600" }}
-          >
-            {special.name || t("subagent")}
-          </Text>
-          <Text
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <Pressable
+            {...actionProps}
+            accessibilityRole="button"
+            accessibilityLabel={`${t("Task details")} · ${name}`}
+            accessibilityState={{ expanded: helperExpanded }}
+            onPress={() => onSelectHelper(helperExpanded ? null : selectSubagent(message, special))}
             style={{
-              color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
-              fontSize: 13,
+              minHeight: 44,
+              flexDirection: "row",
+              alignItems: "center",
+              flex: 1,
+              gap: 8,
+              paddingHorizontal: 14,
+              paddingVertical: 12,
             }}
           >
-            {running
-              ? t("Running")
-              : special.status === "failed"
-                ? t("Failed")
-                : special.status === "completed"
-                  ? t("Completed")
-                  : special.status}
-          </Text>
+            <View style={{ flex: 1, gap: 4 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: tokens.foreground,
+                    flexShrink: 1,
+                    fontSize: 15,
+                    fontWeight: "600",
+                  }}
+                >
+                  {name}
+                </Text>
+                <Text
+                  style={{
+                    color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
+                    fontSize: 13,
+                  }}
+                >
+                  {running ? t("Running") : failed ? t("Failed") : t("Completed")}
+                </Text>
+              </View>
+              {!helperExpanded && preview ? (
+                <Text numberOfLines={1} style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
+                  {preview}
+                </Text>
+              ) : null}
+            </View>
+            <Chevron expanded={helperExpanded} />
+          </Pressable>
           {onReplySubagent ? (
-            <View
-              style={{ marginStart: "auto", flexDirection: "row", alignItems: "center", gap: 4 }}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t("Reply")} · ${name}`}
+              onPress={onReplySubagent}
+              style={{
+                minHeight: 44,
+                minWidth: 44,
+                paddingEnd: 14,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+              }}
             >
               <NativeSymbol
                 ios="arrowshape.turn.up.left"
@@ -447,22 +484,24 @@ function MessageBubbleContent({
               <Text style={{ color: tokens.foreground, fontSize: 14, fontWeight: "500" }}>
                 {t("Reply")}
               </Text>
-            </View>
+            </Pressable>
           ) : null}
         </View>
-        {special.task ? (
-          <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5 }}>
-            {special.task}
-          </Text>
-        ) : null}
-        {special.result || special.progress ? (
-          <View style={{ marginTop: 8 }}>
-            <ChatMarkdown palette={tokens} colorScheme={colorScheme} streaming={running}>
-              {special.result || special.progress || ""}
-            </ChatMarkdown>
+        {helperExpanded ? (
+          <View style={{ gap: 12, borderTopWidth: 1, borderTopColor: tokens.border, padding: 14 }}>
+            {special.task ? (
+              <Text selectable style={{ color: tokens.mutedForeground, fontSize: 14 }}>
+                {special.task}
+              </Text>
+            ) : null}
+            {output ? (
+              <ChatMarkdown palette={tokens} colorScheme={colorScheme} streaming={running}>
+                {output}
+              </ChatMarkdown>
+            ) : null}
           </View>
         ) : null}
-      </Pressable>
+      </View>
     );
   }
   if (special?.kind === "cloud_agent") {

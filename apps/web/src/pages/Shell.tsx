@@ -50,6 +50,7 @@ import type {
   ComposerMention,
   MemoryCleanupObservation,
   PeerReceiptTarget,
+  SubagentSelection,
 } from "@rakazo/core";
 import {
   applyThreadClearReceipt,
@@ -58,6 +59,7 @@ import {
   createComputerHeartbeat,
   createGroupSettingsSave,
   cronFromPreset,
+  findSubagent,
   formatMessageTime,
   hasNewThreadWork,
   holdingProgress,
@@ -323,6 +325,8 @@ import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
 import type { AddRoutine } from "./shell/RoutineOfferCard";
+import type { SubagentDetails } from "./shell/SubagentCard";
+import { SubagentPanel } from "./shell/SubagentCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -516,6 +520,9 @@ export function ShellPage() {
   const [peerSelection, setPeerConversation] = useState<
     (PeerReceiptTarget & { botId: string; scope: string }) | null
   >(null);
+  const [helperSelection, setHelperSelection] = useState<
+    (SubagentSelection & { activation: symbol }) | null
+  >(null);
   const peerTrigger = useRef<HTMLButtonElement | null>(null);
   const peerReadingPosition = useRef<{
     viewport: HTMLDivElement;
@@ -526,14 +533,16 @@ export function ShellPage() {
   const invalidatePeerReadingPosition = useCallback(() => {
     if (peerReadingPosition.current) peerReadingPosition.current.restore = false;
   }, []);
-  const closePeerConversation = useCallback(() => {
+  const closeConversationPanel = useCallback(() => {
     const trigger = peerTrigger.current;
+    setHelperSelection(null);
     setPeerConversation(null);
     requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   }, []);
   const peerFullPageRef = useRef(false);
   const hadPeerFullPage = useRef(false);
   const setPanel = useCallback((next: Panel | ((current: Panel) => Panel)) => {
+    setHelperSelection(null);
     setPeerConversation(null);
     // A user navigation wins over a saved routine still waiting for its list.
     pendingPanelRestore.current = null;
@@ -1177,11 +1186,15 @@ export function ShellPage() {
   const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
   const [validatedTimelineActivation, setValidatedTimelineActivation] = useState<symbol>();
   const peerConversation = !panel && peerSelection?.scope === draftScopeKey ? peerSelection : null;
+  const selectedHelper =
+    !panel && !peerConversation && helperSelection?.activation === botActivation
+      ? helperSelection
+      : null;
   const responsiveOnHand = panel === "on-hand" && restoredOnHand;
   const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
     sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
-    panelRequiresWideLayout: responsiveOnHand,
+    panelOpen: Boolean(selectedHelper || (panel && (active || activeGroup || panel === "create"))),
+    panelRequiresWideLayout: responsiveOnHand || !!selectedHelper,
     peerPanelOpen: Boolean(peerConversation),
   });
   peerFullPageRef.current = peerFullPage;
@@ -2989,13 +3002,13 @@ export function ShellPage() {
   ]);
 
   useLayoutEffect(() => {
-    if (peerConversation || !peerReadingPosition.current) return;
+    if (peerConversation || selectedHelper || !peerReadingPosition.current) return;
     const { viewport, top, scope, restore } = peerReadingPosition.current;
     peerReadingPosition.current = null;
     if (restore && viewport === messageScroll.current && scope === draftScopeKey) {
       viewport.scrollTop = top;
     }
-  }, [peerConversation, draftScopeKey]);
+  }, [peerConversation, selectedHelper, draftScopeKey]);
 
   useEffect(() => {
     const closed = hadPeerFullPage.current && !peerFullPage;
@@ -3996,6 +4009,51 @@ export function ShellPage() {
         ? transcriptMessages
         : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
     [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
+  );
+  const activeHelper = selectedHelper ? findSubagent(displayMessages, selectedHelper) : undefined;
+  useLayoutEffect(() => {
+    if (helperSelection && !activeHelper) setHelperSelection(null);
+  }, [helperSelection, activeHelper]);
+  const prepareConversationPanel = useCallback(
+    (rememberScroll: boolean) => {
+      const viewport = messageScroll.current;
+      if (!selectedHelper && !peerConversation && viewport && draftScopeKey && rememberScroll) {
+        peerReadingPosition.current = {
+          viewport,
+          top: viewport.scrollTop,
+          scope: draftScopeKey,
+          restore: true,
+        };
+      }
+      setPanel(null);
+    },
+    [selectedHelper, peerConversation, draftScopeKey, setPanel],
+  );
+  const subagentDetails = useMemo<SubagentDetails>(
+    () => ({
+      active: activeHelper,
+      inline: !panelVisible,
+      // The final message replaces the transient card and its DOM node.
+      trackTrigger: (button) => {
+        if (button) peerTrigger.current = button;
+      },
+      toggle: (selection) => {
+        if (!selection) {
+          closeConversationPanel();
+          return;
+        }
+        prepareConversationPanel(isDesktop);
+        setHelperSelection({ ...selection, activation: botActivation });
+      },
+    }),
+    [
+      activeHelper,
+      panelVisible,
+      closeConversationPanel,
+      prepareConversationPanel,
+      isDesktop,
+      botActivation,
+    ],
   );
   useLayoutEffect(() => {
     refreshDelegatedApprovals.current = refreshDelegated;
@@ -7357,7 +7415,7 @@ export function ShellPage() {
                           aria-pressed={showBotMessages}
                           onClick={() => {
                             const enabled = !showBotMessages;
-                            if (!enabled && peerConversation) closePeerConversation();
+                            if (!enabled && peerConversation) closeConversationPanel();
                             setShowBotMessages(enabled);
                             writeBotMessagesPreference(enabled);
                           }}
@@ -7546,7 +7604,9 @@ export function ShellPage() {
               scrollRef={messageScroll}
               paused={peerFullPage}
               onScrollIntent={
-                peerConversation && !peerFullPage ? invalidatePeerReadingPosition : undefined
+                (peerConversation || selectedHelper) && !peerFullPage
+                  ? invalidatePeerReadingPosition
+                  : undefined
               }
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
@@ -7602,25 +7662,17 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
+              subagentDetails={subagentDetails}
               selectedPeerReceiptId={peerConversation?.receiptId}
               onOpenPeerMessages={(peer, trigger) => {
                 const originBotId = peer.botId ?? active?.id;
                 if (!originBotId || !draftScopeKey) return;
                 if (peerConversation?.receiptId === peer.receiptId) {
-                  closePeerConversation();
+                  closeConversationPanel();
                   return;
                 }
-                const viewport = messageScroll.current;
-                if (!peerConversation && viewport) {
-                  peerReadingPosition.current = {
-                    viewport,
-                    top: viewport.scrollTop,
-                    scope: draftScopeKey,
-                    restore: true,
-                  };
-                }
                 peerTrigger.current = trigger;
-                setPanel(null);
+                prepareConversationPanel(true);
                 setPeerConversation({ ...peer, botId: originBotId, scope: draftScopeKey });
               }}
               memberName={resolveTranscriptMemberName}
@@ -7796,10 +7848,31 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        animateWidth={!responsiveOnHand && !peerConversation && !peerReadingPosition.current}
+        animateWidth={
+          !responsiveOnHand && !peerConversation && !selectedHelper && !peerReadingPosition.current
+        }
         fullPage={peerFullPage}
-        panel={peerConversation ? "peer-messages" : panelVisible ? (panel ?? "closed") : "closed"}
+        panel={
+          peerConversation
+            ? "peer-messages"
+            : activeHelper && panelVisible
+              ? "subagent"
+              : panelVisible
+                ? (panel ?? "closed")
+                : "closed"
+        }
       >
+        {activeHelper && panelVisible && (
+          <SubagentPanel
+            key={JSON.stringify([
+              selectedHelper?.runId,
+              selectedHelper?.messageId,
+              activeHelper.agentId,
+            ])}
+            block={activeHelper}
+            onClose={closeConversationPanel}
+          />
+        )}
         {peerConversation ? (
           <PeerMessagesPanel
             botId={peerConversation.botId}
@@ -7823,7 +7896,7 @@ export function ShellPage() {
                   }
                 : undefined
             }
-            onClose={closePeerConversation}
+            onClose={closeConversationPanel}
           />
         ) : null}
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
