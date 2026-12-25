@@ -1,3 +1,16 @@
+/** Only the official Slack install endpoint may receive a workspace authorization. */
+export function slackWorkspaceAuthorizationUrl(value: string): string {
+  const url = new URL(value);
+  if (
+    url.origin !== "https://slack.com" ||
+    url.pathname !== "/oauth/v2/authorize" ||
+    url.username ||
+    url.password
+  )
+    throw new Error("Invalid Slack authorization URL");
+  return url.href;
+}
+
 const PROVIDER_NAMES: Record<string, string> = {
   sendblue: "iMessage",
   slack: "Slack",

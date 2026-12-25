@@ -1,5 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
+import { slackWorkspaceAuthorizationUrl } from "@rakazo/core";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -118,17 +119,10 @@ export function SlackWorkspaceSettings({
         ...(workspace && { reconnect: { id: workspace.id, expectedRevision: workspace.revision } }),
       });
       if (!current()) return;
-      const url = new URL(issued.url);
-      if (
-        url.origin !== "https://slack.com" ||
-        url.pathname !== "/oauth/v2/authorize" ||
-        url.username ||
-        url.password
-      )
-        throw new Error("Invalid Slack authorization URL");
+      const url = slackWorkspaceAuthorizationUrl(issued.url);
       setAttempt(issued);
       if (popup && !popup.closed) {
-        popup.location.replace(url.href);
+        popup.location.replace(url);
         opened = true;
       }
     } finally {

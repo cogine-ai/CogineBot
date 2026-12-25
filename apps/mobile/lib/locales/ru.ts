@@ -492,7 +492,16 @@ export const RU_MESSAGES: Record<string, string> = {
   "Copy diagnostics": "Копировать диагностику",
   "Could not check the connection.": "Не удалось проверить подключение.",
   "Couldn't load messaging settings": "Не удалось загрузить настройки сообщений",
-  "Manage Slack messaging in browser": "Управлять сообщениями Slack в браузере",
+  "Slack workspaces": "Рабочие пространства Slack",
+  "Bot unavailable": "Бот недоступен",
+  "Reconnect required": "Нужно переподключить",
+  "Update not confirmed. Check the current status.":
+    "Обновление не подтверждено. Проверьте текущий статус.",
+  "Waiting for Slack authorization": "Ожидание авторизации Slack",
+  "Connect Slack": "Подключить Slack",
+  "Slack authorization failed.": "Не удалось авторизоваться в Slack.",
+  "The bot will stop sending and receiving messages in this workspace. Conversation history will be kept.":
+    "Бот перестанет отправлять и получать сообщения в этом рабочем пространстве. История переписки сохранится.",
   "Could not load chats": "Не удалось загрузить чаты",
   "Could not load run history": "Не удалось загрузить историю запусков",
   Details: "Подробности",

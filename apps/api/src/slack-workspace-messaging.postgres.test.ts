@@ -1,4 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   ArtifactStore,
   MessagingInboundEvent,
@@ -19,6 +22,8 @@ import {
   MessagingRouteAlreadyChosen,
 } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
+import { createApp } from "./app.js";
 import { SlackWorkspaceMessaging } from "./slack-workspace-messaging.js";
 import { TeamChatBridge, teamChatMessageClientNonce } from "./team-chat-bridge.js";
 import { inboundDeliveryClientNonce, messagingWakeIdempotencyKey } from "./webhook-inbound.js";
@@ -27,6 +32,81 @@ const databaseUrl = process.env.DATABASE_URL;
 const postgres = process.env.VERIFY_DATABASE === "1" && databaseUrl ? describe : describe.skip;
 
 postgres("installed Slack through the durable TeamChat bridge", () => {
+  it("resumes a mobile install after browser sign-in without consuming or forwarding the app session", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "slack-browser-"));
+    const db = createDb(databaseUrl!);
+    const origin = "http://127.0.0.1:5173";
+    let handles: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      handles = await createApp({
+        prisma: db.prisma,
+        databaseUrl: databaseUrl!,
+        dataDir,
+        webOrigin: origin,
+        authUrl: origin,
+        apiUrl: "https://api.example.test",
+        agentRuntime: "scripted",
+        wakeupDriver: "memory",
+        sandboxProvider: "fake",
+        signupsEnabled: "true",
+        slackInstallClientId: "fixture-client",
+        slackInstallClientSecret: "fixture-secret",
+        slackInstallSigningSecret: "fixture-signature",
+      });
+      const { app } = handles;
+      const signup = await app.request("/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Fixture",
+          email: `slack-${randomUUID()}@example.test`,
+          password: randomUUID(),
+        }),
+      });
+      expect(signup.status).toBe(200);
+      const cookie = sessionCookieHeader(signup);
+      async function rpc<T>(route: string, json: unknown) {
+        const result = await app.request(`/rpc/${route}`, {
+          method: "POST",
+          headers: { origin, cookie, "content-type": "application/json" },
+          body: JSON.stringify({ json }),
+        });
+        expect(result.status).toBe(200);
+        return ((await result.json()) as { json: T }).json;
+      }
+      const bot = await rpc<{ id: string }>("bots/create", { name: "Studio" });
+      const { browserPath, url, attemptId } = await rpc<{
+        browserPath: string;
+        url: string;
+        attemptId: string;
+      }>("messaging/installations/start", { botId: bot.id });
+      const browser = await app.request(browserPath);
+      expect(browser.status).toBe(303);
+      expect(browser.headers.get("cache-control")).toBe("no-store");
+      expect(browser.headers.get("referrer-policy")).toBe("no-referrer");
+      const login = new URL(browser.headers.get("location")!);
+      expect(`${login.origin}${login.pathname}`).toBe(`${origin}/sign-in`);
+      expect([...login.searchParams]).toEqual([["next", browserPath]]);
+      const follow = () => app.request(browserPath, { headers: { cookie } });
+      const redirect = await follow();
+      expect(redirect.status).toBe(303);
+      expect(redirect.headers.get("location")).toBe(url);
+      expect((await app.request(`${browserPath}&next=/app`)).status).toBe(400);
+      expect(await rpc("messaging/installations/attempt", { attemptId })).toEqual({
+        status: "pending",
+      });
+      await rpc("messaging/installations/cancel", { attemptId });
+      expect((await follow()).headers.get("location")).toBe(
+        `${origin}/app?slackInstallation=failed`,
+      );
+    } finally {
+      await handles?.stop();
+      await db.prisma.$disconnect();
+      await db.pool.end();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("routes verified DMs, recovers their replies, and orders each conversation independently", async () => {
     const db = createDb(databaseUrl!, { applicationName: "slack-first-delivery" });
     const org = randomUUID();

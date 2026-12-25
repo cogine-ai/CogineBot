@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
+import { SLACK_INSTALL_START } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { Prisma, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -59,9 +60,34 @@ export class MessagingInstallations {
       });
       return {
         url: provider.authorizeUrl(state),
+        browserPath: `${SLACK_INSTALL_START}?state=${state}`,
         attemptId: id,
         expiresAt: expiresAt.toISOString(),
       };
+    });
+  }
+
+  // A mobile launch may need a separate browser sign-in. Only the original
+  // account can continue, and only the callback may consume the attempt.
+  async browserDestination(userId: string, state: string) {
+    const provider = this.provider;
+    if (!provider || !/^[A-Za-z0-9_-]{43}$/.test(state))
+      throw new Error("Invalid Slack authorization");
+    return runAsSystem("resume Slack workspace authorization in the browser", async () => {
+      const session = await this.db.messagingInstallSession.findFirst({
+        where: {
+          id: credentialDigest(state),
+          userId,
+          provider: PROVIDER,
+          clientId: provider.clientId,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { userId: true, spaceId: true, botId: true },
+      });
+      if (!session) throw new Error("Slack authorization expired");
+      await this.requireOwner(this.db, session);
+      return provider.authorizeUrl(state);
     });
   }
 

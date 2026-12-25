@@ -10,6 +10,20 @@ describe("post-sign-in destinations", () => {
     expect(authDestination("/integrations/setup")).toBe("/integrations/setup");
     expect(isNativeAuthDestination("/integrations/setup")).toBe(false);
   });
+  it("resumes Slack authorization through the fixed installation path", () => {
+    const path = `/api/v1/messaging/install/slack/start?state=${state}`;
+    expect(authDestination(path)).toBe(path);
+    expect(isNativeAuthDestination(path)).toBe(true);
+    for (const unsupported of [
+      `${path}&next=/app`,
+      `${path}#fragment`,
+      path.slice(0, -1),
+      path.replace("/start", "/callback"),
+    ]) {
+      expect(isNativeAuthDestination(unsupported)).toBe(false);
+      expect(authDestination(unsupported)).toBe("/app");
+    }
+  });
   it("returns to the Slack settings card after signing in", () => {
     expect(authDestination("/app?slackInstallation=settings")).toBe(
       "/app?slackInstallation=settings",

@@ -10,6 +10,7 @@ import { ConnectorIcon } from "../components/connector-icon";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  push: vi.fn(),
   read: vi.fn(),
   write: vi.fn(),
   current: true,
@@ -28,7 +29,7 @@ const state = vi.hoisted(() => ({
   scopeChanged: undefined as (() => void) | undefined,
 }));
 vi.mock("expo-router", () => ({
-  router: { push: vi.fn() },
+  router: { push: state.push },
   useLocalSearchParams: () => state.params,
   Stack: { Screen: () => null },
   useFocusEffect: (callback: () => undefined | (() => void)) => {
@@ -238,6 +239,7 @@ beforeEach(() => {
   state.read.mockReset().mockReturnValue(null);
   state.write.mockReset();
   state.alert.mockReset();
+  state.push.mockReset();
   const pending = new Promise<(typeof item)[]>((resolve, reject) => {
     resolveCatalog = resolve;
     rejectCatalog = reject;
@@ -585,14 +587,13 @@ it("paints persisted cached rows while identity is pending or offline", async ()
   expect(container.textContent).toContain("Retry");
 });
 
-it("retries the Slack management link in the verified Space", async () => {
+it("opens native Slack settings for the verified Space after retrying a failed read", async () => {
   let reads = 0;
   state.rpc.mockImplementation(async (proc: string) => {
     if (proc !== "messaging/installations/list") return [];
     if (++reads === 1) throw new Error("temporary fixture failure");
     return {
       available: true,
-      managementUrl: "https://example.test/sign-in?next=fixture",
       workspaces: [],
     };
   });
@@ -601,7 +602,12 @@ it("retries the Slack management link in the verified Space", async () => {
   expect(container.textContent).not.toContain("Manage Slack messaging in browser");
   await press("Retry");
   expect(reads).toBe(2);
-  expect(container.textContent).toContain("Manage Slack messaging in browser");
+  expect(container.textContent).not.toContain("Manage Slack messaging in browser");
+  await press("Slack workspaces");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a" },
+  });
   expect(container.textContent).not.toContain("Couldn't load messaging settings");
 });
 

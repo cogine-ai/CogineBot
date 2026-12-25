@@ -113,6 +113,8 @@ import {
   COMPUTER_DISK_USAGE_TIMEOUT_MS,
   COMPUTER_STORAGE_SELECTION_HEADER,
   GITHUB_APP_SETUP_PATH,
+  isSlackInstallStart,
+  SLACK_INSTALL_START,
   WEBSITE_LOGIN_CARD_HEADER,
 } from "@rakazo/contracts";
 import { signupAllowlistBootUpdate, signupPolicyFromEnv } from "@rakazo/core";
@@ -928,6 +930,28 @@ async function buildApp(
   slackMessaging.start();
   if (slackProvider) {
     app.post(SLACK_INSTALL_EVENTS, (c) => slackMessaging.webhook(c.req.raw));
+    app.get(SLACK_INSTALL_START, async (c) => {
+      c.header("cache-control", "no-store");
+      c.header("referrer-policy", "no-referrer");
+      const url = new URL(c.req.url);
+      const next = `${SLACK_INSTALL_START}${url.search}`;
+      if (!isSlackInstallStart(next)) return c.body(null, 400);
+      try {
+        const session = await auth.api.getSession({ headers: sessionHeaders(c.req.raw) });
+        if (!session?.user.id) {
+          const signIn = new URL("/sign-in", env.webOrigin);
+          signIn.searchParams.set("next", next);
+          return c.redirect(signIn.toString(), 303);
+        }
+        const destination = await slackMessaging.installations.browserDestination(
+          session.user.id,
+          url.searchParams.get("state")!,
+        );
+        return c.redirect(destination, 303);
+      } catch {
+        return c.redirect(new URL("/app?slackInstallation=failed", env.webOrigin).toString(), 303);
+      }
+    });
     app.get(SLACK_INSTALL_CALLBACK, async (c) => {
       c.header("cache-control", "no-store");
       c.header("referrer-policy", "no-referrer");
