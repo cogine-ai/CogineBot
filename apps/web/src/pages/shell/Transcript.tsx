@@ -705,6 +705,7 @@ export const Transcript = memo(function Transcript({
                         hasBotThreadAccent={Boolean(threadAccent)}
                         userContinues={userContinues}
                         canAnswer={canAnswer}
+                        onReply={onReply}
                         onOpenBot={onOpenBot}
                         onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}

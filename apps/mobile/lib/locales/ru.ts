@@ -1317,6 +1317,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Markdown file": "Файл Markdown",
   "Result unknown": "Результат неизвестен",
   "Message from {peer}": "Сообщение от {peer}",
+  "Reply to a subtask with plain text only.": "Отвечать на подзадачу можно только обычным текстом.",
+  "This subtask is no longer accepting replies.": "Эта подзадача больше не принимает ответы.",
   subagent: "субагент",
   "Messaged {peer}": "Отправлено сообщение {peer}",
   "No authentication": "Нет аутентификации",

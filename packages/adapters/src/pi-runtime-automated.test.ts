@@ -110,6 +110,68 @@ afterEach(() => {
 });
 
 describe("automated source in the real Agent loop", () => {
+  it("delivers a card reply to just that helper, even as it is about to finish", async () => {
+    const contexts: Context[] = [];
+    const instruction = "Use the corrected quantities.";
+    let target: string | undefined;
+    let dispatched = false;
+    captured.stream.mockImplementation((_model: unknown, context: Context) => {
+      contexts.push(structuredClone(context));
+      if (system(context).includes("subagent named")) {
+        const revised = context.messages.some((message) => text(message).includes(instruction));
+        return response([{ type: "text", text: revised ? "Revised totals" : "Initial totals" }]);
+      }
+      if (dispatched) return response([{ type: "text", text: "Done" }]);
+      dispatched = true;
+      return response([
+        call("east", "run_subagent", { name: "East", task: "Count orders" }),
+        call("west", "run_subagent", { name: "West", task: "Count orders" }),
+      ]);
+    });
+    const replies = vi.fn(async (agentId: string, after: number) =>
+      agentId === target && after < 7 ? [{ seq: 7, text: instruction }] : [],
+    );
+    const events: AgentRuntimeEvent[] = [];
+    for await (const event of new PiAgentRuntime().run({
+      botId: "bot",
+      threadId: "thread",
+      runId: "parent",
+      prompt: "Compare two regions.",
+      instructions: "Delegate the counts.",
+      history: [],
+      tools: builtinAgentTools.filter((tool) => tool.name === "run_subagent"),
+      model: { provider: model.provider, id: model.id },
+      readSubagentReplies: replies,
+    })) {
+      if (event.type === "subagent" && event.name === "East" && event.status === "running")
+        target = event.agentId;
+      events.push(event);
+    }
+    const recipients = contexts.filter((context) =>
+      context.messages.some((message) => text(message).includes(instruction)),
+    );
+    expect(target).toBeTruthy();
+    expect(recipients).toHaveLength(1);
+    expect(system(recipients[0]!)).toContain('named "East"');
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "subagent",
+        name: "East",
+        status: "completed",
+        result: "Revised totals",
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "subagent",
+        name: "West",
+        status: "completed",
+        result: "Initial totals",
+      }),
+    );
+    expect(replies).toHaveBeenCalledWith(target, 7, true);
+  });
+
   it("labels parent and child model views, delegates with owner time and preserves raw tool history and events", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-23T15:00:00Z"));

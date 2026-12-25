@@ -8597,6 +8597,14 @@ msgstr "Wähle einen kleineren Bereich aus."
 msgid "Wait for the current reply to finish."
 msgstr "Warte, bis die aktuelle Antwort fertig ist."
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Antworte auf eine Teilaufgabe nur mit reinem Text."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "Diese Teilaufgabe nimmt keine Antworten mehr an."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

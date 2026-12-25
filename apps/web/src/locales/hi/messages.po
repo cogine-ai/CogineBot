@@ -8541,6 +8541,14 @@ msgstr "छोटा क्षेत्र चुनें।"
 msgid "Wait for the current reply to finish."
 msgstr "मौजूदा जवाब पूरा होने तक इंतज़ार करें।"
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "उपकार्य का जवाब केवल सादे टेक्स्ट में दें।"
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "इस उपकार्य में अब जवाब नहीं भेजे जा सकते।"
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

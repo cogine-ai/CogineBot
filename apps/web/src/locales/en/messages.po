@@ -9004,6 +9004,14 @@ msgstr "DingTalk"
 msgid "WeCom"
 msgstr "WeCom"
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Reply to a subtask with plain text only."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "This subtask is no longer accepting replies."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

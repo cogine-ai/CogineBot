@@ -416,6 +416,61 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+test("a reply carries only the last selected live subtask as its target", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const start: ProductEvent = {
+    id: "compare-started",
+    spaceId: "space-primary",
+    threadId: "thread-chief",
+    botId: "chief",
+    runId: "compare",
+    seq: 0,
+    type: "run.started",
+    payload: { trigger: "user" },
+    createdAt: stamp,
+  };
+  const helpers = ["East", "West"].map(
+    (name, index): ProductEvent => ({
+      ...start,
+      id: `helper-${name}`,
+      seq: index + 1,
+      type: "thread.subagent",
+      payload: {
+        agentId: name.toLowerCase(),
+        name,
+        task: `Count orders in the ${name} region`,
+        status: "running",
+        replyAttempt: 1,
+      },
+    }),
+  );
+  await stream.emit([start, ...helpers]);
+  const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+  await page.getByRole("button", { name: "Reply · West", exact: true }).click();
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to West");
+  await page.getByRole("button", { name: "Reply · East", exact: true }).click();
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to East");
+  await composer.fill("Count only paid orders.");
+  await captureScreenshot(page, testInfo, "subagent-directed-reply");
+  await composer.press("Enter");
+  await expect
+    .poll(() => state.sends)
+    .toEqual([
+      expect.objectContaining({
+        botId: "chief",
+        replyToMessageId: "subagent:east",
+        text: "Count only paid orders.",
+      }),
+    ]);
+  await expect(composer).toHaveValue("");
+  expect(errors).toEqual([]);
+});
+
 test("member chats stay outside creator ordering and computer panels", async ({ page }) => {
   const { state, errors } = await mockChat(page);
   const stream = await controlledStream(page);

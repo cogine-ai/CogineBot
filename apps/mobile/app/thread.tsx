@@ -44,10 +44,12 @@ import {
   reconcileThreadScrollState,
   reconcileWebsiteLoginAnswer,
   replyAttachment,
+  replyableSubagent,
   resolveComposerSendPlan,
   resolvePersonaColorDef,
   selectRunStatus,
   shouldResetHistoryAfterClear,
+  subagentReplyIssue,
   threadClearCancelledRunIds,
   threadWindowMessages,
   timeSeparatorIds,
@@ -2564,6 +2566,20 @@ function Thread({
     if (!submitted) return;
     const submittedPage = replyPage.current;
     const attachments = attachmentsForThread(pendingAttachments, originThreadKey);
+    const replyIssue = subagentReplyIssue(replyTarget, {
+      attachments: attachments.length,
+      mentions: submitted.mentions.length,
+      skill: Boolean(submitted.skill),
+    });
+    if (replyIssue) {
+      Alert.alert(
+        t("Failed to send message"),
+        replyIssue === "subagent_text_only"
+          ? t("Reply to a subtask with plain text only.")
+          : t("This subtask is no longer accepting replies."),
+      );
+      return;
+    }
     const plan = resolveComposerSendPlan({
       text: submitted.promptText,
       mentions: submitted.mentions,
@@ -2571,7 +2587,7 @@ function Thread({
     });
     if (plan.isNoOp) return;
     const typedSwitch =
-      initialBotTarget && attachments.length === 0
+      initialBotTarget && attachments.length === 0 && !replyableSubagent(replyTarget)
         ? findSwitchTarget(plan.trimmed, mentionBotsRef.current)
         : undefined;
     if (typedSwitch && typedSwitch.id !== initialBotTarget) {
@@ -3807,9 +3823,10 @@ function Thread({
           >
             <ComposerReplyPreview
               author={
-                replyTarget.role === "user"
+                replyableSubagent(replyTarget)?.name ??
+                (replyTarget.role === "user"
                   ? (replyTarget.teammate ?? t("You"))
-                  : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot"))
+                  : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot")))
               }
               quote={replyQuote}
               text={previewMessageText(replyTarget)}
@@ -4018,6 +4035,8 @@ function Thread({
 }
 
 function previewMessageText(message: MobileMessage): string {
+  const helper = replyableSubagent(message);
+  if (helper) return helper.task || helper.name;
   const blocks = withoutLegacyPageCardFallbacks(message.blocks);
   const text = blocks
     .flatMap((block) => {

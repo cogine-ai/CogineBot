@@ -54,6 +54,7 @@ function collaborationDeliveryLabel(
 }
 
 type MessageBubbleProps = {
+  onReplySubagent?: () => void;
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
@@ -181,6 +182,7 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
 });
 
 function MessageBubbleContent({
+  onReplySubagent,
   artifactDescriptions,
   botId,
   botName,
@@ -369,6 +371,8 @@ function MessageBubbleContent({
     return (
       <Pressable
         {...actionProps}
+        onPress={onReplySubagent}
+        accessibilityRole={onReplySubagent ? "button" : undefined}
         style={{
           width: "90%",
           borderRadius: 18,
@@ -382,11 +386,14 @@ function MessageBubbleContent({
         <View
           style={{
             flexDirection: "row",
-            justifyContent: "space-between",
+            alignItems: "center",
             gap: 8,
           }}
         >
-          <Text style={{ color: tokens.foreground, fontSize: 15, fontWeight: "600" }}>
+          <Text
+            numberOfLines={1}
+            style={{ color: tokens.foreground, flexShrink: 1, fontSize: 15, fontWeight: "600" }}
+          >
             {special.name || t("subagent")}
           </Text>
           <Text
@@ -403,6 +410,21 @@ function MessageBubbleContent({
                   ? t("Completed")
                   : special.status}
           </Text>
+          {onReplySubagent ? (
+            <View
+              style={{ marginStart: "auto", flexDirection: "row", alignItems: "center", gap: 4 }}
+            >
+              <NativeSymbol
+                ios="arrowshape.turn.up.left"
+                android="arrow-undo-outline"
+                color={tokens.foreground}
+                size={14}
+              />
+              <Text style={{ color: tokens.foreground, fontSize: 14, fontWeight: "500" }}>
+                {t("Reply")}
+              </Text>
+            </View>
+          ) : null}
         </View>
         {special.task ? (
           <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5 }}>

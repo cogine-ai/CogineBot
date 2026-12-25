@@ -750,6 +750,12 @@ export interface AgentRunRequest {
     seenIds: string[],
     options?: { liveProgressReset?: true },
   ) => Promise<AgentSteeringMessage[]>;
+  /** At a helper turn boundary, read only its replies and optionally close an empty inbox. */
+  readSubagentReplies?: (
+    agentId: string,
+    afterSeq: number,
+    closeIfEmpty: boolean,
+  ) => Promise<{ seq: number; text: string }[]>;
 }
 
 type AgentQuestion = {

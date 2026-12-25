@@ -1277,6 +1277,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Markdown file": "Markdown 文件",
   "Result unknown": "结果未知",
   "Message from {peer}": "来自 {peer} 的消息",
+  "Reply to a subtask with plain text only.": "回复子任务时只能发送纯文本。",
+  "This subtask is no longer accepting replies.": "该子任务已停止接收回复。",
   subagent: "子智能体",
   "Messaged {peer}": "已给 {peer} 发消息",
   "No authentication": "无认证",

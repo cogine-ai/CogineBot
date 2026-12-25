@@ -8541,6 +8541,14 @@ msgstr "더 작은 영역을 선택하세요."
 msgid "Wait for the current reply to finish."
 msgstr "현재 답변이 끝날 때까지 기다려 주세요."
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "하위 작업에는 일반 텍스트로만 답장할 수 있습니다."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "이 하위 작업에는 더 이상 답장할 수 없습니다."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

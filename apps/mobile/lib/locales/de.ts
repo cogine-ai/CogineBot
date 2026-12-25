@@ -869,6 +869,9 @@ export const DE_MESSAGES: Record<string, string> = {
   failed: "fehlgeschlagen",
   finished: "abgeschlossen",
   running: "läuft",
+  "Reply to a subtask with plain text only.": "Antworte auf eine Teilaufgabe nur mit reinem Text.",
+  "This subtask is no longer accepting replies.":
+    "Diese Teilaufgabe nimmt keine Antworten mehr an.",
   subagent: "Subagent",
   "{count} agents working": "{count} Agents arbeiten",
   "{from} messaged {to}": "{from} hat {to} geschrieben",

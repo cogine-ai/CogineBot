@@ -8597,6 +8597,14 @@ msgstr "Выберите область поменьше."
 msgid "Wait for the current reply to finish."
 msgstr "Дождитесь окончания текущего ответа."
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Отвечать на подзадачу можно только обычным текстом."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "Эта подзадача больше не принимает ответы."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"
