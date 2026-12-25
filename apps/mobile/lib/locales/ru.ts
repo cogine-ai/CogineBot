@@ -1,7 +1,5 @@
 export const RU_MESSAGES: Record<string, string> = {
-  Chart: "Диаграмма",
-  "Expand chart {title}": "Развернуть диаграмму «{title}»",
-  "Could not display chart": "Не удалось отобразить диаграмму",
+  "Set up routine": "Настроить расписание",
   "Could not check teaching status": "Не удалось проверить статус записи",
   "Input not confirmed. Check the screen.": "Ввод не подтверждён. Проверьте экран.",
   Recording: "Запись",
@@ -1074,6 +1072,9 @@ export const RU_MESSAGES: Record<string, string> = {
   "Could not load this file.": "Не удалось загрузить этот файл.",
   "Could not load voice settings": "Не удалось загрузить голосовые настройки.",
   "Could not open computer": "Не удалось открыть компьютер",
+  Chart: "Диаграмма",
+  "Expand chart {title}": "Развернуть диаграмму «{title}»",
+  "Could not display chart": "Не удалось отобразить диаграмму",
   "Could not open file": "Не удалось открыть файл",
   "Could not open image": "Не удалось открыть изображение",
   "Close image": "Закрыть изображение",

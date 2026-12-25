@@ -11,6 +11,7 @@ import {
   LoginFieldLabel,
   LoginFieldLabels,
   MAX_HISTORY_SEARCH_OFFSET,
+  RoutineOfferDraft,
   SecretAskPurpose,
   SecretHttpRequest,
   TICKET_PRIORITIES,
@@ -1192,6 +1193,13 @@ export const builtinAgentTools: ConnectorTool[] = [
       },
       required: ["id", "body"],
     },
+  },
+  {
+    name: "suggest_routine",
+    description:
+      "Offer an optional editable draft after completing repeatable read-only work. No job is created. Use HH:mm local time. Weekly means Monday. Never use this to fulfill an explicit scheduling request.",
+    inputSchema: z.toJSONSchema(RoutineOfferDraft, { io: "input" }),
+    readOnly: true,
   },
   {
     name: "schedule_create",

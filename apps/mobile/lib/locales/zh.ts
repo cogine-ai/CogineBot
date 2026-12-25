@@ -1,7 +1,5 @@
 export const ZH_MESSAGES: Record<string, string> = {
-  Chart: "图表",
-  "Expand chart {title}": "展开图表“{title}”",
-  "Could not display chart": "无法显示图表",
+  "Set up routine": "设置例行任务",
   "Could not check teaching status": "无法确认示教状态",
   "Input not confirmed. Check the screen.": "输入尚未确认，请检查电脑画面。",
   Recording: "录制中",
@@ -1025,6 +1023,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Could not load this file.": "无法加载此文件。",
   "Could not load voice settings": "无法加载语音设置",
   "Could not open computer": "无法打开电脑",
+  Chart: "图表",
+  "Expand chart {title}": "展开图表“{title}”",
+  "Could not display chart": "无法显示图表",
   "Could not open file": "无法打开文件",
   "Could not open image": "无法打开图片",
   "Close image": "关闭图片",

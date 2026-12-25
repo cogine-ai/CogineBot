@@ -1387,18 +1387,43 @@ function routineRequests(name: string) {
   return state.rpc.mock.calls.filter(([procedure]) => procedure === name);
 }
 
-async function openRoutineEditor(editing = false, bot: Record<string, unknown> = {}) {
+async function openRoutineEditor(
+  editing = false,
+  bot: Record<string, unknown> = {},
+  offerMessageId?: string,
+  skillId?: string,
+) {
   const normal = state.rpc.getMockImplementation()!;
   state.params = {
     botId: "bot-1",
     spaceId: "space-1",
     ...(editing ? { routineId: "routine-1" } : {}),
+    ...(offerMessageId ? { offerMessageId } : {}),
+    ...(skillId ? { skillId } : {}),
   };
   state.headers = true;
   state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
     if (procedure === "bots/get")
       return { id: "bot-1", name: "Chief", spaceId: "space-1", webhookConfigured: false, ...bot };
     if (procedure === "me") return { spaceId: "space-1", timezone: "Asia/Taipei" };
+    if (procedure === "skills/get")
+      return {
+        id: "lesson",
+        botId: "bot-1",
+        status: "saved",
+        name: "Sort notes",
+        playbook: {
+          whenToUse: "Daily",
+          inputs: [],
+          steps: ["Sort notes"],
+          howToCheck: "Read",
+          whatToReturn: "List",
+          approvalBoundaries: "Ask",
+          failureHandling: "Stop",
+        },
+      };
+    if (procedure === "routines/offer")
+      return { name: "Orders", prompt: "Read paid orders.", frequency: "weekly", time: "14:30" };
     if (procedure === "routines/list")
       return [
         {
@@ -1411,7 +1436,11 @@ async function openRoutineEditor(editing = false, bot: Record<string, unknown> =
           messageProvider: null,
         },
       ];
-    if (procedure === "routines/create" || procedure === "routines/update")
+    if (
+      procedure === "routines/create" ||
+      procedure === "routines/createFromOffer" ||
+      procedure === "routines/update"
+    )
       return { id: "routine-1", botId: "bot-1", ...input };
     return normal(procedure, input);
   });
@@ -1434,6 +1463,71 @@ async function selectRoutineOption(label: string, key: string) {
     picker.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+it("keeps a taught skill separate from an offered routine", async () => {
+  await openRoutineEditor(false, {}, undefined, "lesson");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    name: "Sort notes",
+    prompt: expect.stringContaining("Run taught skill: Sort notes"),
+  });
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+});
+
+it("rejects a link combining a taught skill and an offer before loading either draft", async () => {
+  await openRoutineEditor(false, {}, "report", "lesson");
+  expect(container.textContent).toContain("Routine link is incomplete");
+  expect(routineRequests("skills/get")).toHaveLength(0);
+  expect(routineRequests("routines/offer")).toHaveLength(0);
+});
+
+it("lets the owner explicitly save the suggested schedule without changing a field", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+  expect(button("Create").disabled).toBe(false);
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Read paid orders.",
+    crons: ["30 14 * * 1"],
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("lets the owner retry the same offer after a lost response", async () => {
+  await openRoutineEditor(false, {}, "report");
+  state.rpc.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(false);
+  expect(state.back).not.toHaveBeenCalled();
+  await act(async () => button("Create").click());
+  const saves = routineRequests("routines/createFromOffer");
+  expect(saves).toHaveLength(2);
+  expect(saves[1]?.[1]).toEqual(saves[0]?.[1]);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("loads only the referenced suggestion and waits for an explicit edited save", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/offer")[0]?.[1]).toEqual({
+    botId: "bot-1",
+    messageId: "report",
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  await setRoutineField("Instructions", "Use the last complete week.");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Use the last complete week.",
+    timezone: "Asia/Taipei",
+    crons: ["30 14 * * 1"],
+  });
+});
 
 it("creates one routine in the verified Space and keeps Save locked until the sheet closes", async () => {
   await openRoutineEditor();

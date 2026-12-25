@@ -166,6 +166,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "end_call",
   "generate_secret",
   "inspect_usage",
+  "suggest_routine",
   "list_secrets",
   "message_user",
   "notify_owner",

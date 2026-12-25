@@ -198,6 +198,8 @@ async function main() {
     "packages/adapters/src/work-pool-assignment-wakes.postgres.test.ts",
     "packages/adapters/src/holding-tools.postgres.test.ts",
     "packages/adapters/src/holding-reconciler.postgres.test.ts",
+    "packages/adapters/src/t3-progress.postgres.test.ts",
+    "packages/adapters/src/github-pr-autonomy.postgres.test.ts",
     "packages/adapters/src/bot-messages.postgres.test.ts",
     "packages/adapters/src/standing-precheck.postgres.test.ts",
   ];

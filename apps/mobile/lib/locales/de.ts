@@ -1,7 +1,5 @@
 export const DE_MESSAGES: Record<string, string> = {
-  Chart: "Diagramm",
-  "Expand chart {title}": "Diagramm „{title}“ vergrößern",
-  "Could not display chart": "Diagramm konnte nicht angezeigt werden",
+  "Set up routine": "Routine einrichten",
   "Could not check teaching status": "Der Aufnahmestatus konnte nicht geprüft werden",
   "Input not confirmed. Check the screen.": "Eingabe unbestätigt. Bildschirm prüfen.",
   Recording: "Aufnahme",
@@ -969,6 +967,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Could not archive bot": "Bot konnte nicht archiviert werden",
   "Could not clear conversation": "Unterhaltung konnte nicht geleert werden",
   "Could not load earlier messages": "Frühere Nachrichten konnten nicht geladen werden",
+  Chart: "Diagramm",
+  "Expand chart {title}": "Diagramm „{title}“ vergrößern",
+  "Could not display chart": "Diagramm konnte nicht angezeigt werden",
   "Could not open file": "Datei konnte nicht geöffnet werden",
   "Could not open image": "Bild konnte nicht geöffnet werden",
   "Close image": "Bild schließen",

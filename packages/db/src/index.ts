@@ -71,9 +71,11 @@ export * from "./model-defaults.js";
 export * from "./page-shares.js";
 export { lockPersonalSettings } from "./personal-settings.js";
 export * from "./plugin-installs.js";
+export * from "./private-owner-thread.js";
 export { readAloudForBot, readAloudSettings, updateReadAloud } from "./read-aloud.js";
 export * from "./readiness.js";
 export * from "./repos.js";
+export * from "./routine-offer.js";
 export {
   claimRoutineRetry,
   lockRoutineRetryThread,
