@@ -1,4 +1,5 @@
-import type { PageDetail } from "@rakazo/contracts";
+import type { PageDetail, PageRoutineRef, PageRoutineRun } from "@rakazo/contracts";
+import { PageRoutinePreviewSchema } from "@rakazo/contracts";
 import { isServerUnreachable } from "@rakazo/core";
 import {
   captureApiRequestContext,
@@ -217,6 +218,15 @@ async function pageRpc<T>(proc: string, body: unknown, isCurrent?: () => boolean
   const result = await rpc<T>(proc, body, { requestContext: { ...context, isCurrent: current } });
   if (!current()) throw new Error("Page scope changed");
   return result;
+}
+
+export async function previewPageRoutine(input: PageRoutineRef, current: () => boolean) {
+  const preview = await pageRpc("routines/previewPageRun", input, current);
+  return PageRoutinePreviewSchema.parse(preview);
+}
+
+export function runPageRoutine(input: PageRoutineRun, current: () => boolean) {
+  return pageRpc<{ runId: string }>("routines/runFromPage", input, current);
 }
 
 // Module-level beside the read cache it governs: cards in any thread and the page screen share it.

@@ -1,4 +1,8 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Run once": "Запустить один раз",
+  "Routine queued": "Задача в очереди",
+  "This routine changed or is no longer available.": "Задача изменилась или больше недоступна.",
+  "Could not run routine": "Не удалось запустить задачу",
   "Usage and performance": "Расход и скорость",
   "Last 7 days": "За 7 дней",
   "Recorded tokens": "Учтено токенов",

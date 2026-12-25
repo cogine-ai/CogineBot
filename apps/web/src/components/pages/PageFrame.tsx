@@ -1,5 +1,11 @@
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
-import { pageCopyRequest, pageCopyResult, pageLinkRequest, pageReplyText } from "@rakazo/core";
+import {
+  pageCopyRequest,
+  pageCopyResult,
+  pageLinkRequest,
+  pageReplyText,
+  pageRoutineRequest,
+} from "@rakazo/core";
 import type { CSSProperties } from "react";
 import { useCallback, useRef, useState } from "react";
 import { writeClipboard } from "../../lib/copy-text";
@@ -8,7 +14,7 @@ import { SandboxedHtmlViewer } from "../SandboxedHtmlViewer";
 
 /**
  * A page document in the sandboxed viewer. Only an `interactive` frame acts for its page (copy,
- * open a link, offer a reply), and only right after the person used that frame: the viewer
+ * open a link, offer a reply or request a routine confirmation), and only after a gesture. The viewer
  * shell vouches for a click or key inside it, the frame still has focus, and that click or key
  * has not been used for another action yet. Previews draw only.
  * An interactive frame prints whole: on paper it keeps the width the page was drawn at, so the
@@ -22,6 +28,7 @@ export function PageFrame({
   onHeight,
   onPageDrawn,
   onReply,
+  onRoutine,
 }: {
   document: string;
   /** Changes when the Page, shown version, or compile retry changes even if HTML is identical. */
@@ -33,6 +40,7 @@ export function PageFrame({
   onPageDrawn?: (drawn: boolean) => void;
   /** Where a page's reply button puts its text; without it the page offers no replies. */
   onReply?: (text: string) => void;
+  onRoutine?: (routineId: string) => void;
 }) {
   const { open, dialog } = useExternalLinkOpener();
   const box = useRef<HTMLDivElement>(null);
@@ -84,13 +92,15 @@ export function PageFrame({
         !copy && !url && message.type === "rakazo-page:reply" && onReply
           ? pageReplyText(message.text)
           : null;
-      if (!copy && !url && !reply) return;
+      const routineId = onRoutine && pageRoutineRequest(data);
+      if (!copy && !url && !reply && !routineId) return;
       usedGesture.current = gesture;
       if (copy) void writeClipboard(copy.text).then((ok) => answer(pageCopyResult(copy.id, ok)));
       else if (url) open(url);
       else if (reply) onReply?.(reply);
+      else if (routineId) onRoutine?.(routineId);
     },
-    [document, documentKey, interactive, onHeight, onPageDrawn, onReply, open],
+    [document, documentKey, interactive, onHeight, onPageDrawn, onReply, onRoutine, open],
   );
   return (
     <>

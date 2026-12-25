@@ -247,6 +247,9 @@ import {
   PageDetailSchema,
   PageInputIdSchema,
   PageReplyContextSchema,
+  PageRoutinePreviewSchema,
+  PageRoutineRefSchema,
+  PageRoutineRunSchema,
   PageShareInputSchema,
   PageShareStateSchema,
   PageSummarySchema,
@@ -1078,6 +1081,8 @@ export const appContract = {
   },
   routines: {
     list: oc.input(botId).output(z.array(RoutineSchema)),
+    previewPageRun: oc.input(PageRoutineRefSchema).output(PageRoutinePreviewSchema),
+    runFromPage: oc.input(PageRoutineRunSchema).output(z.strictObject({ runId: Id })),
     history: oc
       .input(z.object({ routineId: Id, before: RoutineRunCursorSchema.optional() }))
       .output(RoutineHistorySchema),

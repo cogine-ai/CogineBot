@@ -130,6 +130,33 @@ export function ReplyButton({
   );
 }
 
+/** Ask the host for confirmation. Page code never receives routine data or a run result. */
+export function RunRoutineButton({
+  label,
+  routineId,
+  variant,
+}: {
+  label?: string;
+  routineId?: string;
+  variant?: "quiet" | "primary";
+}) {
+  const enabled =
+    typeof document !== "undefined" &&
+    document.documentElement.hasAttribute("data-run-routine") &&
+    typeof routineId === "string" &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(routineId);
+  return (
+    <Button
+      label={label}
+      variant={variant}
+      disabled={!enabled}
+      onClick={() =>
+        window.parent?.postMessage({ type: "rakazo-page:run-routine", routineId }, "*")
+      }
+    />
+  );
+}
+
 /** Copies its text, says so for a moment, and shows the text to select when copying is blocked. */
 export function CopyButton({
   label,

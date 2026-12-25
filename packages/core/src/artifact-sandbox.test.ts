@@ -80,6 +80,8 @@ describe("pageViewerDocument", () => {
       "<html data-touch data-reply>",
     );
     expect(pageViewerDocument(base)).toContain("<html><head>");
+    expect(pageViewerDocument({ ...base, runRoutine: true })).toContain("<html data-run-routine>");
+    expect(pageViewerDocument({ ...base, reply: true })).not.toContain("data-run-routine");
   });
 
   it("carries page code that tries to close its script as inert JSON", () => {

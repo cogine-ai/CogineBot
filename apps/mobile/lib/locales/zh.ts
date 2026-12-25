@@ -1,4 +1,8 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Run once": "运行一次",
+  "Routine queued": "已加入运行队列",
+  "This routine changed or is no longer available.": "任务已变更或不可用。",
+  "Could not run routine": "无法运行任务",
   "Usage and performance": "用量与效率",
   "Last 7 days": "近 7 天",
   "Recorded tokens": "已记录的 Token",

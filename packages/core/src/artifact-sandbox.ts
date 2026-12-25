@@ -1,3 +1,5 @@
+import { PageRoutineRefSchema } from "@rakazo/contracts";
+
 // Same policy as the web preview: nothing loads from the network, so a script
 // cannot send what it reads to a remote image or font URL.
 export const SANDBOXED_ARTIFACT_CSP =
@@ -58,6 +60,8 @@ export function pageViewerDocument(input: {
   touch?: boolean;
   /** The host can put a page's reply in a chat composer beside it; public pages have none. */
   reply?: boolean;
+  /** Only the owner's current direct-chat Page can request a routine confirmation. */
+  runRoutine?: boolean;
   /** Pixels the host covers at the bottom (a docked composer); bottom bars and the end clear it. */
   bottomInset?: number;
   /** The reader's app language, for the kit's own words when the page does not set `lang`. */
@@ -74,7 +78,7 @@ export function pageViewerDocument(input: {
       ? `<style>:root{--rk-bottom-inset:${Math.round(input.bottomInset)}px}</style>`
       : "";
   return [
-    `<!DOCTYPE html><html${input.touch ? " data-touch" : ""}${input.reply ? " data-reply" : ""}><head><meta charset="utf-8">`,
+    `<!DOCTYPE html><html${input.touch ? " data-touch" : ""}${input.reply ? " data-reply" : ""}${input.runRoutine ? " data-run-routine" : ""}><head><meta charset="utf-8">`,
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<script>${input.runtime}</script>`,
     input.surface !== undefined && HEX_COLOR.test(input.surface)
@@ -84,6 +88,15 @@ export function pageViewerDocument(input: {
     "</head>",
     `<body><div id="root"></div><script>RakazoPage.mount(${boot})</script></body></html>`,
   ].join("");
+}
+
+/** Read only a routine ID. Page identity and confirmation belong to the host. */
+export function pageRoutineRequest(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const { type, routineId } = data as { type?: unknown; routineId?: unknown };
+  if (type !== "rakazo-page:run-routine") return null;
+  const parsed = PageRoutineRefSchema.shape.routineId.safeParse(routineId);
+  return parsed.success ? parsed.data : null;
 }
 
 /** A page reply's text on one line, as the chat's composer takes it; null when unusable. */

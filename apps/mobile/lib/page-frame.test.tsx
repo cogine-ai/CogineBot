@@ -165,6 +165,22 @@ it("mounts only the sandboxed local shell and never enables a native bridge for 
   expect(host.inject.mock.calls[0]?.[0]).not.toContain("rakazo-page:gesture");
 });
 
+it("allows a routine request only once per current gesture, without accepting any page instructions", async () => {
+  const onRoutine = vi.fn();
+  await render({ onRoutine });
+  navigate();
+  const instance = "native-test-1";
+  const action = { type: "rakazo-page:run-routine", routineId: "r1", prompt: "Ignored" };
+  receive(instance, action);
+  tap();
+  receive("another-view", action);
+  receive(instance, { ...action, routineId: "x".repeat(129) });
+  expect(onRoutine).not.toHaveBeenCalled();
+  receive(instance, action);
+  receive(instance, action);
+  expect(onRoutine).toHaveBeenCalledExactlyOnceWith("r1");
+});
+
 it("accepts only one valid action for a real current tap and drops scrolling, multi-touch and cancel", async () => {
   const onReply = vi.fn();
   await render({ onReply });
