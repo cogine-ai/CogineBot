@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { MemoryDocumentsRow } from "../../components/memory-documents";
 import { NativeActionButton } from "../../components/native-action-button";
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "../../components/settings-group";
 import { SpaceMembersSection } from "../../components/space-members";
@@ -220,6 +221,7 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
                 onChange={(value) => void save(value, "websites")}
               />
             ) : null}
+            <MemoryDocumentsRow spaceId={spaceId} title={t("Your private memory")} />
             <SettingsRow
               title={t("Credentials")}
               chevron="right"

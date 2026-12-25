@@ -533,9 +533,9 @@ describeIntegration("run executor lifecycle", () => {
         await rpc(seeded.cookie, "memory/update", {
           documentId: document.id,
           content: "Later edit",
-          ...(name === "remember" && { expectedRevision: committedRevision }),
+          expectedRevision: committedRevision,
         });
-        if (correct) {
+        if (correct || name === "save_shared_memory") {
           await expect(
             rpc(seeded.cookie, "memory/update", {
               documentId: document.id,

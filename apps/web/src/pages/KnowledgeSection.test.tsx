@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ORPCError } from "@orpc/client";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
@@ -7,10 +8,15 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), get: vi.fn() }));
-vi.mock("../lib/rpc", () => ({
-  rpc: { agentSkills: api, memory: { list: async () => [] } },
+const memory = vi.hoisted(() => ({
+  list: vi.fn().mockResolvedValue([]),
+  download: vi.fn(),
+  update: vi.fn(),
 }));
-vi.mock("../lib/artifact-open", () => ({ downloadArtifactBytes: vi.fn() }));
+vi.mock("../lib/rpc", () => ({
+  rpc: { agentSkills: api, memory: { list: memory.list, update: memory.update } },
+}));
+vi.mock("../lib/artifact-open", () => ({ downloadArtifactBytes: memory.download }));
 vi.mock("@lingui/react/macro", () => {
   const t = (parts: TemplateStringsArray) => parts.join("");
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
@@ -31,7 +37,83 @@ vi.mock("@rakazo/ui-web", () => {
   };
 });
 
-import { KnowledgeSection } from "./KnowledgeSection";
+import { KnowledgeSection, PersonalMemory, SpaceMemorySection } from "./KnowledgeSection";
+
+it("keeps a stale personal Space edit open with the revision it started from", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const original = { id: "personal", path: "MEMORY.md", content: "First", revision: 2 };
+  memory.list
+    .mockResolvedValueOnce([original])
+    .mockResolvedValueOnce([{ ...original, content: "Saved on mobile", revision: 3 }]);
+  memory.update.mockRejectedValueOnce(new ORPCError("CONFLICT"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = async (label: string) =>
+    act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent?.includes(label))!
+        .click();
+    });
+  try {
+    await act(async () => root.render(<SpaceMemorySection />));
+    await click("MEMORY.md");
+    const editor = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        editor,
+        "Web draft",
+      );
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save");
+    expect(memory.update).toHaveBeenCalledWith({
+      documentId: original.id,
+      content: "Web draft",
+      expectedRevision: 2,
+    });
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+    expect(editor.value).toBe("Web draft");
+    await click("Cancel");
+    await click("MEMORY.md");
+    expect(container.querySelector("textarea")?.value).toBe("Saved on mobile");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    memory.list.mockReset().mockResolvedValue([]);
+    memory.update.mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("exports the latest Bot documents in the shared Markdown format", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const original = { id: "one", path: "MEMORY.md", content: "Old", revision: 1 };
+  memory.list.mockResolvedValueOnce([original]).mockResolvedValueOnce([
+    { ...original, content: "Latest", revision: 2 },
+    { id: "two", path: "notes.md", content: "中文", revision: 1 },
+  ]);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<PersonalMemory botId="bot-fixture" />));
+    const download = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Download as markdown",
+    );
+    expect(download).toBeDefined();
+    await act(async () => download!.click());
+    expect(memory.list).toHaveBeenCalledTimes(2);
+    expect(memory.list).toHaveBeenLastCalledWith({ botId: "bot-fixture", scope: "bot" });
+    expect(memory.download).toHaveBeenCalledWith(
+      "memory.md",
+      "text/markdown",
+      new TextEncoder().encode("# MEMORY.md\n\nLatest\n\n# notes.md\n\n中文"),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it("disables skill rows while a completed save is refreshing the catalog", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

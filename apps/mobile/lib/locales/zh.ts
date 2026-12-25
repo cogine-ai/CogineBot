@@ -112,6 +112,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   Conversation: "聊天模式",
   "Couldn’t update memory.": "无法更新记忆。",
   Decline: "拒绝",
+  Discard: "放弃更改",
+  "Discard changes?": "放弃更改？",
   "Discard and reload": "放弃更改并重新加载",
   "Each person returns to their own chat. Shared history stays separate.":
     "每个人都将回到自己的私聊。共享聊天记录会单独保留。",
@@ -120,6 +122,11 @@ export const ZH_MESSAGES: Record<string, string> = {
   "New members can see bot memory and shared history, including files, when shared chat is active.":
     "新成员可以查看 Bot 记忆。开启共享聊天后，他们还可以查看共享聊天记录和文件。",
   "New members can see bot memory.": "新成员可以查看 Bot 记忆。",
+  "Export Markdown": "导出 Markdown",
+  "Could not export memory": "无法导出记忆",
+  "Could not load memory": "无法加载记忆",
+  "Memory changed elsewhere. Copy your draft before reloading.":
+    "记忆已在别处更新。重新加载前，请先复制草稿。",
   "No notes yet": "暂无笔记",
   "Private chats": "每人私聊",
   "Resume the shared chat?": "继续之前的共享聊天？",

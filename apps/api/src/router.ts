@@ -35,7 +35,7 @@ import {
   IDENTITY_CONFIRMATION_REQUIRED,
   UsagePricingSnapshotSchema,
 } from "@rakazo/contracts";
-import { AttachmentValidationError, containsSecret } from "@rakazo/core";
+import { AttachmentValidationError, containsSecret, formatMemoryMarkdown } from "@rakazo/core";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   CannotChangeCollaborationError,
@@ -711,8 +711,8 @@ export function createRouter(deps: RouterDeps) {
           include: { memberThread: { select: { id: true, memberGrant: true } } },
         });
         if (!doc) throw new IsolationError();
-        if (doc.scope === "bot" && input.expectedRevision === undefined)
-          throw new ORPCError("CONFLICT", { message: "Open the latest Bot memory before saving." });
+        if (input.expectedRevision === undefined)
+          throw new ORPCError("CONFLICT", { message: "Open the latest memory before saving." });
         const updated = await deps.memory
           .commit(
             {
@@ -757,7 +757,7 @@ export function createRouter(deps: RouterDeps) {
             ...(input.botId ? { botId: input.botId } : {}),
           },
         });
-        return docs.map((d) => `# ${d.path}\n\n${d.content}`).join("\n\n");
+        return formatMemoryMarkdown(docs);
       }),
       providerConfig: authed.memory.providerConfig.handler(async ({ context }) => {
         const config = await findSpaceMemoryConfig(deps.prisma, context.actor.spaceId);

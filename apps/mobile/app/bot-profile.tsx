@@ -12,6 +12,7 @@ import { Alert, Platform, ScrollView, StyleSheet, Text, View } from "react-nativ
 import { BotAvatar } from "../components/bot-avatar";
 import { ComputerStorageRow } from "../components/computer-storage";
 import { glassHeaderOptions } from "../components/glass-title";
+import { MemoryDocumentsRow } from "../components/memory-documents";
 import {
   SettingsGroup,
   SettingsRow,
@@ -387,6 +388,9 @@ function Profile({
                 if (current()) router.push({ pathname: "/pages", params: { botId } });
               }}
             />
+          ) : null}
+          {!readOnly && !member && bot.spaceId ? (
+            <MemoryDocumentsRow spaceId={bot.spaceId} botId={bot.id} title={t("Memory")} />
           ) : null}
           <SettingsRow
             accessibilityRole="button"

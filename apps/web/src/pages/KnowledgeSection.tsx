@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import type { AgentSkill, AgentSkillCatalogEntry, MemoryDocument } from "@rakazo/contracts";
+import { formatMemoryMarkdown } from "@rakazo/core";
 import { Badge, Button, Skeleton, Textarea } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -39,7 +40,6 @@ export function KnowledgeSection({
           load={() => rpc.memory.list({ botId, scope: "bot" })}
           exportFilename="memory.md"
           testId="bot-knowledge-memory"
-          checkRevision
         />
       </div>
       <div className="space-y-2 border-t border-sidebar-border pt-3">
@@ -65,7 +65,6 @@ export function PersonalMemory({ botId }: { botId: string }) {
         load={() => rpc.memory.list({ botId, scope: "bot" })}
         exportFilename="memory.md"
         testId="bot-knowledge-memory"
-        checkRevision
       />
     </section>
   );
@@ -95,13 +94,11 @@ function MemoryDocumentList({
   exportFilename,
   testId,
   shared = false,
-  checkRevision = false,
 }: {
   load: () => Promise<MemoryDocument[]>;
   exportFilename: string;
   testId: string;
   shared?: boolean;
-  checkRevision?: boolean;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -157,14 +154,14 @@ function MemoryDocumentList({
       const updated = await rpc.memory.update({
         documentId: doc.id,
         content: draft,
-        ...(checkRevision && { expectedRevision: openedRevision }),
+        expectedRevision: openedRevision,
       });
       if (!scopeCurrent() || current !== generation.current) return;
       setDocs((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
       setOpenId(null);
     } catch (failure) {
       if (!scopeCurrent()) return;
-      if (checkRevision && failure instanceof ORPCError && failure.code === "CONFLICT") {
+      if (failure instanceof ORPCError && failure.code === "CONFLICT") {
         setConflict(true);
         return;
       }
@@ -195,7 +192,7 @@ function MemoryDocumentList({
       if (!scopeCurrent() || current !== generation.current) return;
       generation.current += 1;
       setDocs(fresh);
-      const markdown = fresh.map((doc) => `# ${doc.path}\n\n${doc.content}`).join("\n\n");
+      const markdown = formatMemoryMarkdown(fresh);
       downloadArtifactBytes(exportFilename, "text/markdown", new TextEncoder().encode(markdown));
     } catch {
       if (!scopeCurrent()) return;

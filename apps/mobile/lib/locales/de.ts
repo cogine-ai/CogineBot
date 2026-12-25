@@ -116,6 +116,8 @@ export const DE_MESSAGES: Record<string, string> = {
   Conversation: "Unterhaltung",
   "Couldn’t update memory.": "Das Gedächtnis konnte nicht aktualisiert werden.",
   Decline: "Ablehnen",
+  Discard: "Verwerfen",
+  "Discard changes?": "Änderungen verwerfen?",
   "Discard and reload": "Änderungen verwerfen und neu laden",
   "Each person returns to their own chat. Shared history stays separate.":
     "Alle kehren in ihren eigenen Chat zurück. Der gemeinsame Verlauf bleibt getrennt.",
@@ -124,6 +126,11 @@ export const DE_MESSAGES: Record<string, string> = {
   "New members can see bot memory and shared history, including files, when shared chat is active.":
     "Neue Mitglieder sehen das Bot-Gedächtnis. Wenn der gemeinsame Chat aktiv ist, sehen sie auch dessen Verlauf und Dateien.",
   "New members can see bot memory.": "Neue Mitglieder sehen das Bot-Gedächtnis.",
+  "Export Markdown": "Markdown exportieren",
+  "Could not export memory": "Gedächtnis konnte nicht exportiert werden",
+  "Could not load memory": "Gedächtnis konnte nicht geladen werden",
+  "Memory changed elsewhere. Copy your draft before reloading.":
+    "Das Gedächtnis wurde anderswo geändert. Kopiere deinen Entwurf vor dem Neuladen.",
   "No notes yet": "Noch keine Notizen",
   "Private chats": "Private Chats",
   "Resume the shared chat?": "Gemeinsamen Chat fortsetzen?",
