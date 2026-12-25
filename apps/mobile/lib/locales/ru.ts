@@ -95,6 +95,8 @@ export const RU_MESSAGES: Record<string, string> = {
   Conversation: "Режим чата",
   "Couldn’t update memory.": "Не удалось обновить память.",
   Decline: "Отклонить",
+  Discard: "Отменить изменения",
+  "Discard changes?": "Отменить изменения?",
   "Discard and reload": "Отменить изменения и загрузить заново",
   "Each person returns to their own chat. Shared history stays separate.":
     "Все вернутся в свои личные чаты. История общего чата сохранится отдельно.",
@@ -106,8 +108,6 @@ export const RU_MESSAGES: Record<string, string> = {
   "Export Markdown": "Экспортировать в Markdown",
   "Could not export memory": "Не удалось экспортировать память",
   "Could not load memory": "Не удалось загрузить память",
-  "Discard changes?": "Отменить изменения?",
-  Discard: "Отменить изменения",
   "Memory changed elsewhere. Copy your draft before reloading.":
     "Память изменилась в другом месте. Скопируйте черновик перед перезагрузкой.",
   "No notes yet": "Пока нет заметок",
