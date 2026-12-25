@@ -818,10 +818,11 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             select: { id: true },
           });
           if (!holding) return false;
+          const trimmedItemId = itemId.trim();
           const scopedLink = await tx.workPoolDispatch.updateMany({
             where: {
               poolId,
-              itemId: itemId.trim(),
+              itemId: trimmedItemId,
               botId: run.botId,
               OR: [
                 { spaceId: run.spaceId, userId: run.userId },
@@ -830,8 +831,14 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             },
             data: { holdingId },
           });
-          if (scopedLink.count) return true;
-          const item = await provider.read(itemId.trim(), signal);
+          if (scopedLink.count) {
+            await tx.scratchpadItem.updateMany({
+              where: { id: holdingId, spaceId: run.spaceId, botId: run.botId, userId: run.userId },
+              data: { workPoolPoolId: poolId, workPoolItemId: trimmedItemId },
+            });
+            return true;
+          }
+          const item = await provider.read(trimmedItemId, signal);
           if (!item) return false;
           const key = { poolId, itemId: item.id };
           const data = {
@@ -850,6 +857,10 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             where: { poolId_itemId: key },
             create: { ...key, ...data },
             update: { ...data, ...(existing?.botId !== run.botId && { runId: null }) },
+          });
+          await tx.scratchpadItem.updateMany({
+            where: { id: holdingId, spaceId: run.spaceId, botId: run.botId, userId: run.userId },
+            data: { workPoolPoolId: poolId, workPoolItemId: item.id },
           });
           return true;
         }),

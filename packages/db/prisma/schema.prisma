@@ -285,6 +285,7 @@ model Space {
   ticketComments              TicketComment[]
   workPoolAssignmentWakes     WorkPoolAssignmentWake[]
   workPoolDecisions           WorkPoolDecision[]
+  workPoolItemStates          WorkPoolItemState[]
 
   pages Page[]
 
@@ -1386,6 +1387,25 @@ model WorkPoolDecision {
   @@schema("public")
 }
 
+model WorkPoolItemState {
+  spaceId      String
+  space        Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId       String
+  itemId       String
+  stage        String
+  stageVersion String?
+  owner        String?
+  ownerVersion String?
+  isTerminal   Boolean  @default(false)
+  reopenId     String?
+  syncedAt     DateTime @default(now())
+
+  @@id([spaceId, poolId, itemId])
+  @@index([spaceId, poolId, isTerminal])
+  @@map("work_pool_item_states")
+  @@schema("public")
+}
+
 model Routine {
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
@@ -1431,12 +1451,19 @@ model Routine {
   autoCompletedRunId String?
   /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check.
   t3ThreadId     String?
+  /// Server-owned work pool card binding for terminal auto-stop & reopen.
+  workPoolPoolId           String?
+  workPoolItemId           String?
+  /// Strictly owner-writable JSON grant permitting post-done observation watches.
+  workPoolObservationGrant Json?
+  workPoolAutoPausedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   runs           Run[]
 
   @@index([active, nextRunAt])
   @@index([spaceId, botId])
+  @@index([spaceId, workPoolPoolId, workPoolItemId])
   @@map("routines")
   @@schema("public")
 }
@@ -1478,10 +1505,17 @@ model ScratchpadItem {
   handoffBotId      String?
   handoffBotName    String?
   planRequired      Boolean        @default(true)
+  /// Server-owned work pool card binding for terminal auto-stop & reopen.
+  workPoolPoolId           String?
+  workPoolItemId           String?
+  /// Strictly owner-writable JSON grant permitting post-done observation watches.
+  workPoolObservationGrant Json?
+  workPoolAutoClosedAt     DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
 
   @@index([spaceId, botId, status])
+  @@index([spaceId, workPoolPoolId, workPoolItemId])
   @@index([spaceId, botId, updatedAt])
   // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")

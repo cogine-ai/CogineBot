@@ -128,6 +128,14 @@ describe("GitHub work pool assignment reads", () => {
           stage: config.stages.testing,
         },
       ],
+      itemStates: [
+        { itemId: "open", stage: config.stages.testing, owner: "Code", isTerminal: false },
+        { itemId: "closed", stage: config.stages.testing, owner: "Code", isTerminal: true },
+        { itemId: "finished", stage: config.stages.done, owner: "Code", isTerminal: true },
+        { itemId: "archived", stage: config.stages.testing, owner: "Code", isTerminal: true },
+        { itemId: "unassigned", stage: config.stages.testing, owner: null, isTerminal: false },
+        { itemId: "draft", stage: config.stages.testing, owner: "Code", isTerminal: false },
+      ],
     });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
@@ -201,6 +209,24 @@ describe("GitHub work pool assignment reads", () => {
           stage: config.stages.review,
           stageVersion: "stage-field-2",
           ownerVersion: "owner-field-2",
+        },
+      ],
+      itemStates: [
+        {
+          itemId: "versioned",
+          stage: config.stages.development,
+          stageVersion: "stage-field:2026-12-25T10:00:00Z",
+          owner: "Code",
+          ownerVersion: "owner-field:2026-12-25T10:05:00Z",
+          isTerminal: false,
+        },
+        {
+          itemId: "no-updated-at",
+          stage: config.stages.review,
+          stageVersion: "stage-field-2",
+          owner: "Review",
+          ownerVersion: "owner-field-2",
+          isTerminal: false,
         },
       ],
     });

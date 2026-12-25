@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import type { JobPublisher } from "@rakazo/adapter-kit";
-import { runContinueJob } from "@rakazo/adapter-kit";
+import { routineJobKey, routineWakeupJob, runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
+import { isOneShotRoutineCrons } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
+  clearEndedRunState,
   createThreadMessageInTransaction,
   formatWorkPoolDecisionsPromptBlock,
+  hasActiveWorkPoolObservationGrant,
   isDatabaseUnavailable,
   listActiveWorkPoolDecisions,
   Prisma,
@@ -16,10 +19,15 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { DatabaseError } from "pg";
 import type { ReconciliationLeadership } from "./job-reconciler.js";
+import { patchRoutineTiming } from "./routine-timing.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
-import type { WorkPoolAssignmentCard, WorkPoolAssignmentReader } from "./work-pool-provider.js";
+import type {
+  WorkPoolAssignmentCard,
+  WorkPoolAssignmentReader,
+  WorkPoolBoardItemState,
+} from "./work-pool-provider.js";
 import { WorkPoolRequestError } from "./work-pool-provider.js";
 
 export type CommentReconcileCursor = { lastId?: string };
@@ -28,7 +36,7 @@ type AssignmentWakeDeps = {
   config: WorkPoolConfig;
   provider: WorkPoolAssignmentReader;
   prisma: PrismaClient;
-  jobs: Pick<JobPublisher, "enqueue">;
+  jobs: Pick<JobPublisher, "enqueue"> & Partial<Pick<JobPublisher, "cancel">>;
   events?: Pick<ThreadEvents, "notify">;
   leadership?: ReconciliationLeadership;
   commentReconcileCursor?: CommentReconcileCursor;
@@ -52,7 +60,8 @@ type FailureStage =
   | "queue_wake"
   | "publish_wake"
   | "verify_comment"
-  | "reconcile_comment_writes";
+  | "reconcile_comment_writes"
+  | "reconcile_item_states";
 
 class AssignmentScanError extends Error {
   constructor(
@@ -386,6 +395,291 @@ export async function reconcileStaleWorkPoolCommentWrites(
   });
 }
 
+export async function reconcileWorkPoolItemStates(
+  {
+    config,
+    prisma,
+    jobs,
+    itemStates,
+  }: Pick<AssignmentWakeDeps, "config" | "prisma" | "jobs"> & {
+    itemStates?: WorkPoolBoardItemState[];
+  },
+  signal: AbortSignal,
+) {
+  if (!itemStates?.length || typeof prisma.workPoolItemState?.findMany !== "function") return;
+  const logger = getLogger();
+  const poolId = workPoolId(config);
+  const { spaceId } = config;
+  const now = new Date();
+
+  await runAsSystem("reconcile mirrored work pool item states and done auto-stop", async () => {
+    const batchSize = 100;
+    for (let offset = 0; offset < itemStates.length; offset += batchSize) {
+      signal.throwIfAborted();
+      const batch = itemStates.slice(offset, offset + batchSize);
+
+      for (const item of batch) {
+        signal.throwIfAborted();
+        await prisma.workPoolItemState.upsert({
+          where: {
+            spaceId_poolId_itemId: {
+              spaceId,
+              poolId,
+              itemId: item.itemId,
+            },
+          },
+          create: {
+            spaceId,
+            poolId,
+            itemId: item.itemId,
+            stage: item.stage,
+            stageVersion: item.stageVersion ?? null,
+            owner: item.owner,
+            ownerVersion: item.ownerVersion ?? null,
+            isTerminal: item.isTerminal,
+            reopenId: item.reopenId ?? null,
+            syncedAt: now,
+          },
+          update: {
+            stage: item.stage,
+            stageVersion: item.stageVersion ?? null,
+            owner: item.owner,
+            ownerVersion: item.ownerVersion ?? null,
+            isTerminal: item.isTerminal,
+            ...(item.reopenId !== undefined ? { reopenId: item.reopenId } : {}),
+            syncedAt: now,
+          },
+        });
+
+        if (item.isTerminal) {
+          // 1. Auto-pause bound active routines (and clean up queued runs for routines already
+          // paused by Layer 2 terminal guards) unless an active owner observation grant exists.
+          const routines = await prisma.routine.findMany({
+            where: {
+              spaceId,
+              workPoolPoolId: poolId,
+              workPoolItemId: item.itemId,
+              OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
+            },
+            select: { id: true, active: true, workPoolObservationGrant: true },
+          });
+          for (const routine of routines) {
+            if (hasActiveWorkPoolObservationGrant(routine.workPoolObservationGrant, now)) continue;
+            const cleaned = await prisma.$transaction(async (tx) => {
+              let pausedNow = false;
+              if (routine.active) {
+                const res = await tx.routine.updateMany({
+                  where: { id: routine.id, active: true },
+                  data: {
+                    active: false,
+                    nextRunAt: null,
+                    latestRunId: null,
+                    autoCompletedRunId: null,
+                    workPoolAutoPausedAt: now,
+                  },
+                });
+                pausedNow = res.count > 0;
+              }
+              const queued = await tx.run.updateManyAndReturn({
+                where: { spaceId, routineId: routine.id, status: "queued" },
+                data: {
+                  status: "cancelled",
+                  error: "work_pool_done",
+                  completedAt: now,
+                  leaseOwner: null,
+                  leaseExpiresAt: null,
+                },
+                select: { id: true, taskId: true, spaceId: true, userId: true },
+              });
+              if (queued.length) {
+                await clearEndedRunState(tx, queued);
+                await tx.task.updateMany({
+                  where: { id: { in: queued.map((run) => run.taskId) } },
+                  data: { status: "cancelled" },
+                });
+              }
+              const clearedRetries = await tx.run.updateMany({
+                where: {
+                  spaceId,
+                  routineId: routine.id,
+                  status: "failed",
+                  routineRetryAt: { not: null },
+                },
+                data: { routineRetryAt: null },
+              });
+              return { pausedNow, hadStragglers: queued.length > 0 || clearedRetries.count > 0 };
+            });
+            if (cleaned.pausedNow || cleaned.hadStragglers) {
+              await jobs.cancel?.(routineJobKey(routine.id)).catch(() => undefined);
+              if (cleaned.pausedNow) {
+                logger.info("work_pool.routine_auto_paused", {
+                  routineId: routine.id,
+                  poolId,
+                  itemId: item.itemId,
+                });
+              }
+            }
+          }
+
+          // 2. Auto-close bound open holdings (canonical status: "done") unless an active owner grant exists.
+          const holdings = await prisma.scratchpadItem.findMany({
+            where: {
+              spaceId,
+              workPoolPoolId: poolId,
+              workPoolItemId: item.itemId,
+              status: "open",
+            },
+            select: { id: true, workPoolObservationGrant: true },
+          });
+          for (const holding of holdings) {
+            if (hasActiveWorkPoolObservationGrant(holding.workPoolObservationGrant, now)) continue;
+            const closed = await prisma.$transaction(async (tx) => {
+              const res = await tx.scratchpadItem.updateMany({
+                where: { id: holding.id, status: "open" },
+                data: {
+                  status: "done",
+                  closedOutcome: "work_pool_done",
+                  nextWakeAt: null,
+                  wakeKey: null,
+                  wakeRunId: null,
+                  wakeAttempts: 0,
+                  handoffWakePrompt: null,
+                  missedPlans: 0,
+                  attentionAt: null,
+                  workPoolAutoClosedAt: now,
+                },
+              });
+              if (res.count === 0) return false;
+              const queued = await tx.run.updateManyAndReturn({
+                where: { spaceId, holdingId: holding.id, status: "queued" },
+                data: {
+                  status: "cancelled",
+                  error: "work_pool_done",
+                  completedAt: now,
+                  leaseOwner: null,
+                  leaseExpiresAt: null,
+                },
+                select: { id: true, taskId: true, spaceId: true, userId: true },
+              });
+              if (queued.length) {
+                await clearEndedRunState(tx, queued);
+                await tx.task.updateMany({
+                  where: { id: { in: queued.map((run) => run.taskId) } },
+                  data: { status: "cancelled" },
+                });
+              }
+              return true;
+            });
+            if (closed) {
+              logger.info("work_pool.holding_auto_closed", {
+                holdingId: holding.id,
+                poolId,
+                itemId: item.itemId,
+              });
+            }
+          }
+          continue;
+        }
+
+        // Level-triggered reopen: whenever an item is non-terminal, resume ONLY routines/holdings
+        // still marked as auto-stopped by work-pool done (manual edits clear these timestamps).
+        // Resume ONLY routines auto-paused by work-pool done (never manually paused ones).
+        const autoPausedRoutines = await prisma.routine.findMany({
+          where: {
+            spaceId,
+            workPoolPoolId: poolId,
+            workPoolItemId: item.itemId,
+            active: false,
+            workPoolAutoPausedAt: { not: null },
+            bot: { archivedAt: null },
+          },
+          select: {
+            id: true,
+            crons: true,
+            timezone: true,
+            active: true,
+            nextRunAt: true,
+            startAt: true,
+            intervalBased: true,
+            intervalAnchorAt: true,
+            failurePausedAt: true,
+            autoCompletedRunId: true,
+          },
+        });
+        for (const routine of autoPausedRoutines) {
+          if (isOneShotRoutineCrons(routine.crons)) continue;
+          let timing: ReturnType<typeof patchRoutineTiming>;
+          try {
+            timing = patchRoutineTiming(routine, { active: true }, now);
+          } catch {
+            continue;
+          }
+          if (routine.crons.length > 0 && !timing.data.nextRunAt) continue;
+          const resumed = await prisma.routine.updateMany({
+            where: { id: routine.id, active: false, workPoolAutoPausedAt: { not: null } },
+            data: {
+              active: true,
+              nextRunAt: timing.data.nextRunAt,
+              startAt: timing.data.startAt,
+              intervalAnchorAt: timing.data.intervalAnchorAt,
+              workPoolAutoPausedAt: null,
+            },
+          });
+          if (resumed.count > 0) {
+            if (timing.data.nextRunAt) {
+              await jobs
+                .enqueue(routineWakeupJob(routine.id, timing.data.nextRunAt))
+                .catch(() => undefined);
+            }
+            logger.info("work_pool.routine_auto_resumed", {
+              routineId: routine.id,
+              poolId,
+              itemId: item.itemId,
+            });
+          }
+        }
+
+        // Reopen ONLY holdings auto-closed by work-pool done (never manually closed ones).
+        const autoClosedHoldings = await prisma.scratchpadItem.findMany({
+          where: {
+            spaceId,
+            workPoolPoolId: poolId,
+            workPoolItemId: item.itemId,
+            status: "done",
+            closedOutcome: "work_pool_done",
+            workPoolAutoClosedAt: { not: null },
+            bot: { archivedAt: null },
+          },
+          select: { id: true },
+        });
+        for (const holding of autoClosedHoldings) {
+          const reopenedRow = await prisma.scratchpadItem.updateMany({
+            where: {
+              id: holding.id,
+              status: "done",
+              closedOutcome: "work_pool_done",
+              workPoolAutoClosedAt: { not: null },
+            },
+            data: {
+              status: "open",
+              closedOutcome: null,
+              nextWakeAt: now,
+              workPoolAutoClosedAt: null,
+            },
+          });
+          if (reopenedRow.count > 0) {
+            logger.info("work_pool.holding_auto_reopened", {
+              holdingId: holding.id,
+              poolId,
+              itemId: item.itemId,
+            });
+          }
+        }
+      }
+    }
+  });
+}
+
 export async function reconcileWorkPoolAssignments(
   { config, provider, prisma, jobs, events, commentReconcileCursor }: AssignmentWakeDeps,
   signal: AbortSignal,
@@ -394,12 +688,16 @@ export async function reconcileWorkPoolAssignments(
   const logger = getLogger();
 
   // When assignment wakes are not enabled, avoid scanning GitHub unless there is
-  // actually a pending comment write that needs drift verification or >1h alerting.
+  // actually a pending comment write or a work-pool-bound routine/holding to reconcile.
   if (!config.assignmentWakesEnabled) {
     if (typeof prisma.workPoolCommentWrite?.findFirst !== "function") return;
-    let pendingState: { hasPending: boolean; hasDriftCandidate: boolean };
+    let workNeeded: {
+      hasPending: boolean;
+      hasDriftCandidate: boolean;
+      hasBoundFollowUps: boolean;
+    };
     try {
-      pendingState = await runAsSystem("check pending work pool comment writes", async () => {
+      workNeeded = await runAsSystem("check pending work pool maintenance work", async () => {
         const anyPending = await prisma.workPoolCommentWrite.findFirst({
           where: {
             state: "pending",
@@ -408,59 +706,105 @@ export async function reconcileWorkPoolAssignments(
           },
           select: { id: true },
         });
-        if (!anyPending) return { hasPending: false, hasDriftCandidate: false };
-        if (!provider.verifyComment) return { hasPending: true, hasDriftCandidate: false };
-        const graceCutoff = new Date(Date.now() - COMMENT_INVALIDATION_GRACE_MS);
-        const driftCandidate = await prisma.workPoolCommentWrite.findFirst({
-          where: {
-            state: "pending",
-            poolId,
-            spaceId: config.spaceId,
-            itemId: { not: null },
-            stageVersion: { not: null },
-            updatedAt: { lte: graceCutoff },
-          },
-          select: { id: true },
-        });
-        return { hasPending: true, hasDriftCandidate: Boolean(driftCandidate) };
+        let hasDriftCandidate = false;
+        if (anyPending && provider.verifyComment) {
+          const graceCutoff = new Date(Date.now() - COMMENT_INVALIDATION_GRACE_MS);
+          const driftCandidate = await prisma.workPoolCommentWrite.findFirst({
+            where: {
+              state: "pending",
+              poolId,
+              spaceId: config.spaceId,
+              itemId: { not: null },
+              stageVersion: { not: null },
+              updatedAt: { lte: graceCutoff },
+            },
+            select: { id: true },
+          });
+          hasDriftCandidate = Boolean(driftCandidate);
+        }
+        const boundRoutine =
+          typeof prisma.routine?.findFirst === "function"
+            ? await prisma.routine.findFirst({
+                where: {
+                  spaceId: config.spaceId,
+                  workPoolPoolId: poolId,
+                  workPoolItemId: { not: null },
+                  OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
+                },
+                select: { id: true },
+              })
+            : null;
+        const boundHolding =
+          !boundRoutine && typeof prisma.scratchpadItem?.findFirst === "function"
+            ? await prisma.scratchpadItem.findFirst({
+                where: {
+                  spaceId: config.spaceId,
+                  workPoolPoolId: poolId,
+                  workPoolItemId: { not: null },
+                  OR: [{ status: "open" }, { workPoolAutoClosedAt: { not: null } }],
+                },
+                select: { id: true },
+              })
+            : null;
+        return {
+          hasPending: Boolean(anyPending),
+          hasDriftCandidate,
+          hasBoundFollowUps: Boolean(boundRoutine || boundHolding),
+        };
       });
     } catch (error) {
       if (!signal.aborted) {
         logger.warn(
-          "Work pool stale comment reconciliation failed; will retry",
+          "Work pool maintenance check failed; will retry",
           assignmentFailureFields("reconcile_comment_writes", error),
         );
       }
       return;
     }
-    if (!pendingState.hasPending) return;
+    if (!workNeeded.hasPending && !workNeeded.hasBoundFollowUps) return;
     let assignments: WorkPoolAssignmentCard[] | undefined;
-    if (pendingState.hasDriftCandidate) {
+    let itemStates: WorkPoolBoardItemState[] | undefined;
+    if (workNeeded.hasDriftCandidate || workNeeded.hasBoundFollowUps) {
       try {
         const snapshot = await provider.listAssignments(
           AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
         );
         assignments = snapshot.assignments;
+        itemStates = snapshot.itemStates;
       } catch (error) {
         if (signal.aborted) return;
         logger.warn(
-          "Could not scan board assignments for pending comment drift; continuing stale alerts",
+          "Could not scan board assignments for work pool maintenance; continuing stale alerts",
           assignmentFailureFields("list_assignments", error),
         );
       }
     }
     signal.throwIfAborted();
-    try {
-      await reconcileStaleWorkPoolCommentWrites(
-        { config, provider, prisma, events, assignments, cursorRef: commentReconcileCursor },
-        signal,
-      );
-    } catch (error) {
-      if (!signal.aborted) {
-        logger.warn(
-          "Work pool stale comment reconciliation failed; will retry",
-          assignmentFailureFields("reconcile_comment_writes", error),
+    if (itemStates?.length) {
+      try {
+        await reconcileWorkPoolItemStates({ config, prisma, jobs, itemStates }, signal);
+      } catch (error) {
+        if (!signal.aborted) {
+          logger.warn(
+            "Work pool item state reconciliation failed; will retry",
+            assignmentFailureFields("reconcile_item_states", error),
+          );
+        }
+      }
+    }
+    if (workNeeded.hasPending) {
+      try {
+        await reconcileStaleWorkPoolCommentWrites(
+          { config, provider, prisma, events, assignments, cursorRef: commentReconcileCursor },
+          signal,
         );
+      } catch (error) {
+        if (!signal.aborted) {
+          logger.warn(
+            "Work pool stale comment reconciliation failed; will retry",
+            assignmentFailureFields("reconcile_comment_writes", error),
+          );
+        }
       }
     }
     return;
@@ -468,12 +812,14 @@ export async function reconcileWorkPoolAssignments(
 
   let projectId: string;
   let assignments: WorkPoolAssignmentCard[];
+  let itemStates: WorkPoolBoardItemState[] | undefined;
   try {
     const snapshot = await scanStep("list_assignments", () =>
       provider.listAssignments(AbortSignal.any([signal, AbortSignal.timeout(120_000)])),
     );
     projectId = snapshot.projectId;
     assignments = snapshot.assignments;
+    itemStates = snapshot.itemStates;
   } catch (error) {
     // Keep >1h stale comment alerts firing even when GitHub assignment scans fail.
     if (!signal.aborted) {
@@ -492,6 +838,21 @@ export async function reconcileWorkPoolAssignments(
     throw error;
   }
   signal.throwIfAborted();
+
+  // Reconcile mirrored item states BEFORE queuing assignment wakes so newly reopened
+  // cards update WorkPoolItemState.isTerminal=false before any wake run launches.
+  if (itemStates?.length) {
+    try {
+      await reconcileWorkPoolItemStates({ config, prisma, jobs, itemStates }, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        logger.warn(
+          "Work pool item state reconciliation failed; will retry",
+          assignmentFailureFields("reconcile_item_states", error),
+        );
+      }
+    }
+  }
 
   if (assignments.length) {
     await runAsSystem("queue work pool assignment wakes in the configured space", async () => {

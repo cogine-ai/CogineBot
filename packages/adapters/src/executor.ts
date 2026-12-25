@@ -176,6 +176,7 @@ import {
   findEffectiveModelDefault,
   findModelCredential,
   hasAbsorbedPeerDeliveries,
+  hasActiveWorkPoolObservationGrant,
   hasRunHistoryGrant,
   historyGrantWhere,
   historyMyChatsAllowed,
@@ -183,6 +184,7 @@ import {
   IsolationError,
   isDatabaseUnavailable,
   isDirectPeerRun,
+  isWorkPoolItemTerminalInTransaction,
   loadRunHistoryMessages,
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
@@ -1482,6 +1484,47 @@ export function createRunExecutor(deps: ExecutorDeps) {
       });
       const claimed = await deps.prisma.$transaction(async (tx) => {
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
+        if (routine.workPoolPoolId && routine.workPoolItemId) {
+          const fresh = await tx.routine.findUnique({
+            where: { id: routine.id },
+            select: {
+              active: true,
+              nextRunAt: true,
+              workPoolPoolId: true,
+              workPoolItemId: true,
+              workPoolObservationGrant: true,
+            },
+          });
+          const guardNow = deps.routineClock?.() ?? new Date();
+          if (
+            fresh?.active &&
+            fresh.nextRunAt?.getTime() === scheduledAt.getTime() &&
+            fresh.workPoolPoolId &&
+            fresh.workPoolItemId &&
+            !hasActiveWorkPoolObservationGrant(fresh.workPoolObservationGrant, guardNow) &&
+            (await isWorkPoolItemTerminalInTransaction(tx, {
+              spaceId: routine.spaceId,
+              poolId: fresh.workPoolPoolId,
+              itemId: fresh.workPoolItemId,
+            }))
+          ) {
+            await tx.routine.updateMany({
+              where: {
+                id: routine.id,
+                active: true,
+                nextRunAt: scheduledAt,
+              },
+              data: {
+                active: false,
+                nextRunAt: null,
+                latestRunId: null,
+                autoCompletedRunId: null,
+                workPoolAutoPausedAt: guardNow,
+              },
+            });
+            return null;
+          }
+        }
         const updated = await tx.routine.updateMany({
           where: {
             id: routine.id,
@@ -1560,6 +1603,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             trigger: "routine",
             routineId: routine.id,
             clientNonce: timerNonce,
+            ...(routine.workPoolPoolId && routine.workPoolItemId
+              ? {
+                  workPoolPoolId: routine.workPoolPoolId,
+                  workPoolItemId: routine.workPoolItemId,
+                }
+              : {}),
             ...routineRunModelPin(current),
           },
         });
@@ -9335,6 +9384,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return linked ? {} : { warning: "Holding saved. The board item could not be linked." };
           }
           if (name === "holding_add") {
+            const explicitBoardItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
             const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
               botId: bot.id,
@@ -9351,6 +9402,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               t3ThreadIds: args.t3ThreadIds,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
+              workPoolPoolId: explicitBoardItemId ? null : run.workPoolPoolId,
+              workPoolItemId: explicitBoardItemId ? null : run.workPoolItemId,
             });
             return finish(
               "item" in created
@@ -9577,6 +9630,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 typeof args.t3ThreadId === "string" && args.t3ThreadId.trim()
                   ? args.t3ThreadId
                   : undefined,
+              workPoolPoolId: run.workPoolPoolId,
+              workPoolItemId: run.workPoolItemId,
             });
             return finish(created);
           }

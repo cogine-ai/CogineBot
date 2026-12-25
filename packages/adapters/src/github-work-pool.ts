@@ -4,6 +4,7 @@ import type { WorkPoolConfig } from "./work-pool-config.js";
 import type {
   WorkPoolAssignmentCard,
   WorkPoolAssignmentReader,
+  WorkPoolBoardItemState,
   WorkPoolComment,
   WorkPoolCommentInput,
   WorkPoolItem,
@@ -460,6 +461,7 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
       } | null;
     };
     const assignments: WorkPoolAssignmentCard[] = [];
+    const itemStates: WorkPoolBoardItemState[] = [];
     const cursors = new Set<string>();
     let cursor: string | null = null;
     let projectId: string | undefined;
@@ -490,15 +492,39 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
         throw new Error("GitHub Project changed during the assignment scan");
       projectId = fields.projectId;
       for (const item of project.items.nodes) {
-        if (!this.belongsToPool(item, fields) || item.stage?.name === this.config.stages.done)
+        if (
+          !item ||
+          item.project?.id !== fields.projectId ||
+          item.project.public !== false ||
+          (item.content?.__typename !== "Issue" && item.content?.__typename !== "DraftIssue")
+        ) {
           continue;
-        const owner = item.owner?.text?.trim();
-        if (!owner || owner.includes(this.#token)) continue;
+        }
+        const stageRaw = item.stage?.name ?? "";
+        const stage = stageRaw && !stageRaw.includes(this.#token) ? stageRaw : "";
+        const stageVersion = item.stage === null ? "" : (fieldVersion(item.stage) ?? undefined);
+        const ownerRaw = item.owner?.text?.trim() ?? "";
+        const owner = ownerRaw && !ownerRaw.includes(this.#token) ? ownerRaw : null;
+        const ownerVersion = fieldVersion(item.owner) ?? undefined;
+        const isClosedIssue = item.content.__typename === "Issue" && item.content.closed === true;
+        const isTerminal =
+          item.isArchived === true || isClosedIssue || stageRaw === this.config.stages.done;
+
+        itemStates.push({
+          itemId: item.id,
+          stage,
+          ...(stageVersion !== undefined ? { stageVersion } : {}),
+          owner,
+          ...(ownerVersion !== undefined ? { ownerVersion } : {}),
+          isTerminal,
+        });
+
+        if (isTerminal || !owner) continue;
         const content = item.content;
         const url =
-          content?.__typename === "Issue" && content.closed === false
+          content.__typename === "Issue" && content.closed === false
             ? content.url
-            : content?.__typename === "DraftIssue" && item.fullDatabaseId
+            : content.__typename === "DraftIssue" && item.fullDatabaseId
               ? `${item.project.url}?pane=issue&itemId=${item.fullDatabaseId}`
               : undefined;
         if (
@@ -506,12 +532,6 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
           !/\s/.test(url) &&
           !url.includes(this.#token)
         ) {
-          const stage =
-            item.stage?.name && !item.stage.name.includes(this.#token)
-              ? item.stage.name
-              : undefined;
-          const stageVersion = item.stage === null ? "" : (fieldVersion(item.stage) ?? undefined);
-          const ownerVersion = fieldVersion(item.owner) ?? undefined;
           assignments.push({
             itemId: item.id,
             owner,
@@ -528,7 +548,7 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
       cursor = hasNextPage ? endCursor : null;
       if (cursor) cursors.add(cursor);
     } while (cursor);
-    return { projectId, assignments };
+    return { projectId, assignments, itemStates };
   }
 
   private async node(itemId: string, signal: AbortSignal) {

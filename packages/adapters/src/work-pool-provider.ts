@@ -102,10 +102,22 @@ export type WorkPoolAssignmentCard = {
   ownerVersion?: string | null;
 };
 
+export type WorkPoolBoardItemState = {
+  itemId: string;
+  stage: string;
+  stageVersion?: string;
+  owner: string | null;
+  ownerVersion?: string | null;
+  isTerminal: boolean;
+  reopenId?: string | null;
+};
+
 export interface WorkPoolAssignmentReader {
-  listAssignments(
-    signal: AbortSignal,
-  ): Promise<{ projectId: string; assignments: WorkPoolAssignmentCard[] }>;
+  listAssignments(signal: AbortSignal): Promise<{
+    projectId: string;
+    assignments: WorkPoolAssignmentCard[];
+    itemStates?: WorkPoolBoardItemState[];
+  }>;
   verifyComment?: WorkPoolProvider["verifyComment"];
 }
 
