@@ -4,13 +4,23 @@ import { readFileSync } from "node:fs";
 import { USAGE_COMMAND } from "@rakazo/core";
 import type { ComponentType, ReactElement } from "react";
 import * as React from "react";
-import { act, memo, useCallback, useEffect, useState } from "react";
+import { act, memo, useCallback, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
 import type { MobileBot } from "./api";
 import { botTag, formatThreadTime } from "./inbox";
 import { retainInboxValue } from "./inbox-retention";
+import { useLocalDay } from "./use-local-day";
+
+const lifecycle = vi.hoisted(() => ({ focused: true, addEventListener: vi.fn() }));
+vi.mock("expo-router", () => ({
+  useFocusEffect: (effect: () => (() => void) | undefined) => {
+    const focused = lifecycle.focused;
+    useEffect(() => (focused ? effect() : undefined), [effect, focused]);
+  },
+}));
+vi.mock("react-native", () => ({ AppState: { addEventListener: lifecycle.addEventListener } }));
 
 const testFileUrl = import.meta.url;
 const source = readFileSync(new URL("../app/index.tsx", testFileUrl), "utf8");
@@ -223,26 +233,23 @@ it.each(["midnight", "focus", "foreground"])(
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 9, 10, 23, 59));
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    let focused = true;
+    lifecycle.focused = true;
     let onAppStateChange: ((state: string) => void) | undefined;
     const remove = vi.fn(() => {
       onAppStateChange = undefined;
     });
+    lifecycle.addEventListener.mockImplementation(
+      (_event: string, listener: (state: string) => void) => {
+        onAppStateChange = listener;
+        return { remove };
+      },
+    );
     const action = vi.fn();
     const scope = {
       React,
       memo,
       useCallback,
-      useState,
-      useFocusEffect: (effect: () => (() => void) | undefined) => {
-        useEffect(() => (focused ? effect() : undefined), [effect, focused]);
-      },
-      AppState: {
-        addEventListener: (_event: string, listener: (state: string) => void) => {
-          onAppStateChange = listener;
-          return { remove };
-        },
-      },
+      useLocalDay,
       useI18n: () => ({ t: (text: string) => text }),
       previewSnippet: (text: string) => text,
       formatThreadTime,
@@ -285,7 +292,7 @@ it.each(["midnight", "focus", "foreground"])(
       source.indexOf("function createHomeStyles()"),
     );
     const daySource = source.slice(
-      source.indexOf("  const [day, setDay]"),
+      source.indexOf("  const day = useLocalDay()"),
       source.indexOf("  const [bots, setBots]"),
     );
     const listSource = source.slice(
@@ -317,7 +324,7 @@ it.each(["midnight", "focus", "foreground"])(
       const weekday = formatThreadTime(sixDaysAgo);
       expect(labels()).toEqual(["12:30", "12:30", weekday, weekday]);
       if (trigger === "focus") {
-        focused = false;
+        lifecycle.focused = false;
         act(() => root.render(<List items={items} />));
         expect(onAppStateChange).toBeUndefined();
         expect(vi.getTimerCount()).toBe(0);
@@ -330,7 +337,7 @@ it.each(["midnight", "focus", "foreground"])(
         act(() => {
           if (trigger === "foreground") onAppStateChange?.("active");
           else {
-            focused = true;
+            lifecycle.focused = true;
             root.render(<List items={items} />);
           }
         });
