@@ -1336,6 +1336,8 @@ export const AgentConnectionRequestVersionSchema = z.number().int().positive().m
 
 export const MessagingAgentConnectionSchema = z.object({
   id: Id,
+  /** The caller's Bot. Clients can omit unscoped rows from older servers. */
+  botId: Id.optional(),
   requestVersion: AgentConnectionRequestVersionSchema,
   peerBotName: z.string(),
   peerOwnerLabel: z.string(),

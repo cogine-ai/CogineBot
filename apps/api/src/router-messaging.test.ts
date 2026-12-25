@@ -567,6 +567,7 @@ describe("messaging.connections", () => {
       json: [
         {
           id: "ac-1",
+          botId: "bot-1",
           requestVersion: 1,
           peerBotName: "Helper",
           peerOwnerLabel: "Bob",
@@ -585,6 +586,7 @@ describe("messaging.connections", () => {
     await expect(response.json()).resolves.toEqual({
       json: [
         expect.objectContaining({
+          botId: "bot-1",
           peerBotName: "agent",
           peerOwnerLabel: "owner",
           requestVersion: 1,

@@ -258,6 +258,11 @@ export default function Integrations() {
   );
   const renderedApps = catalogApps.slice(0, visibleCount);
   const showMcp = t("MCP servers").toLowerCase().includes(query.trim().toLowerCase());
+  const messagingTarget = cacheScope.current;
+  const showMessaging =
+    !!messagingTarget &&
+    isIntegrationsScopeCurrent(messagingTarget) &&
+    t("External messaging").toLowerCase().includes(query.trim().toLowerCase());
 
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
@@ -1370,6 +1375,24 @@ export default function Integrations() {
                 onPress={() => router.push("/(settings)/mcp")}
               />
             ) : null}
+            {showMessaging && messagingTarget ? (
+              <SettingsRow
+                title={t("External messaging")}
+                accessibilityRole="button"
+                accessibilityLabel={t("External messaging")}
+                chevron="right"
+                onPress={() => {
+                  if (
+                    isIntegrationsScopeCurrent(messagingTarget) &&
+                    cacheScope.current?.spaceId === messagingTarget.spaceId
+                  )
+                    router.push({
+                      pathname: "/messaging",
+                      params: { spaceId: messagingTarget.spaceId },
+                    });
+                }}
+              />
+            ) : null}
             {slackTarget && isMobileScopeCurrent(slackTarget.scope) ? (
               <SettingsRow
                 title={t("Slack workspaces")}
@@ -1484,7 +1507,7 @@ export default function Integrations() {
             {catalogReady &&
             catalog.length > 0 &&
             !catalogApps.length &&
-            !(showMcp && query.trim()) ? (
+            !((showMcp || showMessaging) && query.trim()) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>

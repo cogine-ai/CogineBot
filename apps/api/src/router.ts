@@ -2602,10 +2602,12 @@ async function messagingConnectionDto(
   },
 ) {
   const incoming = myBotIds.has(connection.targetBotId);
+  const botId = incoming ? connection.targetBotId : connection.requesterBotId;
   // The target's identity stays opaque until they approve (mirrors connect_agent).
   if (!incoming && connection.status !== "approved") {
     return {
       id: connection.id,
+      botId,
       requestVersion: connection.requestVersion,
       peerBotName: "agent",
       peerOwnerLabel: "owner",
@@ -2638,6 +2640,7 @@ async function messagingConnectionDto(
     : null;
   return {
     id: connection.id,
+    botId,
     requestVersion: connection.requestVersion,
     peerBotName: peerBot?.name ?? "agent",
     peerOwnerLabel: peerOwner?.name.trim().split(/\s+/)[0] || "owner",

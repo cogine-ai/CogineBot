@@ -10,6 +10,7 @@ const settingsScreens = new Set([
   "change-password",
   "integration-setup",
   "integrations",
+  "messaging",
   "slack-workspaces",
   "models",
   "approvals",
