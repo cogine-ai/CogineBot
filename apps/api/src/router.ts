@@ -768,10 +768,15 @@ export function createRouter(deps: RouterDeps) {
         persistMemoryProviderConfig(deps, context.actor, input),
       ),
       setDefaultScope: authed.memory.setDefaultScope.handler(async ({ context, input }) =>
-        updateMemoryProviderDefaultScope(deps, context.actor, input.defaultMemoryScope),
+        updateMemoryProviderDefaultScope(
+          deps,
+          context.actor,
+          input.defaultMemoryScope,
+          input.expectedUpdatedAt,
+        ),
       ),
-      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context }) =>
-        disconnectMemoryProvider(deps, context.actor),
+      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context, input }) =>
+        disconnectMemoryProvider(deps, context.actor, input?.expectedUpdatedAt),
       ),
     },
     routines: createRoutineRoutes(bindings),

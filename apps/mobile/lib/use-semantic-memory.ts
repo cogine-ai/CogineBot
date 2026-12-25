@@ -8,6 +8,25 @@ import { useSpaceSettings } from "./space-settings";
 
 type Failure = "load" | "stale" | "connect" | "save" | "disconnect" | "unconfirmed";
 
+type SavePhase = "preflight" | "write" | "readback";
+
+function saveFailure(phase: SavePhase, cause: unknown, change: MemoryChange): Failure {
+  if (phase === "preflight") return "load";
+  if (phase === "readback") return "unconfirmed";
+  const status = cause instanceof Error && "status" in cause ? cause.status : undefined;
+  if (status === 409) return "stale";
+  // A timeout or gateway error may precede a successful commit.
+  if (
+    typeof status !== "number" ||
+    status < 400 ||
+    status >= 500 ||
+    status === 408 ||
+    status === 499
+  )
+    return "unconfirmed";
+  return change.kind === "connect" || change.kind === "disconnect" ? change.kind : "save";
+}
+
 function applied(page: MemoryPage, change: MemoryChange): boolean {
   switch (change.kind) {
     case "bot":
@@ -85,7 +104,7 @@ export function useSemanticMemory(spaceId: string) {
     writing.current = true;
     setBusy(true);
     setError(undefined);
-    let sent = false;
+    let phase: SavePhase = "preflight";
     try {
       const latest = await read();
       if (!current()) return;
@@ -95,32 +114,37 @@ export function useSemanticMemory(spaceId: string) {
         setError("stale");
         return;
       }
-      sent = true;
+      phase = "write";
       switch (change.kind) {
         case "connect":
           await rpc("memory/connectProvider", {
             provider: change.provider,
             ...change.draft,
             defaultMemoryScope: change.value,
+            expectedUpdatedAt: null,
           });
           break;
         case "disconnect":
-          await rpc("memory/disconnectProvider");
+          await rpc("memory/disconnectProvider", { expectedUpdatedAt: latest.config?.updatedAt });
           break;
         case "default":
-          await rpc("memory/setDefaultScope", { defaultMemoryScope: change.value });
+          await rpc("memory/setDefaultScope", {
+            defaultMemoryScope: change.value,
+            expectedUpdatedAt: latest.config?.updatedAt,
+          });
           break;
         case "bot":
           await rpc("bots/update", { botId: change.botId, memoryScope: change.value });
           break;
       }
       if (!current()) return;
+      phase = "readback";
       const next = await read();
       if (!current()) return;
       shown.current = next;
       setPage(next);
       if (!applied(next, change)) setError("unconfirmed");
-    } catch {
+    } catch (cause) {
       if (!current()) return;
       // A lost response may still have committed. Never echo provider errors or retry a write.
       try {
@@ -128,20 +152,12 @@ export function useSemanticMemory(spaceId: string) {
         if (!current()) return;
         shown.current = next;
         setPage(next);
-        setError(
-          sent && applied(next, change)
-            ? "unconfirmed"
-            : !sent
-              ? "load"
-              : change.kind === "connect" || change.kind === "disconnect"
-                ? change.kind
-                : "save",
-        );
+        setError(saveFailure(phase, cause, change));
       } catch {
         if (!current()) return;
         shown.current = undefined;
         setPage(undefined);
-        setError(sent ? "unconfirmed" : "load");
+        setError(phase === "preflight" ? "load" : "unconfirmed");
       }
     } finally {
       writing.current = false;
