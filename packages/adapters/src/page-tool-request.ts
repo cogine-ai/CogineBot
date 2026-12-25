@@ -6,6 +6,7 @@ import {
   PageTitleSchema,
 } from "@rakazo/contracts";
 import { containsSecret, redactSecrets } from "@rakazo/core";
+import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
 import { z } from "zod";
 
 export const SAVE_PAGE_TOOL = "save_page";
@@ -17,7 +18,27 @@ const pageSourceString = z
   .string()
   .refine((text) => pageUnicode(text) && Buffer.byteLength(text, "utf8") <= PAGE_SOURCE_MAX_BYTES);
 const blank = z.string().refine((text) => text.trim().length === 0 && pageUnicode(text));
+
+// A shared page is compiled before and after storage in JSONB, which can reorder keys.
+export function parsePageData(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length)
+    return undefined;
+  try {
+    const serialized = stableJsonValue(value);
+    if (Buffer.byteLength(serialized, "utf8") > PAGE_SOURCE_MAX_BYTES) return undefined;
+    // Check decoded keys and values too. JSON escapes can hide invalid database text.
+    return JSON.parse(serialized, (key, item) => {
+      if (!pageUnicode(key) || (typeof item === "string" && !pageUnicode(item)))
+        throw new Error("Invalid Page data.");
+      return item;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 const requestSchema = z.strictObject({
+  data: z.custom<Record<string, unknown>>((value) => !!parsePageData(value)).nullish(),
   help: z.boolean().nullish(),
   list: z.boolean().nullish(),
   pageId: z.union([PageInputIdSchema.refine(pageUnicode), blank]).nullish(),
@@ -54,8 +75,8 @@ export function preparePageToolRequest(
   const checked = requestSchema.safeParse(args);
   if (!checked.success)
     return reject("Invalid Page arguments. Check the field types and the Page source size.");
-  const { help, list, pageId, source, edits, title } = checked.data;
-  if (containsSecret([pageId, source, edits], secrets)) {
+  const { help, list, pageId, source, edits, title, data } = checked.data;
+  if (containsSecret([pageId, source, edits, data], secrets)) {
     return { ok: false, result: pageToolSecretError() };
   }
 
@@ -67,6 +88,9 @@ export function preparePageToolRequest(
         .replace(/[\uD800-\uDBFF]$/u, "")
     : title;
   const prepared = safeTitle === title ? args : { ...args, title: safeTitle };
+  if (data && (help || list || source?.trim() || (Array.isArray(edits) && edits.length)))
+    return reject("Send data with pageId, without help, list, source or edits.");
+  if (data && !pageId?.trim()) return reject("data needs the pageId of the page to refresh.");
   if (help && list) return reject("Send either help or list, not both.");
   if (help) return { ok: true, args: prepared, mode: "help" };
 
@@ -84,7 +108,7 @@ export function preparePageToolRequest(
     if (!writingSource) return reject("A new page needs source.");
     if (!titleValue) return reject("A new page needs a title.");
   }
-  const mode = writingSource || writingEdits || titleValue ? "write" : "read";
+  const mode = writingSource || writingEdits || data || titleValue ? "write" : "read";
   return { ok: true, args: prepared, mode };
 }
 

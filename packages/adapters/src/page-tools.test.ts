@@ -78,7 +78,14 @@ function context(
   const ctx = {
     deps: { prisma },
     effect: pending.effect,
-    run: { id: "run-1", spaceId: "space-1", userId: "user-1", threadId: "t-1", trigger: "user" },
+    run: {
+      id: "run-1",
+      spaceId: "space-1",
+      userId: "user-1",
+      threadId: "t-1",
+      trigger: "user",
+      createdAt: new Date("2026-02-01T00:00:00Z"),
+    },
     bot: { id: "bot-1" },
     thread: { groupId: null },
     secrets,
@@ -372,6 +379,53 @@ describe("save_page", () => {
     expect(page.updateMany).not.toHaveBeenCalled();
     expect(pageVersion.create).not.toHaveBeenCalled();
     expect(writeCard).not.toHaveBeenCalled();
+  });
+
+  it("validates data before creating a receipt, even for keys or deeply nested values", () => {
+    const pageId = "page-1";
+    const data = { sales: [1] };
+    expect(preparePageToolRequest({ pageId, data }, [])).toMatchObject({ ok: true, mode: "write" });
+    for (const args of [
+      { data },
+      { pageId, data, edits: [{ find: "a", replace: "b" }] },
+      { pageId, data, source: "a" },
+      { pageId, data, list: true },
+      { pageId, data, help: true },
+      { pageId, data: {} },
+      { pageId, data: [1] },
+      { pageId, data: { sales: [{ value: Number.NaN }] } },
+      { pageId, data: { sales: [{ value: "\0" }] } },
+      { pageId, data: { sales: [{ "\ud800": 1 }] } },
+      { pageId, data: { sales: ["sensitive-value"] } },
+      { pageId, data: { "sensitive-value": 1 } },
+    ]) {
+      const prepared = preparePageToolRequest(args, ["sensitive-value"]);
+      expect(prepared).toMatchObject({ ok: false, result: { unchanged: true } });
+      expect(JSON.stringify(prepared)).not.toContain("sensitive-value");
+    }
+  });
+
+  it("binds approval to the same snapshot after JSONB key reordering and saves it once", async () => {
+    const previous = `/* page-sources\n{"sales":{"snapshot":1},"stock":{"snapshot":5}}\n*/\n${source("Weekly")}`;
+    const { ctx, pageVersion } = linkedPage(previous);
+    const args = { pageId: "page-1", data: { sales: { units: 9, cost: 3 } } };
+    const request = await prepareLinkedUpdate(ctx, args);
+    expect(request.detail).toContain('"units":9');
+    expect(request.detail).toContain(ctx.run.createdAt.toISOString());
+    expect(pageVersion.create).not.toHaveBeenCalled();
+    const replay = { pageId: args.pageId, data: { sales: { cost: 3, units: 9 } } };
+    ctx.approvedSharedPageRequest = { ...request, args: replay };
+    newPageCalls.get(ctx)!(ctx.approvedSharedPageRequest);
+    await savePageFromTool(ctx, replay);
+    await savePageFromTool(ctx, replay);
+    expect(pageVersion.create).toHaveBeenCalledTimes(1);
+    expect(pageVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          source: expect.stringContaining('"snapshot":{"cost":3,"units":9}'),
+        }),
+      }),
+    );
   });
 
   it("shows the exact changed text and before/after title with visible control characters", async () => {
