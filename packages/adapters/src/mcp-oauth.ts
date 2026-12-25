@@ -27,6 +27,7 @@ import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { McpStdioOAuthClient } from "@rakazo/contracts";
 import {
   isLocalMcpHost,
+  MCP_MOBILE_STATE_PREFIX,
   McpStdioFilesSchema,
   McpStdioOAuthClientSchema,
   sameMcpEndpoint,
@@ -551,6 +552,9 @@ type Pending = {
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_PENDING_SESSIONS = 100;
 const STDIO_OAUTH_STATE_PREFIX = "stdio-";
+function mcpOAuthState(mobile?: boolean): string {
+  return (mobile ? MCP_MOBILE_STATE_PREFIX : "") + randomUUID();
+}
 const STDIO_OAUTH_TIMEOUT_MS = 15_000;
 
 // Older sessions carry no proof of the configuration that started them.
@@ -974,6 +978,7 @@ export class McpOAuthBroker {
   }
 
   async begin(input: {
+    mobile?: boolean;
     serverId: string;
     spaceId: string;
     userId: string;
@@ -1010,7 +1015,7 @@ export class McpOAuthBroker {
     }
     if (server.transport === "stdio") return this.beginStdio(server, input);
     if (!server.endpoint) throw new Error("MCP server endpoint is required for OAuth");
-    const sessionId = randomUUID();
+    const sessionId = mcpOAuthState(input.mobile);
     const context = { spaceId: input.spaceId, userId: input.userId };
     const loaded = await this.loadMaterial(server, context);
     let authorizationUrl: URL | undefined;
@@ -1114,7 +1119,7 @@ export class McpOAuthBroker {
 
   private async beginStdio(
     server: ServerRef & { revision: number },
-    input: ActorRef & { redirectUri: string },
+    input: ActorRef & { redirectUri: string; mobile?: boolean },
   ): Promise<
     | { status: "authorization_required"; sessionId: string; authorizationUrl: string }
     | { status: "already_connected" }
@@ -1129,7 +1134,7 @@ export class McpOAuthBroker {
     if (hasBoundStdioGrant(material) && (expiresAt === undefined || Date.now() < expiresAt)) {
       return { status: "already_connected" };
     }
-    const sessionId = `${STDIO_OAUTH_STATE_PREFIX}${randomUUID()}`;
+    const sessionId = `${STDIO_OAUTH_STATE_PREFIX}${mcpOAuthState(input.mobile)}`;
     const deadline = AbortSignal.timeout(STDIO_OAUTH_TIMEOUT_MS);
     const network = oauthFetch(
       client.authorizationServer,
@@ -1191,6 +1196,14 @@ export class McpOAuthBroker {
       sessionId,
       authorizationUrl: started.authorizationUrl,
     };
+  }
+
+  /** Abandon exactly one attempt without disconnecting an existing grant. */
+  async cancel({ sessionId, userId, spaceId }: ActorRef & { sessionId: string }): Promise<void> {
+    await this.prisma.mcpOAuthSession.deleteMany({ where: { id: sessionId, userId, spaceId } });
+    const pending = this.pending.get(sessionId);
+    if (pending?.userId === userId && pending.spaceId === spaceId)
+      this.discardPending(sessionId, pending);
   }
 
   async complete(input: {

@@ -257,6 +257,7 @@ export default function Integrations() {
     (app) => catalogFilter === "all" || connectionAppSummary(app, connections).isConnected,
   );
   const renderedApps = catalogApps.slice(0, visibleCount);
+  const showMcp = t("MCP servers").toLowerCase().includes(query.trim().toLowerCase());
 
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
@@ -1358,25 +1359,36 @@ export default function Integrations() {
           />
         ) : null}
 
-        {!detailItem && slackTarget && isMobileScopeCurrent(slackTarget.scope) ? (
+        {!detailItem ? (
           <SettingsGroup>
-            <SettingsRow
-              title={t("Slack workspaces")}
-              accessibilityRole="button"
-              accessibilityLabel={t("Slack workspaces")}
-              chevron="right"
-              onPress={() => {
-                if (
-                  isMobileScopeCurrent(slackTarget.scope) &&
-                  cacheScope.current?.spaceId === slackTarget.spaceId
-                ) {
-                  router.push({
-                    pathname: "/slack-workspaces",
-                    params: { spaceId: slackTarget.spaceId },
-                  });
-                }
-              }}
-            />
+            {showMcp ? (
+              <SettingsRow
+                title={t("MCP servers")}
+                accessibilityRole="button"
+                accessibilityLabel={t("MCP servers")}
+                chevron="right"
+                onPress={() => router.push("/(settings)/mcp")}
+              />
+            ) : null}
+            {slackTarget && isMobileScopeCurrent(slackTarget.scope) ? (
+              <SettingsRow
+                title={t("Slack workspaces")}
+                accessibilityRole="button"
+                accessibilityLabel={t("Slack workspaces")}
+                chevron="right"
+                onPress={() => {
+                  if (
+                    isMobileScopeCurrent(slackTarget.scope) &&
+                    cacheScope.current?.spaceId === slackTarget.spaceId
+                  ) {
+                    router.push({
+                      pathname: "/slack-workspaces",
+                      params: { spaceId: slackTarget.spaceId },
+                    });
+                  }
+                }}
+              />
+            ) : null}
           </SettingsGroup>
         ) : null}
         {!detailItem && slackError ? (
@@ -1469,7 +1481,10 @@ export default function Integrations() {
             <View style={catalogColumns === 2 ? styles.catalogGrid : styles.catalogStack}>
               {renderedApps.filter((app) => !app.firstParty).map(renderCatalogTile)}
             </View>
-            {catalogReady && catalog.length > 0 && !catalogApps.length ? (
+            {catalogReady &&
+            catalog.length > 0 &&
+            !catalogApps.length &&
+            !(showMcp && query.trim()) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>
@@ -1503,11 +1518,6 @@ export default function Integrations() {
                   prominence="secondary"
                   onPress={() => router.push("/(settings)/plugins")}
                 />
-                <NativeActionButton
-                  label={t("MCP servers")}
-                  prominence="secondary"
-                  onPress={() => router.push("/(settings)/mcp")}
-                />
                 <View style={styles.accountActions}>
                   {(["mcp", "api", "graphql", "executor", "treg"] as const).map((kind) => (
                     <NativeActionButton
@@ -1518,7 +1528,7 @@ export default function Integrations() {
                           : kind === "executor"
                             ? t("Add Executor")
                             : kind === "mcp"
-                              ? t("Add MCP server")
+                              ? t("Add MCP tool source")
                               : kind === "graphql"
                                 ? t("Add GraphQL")
                                 : t("Add OpenAPI")

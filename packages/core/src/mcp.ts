@@ -1,3 +1,5 @@
+import type { McpServerConfigInput, McpTransport } from "@rakazo/contracts";
+
 const MAX_MCP_SLUG_LENGTH = 64;
 
 function fnv1aHex(input: string): string {
@@ -29,4 +31,43 @@ export function deriveMcpSlug(name: string): string {
     return `${prefix}-${suffix}`;
   }
   return ascii || `mcp-${Date.now()}`;
+}
+
+// Both clients send exactly the active transport's credentials. The legacy
+// combined web form can provide both a bearer token and a custom header.
+export function mcpServerConfig(input: {
+  name: string;
+  transport: McpTransport;
+  endpoint: string;
+  command: string;
+  args: string;
+  secret?: string;
+  headerName?: string;
+  headerValue?: string;
+  verbatimResults: boolean;
+}): McpServerConfigInput {
+  const common = {
+    name: input.name.trim(),
+    slug: deriveMcpSlug(input.name),
+    description: "",
+    enabled: true,
+    verbatimResults: input.verbatimResults,
+    ...(input.secret ? { secret: input.secret } : {}),
+  };
+  if (input.transport === "stdio")
+    return {
+      ...common,
+      transport: input.transport,
+      command: input.command.trim(),
+      args: input.args.split(/\s+/).filter(Boolean),
+      env: {},
+    };
+  return {
+    ...common,
+    transport: input.transport,
+    endpoint: input.endpoint.trim(),
+    headers: input.headerValue?.trim()
+      ? { [input.headerName?.trim() || "Authorization"]: input.headerValue.trim() }
+      : {},
+  };
 }
