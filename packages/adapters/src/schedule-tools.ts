@@ -308,6 +308,9 @@ export async function createScheduleFromTool(
     schedule: Record<string, unknown>;
     /** The T3 thread of the delegated task this check follows; one waiting check per task. */
     t3ThreadId?: string;
+    /** Server-owned work pool card binding inherited from the active run. Never LLM-supplied. */
+    workPoolPoolId?: string | null;
+    workPoolItemId?: string | null;
   },
 ) {
   const name = input.name.trim();
@@ -372,6 +375,12 @@ export async function createScheduleFromTool(
                 : null,
               groupScoped: input.groupScoped,
               ...(t3ThreadId ? { t3ThreadId } : {}),
+              ...(input.workPoolPoolId && input.workPoolItemId
+                ? {
+                    workPoolPoolId: input.workPoolPoolId,
+                    workPoolItemId: input.workPoolItemId,
+                  }
+                : {}),
             },
           }),
         };
@@ -656,6 +665,7 @@ export async function updateScheduleFromTool(
                 }
               : {}),
             ...(patch.changed ? patch.data : {}),
+            ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
             ...(patch.changed || input.active === false
               ? { latestRunId: null, autoCompletedRunId: null }
               : {}),

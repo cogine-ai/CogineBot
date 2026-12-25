@@ -1,9 +1,10 @@
 import type { PageDetail } from "@rakazo/contracts";
+import { canOfferPageRoutine } from "@rakazo/contracts";
 import { tokensForAppearance } from "@rakazo/ui-tokens";
 import { uuid } from "expo-modules-core";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, AppState, Platform, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeActionButton } from "../components/native-action-button";
 import { PageFrame } from "../components/pages/page-frame";
@@ -18,7 +19,10 @@ import {
   getPageReplyChat,
   offerPageReply,
   offerPageShareView,
+  pageReadFailure,
   pageScopeKey,
+  previewPageRoutine,
+  runPageRoutine,
   subscribePageScope,
 } from "../lib/pages";
 
@@ -53,12 +57,14 @@ export default function PageScreen() {
     state.scope === documentKey ? state : { status: "loading", scope: documentKey };
   const currentPage = useRef<Loaded | null>(null);
   const drawnPage = useRef<symbol | null>(null);
+  const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
   useLayoutEffect(() => {
     currentPage.current = loaded;
     return () => {
       currentPage.current = null;
       drawnPage.current = null;
+      routineRequest.current = null;
     };
   }, [loaded]);
   // iOS keeps the native glass button as it is; Android's bordered button becomes a card circle.
@@ -100,7 +106,7 @@ export default function PageScreen() {
           page.code,
           theme,
           t("This page couldn't be shown."),
-          { reply: true, lang: locale },
+          { reply: true, runRoutine: canOfferPageRoutine(page), lang: locale },
         ).catch(() => null);
         if (!interactive || !active || scope !== pageScopeKey()) return;
         setLoaded((previous) =>
@@ -132,6 +138,10 @@ export default function PageScreen() {
       text,
       page: { id: page.id, title: page.title },
     });
+    openChat(chat);
+  }
+
+  function openChat(chat: NonNullable<Awaited<ReturnType<typeof getPageReplyChat>>>) {
     const state = navigation.getState();
     const below = state?.routes[state.index - 1];
     const params = below?.params as Record<string, unknown> | undefined;
@@ -143,6 +153,69 @@ export default function PageScreen() {
       router.back();
     } else {
       router.replace({ pathname: chat.pathname, params: { [chat.key]: chat.threadKey } });
+    }
+  }
+
+  async function offerRoutine(routineId: string) {
+    if (loaded.status !== "ready" || !loaded.chat || routineRequest.current) return;
+    const { page, chat, drawKey } = loaded;
+    const current = () =>
+      currentPage.current === loaded &&
+      drawnPage.current === drawKey &&
+      scope === pageScopeKey() &&
+      navigation.isFocused() &&
+      AppState.currentState === "active";
+    if (!current() || !canOfferPageRoutine(page)) return;
+    const request = Symbol();
+    routineRequest.current = request;
+    const release = () => {
+      if (routineRequest.current === request) routineRequest.current = null;
+    };
+    const failed = (error: unknown) => {
+      release();
+      if (!current()) return;
+      const stale =
+        pageReadFailure(error) === "deleted" || (error as { code?: string })?.code === "CONFLICT";
+      Alert.alert(
+        stale ? t("This routine changed or is no longer available.") : t("Could not run routine"),
+      );
+    };
+    const input = { pageId: page.id, version: page.version, routineId };
+    try {
+      const { name, botName, prompt, revision } = await previewPageRoutine(input, current);
+      if (!current()) return release();
+      Alert.alert(
+        `${name} · ${botName}`,
+        prompt,
+        [
+          { text: t("Cancel"), style: "cancel", onPress: release },
+          {
+            text: t("Run once"),
+            onPress: async () => {
+              if (!current() || routineRequest.current !== request) return release();
+              try {
+                await runPageRoutine({ ...input, revision }, current);
+                release();
+                if (current())
+                  Alert.alert(t("Routine queued"), name, [
+                    { text: t("Done"), style: "cancel" },
+                    {
+                      text: t("View chat"),
+                      onPress: () => {
+                        if (current()) openChat(chat);
+                      },
+                    },
+                  ]);
+              } catch (error) {
+                failed(error);
+              }
+            },
+          },
+        ],
+        { cancelable: true, onDismiss: release },
+      );
+    } catch (error) {
+      failed(error);
     }
   }
 
@@ -178,6 +251,7 @@ export default function PageScreen() {
               }
             }}
             onReply={loaded.chat ? offerReply : undefined}
+            onRoutine={loaded.chat && canOfferPageRoutine(loaded.page) ? offerRoutine : undefined}
           />
         </View>
       ) : loaded.status === "error" ? (

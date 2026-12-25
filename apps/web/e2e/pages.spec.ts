@@ -135,6 +135,72 @@ async function seedPage(
   }
 }
 
+test("a private Page asks once before running the saved routine in its chat", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `page-routine-${Date.now()}@example.test`, "password12", "Page Owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Inventory overview";
+  const name = "Weekly stock report";
+  const longName = `Inventory_${"SKU".repeat(16)}`;
+  const prompt = "List any products that need restocking in this chat.";
+  const routine = await rpc<{ id: string }>(page, "routines/create", {
+    botId,
+    name: longName,
+    prompt,
+    active: true,
+    crons: ["0 9 * * 1"],
+  });
+  const source = `export default function Inventory() {
+    return <Page title="${title}">
+      <Metrics metrics={[{ label: "In stock", value: "142" }, { label: "Low stock", value: "8" }]} />
+      <RunRoutineButton label="Refresh report" routineId="${routine.id}" variant="primary" />
+    </Page>;
+  }`;
+  const pageId = await seedPage(
+    page,
+    { botId },
+    { title, source, reply: "Here is the inventory." },
+  );
+  const button = () => pageFrame(page, title).getByRole("button", { name: "Refresh report" });
+  const starts: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/rpc/routines/runFromPage"))
+      starts.push(request.postDataJSON().json);
+  });
+  await expect(button()).toBeDisabled();
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const dialog = page.getByRole("alertdialog");
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await button().click();
+  await expect(dialog.getByRole("heading", { name: longName })).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(starts).toHaveLength(0);
+  if (viewport) await page.setViewportSize(viewport);
+  await rpc(page, "routines/update", { routineId: routine.id, name });
+  await button().click();
+  await expect(dialog.getByRole("heading", { name })).toBeVisible();
+  await expect(dialog).toContainText(prompt);
+  await captureScreenshot(page, testInfo, "page-routine-confirm");
+  await dialog.getByRole("button", { name: "Run once" }).click();
+  await expect(dialog).toContainText("Routine queued");
+  expect(starts).toEqual([
+    { pageId, version: 1, routineId: routine.id, revision: expect.any(String) },
+  ]);
+  await captureScreenshot(page, testInfo, "page-routine-queued");
+  await dialog.getByRole("button", { name: "View chat" }).click();
+  await expect(page.getByTestId("page-view")).toHaveCount(0);
+  await expect(page.getByTestId("message-bot-bubble").last()).toContainText(prompt);
+  expect(activeBotId(page)).toBe(botId);
+});
+
 test("the chat tool creates and updates a private Page", async ({ page }, testInfo) => {
   await signup(page, `page-tool-${Date.now()}@example.test`, "password12", "Page Tool");
   await completeOnboarding(page);
@@ -187,7 +253,7 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
   await completeOnboarding(page);
   const title = "Weekly stock plan";
   const source = `export default function Stock() {
-    return <Page title="${title}"><Text>Stock on hand: 14</Text><ReplyButton label="Ask about stock" reply="How much stock is available?" /></Page>;
+    return <Page title="${title}"><Text>Stock on hand: 14</Text><ReplyButton label="Ask about stock" reply="How much stock is available?" /><RunRoutineButton label="Check stock" routineId="stock-check" /></Page>;
   }`;
   const pageId = await seedPage(
     page,
@@ -270,9 +336,9 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
       window.print = () => document.documentElement.setAttribute("data-printed", "true");
     });
     const publicRead = outside.waitForResponse((response) => isPublicRead(response.url()));
-    const document = await outside.goto(shareUrl);
+    const documentResponse = await outside.goto(shareUrl);
     const data = await publicRead;
-    for (const response of [document!, data]) {
+    for (const response of [documentResponse!, data]) {
       expect(response.headers()).toMatchObject({
         "cache-control": "no-store",
         "referrer-policy": "no-referrer",
@@ -286,6 +352,9 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
       "version",
     ]);
     await expect(pageFrame(outside, title).getByText("Stock on hand: 14")).toBeVisible();
+    await expect(
+      pageFrame(outside, title).getByRole("button", { name: "Check stock" }),
+    ).toBeDisabled();
     await expect(
       pageFrame(outside, title).getByRole("button", { name: "Ask about stock" }),
     ).toBeDisabled();

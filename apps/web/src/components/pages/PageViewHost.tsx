@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { Bot, Group } from "@rakazo/contracts";
+import { canOfferPageRoutine } from "@rakazo/contracts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -79,12 +80,14 @@ function OpenPage({
     if (shareFromLibrary) next.set(PAGE_SHARE_PARAM, "1");
     navigate({ pathname: target, search: next.toString() }, { replace: true });
   }, [target, available, matches, pages, navigate, pageId, shareFromLibrary]);
+  const routinePage = canReply && data && canOfferPageRoutine(data) ? data : undefined;
   const viewer = usePageDocument(
     data?.code,
     sheet ? "background" : "card",
     canReply,
     canReply ? 72 : 0,
     data && JSON.stringify([data.id, data.version]),
+    !!routinePage,
   );
   const rename = usePrivatePageMutation(
     (input: { pageId: string; title: string }) => pages.store.client.pages.rename(input),
@@ -137,6 +140,7 @@ function OpenPage({
       returnFocus={pages.session.restoreFocus}
       composer={canReply ? <div ref={setDock} /> : undefined}
       onReply={canReply ? reply : undefined}
+      routinePage={routinePage}
       renameError={rename.isError ? t`Could not rename this page. Try again.` : null}
       onRename={!data || rename.isPending ? undefined : (title) => rename.mutate({ pageId, title })}
       share={

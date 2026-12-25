@@ -3,6 +3,7 @@ import {
   pageCopyRequest,
   pageLinkRequest,
   pageReplyText,
+  pageRoutineRequest,
   SANDBOXED_PAGE_CSP,
   withSandboxedPageCsp,
 } from "@rakazo/core";
@@ -63,6 +64,9 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
     } else if (message.type === "rakazo-page:reply" && typeof message.text === "string" &&
         message.text.length <= 300) {
       action = { type: message.type, text: message.text };
+    } else if (message.type === "rakazo-page:run-routine" && typeof message.routineId === "string" &&
+        message.routineId.length <= 128) {
+      action = { type: message.type, routineId: message.routineId };
     } else if (message.type === "rakazo-page:copy" && typeof message.id === "string" &&
         message.id.length > 0 && message.id.length <= 64 && typeof message.text === "string" &&
         message.text.length <= ${PAGE_COPY_MAX_LENGTH}) {
@@ -110,6 +114,7 @@ type NativePageMessage =
   | { kind: "drawn"; drawn: boolean }
   | { kind: "copy"; id: string; text: string }
   | { kind: "link"; url: string }
+  | { kind: "routine"; routineId: string }
   | { kind: "reply"; text: string };
 
 export function readNativePageMessage(data: string, instance: string): NativePageMessage | null {
@@ -130,6 +135,8 @@ export function readNativePageMessage(data: string, instance: string): NativePag
   if (copy) return { kind: "copy", ...copy };
   const url = pageLinkRequest(message);
   if (url) return { kind: "link", url };
+  const routineId = pageRoutineRequest(message);
+  if (routineId) return { kind: "routine", routineId };
   const reply = message as { type?: unknown; text?: unknown } | null;
   const text = reply?.type === "rakazo-page:reply" ? pageReplyText(reply.text) : null;
   return text ? { kind: "reply", text } : null;

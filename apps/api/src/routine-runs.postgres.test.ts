@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type {
   Actor,
   Bot,
+  PageRoutinePreview,
   Routine,
   RoutineHistory,
   RoutineRunCursor,
@@ -23,7 +24,7 @@ const describePostgres =
     : describe.skip;
 const origin = "http://127.0.0.1:5173";
 
-describePostgres("routine failure history HTTP acceptance", () => {
+describePostgres("routine runs and history HTTP acceptance", () => {
   let database: ReturnType<typeof createDb>;
   let handles: Awaited<ReturnType<typeof createApp>>;
   let dataDir: string;
@@ -85,7 +86,7 @@ describePostgres("routine failure history HTTP acceptance", () => {
     const actor = await rpc<Actor>(cookie, "me");
     return { cookie, actor };
   }
-  async function fixture() {
+  async function fixture(active = false) {
     const owner = await account();
     const bot = await rpc<Bot>(owner.cookie, "bots/create", { name: "History bot" });
     const routine = await rpc<Routine>(owner.cookie, "routines/create", {
@@ -93,6 +94,7 @@ describePostgres("routine failure history HTTP acceptance", () => {
       name: "History routine",
       prompt: "Record a synthetic observation",
       crons: ["0 9 * * *"],
+      active,
     });
     const thread = await database.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
     return { ...owner, bot, routine, thread };
@@ -138,6 +140,150 @@ describePostgres("routine failure history HTTP acceptance", () => {
     });
     return RoutineHistorySchema.parse(value);
   }
+
+  async function pageRoutineFixture() {
+    const owner = await fixture(true);
+    const { actor, routine, bot } = owner;
+    const page = await database.prisma.page.create({
+      data: {
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        botId: bot.id,
+        title: "Daily overview",
+        versions: { create: { version: 1, title: "Daily overview", source: "", code: "" } },
+      },
+    });
+    const saved = await database.prisma.routine.findUniqueOrThrow({ where: { id: routine.id } });
+    return {
+      ...owner,
+      saved,
+      input: { pageId: page.id, version: page.currentVersion, routineId: routine.id },
+    };
+  }
+
+  it("confirms the saved routine and queues it once without changing its schedule or authority", async () => {
+    const { input, saved, bot, cookie, thread } = await pageRoutineFixture();
+    const preview = await rpc<PageRoutinePreview>(cookie, "routines/previewPageRun", input);
+    expect(preview).toEqual({
+      name: saved.name,
+      botName: bot.name,
+      prompt: saved.prompt,
+      revision: expect.any(String),
+    });
+    const where = { routineId: saved.id };
+    expect(await database.prisma.run.count({ where })).toBe(0);
+    const confirm = { ...input, revision: preview.revision };
+    expect((await raw(cookie, "routines/runFromPage", input)).status).toBe(400);
+    expect(
+      (await raw(cookie, "routines/runFromPage", { ...confirm, prompt: "Override" })).status,
+    ).toBe(400);
+    const send = () => rpc<{ runId: string }>(cookie, "routines/runFromPage", confirm);
+    const [first, second] = await Promise.all([send(), send()]);
+    expect(second).toEqual(first);
+    expect(await send()).toEqual(first);
+    expect(await database.prisma.run.findMany({ where, include: { task: true } })).toMatchObject([
+      {
+        id: first.runId,
+        botId: bot.id,
+        trigger: "routine",
+        threadId: thread.id,
+        task: {
+          prompt: saved.prompt,
+          routineInstructions: saved.authorizedInstructions,
+          routineSites: saved.authorizedSites,
+        },
+      },
+    ]);
+    expect(await database.prisma.routine.findUnique({ where: { id: saved.id } })).toMatchObject({
+      active: true,
+      latestRunId: first.runId,
+      nextRunAt: saved.nextRunAt,
+    });
+    const again = await rpc<PageRoutinePreview>(cookie, "routines/previewPageRun", input);
+    expect(again.revision).not.toEqual(preview.revision);
+  });
+
+  it("keeps bot-written instructions scoped to the originally authorized sites", async () => {
+    const { input, saved, cookie, thread } = await pageRoutineFixture();
+    const authorizedSites = ["https://example.test"];
+    await database.prisma.routine.update({
+      where: { id: saved.id },
+      data: { threadId: thread.id, authorizedInstructions: null, authorizedSites },
+    });
+    const { revision } = await rpc<PageRoutinePreview>(cookie, "routines/previewPageRun", input);
+    const { runId } = await rpc<{ runId: string }>(cookie, "routines/runFromPage", {
+      ...input,
+      revision,
+    });
+    const run = await database.prisma.run.findUniqueOrThrow({
+      where: { id: runId },
+      include: { task: true },
+    });
+    expect(run.task).toMatchObject({
+      prompt: saved.prompt,
+      routineInstructions: null,
+      routineSites: authorizedSites,
+    });
+  });
+
+  it("rejects stale pages and changed, paused or unrelated routines before they can run", async () => {
+    const { input, saved, cookie, bot, actor } = await pageRoutineFixture();
+    const preview = "routines/previewPageRun";
+    const start = "routines/runFromPage";
+    const { revision } = await rpc<PageRoutinePreview>(cookie, preview, input);
+    const confirm = { ...input, revision };
+    const other = await account();
+    expect((await raw("", preview, input)).status).toBe(401);
+    expect((await raw(other.cookie, preview, input)).status).toBe(404);
+    expect((await raw(other.cookie, start, confirm)).status).toBe(404);
+    const otherBot = await rpc<Bot>(cookie, "bots/create", { name: "Unrelated bot" });
+    const otherPage = await database.prisma.page.create({
+      data: { userId: actor.userId, spaceId: actor.spaceId, botId: otherBot.id, title: "Private" },
+    });
+    expect((await raw(cookie, preview, { ...input, pageId: otherPage.id })).status).toBe(404);
+    expect((await raw(cookie, start, { ...confirm, pageId: otherPage.id })).status).toBe(404);
+    const group = await rpc<{ id: string }>(cookie, "groups/create", {
+      name: "Page group",
+      botIds: [bot.id, otherBot.id],
+      clientNonce: `page-group:${randomUUID()}`,
+    });
+    const groupPage = await database.prisma.page.create({
+      data: {
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        botId: bot.id,
+        groupId: group.id,
+        title: "Group",
+      },
+    });
+    expect((await raw(cookie, preview, { ...input, pageId: groupPage.id })).status).toBe(404);
+    expect((await raw(cookie, start, { ...confirm, pageId: groupPage.id })).status).toBe(404);
+    const where = { id: saved.id };
+    await database.prisma.routine.update({ where, data: { prompt: "A different job" } });
+    expect((await raw(cookie, start, confirm)).status).toBe(409);
+    for (const data of [
+      { active: false },
+      { active: true, groupScoped: true },
+      { groupScoped: false, t3ThreadId: "delegated" },
+    ]) {
+      await database.prisma.routine.update({ where, data });
+      expect((await raw(cookie, preview, input)).status).toBe(404);
+      expect((await raw(cookie, start, confirm)).status).toBe(404);
+    }
+    await database.prisma.routine.update({ where, data: { t3ThreadId: null } });
+    const page = { id: input.pageId };
+    await database.prisma.page.update({ where: page, data: { currentVersion: 2 } });
+    expect((await raw(cookie, preview, input)).status).toBe(404);
+    expect((await raw(cookie, start, confirm)).status).toBe(404);
+    await database.prisma.page.update({ where: page, data: { currentVersion: 1 } });
+    const space = await rpc<{ id: string }>(cookie, "spaces/create", { name: "Other Page Space" });
+    expect((await raw(cookie, preview, input, space.id)).status).toBe(404);
+    expect((await raw(cookie, start, confirm, space.id)).status).toBe(404);
+    await rpc(cookie, "bots/archive", { botId: bot.id }, actor.spaceId);
+    expect((await raw(cookie, preview, input, actor.spaceId)).status).toBe(404);
+    expect((await raw(cookie, start, confirm, actor.spaceId)).status).toBe(404);
+    expect(await database.prisma.run.count({ where: { routineId: saved.id } })).toBe(0);
+  });
 
   it("returns cleaned bounded failure diagnostics without inventing messages for silent runs", async () => {
     const owner = await fixture();

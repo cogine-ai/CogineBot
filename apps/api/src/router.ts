@@ -824,7 +824,13 @@ export function createRouter(deps: RouterDeps) {
           },
           data: {
             ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.status !== undefined
+              ? {
+                  status: input.status,
+                  workPoolAutoClosedAt: null,
+                  ...(input.status !== "done" ? { closedOutcome: null } : {}),
+                }
+              : {}),
             ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
             ...(closing
               ? {

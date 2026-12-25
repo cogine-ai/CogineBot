@@ -818,10 +818,11 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             select: { id: true },
           });
           if (!holding) return false;
+          const trimmedItemId = itemId.trim();
           const scopedLink = await tx.workPoolDispatch.updateMany({
             where: {
               poolId,
-              itemId: itemId.trim(),
+              itemId: trimmedItemId,
               botId: run.botId,
               OR: [
                 { spaceId: run.spaceId, userId: run.userId },
@@ -830,8 +831,14 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             },
             data: { holdingId },
           });
-          if (scopedLink.count) return true;
-          const item = await provider.read(itemId.trim(), signal);
+          if (scopedLink.count) {
+            await tx.scratchpadItem.updateMany({
+              where: { id: holdingId, spaceId: run.spaceId, botId: run.botId, userId: run.userId },
+              data: { workPoolPoolId: poolId, workPoolItemId: trimmedItemId },
+            });
+            return true;
+          }
+          const item = await provider.read(trimmedItemId, signal);
           if (!item) return false;
           const key = { poolId, itemId: item.id };
           const data = {
@@ -850,6 +857,10 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             where: { poolId_itemId: key },
             create: { ...key, ...data },
             update: { ...data, ...(existing?.botId !== run.botId && { runId: null }) },
+          });
+          await tx.scratchpadItem.updateMany({
+            where: { id: holdingId, spaceId: run.spaceId, botId: run.botId, userId: run.userId },
+            data: { workPoolPoolId: poolId, workPoolItemId: item.id },
           });
           return true;
         }),
@@ -908,6 +919,28 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         });
         return undefined;
       });
+    },
+    async resolveConclusionHeadSha(itemId: string, abortSignal?: AbortSignal) {
+      const trimmed = itemId.trim();
+      if (!trimmed) return null;
+      const reader = (
+        provider as WorkPoolProvider & {
+          readLinkedPullRequest?: (
+            id: string,
+            pr: string | number | undefined,
+            signal: AbortSignal,
+          ) => Promise<{ headSha?: string | null }>;
+        }
+      ).readLinkedPullRequest;
+      if (typeof reader !== "function") return null;
+      const timeout = AbortSignal.timeout(5_000);
+      const signal = abortSignal ? AbortSignal.any([timeout, abortSignal]) : timeout;
+      try {
+        const pr = await reader.call(provider, trimmed, undefined, signal);
+        return typeof pr?.headSha === "string" && pr.headSha.trim() ? pr.headSha.trim() : null;
+      } catch {
+        return null;
+      }
     },
   };
 }

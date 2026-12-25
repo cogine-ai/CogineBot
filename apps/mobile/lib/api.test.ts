@@ -1349,7 +1349,7 @@ describe("mobile API authentication", () => {
     expect(store.get("rakazo.space_id")).toBe("space-support");
   });
 
-  it("blocks mobile message and attachment submission when AI sharing is declined", async () => {
+  it("blocks messages, attachments and Page routine runs when AI sharing is declined", async () => {
     vi.mocked(promptAiConsent).mockResolvedValue(false);
     const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
       jsonResponse({
@@ -1368,7 +1368,19 @@ describe("mobile API authentication", () => {
         "AI data sharing",
       );
     }
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(
+      rpc("routines/runFromPage", {
+        pageId: "page-1",
+        version: 1,
+        routineId: "r1",
+        revision: "a".repeat(64),
+      }),
+    ).rejects.toThrow("AI data sharing");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body)).json).toEqual({
+      routineId: "r1",
+      uses: ["model", "memory"],
+    });
     for (const [url, init] of fetchMock.mock.calls) {
       expect(String(url)).toContain("/rpc/aiConsent/status");
       expect(init?.body).not.toContain("private content");

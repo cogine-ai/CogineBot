@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import { PageIcon } from "@rakazo/chat-ui/web";
+import type { PageDetail } from "@rakazo/contracts";
 import { PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { Pencil, X } from "lucide-react";
@@ -10,6 +11,7 @@ import { WindowChrome } from "../../pages/WindowChrome";
 import { DownloadPdfButton } from "./DownloadPdfButton";
 import { PageFrame } from "./PageFrame";
 import { PageLoading, PageNotice } from "./PageNotice";
+import { PageRoutineDialog } from "./PageRoutineDialog";
 
 /** How long a page may take to draw before the view offers to load it again. */
 const FRAME_TIMEOUT_MS = 15_000;
@@ -29,6 +31,7 @@ export function PageView({
   renameError = null,
   composer,
   onReply,
+  routinePage,
   returnFocus,
   compact = false,
   notice = null,
@@ -45,6 +48,7 @@ export function PageView({
   composer?: ReactNode;
   /** Takes a page's reply text into the docked composer. */
   onReply?: (text: unknown) => void;
+  routinePage?: Pick<PageDetail, "id" | "version">;
   /** Puts focus back on close; false tells the dialog it is done. */
   returnFocus?: () => boolean;
   /** Touch screens get larger round controls. */
@@ -81,6 +85,10 @@ export function PageView({
   const drawn = currentFrame && status === "drawn";
   const stalled = currentFrame && status === "stalled";
   const frameKey = JSON.stringify([documentKey, attempt]);
+  const [routineId, setRoutineId] = useState<string>();
+  const mayOffer = drawn && frame.committed && routinePage && open;
+  // A newly drawn document must receive another gesture, even if its content looks identical.
+  if (!mayOffer && routineId) setRoutineId(undefined);
   const onPageDrawn = useCallback(
     (committed: boolean) => {
       setFrame((current) =>
@@ -224,6 +232,7 @@ export function PageView({
                       title={title}
                       interactive
                       onReply={onReply}
+                      onRoutine={mayOffer && !routineId ? setRoutineId : undefined}
                       onHeight={onDrawn}
                       onPageDrawn={onPageDrawn}
                     />
@@ -250,6 +259,16 @@ export function PageView({
             )}
           </section>
         </div>
+        {mayOffer && routineId ? (
+          <PageRoutineDialog
+            key={frameKey}
+            pageId={routinePage.id}
+            version={routinePage.version}
+            routineId={routineId}
+            onClose={() => setRoutineId(undefined)}
+            onViewChat={() => onOpenChange(false)}
+          />
+        ) : null}
         {composer ? (
           <div className="absolute inset-x-0 bottom-[12.5px] flex justify-center px-3 print:hidden">
             <div className="w-full max-w-[551px]">{composer}</div>

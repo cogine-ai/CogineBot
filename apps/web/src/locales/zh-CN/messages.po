@@ -10056,6 +10056,18 @@ msgstr "近 24 小时"
 msgid "Avg. per active day"
 msgstr "此前活跃日均"
 
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Run once"
+msgstr "运行一次"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Routine queued"
+msgstr "已加入运行队列"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "This routine changed or is no longer available."
+msgstr "任务已变更或不可用。"
+
 msgid "Play"
 msgstr "播放"
 

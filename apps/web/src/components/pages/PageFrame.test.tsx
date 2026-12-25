@@ -27,9 +27,11 @@ function harness() {
   const root = createRoot(container);
   const onHeight = vi.fn<(height: number) => void>();
   const onReply = vi.fn<(text: string) => void>();
+  const onRoutine = vi.fn<(id: string) => void>();
   return {
     onHeight,
     onReply,
+    onRoutine,
     async render(documentKey: string, interactive: boolean) {
       await act(async () =>
         root.render(
@@ -40,6 +42,7 @@ function harness() {
             interactive={interactive}
             onHeight={onHeight}
             onReply={onReply}
+            onRoutine={onRoutine}
           />,
         ),
       );
@@ -76,6 +79,30 @@ function harness() {
     },
   };
 }
+
+it("offers one routine per focused gesture in an interactive Page only", async () => {
+  const host = harness();
+  try {
+    const action = { type: "rakazo-page:run-routine", routineId: "r1", gesture: "key:1" };
+    const preview = await host.render("preview", false);
+    preview.frame.focus();
+    await preview.send(action);
+    const frame = await host.render("private", true);
+    await frame.send(action);
+    frame.frame.focus();
+    await frame.send({ ...action, gesture: undefined });
+    await frame.send({ ...action, routineId: "r1\0" });
+    await frame.send({ ...action, routineId: "x".repeat(129) });
+    expect(host.onRoutine).not.toHaveBeenCalled();
+    await frame.send(action);
+    await frame.send({ ...action, routineId: "r2" });
+    await frame.send({ ...action, type: "rakazo-page:reply", text: "follow up" });
+    expect(host.onRoutine.mock.calls).toEqual([["r1"]]);
+    expect(host.onReply).not.toHaveBeenCalled();
+  } finally {
+    await host.cleanup();
+  }
+});
 
 it("draws previews and honors only the current focused interactive frame's validated action once", async () => {
   const view = harness();

@@ -76,6 +76,8 @@ addEventListener("message", (event) => {
     send({ type: data.type, url: data.url, gesture: fresh });
   else if (data.type === "rakazo-page:reply" && typeof data.text === "string" && data.text.length <= 300)
     send({ type: data.type, text: data.text, gesture: fresh });
+  else if (data.type === "rakazo-page:run-routine" && typeof data.routineId === "string" && data.routineId.length <= 128)
+    send({ type: data.type, routineId: data.routineId, gesture: fresh });
   else if (data.type === "rakazo-page:copy" && typeof data.id === "string" && data.id.length > 0 &&
            data.id.length <= 64 && typeof data.text === "string" && data.text.length <= 20_000)
     send({ type: data.type, id: data.id, text: data.text, gesture: fresh });

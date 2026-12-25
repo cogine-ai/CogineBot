@@ -85,6 +85,7 @@ Keep each control's value in useState. A control placed straight in a Section or
 - LinkButton {label, href, variant?: "button" | "text"} and TextLink {href, children}: web or mail links, opened by the app.
 - CopyButton {label, text?, copiedLabel?}: copies text (else the label) and shows "Copied"; where copying is blocked it shows the text to select. For your own copy buttons call copyText(text), which resolves true once copied; navigator.clipboard is blocked in pages.
 - ReplyButton {label, reply?}: puts reply (or the label), up to 300 characters, in the chat's message box for the reader to send. It is inactive where there is no chat, such as a shared page.
+- RunRoutineButton {label, routineId, variant?: "quiet" | "primary"}: asks the owner to confirm one run of an existing active routine in this bot's direct chat. Use the exact routineId from schedule_list with editableInConversation true and no t3ThreadId. Never invent an ID or pass instructions. Inactive in previews, group chats and public links.
 
 ### Media
 Pictures, sound and video must be embedded as data: URIs (a blob: the page makes itself also works for sound and video); web addresses never load and the component is left out.

@@ -22,6 +22,7 @@ const host = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   routes: [] as { name: string; params?: object }[],
   rpc: vi.fn(),
+  alert: vi.fn(),
   compile: vi.fn(),
   back: vi.fn(),
   push: vi.fn(),
@@ -29,6 +30,7 @@ const host = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  Alert: { alert: host.alert },
   ActivityIndicator: () => <div data-testid="loading" />,
   AppState: {
     get currentState() {
@@ -150,6 +152,7 @@ beforeEach(() => {
   // The render key must rotate even if the mocked runtime returns identical bytes.
   host.compile.mockReset().mockResolvedValue("<p>Page content</p>");
   host.back.mockReset();
+  host.alert.mockReset();
   host.push.mockReset();
   host.replace.mockReset();
   container = document.body.appendChild(document.createElement("div"));
@@ -166,6 +169,48 @@ const frame = () => host.frame!;
 const rendered = () => container.querySelector('[data-testid="page-frame"]');
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+
+it("confirms saved instructions natively, ignores a stale dialog and opens the right chat", async () => {
+  const revision = "d".repeat(64);
+  host.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "pages/get") return detail();
+    if (proc === "bots/list") return [{ id: "bot-1" }];
+    if (proc === "routines/previewPageRun")
+      return { name: "Refresh", botName: "Scout", prompt: "Collect prices", revision };
+    if (proc === "routines/runFromPage") return { runId: "run-1" };
+    throw new Error(proc);
+  });
+  const starts = () => host.rpc.mock.calls.filter(([proc]) => proc === "routines/runFromPage");
+  const choose = async (label: string) => {
+    const buttons = host.alert.mock.lastCall?.[2] as { text: string; onPress: () => void }[];
+    await act(async () => buttons.find((button) => button.text === label)!.onPress());
+  };
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onRoutine?.("daily"));
+  expect(host.alert.mock.lastCall?.slice(0, 2).join(" ")).toContain("Collect prices");
+  expect(starts()).toHaveLength(0);
+  await choose("Cancel");
+  expect(starts()).toHaveLength(0);
+  await act(async () => frame().onRoutine?.("daily"));
+  await act(async () => switchSpace("new-space"));
+  await choose("Run once");
+  expect(starts()).toHaveLength(0);
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onRoutine?.("daily"));
+  await choose("Run once");
+  expect(starts()).toEqual([
+    [
+      "routines/runFromPage",
+      { pageId: "page-1", version: 1, routineId: "daily", revision },
+      expect.anything(),
+    ],
+  ]);
+  expect(host.alert.mock.lastCall?.[0]).toBe("Routine queued");
+  await choose("View chat");
+  expect(host.replace).toHaveBeenCalledWith({ pathname: "/thread", params: { botId: "bot-1" } });
+  expect(takePageReply("/thread", "bot-1")).toBeNull();
+});
 
 it("opens sharing with the actual title and version displayed by this viewer", async () => {
   host.rpc.mockImplementation(async (proc: string) => {
@@ -268,7 +313,7 @@ it("opens the Page without replies during origin lookup, then creates a new docu
   expect(frame().onReply).toBeTypeOf("function");
   expect(frame().document).toBe(previous.document);
   expect(frame().documentKey).not.toBe(previous.documentKey);
-  expect(host.compile.mock.lastCall?.[4]).toEqual({ reply: true, lang: "en" });
+  expect(host.compile.mock.lastCall?.[4]).toEqual({ reply: true, runRoutine: true, lang: "en" });
   expect(button("Share")).toBeNull();
   await act(async () => previous.onDrawnChange?.(true));
   expect(button("Share")).toBeNull();
@@ -301,7 +346,7 @@ it("gives a localized and themed document a fresh identity even when the bytes m
     "compiled page",
     "dark",
     "This page couldn't be shown.",
-    { reply: true, lang: "zh" },
+    { reply: true, runRoutine: true, lang: "zh" },
   );
 });
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import { routineJobKey, runContinueJob } from "@rakazo/adapter-kit";
 import {
@@ -20,7 +21,13 @@ import {
   syncRoutineWakeup,
   updateTicket,
 } from "@rakazo/adapters";
-import type { Actor, BoardEvent } from "@rakazo/contracts";
+import type {
+  Actor,
+  BoardEvent,
+  PageRoutinePreview,
+  PageRoutineRef,
+  PageRoutineRun,
+} from "@rakazo/contracts";
 import { OPENAI_COMPATIBLE_PROVIDER_ID, parseTicketRef } from "@rakazo/contracts";
 import { hasMixedOneShotSchedule, intervalUsesAnchor, isOneShotRoutineCrons } from "@rakazo/core";
 import type { Board as BoardRow, PrismaClient } from "@rakazo/db";
@@ -129,6 +136,111 @@ export function createRoutineRoutes({
   routineTestTarget,
   procedures: { authed, newWork },
 }: RouterBindings) {
+  function pageRunError(error: unknown): never {
+    if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+    throw error;
+  }
+
+  async function pagePreview(
+    db: Prisma.TransactionClient,
+    actor: Actor,
+    { pageId, version, routineId }: PageRoutineRef,
+    { botId, threadId }: Awaited<ReturnType<typeof routineTestTarget>>,
+  ): Promise<PageRoutinePreview> {
+    const owner = { spaceId: actor.spaceId, userId: actor.userId };
+    const row = await db.routine.findFirst({
+      where: {
+        ...owner,
+        id: routineId,
+        botId,
+        active: true,
+        groupScoped: false,
+        t3ThreadId: null,
+        OR: [{ threadId: null }, { threadId }],
+        bot: {
+          ...owner,
+          archivedAt: null,
+          deletionPending: false,
+          thread: { id: threadId, ...owner },
+          pages: { some: { id: pageId, ...owner, groupId: null, currentVersion: version } },
+        },
+      },
+      select: {
+        name: true,
+        prompt: true,
+        bot: { select: { name: true } },
+        updatedAt: true,
+        latestRunId: true,
+      },
+    });
+    if (!row) throw new IsolationError();
+    const { name, prompt, bot } = row;
+    // Two confirmations of the same snapshot are a retry. A new run advances latestRunId.
+    const revision = createHash("sha256")
+      .update(
+        JSON.stringify([
+          pageId,
+          version,
+          routineId,
+          botId,
+          threadId,
+          name,
+          prompt,
+          bot.name,
+          row.updatedAt,
+          row.latestRunId,
+        ]),
+      )
+      .digest("hex");
+    return { name, prompt, botName: bot.name, revision };
+  }
+
+  async function queueManualRun(
+    actor: Actor,
+    routineId: string,
+    nonce?: string,
+    page?: PageRoutineRun,
+  ) {
+    const target = await routineTestTarget(actor, routineId);
+    const { threadId } = target;
+    const existing = () =>
+      nonce
+        ? deps.prisma.run.findFirst({
+            where: { threadId, clientNonce: nonce },
+            select: { id: true },
+          })
+        : null;
+    const prior = await existing();
+    if (prior) return { runId: prior.id };
+    const skillRecords = await agentSkills.listWithContent(actor);
+    const create = (tx: Prisma.TransactionClient) =>
+      createRoutineTestRun(tx, actor, target, skillRecords, nonce);
+    let run: { id: string };
+    try {
+      run = page
+        ? await withSerializableRetry(() =>
+            deps.prisma.$transaction(
+              async (tx) => {
+                const current = await pagePreview(tx, actor, page, target);
+                if (current.revision !== page.revision) throw new ORPCError("CONFLICT");
+                return create(tx);
+              },
+              { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+            ),
+          )
+        : await deps.prisma.$transaction(create);
+    } catch (error) {
+      const concurrent = await existing();
+      if (concurrent) return { runId: concurrent.id };
+      throw error;
+    }
+    // The run is durable; the reconciler repairs a missed wake.
+    await deps.jobs.enqueue(runContinueJob(run.id)).catch((error) => {
+      getLogger().error("manual routine enqueue", error);
+    });
+    return { runId: run.id };
+  }
+
   return {
     history: authed.routines.history.handler(async ({ context, input }) =>
       listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before),
@@ -453,6 +565,7 @@ export function createRoutineRoutes({
                     ? { authorizedInstructions: input.prompt, authorizedSites: [] }
                     : {}),
                   ...(timing.changed ? timing.data : {}),
+                  ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
                   webhookEnabled: input.webhookEnabled,
                   githubEnabled: input.githubEnabled,
@@ -516,41 +629,26 @@ export function createRoutineRoutes({
       await deps.jobs.cancel(routineJobKey(existing.id));
       return { ok: true as const };
     }),
-    testRun: newWork.routines.testRun.handler(async ({ context, input }) => {
-      const { actor } = context;
-      const target = await routineTestTarget(actor, input.routineId);
-      const { threadId } = target;
-      const nonce = input.clientNonce ? `routine-test:${input.clientNonce}` : undefined;
-      if (nonce) {
-        const existing = await deps.prisma.run.findFirst({
-          where: { threadId, clientNonce: nonce },
-          select: { id: true },
-        });
-        if (existing) return { runId: existing.id };
-      }
-      const skillRecords = await agentSkills.listWithContent(actor);
-      let run: { id: string };
-      try {
-        // The task and run commit together; an existing nonce cannot leave an orphan task.
-        run = await deps.prisma.$transaction((tx) =>
-          createRoutineTestRun(tx, actor, target, skillRecords, nonce),
-        );
-      } catch (error) {
-        if (nonce) {
-          const existing = await deps.prisma.run.findFirst({
-            where: { threadId, clientNonce: nonce },
-            select: { id: true },
-          });
-          if (existing) return { runId: existing.id };
-        }
-        throw error;
-      }
-      // The run is durable; the reconciler repairs a missed wake.
-      await deps.jobs.enqueue(runContinueJob(run.id)).catch((error) => {
-        getLogger().error("routine testRun enqueue", error);
-      });
-      return { runId: run.id };
-    }),
+    previewPageRun: authed.routines.previewPageRun.handler(({ context, input }) =>
+      routineTestTarget(context.actor, input.routineId)
+        .then((target) => pagePreview(deps.prisma, context.actor, input, target))
+        .catch(pageRunError),
+    ),
+    runFromPage: newWork.routines.runFromPage.handler(({ context, input }) =>
+      queueManualRun(
+        context.actor,
+        input.routineId,
+        `page-routine:${input.pageId}:${input.version}:${input.routineId}:${input.revision}`,
+        input,
+      ).catch(pageRunError),
+    ),
+    testRun: newWork.routines.testRun.handler(({ context, input }) =>
+      queueManualRun(
+        context.actor,
+        input.routineId,
+        input.clientNonce ? `routine-test:${input.clientNonce}` : undefined,
+      ),
+    ),
   };
 }
 

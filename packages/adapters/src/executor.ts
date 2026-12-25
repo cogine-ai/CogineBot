@@ -83,6 +83,7 @@ import {
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
+  WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type {
@@ -167,6 +168,7 @@ import {
   checkMemoryWritePolicy,
   claimDelegatedApprovedEffect,
   claimRunQuotaResume,
+  claimWorkPoolOwnerNotification,
   createSpaceForMember,
   currentInheritedApprovalConnection,
   effectiveMemoryScope,
@@ -176,6 +178,7 @@ import {
   findEffectiveModelDefault,
   findModelCredential,
   hasAbsorbedPeerDeliveries,
+  hasActiveWorkPoolObservationGrant,
   hasRunHistoryGrant,
   historyGrantWhere,
   historyMyChatsAllowed,
@@ -183,6 +186,7 @@ import {
   IsolationError,
   isDatabaseUnavailable,
   isDirectPeerRun,
+  isWorkPoolItemTerminalInTransaction,
   loadRunHistoryMessages,
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
@@ -207,13 +211,16 @@ import {
   recordToolCompletionAudit,
   recordUsage,
   recordWorkPoolFinalDiagnostic,
+  releaseWorkPoolOwnerNotification,
   reparkRunQuotaWaitForComputer,
   reserveRunSelfRecovery,
+  resolveWorkPoolConclusionVersion,
   retryWhileDatabaseUnavailable,
   runAsSystem,
   SpaceLimitError,
   searchHistory,
   settleReleasedTakeoverCards,
+  settleWorkPoolOwnerNotificationPush,
   withCrossChatHistoryBudget,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -1482,6 +1489,47 @@ export function createRunExecutor(deps: ExecutorDeps) {
       });
       const claimed = await deps.prisma.$transaction(async (tx) => {
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
+        if (routine.workPoolPoolId && routine.workPoolItemId) {
+          const fresh = await tx.routine.findUnique({
+            where: { id: routine.id },
+            select: {
+              active: true,
+              nextRunAt: true,
+              workPoolPoolId: true,
+              workPoolItemId: true,
+              workPoolObservationGrant: true,
+            },
+          });
+          const guardNow = deps.routineClock?.() ?? new Date();
+          if (
+            fresh?.active &&
+            fresh.nextRunAt?.getTime() === scheduledAt.getTime() &&
+            fresh.workPoolPoolId &&
+            fresh.workPoolItemId &&
+            !hasActiveWorkPoolObservationGrant(fresh.workPoolObservationGrant, guardNow) &&
+            (await isWorkPoolItemTerminalInTransaction(tx, {
+              spaceId: routine.spaceId,
+              poolId: fresh.workPoolPoolId,
+              itemId: fresh.workPoolItemId,
+            }))
+          ) {
+            await tx.routine.updateMany({
+              where: {
+                id: routine.id,
+                active: true,
+                nextRunAt: scheduledAt,
+              },
+              data: {
+                active: false,
+                nextRunAt: null,
+                latestRunId: null,
+                autoCompletedRunId: null,
+                workPoolAutoPausedAt: guardNow,
+              },
+            });
+            return null;
+          }
+        }
         const updated = await tx.routine.updateMany({
           where: {
             id: routine.id,
@@ -1560,6 +1608,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             trigger: "routine",
             routineId: routine.id,
             clientNonce: timerNonce,
+            ...(routine.workPoolPoolId && routine.workPoolItemId
+              ? {
+                  workPoolPoolId: routine.workPoolPoolId,
+                  workPoolItemId: routine.workPoolItemId,
+                }
+              : {}),
             ...routineRunModelPin(current),
           },
         });
@@ -9335,6 +9389,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return linked ? {} : { warning: "Holding saved. The board item could not be linked." };
           }
           if (name === "holding_add") {
+            const explicitBoardItemId =
+              typeof args.workPoolItemId === "string" ? args.workPoolItemId.trim() : "";
             const created = await addHoldingFromTool(holdingToolDeps, {
               spaceId: run.spaceId,
               botId: bot.id,
@@ -9351,6 +9407,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               t3ThreadIds: args.t3ThreadIds,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
+              workPoolPoolId: explicitBoardItemId ? null : run.workPoolPoolId,
+              workPoolItemId: explicitBoardItemId ? null : run.workPoolItemId,
             });
             return finish(
               "item" in created
@@ -9577,6 +9635,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 typeof args.t3ThreadId === "string" && args.t3ThreadId.trim()
                   ? args.t3ThreadId
                   : undefined,
+              workPoolPoolId: run.workPoolPoolId,
+              workPoolItemId: run.workPoolItemId,
             });
             return finish(created);
           }
@@ -10881,33 +10941,121 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   note: "The progress budget is used. Include outstanding news in your final reply if you can still send one.",
                 });
               }
+              let wpUpdateKey:
+                | {
+                    spaceId: string;
+                    poolId: string;
+                    itemId: string;
+                    conclusionVersion: string;
+                    conclusionKind: string;
+                    recipientUserId: string;
+                  }
+                | undefined;
+              if (run.workPoolPoolId && run.workPoolItemId && !isConversationalRun(run.trigger)) {
+                const headSha = await deps.workPool
+                  ?.resolveConclusionHeadSha?.(run.workPoolItemId, context.signal)
+                  .catch(() => null);
+                const conclusionVersion = await resolveWorkPoolConclusionVersion(deps.prisma, {
+                  spaceId: run.spaceId,
+                  poolId: run.workPoolPoolId,
+                  itemId: run.workPoolItemId,
+                  ...(headSha ? { headSha } : {}),
+                });
+                if (conclusionVersion) {
+                  const key = {
+                    spaceId: run.spaceId,
+                    poolId: run.workPoolPoolId,
+                    itemId: run.workPoolItemId,
+                    conclusionVersion,
+                    conclusionKind: "progress",
+                    recipientUserId: run.userId,
+                  };
+                  const claimed = await claimWorkPoolOwnerNotification(deps.prisma, {
+                    ...key,
+                    botId: bot.id,
+                    runId,
+                  });
+                  if (!claimed.claimed) {
+                    return finish({
+                      ok: true,
+                      sent: false,
+                      deduplicated: true,
+                      note: "An owner update for this work pool item version was already sent.",
+                    });
+                  }
+                  wpUpdateKey = key;
+                }
+              }
               let published = false;
-              if (isSteeringContinuation && lastScriptedState) {
-                published = await publishDurableScriptedOutput(
-                  [{ kind: "text", text }],
-                  true,
-                  "message_user",
-                  snapshotScriptedOutput(),
-                );
-                if (published) recordPublishedProgress(text);
-              } else {
-                published = Boolean(
-                  await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
-                    allowBackgroundText: run.trigger === "tickets",
-                  }),
-                );
-                if (published) recordPublishedProgress(text, nonce);
+              try {
+                if (isSteeringContinuation && lastScriptedState) {
+                  published = await publishDurableScriptedOutput(
+                    [{ kind: "text", text }],
+                    true,
+                    "message_user",
+                    snapshotScriptedOutput(),
+                  );
+                  if (published) recordPublishedProgress(text);
+                } else {
+                  published = Boolean(
+                    await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
+                      allowBackgroundText: run.trigger === "tickets",
+                    }),
+                  );
+                  if (published) recordPublishedProgress(text, nonce);
+                }
+              } catch (error) {
+                if (wpUpdateKey) {
+                  await releaseWorkPoolOwnerNotification(
+                    deps.prisma,
+                    wpUpdateKey,
+                    bot.id,
+                    runId,
+                  ).catch(() => undefined);
+                }
+                throw error;
+              }
+              if (!published && wpUpdateKey) {
+                await releaseWorkPoolOwnerNotification(
+                  deps.prisma,
+                  wpUpdateKey,
+                  bot.id,
+                  runId,
+                ).catch(() => undefined);
               }
               if (published && !isConversationalRun(run.trigger)) {
                 const preview = completionNotificationPreview(text);
-                if (preview)
-                  await notifyRun(deps, run, {
+                if (preview) {
+                  const pushed = await notifyRun(deps, run, {
                     kind: "completion",
                     title: `${bot.name} sent an update`,
                     body: preview,
                     botId: bot.id,
                     threadId: thread.id,
                   });
+                  if (wpUpdateKey) {
+                    await settleWorkPoolOwnerNotificationPush(
+                      deps.prisma,
+                      wpUpdateKey,
+                      bot.id,
+                      pushed ? "sent" : "skipped",
+                    ).catch(() => undefined);
+                  }
+                } else if (wpUpdateKey) {
+                  await settleWorkPoolOwnerNotificationPush(
+                    deps.prisma,
+                    wpUpdateKey,
+                    bot.id,
+                    "skipped",
+                  ).catch(() => undefined);
+                }
+              } else if (published && wpUpdateKey) {
+                await settleWorkPoolOwnerNotificationPush(
+                  deps.prisma,
+                  wpUpdateKey,
+                  bot.id,
+                  "skipped",
+                ).catch(() => undefined);
               }
               return finish(result);
             });
@@ -10926,6 +11074,52 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   requestRunId:
                     args.kind === "ready" ? (await servedRequestOnce())?.request.id : undefined,
                 },
+                ...(run.workPoolPoolId && run.workPoolItemId
+                  ? {
+                      claimWorkPoolNotification: async (kind) => {
+                        if (kind === "decide" || kind === "stuck") return { claimed: true };
+                        const headSha = await deps.workPool
+                          ?.resolveConclusionHeadSha?.(run.workPoolItemId!, context.signal)
+                          .catch(() => null);
+                        const conclusionVersion = await resolveWorkPoolConclusionVersion(
+                          deps.prisma,
+                          {
+                            spaceId: run.spaceId,
+                            poolId: run.workPoolPoolId!,
+                            itemId: run.workPoolItemId!,
+                            ...(headSha ? { headSha } : {}),
+                          },
+                        );
+                        if (!conclusionVersion) return { claimed: true };
+                        const key = {
+                          spaceId: run.spaceId,
+                          poolId: run.workPoolPoolId!,
+                          itemId: run.workPoolItemId!,
+                          conclusionVersion,
+                          conclusionKind: kind === "ready" ? "conclusion" : kind,
+                          recipientUserId: run.userId,
+                        };
+                        const { claimed } = await claimWorkPoolOwnerNotification(deps.prisma, {
+                          ...key,
+                          botId: bot.id,
+                          runId,
+                        });
+                        if (!claimed) return { claimed: false };
+                        return {
+                          claimed: true,
+                          settlePush: (pushed) =>
+                            settleWorkPoolOwnerNotificationPush(
+                              deps.prisma,
+                              key,
+                              bot.id,
+                              pushed ? "sent" : "skipped",
+                            ),
+                          release: () =>
+                            releaseWorkPoolOwnerNotification(deps.prisma, key, bot.id, runId),
+                        };
+                      },
+                    }
+                  : {}),
                 validateHoldingId: async (holdingId) => {
                   const found = await deps.prisma.scratchpadItem.findFirst({
                     where: { id: holdingId, spaceId: run.spaceId, botId: bot.id },
@@ -13013,37 +13207,109 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
           const reportNote = workPoolReportNote(reportStatus);
+          let wpCompletionKey:
+            | {
+                spaceId: string;
+                poolId: string;
+                itemId: string;
+                conclusionVersion: string;
+                conclusionKind: string;
+                recipientUserId: string;
+              }
+            | undefined;
+          let wpCompletionSuppressed = false;
+          if (
+            !isConversationalRun(run.trigger) &&
+            run.trigger !== WORK_POOL_TRIGGER &&
+            run.workPoolPoolId &&
+            run.workPoolItemId &&
+            text
+          ) {
+            const headSha = await deps.workPool
+              ?.resolveConclusionHeadSha?.(run.workPoolItemId)
+              .catch(() => null);
+            const conclusionVersion = await resolveWorkPoolConclusionVersion(deps.prisma, {
+              spaceId: run.spaceId,
+              poolId: run.workPoolPoolId,
+              itemId: run.workPoolItemId,
+              ...(headSha ? { headSha } : {}),
+            });
+            if (conclusionVersion) {
+              const key = {
+                spaceId: run.spaceId,
+                poolId: run.workPoolPoolId,
+                itemId: run.workPoolItemId,
+                conclusionVersion,
+                conclusionKind: "conclusion",
+                recipientUserId: run.userId,
+              };
+              const claimed = await claimWorkPoolOwnerNotification(deps.prisma, {
+                ...key,
+                botId: bot.id,
+                runId,
+              });
+              if (claimed.claimed) {
+                wpCompletionKey = key;
+              } else {
+                wpCompletionSuppressed = true;
+                blocks.length = 0;
+              }
+            }
+          }
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
-          const completed = await deps.events.finalizeRun({
-            spaceId: run.spaceId,
-            threadId: thread.id,
-            botId: bot.id,
-            runId,
-            taskId: run.taskId,
-            attemptId: attempt.id,
-            leaseOwner: workerId,
-            leaseFence: fence,
-            outcome: "completed",
-            ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
-            blocks,
-            ...(storeDeferredPeerOutcome && {
-              peerOutcomeText: peerOutcome?.intent === "result" ? peerOutcome.text : "",
-            }),
-            ...(run.trigger === WORK_POOL_TRIGGER &&
-              !historyRevoked &&
-              historyEvidence === undefined && {
-                workPoolFinalText: redactInterruptedOutput(
-                  assembled,
-                  runSecrets,
-                  precedingProgress(),
-                ),
+          let completed: Awaited<ReturnType<typeof deps.events.finalizeRun>>;
+          try {
+            completed = await deps.events.finalizeRun({
+              spaceId: run.spaceId,
+              threadId: thread.id,
+              botId: bot.id,
+              runId,
+              taskId: run.taskId,
+              attemptId: attempt.id,
+              leaseOwner: workerId,
+              leaseFence: fence,
+              outcome: "completed",
+              ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
+              blocks,
+              ...(storeDeferredPeerOutcome && {
+                peerOutcomeText: peerOutcome?.intent === "result" ? peerOutcome.text : "",
               }),
-            markUnread: completionMarksUnread(run.trigger, text),
-            ...(historyEvidence !== undefined && !historyRevoked
-              ? { historyGrantSourceId: run.sourceMessageId }
-              : {}),
-          });
-          if (!completed) return;
+              ...(run.trigger === WORK_POOL_TRIGGER &&
+                !historyRevoked &&
+                historyEvidence === undefined && {
+                  workPoolFinalText: redactInterruptedOutput(
+                    assembled,
+                    runSecrets,
+                    precedingProgress(),
+                  ),
+                }),
+              markUnread: wpCompletionSuppressed ? false : completionMarksUnread(run.trigger, text),
+              ...(historyEvidence !== undefined && !historyRevoked
+                ? { historyGrantSourceId: run.sourceMessageId }
+                : {}),
+            });
+          } catch (error) {
+            if (wpCompletionKey) {
+              await releaseWorkPoolOwnerNotification(
+                deps.prisma,
+                wpCompletionKey,
+                bot.id,
+                runId,
+              ).catch(() => undefined);
+            }
+            throw error;
+          }
+          if (!completed) {
+            if (wpCompletionKey) {
+              await releaseWorkPoolOwnerNotification(
+                deps.prisma,
+                wpCompletionKey,
+                bot.id,
+                runId,
+              ).catch(() => undefined);
+            }
+            return;
+          }
           endRunAfterFinalization();
           await settleLocalPeerDelivery();
           if (completed.continuationRunId) {
@@ -13052,21 +13318,38 @@ export function createRunExecutor(deps: ExecutorDeps) {
               .catch((error) => getLogger().error("steering continuation enqueue", error));
           }
           await returnCompletedPeerOutcome(peerOutcome);
-          const notifyBody = completionNotificationPreview(
-            completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
-          );
+          const notifyBody = wpCompletionSuppressed
+            ? ""
+            : completionNotificationPreview(
+                completed.historyRevoked ? HISTORY_SOURCE_UNAVAILABLE : text,
+              );
           if (
             runSendsFinishNotification(run.trigger) &&
             notifyBody &&
             !completed.continuationRunId
           ) {
-            await notifyRun(deps, run, {
+            const pushed = await notifyRun(deps, run, {
               kind: "completion",
               title: `${bot.name} finished`,
               body: notifyBody,
               botId: bot.id,
               threadId: thread.id,
             });
+            if (wpCompletionKey) {
+              await settleWorkPoolOwnerNotificationPush(
+                deps.prisma,
+                wpCompletionKey,
+                bot.id,
+                pushed ? "sent" : "skipped",
+              ).catch(() => undefined);
+            }
+          } else if (wpCompletionKey) {
+            await settleWorkPoolOwnerNotificationPush(
+              deps.prisma,
+              wpCompletionKey,
+              bot.id,
+              "skipped",
+            ).catch(() => undefined);
           }
           trace.finish("completed", {
             reply_chars: text.length,
