@@ -193,25 +193,6 @@ const rendered = () => container.querySelector('[data-testid="page-frame"]');
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
 
-it("collects multiple passages and offers their notes for review in the original chat", async () => {
-  await show();
-  await act(async () => frame().onDrawnChange?.(true));
-  await act(async () => frame().onCite?.({ text: "April", section: "Sales" }));
-  const edit = Array.from(container.querySelectorAll("button")).find(
-    (b) => b.textContent === "Edit note",
-  );
-  await act(async () => edit!.click());
-  await act(async () => button("Done")!.click());
-  await act(async () => frame().onCite?.({ text: "May", section: "Sales" }));
-  await act(async () => button("Done")!.click());
-  expect(takePageReply("/thread", "bot-1")).toBeNull();
-  await act(async () => button("Continue in chat")!.click());
-  expect(takePageReply("/thread", "bot-1")).toEqual({
-    page: { id: "page-1", title: "Plan" },
-    text: "> v1 · Sales\n> April\n\nKeep it short\n\n> v1 · Sales\n> May",
-  });
-});
-
 it("confirms saved instructions natively, ignores a stale dialog and opens the right chat", async () => {
   const revision = "d".repeat(64);
   host.rpc.mockImplementation(async (proc: string) => {
@@ -384,6 +365,25 @@ it.each([
   });
   expect(takePageReply(input.target.pathname, input.thread)).toBeNull();
   expect(host.rpc.mock.calls.map(([procedure]) => procedure)).not.toContain("threads/send");
+});
+
+it("collects multiple passages and offers their notes for review in the original chat", async () => {
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onCite?.({ text: "April", section: "Sales" }));
+  const edit = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent === "Edit note",
+  );
+  await act(async () => edit!.click());
+  await act(async () => button("Done")!.click());
+  await act(async () => frame().onCite?.({ text: "May", section: "Sales" }));
+  await act(async () => button("Done")!.click());
+  expect(takePageReply("/thread", "bot-1")).toBeNull();
+  await act(async () => button("Continue in chat")!.click());
+  expect(takePageReply("/thread", "bot-1")).toEqual({
+    page: { id: "page-1", title: "Plan" },
+    text: "> v1 · Sales\n> April\n\nKeep it short\n\n> v1 · Sales\n> May",
+  });
 });
 
 it("opens sharing for a copied reply once, only after drawing it", async () => {
