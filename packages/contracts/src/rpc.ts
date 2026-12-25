@@ -1841,3 +1841,11 @@ export const appContract = {
 };
 
 export type AppContract = typeof appContract;
+
+/** Public snapshots only contain projected text. Private question blocks never cross this boundary. */
+export type LiveSnapshot = {
+  floor: BotWorkbench;
+  messages: { id: string; botId: string; owner: boolean; at: string; text: string }[];
+  active: string[];
+  waiting: { botId: string; itemId?: string }[];
+};
