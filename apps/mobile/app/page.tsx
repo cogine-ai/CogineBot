@@ -40,7 +40,7 @@ type Loaded =
 
 /** A private page full screen, with a native close button. */
 export default function PageScreen() {
-  const { pageId } = useLocalSearchParams<{ pageId: string }>();
+  const { pageId, share } = useLocalSearchParams<{ pageId: string; share?: string }>();
   const router = useRouter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -59,6 +59,30 @@ export default function PageScreen() {
   const drawnPage = useRef<symbol | null>(null);
   const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
+  const autoShared = useRef<string | null>(null);
+  function openSharing(view: Extract<Loaded, { status: "ready" }>) {
+    if (
+      drawnPage.current !== view.drawKey ||
+      scope !== pageScopeKey() ||
+      !navigation.isFocused() ||
+      AppState.currentState !== "active"
+    )
+      return;
+    const viewId = uuid.v4();
+    offerPageShareView(viewId, view.page);
+    router.push({ pathname: "/page-share", params: { pageId: view.page.id, viewId } });
+  }
+  useEffect(() => {
+    if (
+      share !== "1" ||
+      autoShared.current === pageId ||
+      loaded.status !== "ready" ||
+      drawn !== loaded.drawKey
+    )
+      return;
+    autoShared.current = pageId;
+    openSharing(loaded);
+  }, [share, loaded, drawn, pageId]);
   useLayoutEffect(() => {
     currentPage.current = loaded;
     return () => {
@@ -282,18 +306,7 @@ export default function PageScreen() {
             icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
             prominence="secondary"
             style={round}
-            onPress={() => {
-              if (
-                drawnPage.current !== loaded.drawKey ||
-                scope !== pageScopeKey() ||
-                !navigation.isFocused() ||
-                AppState.currentState !== "active"
-              )
-                return;
-              const viewId = uuid.v4();
-              offerPageShareView(viewId, loaded.page);
-              router.push({ pathname: "/page-share", params: { pageId: loaded.page.id, viewId } });
-            }}
+            onPress={() => openSharing(loaded)}
           />
         ) : null}
       </View>

@@ -755,6 +755,7 @@ export const Transcript = memo(function Transcript({
                         hoverActions={
                           peerReceipt || readOnly || message.blocks.length === 0 ? undefined : (
                             <MessageHoverActions
+                              target={artifactTarget}
                               message={message}
                               // Reserve space below live choices so hovering cannot scroll them out from under a click.
                               compact={singleChat && !canAnswer}

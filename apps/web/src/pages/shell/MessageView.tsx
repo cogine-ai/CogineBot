@@ -27,6 +27,7 @@ import {
   plainTextFromMarkdown,
   replyAttachment,
   replyableSubagent,
+  replyPageBlocks,
   TAKEOVER_COMPUTER_PENDING_STATE,
   TAKEOVER_REMINDER_TEXT,
   withoutLegacyPageCardFallbacks,
@@ -44,7 +45,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Check, Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
+import { Check, Copy, MoreHorizontal, Reply, Share, Smile } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
@@ -54,6 +55,7 @@ import { ConversationCard } from "../../components/ai/ConversationCard";
 import { CloudAgentCard } from "../../components/CloudAgentCard";
 import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
 import { PageBlockCard } from "../../components/pages/PageBlockCard";
+import { ReplyPageDialog } from "../../components/pages/ReplyPageDialog";
 import {
   LIVE_TOOL_STEP_WINDOW,
   StandaloneToolActivity,
@@ -116,6 +118,7 @@ export function previewMessageText(message: ThreadMessage): string {
 }
 
 export function MessageHoverActions({
+  target,
   message,
   side,
   onReply,
@@ -123,6 +126,7 @@ export function MessageHoverActions({
   compact,
 }: {
   compact?: boolean;
+  target: ArtifactTarget;
   message: ThreadMessage;
   side: "start" | "end";
   onReply: (message: ThreadMessage) => void;
@@ -132,6 +136,8 @@ export function MessageHoverActions({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [shareReply, setShareReply] = useState(false);
+  const pageBlocks = moreOpen || shareReply ? replyPageBlocks(message) : [];
   const [reactionsOpen, setReactionsOpen] = useState(false);
 
   // Streaming progress bubbles keep hover free for selection / stop clicks.
@@ -231,8 +237,27 @@ export function MessageHoverActions({
               <Copy size={14} strokeWidth={1.7} />
               <Trans>Copy</Trans>
             </DropdownMenuItem>
+            {pageBlocks.length > 0 && (
+              <DropdownMenuItem
+                onClick={() => {
+                  setMoreOpen(false);
+                  setShareReply(true);
+                }}
+              >
+                <Share size={14} strokeWidth={1.7} />
+                <Trans>Share as page</Trans>
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
+        {shareReply && pageBlocks.length > 0 && (
+          <ReplyPageDialog
+            target={target}
+            messageId={message.id}
+            includeCharts={pageBlocks.some((block) => block.kind === "chart")}
+            onClose={() => setShareReply(false)}
+          />
+        )}
         <span
           role="status"
           className={copyFailed ? "whitespace-nowrap text-xs text-destructive" : "sr-only"}

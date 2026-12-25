@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import type { ThreadMessage } from "@rakazo/contracts";
-import { replyableSubagent } from "@rakazo/core";
+import { replyableSubagent, replyPageBlocks } from "@rakazo/core";
 import type { EffectCallback } from "react";
 import {
   act,
@@ -95,6 +95,12 @@ function row(
     AppState: { currentState: "active" },
     message: helper ?? { id: "message", role: "bot", blocks: [{ kind: "text", text: "Original" }] },
     replyableSubagent,
+    replyPageBlocks,
+    artifactTarget: { botId: "bot" },
+    creatingPage: { current: false },
+    createReplyPage: vi.fn(async () => ({ id: "page-1" })),
+    router: { push: vi.fn() },
+    Alert: { alert: vi.fn() },
     readOnly: false,
     onCall: false,
     canSpeak,
@@ -199,6 +205,31 @@ function useFixtureFocusEffect(effect: EffectCallback) {
 }
 
 describe("actual MessageRow callback lifetime", () => {
+  it("creates one private Page after confirmation and ignores a stale alert", async () => {
+    const value = row(false);
+    expect(names(value.menu.menu)).toContain("page");
+    value.menu.onMenuAction("page");
+    expect(value.env.createReplyPage).not.toHaveBeenCalled();
+    const confirm = value.env.Alert.alert.mock.calls[0]![2][1].onPress;
+    confirm();
+    confirm();
+    await Promise.resolve();
+    expect(value.env.createReplyPage).toHaveBeenCalledTimes(1);
+    expect(value.env.createReplyPage).toHaveBeenCalledWith(
+      { botId: "bot", messageId: "message", includeCharts: false },
+      expect.any(Function),
+    );
+    expect(value.env.router.push).toHaveBeenCalledWith({
+      pathname: "/page",
+      params: { pageId: "page-1", share: "1" },
+    });
+    const stale = row(false);
+    stale.menu.onMenuAction("page");
+    state.generation++;
+    stale.env.Alert.alert.mock.calls[0]![2][1].onPress();
+    expect(stale.env.createReplyPage).not.toHaveBeenCalled();
+  });
+
   it("targets the selected live helper and does not offer replies after it closes", () => {
     const block = {
       kind: "subagent",

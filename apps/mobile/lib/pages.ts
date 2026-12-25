@@ -220,6 +220,13 @@ async function pageRpc<T>(proc: string, body: unknown, isCurrent?: () => boolean
   return result;
 }
 
+export function createReplyPage(
+  input: { botId?: string; groupId?: string; messageId: string; includeCharts: boolean },
+  current: () => boolean,
+) {
+  return pageRpc<{ id: string }>("pages/fromReply", input, current);
+}
+
 export async function previewPageRoutine(input: PageRoutineRef, current: () => boolean) {
   const preview = await pageRpc("routines/previewPageRun", input, current);
   return PageRoutinePreviewSchema.parse(preview);

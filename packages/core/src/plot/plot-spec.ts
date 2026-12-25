@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import * as Plot from "@observablehq/plot";
-import { MAX_CHART_DATA_ROWS } from "@rakazo/contracts";
+import { MAX_CHART_DATA_ROWS } from "@rakazo/contracts/chart-limits";
 import { autoType, csvParse, tsvParse } from "d3-dsv";
 
 /**
@@ -309,13 +309,16 @@ export function buildPlotParts(
   spec: PlotSpec,
   data: unknown[] | undefined,
   document: Document,
-  overrides: { width?: number; height?: number } = {},
+  overrides: { width?: number; height?: number; interactive?: boolean } = {},
 ): PlotParts {
   if (!Array.isArray(spec.marks) || spec.marks.length === 0) {
     throw new Error("The spec needs a non-empty marks array.");
   }
   assertPlotDataWithinLimits(spec, data);
   const { title, marks, data: nestedData, ...plotOptions } = spec;
+  // Chat and copied pages offer the same inspection unless the author configured tips.
+  const addTip =
+    overrides.interactive && !marks.some((mark) => mark.options && "tip" in mark.options);
   const sharedData = data ?? (Array.isArray(nestedData) ? nestedData : undefined);
   const normalizedData = new WeakMap<unknown[], unknown[]>();
   const normalizeData = (rows: unknown[]) => {
@@ -342,7 +345,13 @@ export function buildPlotParts(
     ...(sanitizedPlotOptions as Plot.PlotOptions),
     ...(overrides.width ? { width: overrides.width } : {}),
     ...(overrides.height ? { height: overrides.height } : {}),
-    marks: marks.map((mark) => buildMark(mark, sharedData, normalizeData)),
+    marks: marks.map((mark, index) =>
+      buildMark(
+        addTip && index === 0 ? { ...mark, options: { ...mark.options, tip: true } } : mark,
+        sharedData,
+        normalizeData,
+      ),
+    ),
   });
   sanitizePlotLinks(plotted);
   const svg = plotted.tagName === "svg" ? plotted : plotted.querySelector("svg");

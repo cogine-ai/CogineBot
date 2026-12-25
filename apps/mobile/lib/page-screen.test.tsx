@@ -14,6 +14,7 @@ const host = vi.hoisted(() => ({
   frame: undefined as ComponentProps<typeof PageFrame> | undefined,
   api: "https://pages.example.test",
   pageId: "page-1",
+  share: undefined as string | undefined,
   space: "space-a",
   generation: 1,
   locale: "en",
@@ -44,7 +45,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("expo-modules-core", () => ({ uuid: { v4: () => "synthetic-native-view" } }));
 vi.mock("expo-router", () => ({
-  useLocalSearchParams: () => ({ pageId: host.pageId }),
+  useLocalSearchParams: () => ({ pageId: host.pageId, share: host.share }),
   useNavigation: () => ({
     isFocused: () => true,
     getState: () => ({ routes: [...host.routes, { name: "page" }], index: host.routes.length }),
@@ -138,6 +139,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host.frame = undefined;
   host.pageId = "page-1";
+  host.share = undefined;
   host.locale = "en";
   host.theme = "light";
   host.appState = "active";
@@ -210,6 +212,28 @@ it("confirms saved instructions natively, ignores a stale dialog and opens the r
   await choose("View chat");
   expect(host.replace).toHaveBeenCalledWith({ pathname: "/thread", params: { botId: "bot-1" } });
   expect(takePageReply("/thread", "bot-1")).toBeNull();
+});
+
+it("opens sharing for a copied reply once, only after drawing it", async () => {
+  host.share = "1";
+  host.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "pages/get") return detail({ title: "Sales", version: 1, currentVersion: 1 });
+    if (proc === "bots/list") return [{ id: "bot-1" }];
+    throw new Error(`Unexpected procedure ${proc}`);
+  });
+  await show();
+  expect(host.push).not.toHaveBeenCalled();
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onDrawnChange?.(false));
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(host.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/page-share",
+    params: { pageId: "page-1", viewId: "synthetic-native-view" },
+  });
+  expect(viewedPageShare("page-1", "synthetic-native-view")).toEqual({
+    title: "Sales",
+    version: 1,
+  });
 });
 
 it("opens sharing with the actual title and version displayed by this viewer", async () => {

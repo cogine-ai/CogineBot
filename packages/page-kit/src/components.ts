@@ -13,6 +13,7 @@ export const PAGE_KIT_COMPONENTS = [
   "Checklist",
   "Table",
   "LineChart",
+  "Plot",
   "Bars",
   "Pie",
   "Diagram",

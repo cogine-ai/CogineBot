@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { botSecretDestinationSchema, LoginFieldLabels } from "./bot-secrets.js";
 import { BotSettingsCardSchema } from "./bot-settings.js";
+import { MAX_CHART_DATA_ROWS } from "./chart-limits.js";
 import { HistorySourceReferencesSchema } from "./history.js";
 import { Id } from "./ids.js";
 import { ImageEditsSchema } from "./image-edits.js";
@@ -73,7 +74,7 @@ export const BotCollaborationDeliveryStatus = z.enum([
   "policy_disabled",
 ]);
 
-export const MAX_CHART_DATA_ROWS = 5_000;
+export { MAX_CHART_DATA_ROWS };
 
 const ChartSpec = z.record(z.string(), z.any());
 

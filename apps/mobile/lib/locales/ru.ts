@@ -1,4 +1,12 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Share as page": "Поделиться как страницей",
+  "Create a private page?": "Создать приватную страницу?",
+  "Only this reply’s text will be copied. Files and other messages stay in the chat.":
+    "Будет скопирован только текст этого ответа. Файлы и другие сообщения останутся в чате.",
+  "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.":
+    "На странице будут текст и графики из этого ответа. Все, с кем вы поделитесь страницей, смогут просмотреть все данные графиков, включая скрытые столбцы.",
+  "Create page": "Создать страницу",
+  "Could not create page": "Не удалось создать страницу",
   "Run once": "Запустить один раз",
   "Routine queued": "Задача в очереди",
   "This routine changed or is no longer available.": "Задача изменилась или больше недоступна.",

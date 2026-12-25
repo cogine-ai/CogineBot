@@ -58,7 +58,7 @@ async function send(page: Page, text: string) {
 async function seedPage(
   page: Page,
   target: { botId: string } | { groupId: string; authorBotId: string },
-  input: { title: string; source: string; reply: string; pageId?: string },
+  input: { title: string; source: string; reply: string; pageId?: string; extra?: MessageBlock[] },
 ) {
   const actor = await rpc<Me>(page, "me", {});
   const thread = await rpc<ThreadSnapshot>(page, "threads/get", target);
@@ -108,7 +108,7 @@ async function seedPage(
           });
       const messages: MessageBlock[][] = [
         [{ kind: "page", pageId: saved.id, version, title: input.title }],
-        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }],
+        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }, ...(input.extra ?? [])],
       ];
       for (const blocks of messages) {
         const message = await createThreadMessageInTransaction(tx, {
@@ -199,6 +199,63 @@ test("a private Page asks once before running the saved routine in its chat", as
   await expect(page.getByTestId("page-view")).toHaveCount(0);
   await expect(page.getByTestId("message-bot-bubble").last()).toContainText(prompt);
   expect(activeBotId(page)).toBe(botId);
+});
+
+test("a reply with a chart becomes a private Page only after confirmation", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `reply-page-${Date.now()}@example.test`, "password12", "Page reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly sales";
+  const list = () =>
+    rpc<{ items: { id: string; title: string; sharedByLink?: boolean }[] }>(page, "pages/list", {
+      botId,
+    });
+  await seedPage(
+    page,
+    { botId },
+    {
+      title: "Previous report",
+      source: 'export default function App() { return <Page title="Previous report" />; }',
+      reply: "# Weekly sales\n\nMonday was our busiest day.",
+      extra: [
+        {
+          kind: "chart",
+          name: "Sales",
+          spec: { marks: [{ type: "barY", options: { x: "day", y: "sales" } }] },
+          data: [
+            { day: "Mon", sales: 24 },
+            { day: "Tue", sales: 16 },
+          ],
+        },
+      ],
+    },
+  );
+  const row = page.locator("[data-message-id]").filter({ hasText: "Monday was our busiest day." });
+  const offer = async () => {
+    await row.hover();
+    await row.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Share as page" }).click();
+    await expect(page.getByText(/including hidden columns/)).toBeVisible();
+  };
+  await offer();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await list()).items).toHaveLength(1);
+  await offer();
+  await captureScreenshot(page, testInfo, "reply-page-confirmation");
+  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  await expect(page.getByText("Share “Weekly sales”", { exact: true })).toBeVisible();
+  const frame = pageFrame(page, title);
+  await expect(frame.getByText("Monday was our busiest day.")).toBeVisible();
+  await expect(frame.locator(".rk-plot svg").first()).toBeVisible();
+  await captureScreenshot(page, testInfo, "reply-page-sharing");
+  await page.keyboard.press("Escape");
+  const pages = (await list()).items;
+  expect(pages).toHaveLength(2);
+  const copied = pages.find((item) => item.title === title);
+  expect(copied).toBeDefined();
+  expect(copied?.sharedByLink).toBeFalsy();
 });
 
 test("the chat tool creates and updates a private Page", async ({ page }, testInfo) => {
