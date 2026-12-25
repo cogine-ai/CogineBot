@@ -14,6 +14,7 @@ import {
   RoutineOfferDraft,
   SecretAskPurpose,
   SecretHttpRequest,
+  ThinkingLevelSchema,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
 } from "@rakazo/contracts";
@@ -1375,6 +1376,12 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           description:
             "Connection identity for the selected model. Required to change connections or providers; omit to stay on the current provider's connection.",
+        },
+        thinking_level: {
+          type: "string",
+          enum: ThinkingLevelSchema.options,
+          description:
+            "Reasoning effort for this helper only. Prefer low for simple lookups and high for complex analysis. Omit to inherit the selected model's setting.",
         },
       },
       required: ["name", "task"],

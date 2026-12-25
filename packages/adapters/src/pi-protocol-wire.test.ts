@@ -72,7 +72,11 @@ describe("OAuth model effort on the wire", () => {
 
 const protocols = ["chat-completions", "responses", "anthropic-messages"] as const;
 const frame = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
-function reply(protocol: ModelApiProtocol, tool: boolean): string {
+function reply(
+  protocol: ModelApiProtocol,
+  tool: boolean,
+  responseCall = { name: "fixture_tool", arguments: '{"query":"evidence"}' },
+): string {
   if (protocol === "chat-completions")
     return (
       frame({
@@ -106,8 +110,7 @@ function reply(protocol: ModelApiProtocol, tool: boolean): string {
           id: "fc_evidence",
           type: "function_call",
           call_id: "call_evidence",
-          name: "fixture_tool",
-          arguments: '{"query":"evidence"}',
+          ...responseCall,
           status: "completed",
         }
       : {
@@ -204,6 +207,47 @@ const request = (apiProtocol: ModelApiProtocol) => ({
 });
 
 describe("actual Pi three-protocol requests", () => {
+  it.each([false, true])(
+    "scopes the helper's effort to its own provider call (fallback configured: %s)",
+    async (withFallback) => {
+      const sent: Array<{ reasoning?: { effort?: string } }> = [];
+      const runtime = new PiAgentRuntime({
+        modelFetch: async (_input, init) => {
+          sent.push(JSON.parse(String(init?.body)));
+          return new Response(
+            reply("responses", sent.length === 1, {
+              name: "run_subagent",
+              arguments: JSON.stringify({
+                name: "helper",
+                task: "Collect totals",
+                thinking_level: "low",
+              }),
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      });
+      const input: AgentRunRequest = {
+        ...request("responses"),
+        tools: builtinAgentTools.filter((tool) => tool.name === "run_subagent"),
+        model: { ...model("responses"), reasoning: true, thinkingLevel: "high" },
+        fallbackModels: withFallback ? [{ ...model("responses"), id: "synthetic-backup" }] : [],
+      };
+      const events: AgentRuntimeEvent[] = [];
+      for await (const event of runtime.run(input, { signal: AbortSignal.timeout(5000) }))
+        events.push(event);
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "subagent", status: "completed" }),
+      );
+      expect(sent.map((call) => call.reasoning?.effort)).toEqual(["high", "low", "high"]);
+      expect(sent[0]).toHaveProperty(
+        "tools.0.parameters.properties.thinking_level.enum",
+        expect.arrayContaining(["high", "low"]),
+      );
+      expect(input.model.thinkingLevel).toBe("high");
+    },
+  );
+
   it.each(protocols)(
     "executes one tool and resumes %s with usage and connection headers",
     async (apiProtocol) => {
