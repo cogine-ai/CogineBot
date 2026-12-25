@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "Anotar"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "Eliminar anotación"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "Añade un comentario"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "Hasta 8 fragmentos por mensaje."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "No se pudo resolver una referencia."

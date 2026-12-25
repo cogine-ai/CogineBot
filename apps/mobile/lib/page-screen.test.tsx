@@ -46,6 +46,15 @@ vi.mock("react-native", () => ({
     },
   },
   Platform: { OS: "android" },
+  Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) =>
+    visible ? children : null,
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => children,
+  ScrollView: ({ children }: { children: ReactNode }) => children,
+  TextInput: ({ onChangeText }: { onChangeText: (value: string) => void }) => (
+    <button type="button" onClick={() => onChangeText("Keep it short")}>
+      Edit note
+    </button>
+  ),
   Text: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -183,6 +192,25 @@ const frame = () => host.frame!;
 const rendered = () => container.querySelector('[data-testid="page-frame"]');
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+
+it("collects multiple passages and offers their notes for review in the original chat", async () => {
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onCite?.({ text: "April", section: "Sales" }));
+  const edit = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent === "Edit note",
+  );
+  await act(async () => edit!.click());
+  await act(async () => button("Done")!.click());
+  await act(async () => frame().onCite?.({ text: "May", section: "Sales" }));
+  await act(async () => button("Done")!.click());
+  expect(takePageReply("/thread", "bot-1")).toBeNull();
+  await act(async () => button("Continue in chat")!.click());
+  expect(takePageReply("/thread", "bot-1")).toEqual({
+    page: { id: "page-1", title: "Plan" },
+    text: "> v1 · Sales\n> April\n\nKeep it short\n\n> v1 · Sales\n> May",
+  });
+});
 
 it("confirms saved instructions natively, ignores a stale dialog and opens the right chat", async () => {
   const revision = "d".repeat(64);
@@ -426,7 +454,12 @@ it("opens the Page without replies during origin lookup, then creates a new docu
   expect(frame().onReply).toBeTypeOf("function");
   expect(frame().document).toBe(previous.document);
   expect(frame().documentKey).not.toBe(previous.documentKey);
-  expect(host.compile.mock.lastCall?.[4]).toEqual({ reply: true, runRoutine: true, lang: "en" });
+  expect(host.compile.mock.lastCall?.[4]).toEqual({
+    reply: true,
+    runRoutine: true,
+    lang: "en",
+    citeLabel: "Annotate",
+  });
   expect(button("Share")).toBeNull();
   await act(async () => previous.onDrawnChange?.(true));
   expect(button("Share")).toBeNull();
@@ -459,7 +492,7 @@ it("gives a localized and themed document a fresh identity even when the bytes m
     "compiled page",
     "dark",
     "This page couldn't be shown.",
-    { reply: true, runRoutine: true, lang: "zh" },
+    { reply: true, runRoutine: true, lang: "zh", citeLabel: "Annotate" },
   );
 });
 

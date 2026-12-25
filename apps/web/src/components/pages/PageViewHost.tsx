@@ -140,6 +140,14 @@ function OpenPage({
       returnFocus={pages.session.restoreFocus}
       composer={canReply ? <div ref={setDock} /> : undefined}
       onReply={canReply ? reply : undefined}
+      onCite={
+        canReply && data
+          ? (selection) => {
+              if (replyEnabled.current && pages.store.isCurrent())
+                pages.session.offerCitation(selection, data);
+            }
+          : undefined
+      }
       routinePage={routinePage}
       renameError={rename.isError ? t`Could not rename this page. Try again.` : null}
       onRename={!data || rename.isPending ? undefined : (title) => rename.mutate({ pageId, title })}

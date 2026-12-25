@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "Annotate"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "Remove annotation"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "Add a comment"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "Up to 8 passages per message."
+
 #: src/pages/shell/holding-progress.tsx
 msgid "{botName} running"
 msgstr ""

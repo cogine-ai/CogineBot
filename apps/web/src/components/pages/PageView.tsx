@@ -2,6 +2,7 @@ import { useLingui } from "@lingui/react/macro";
 import { PageIcon } from "@rakazo/chat-ui/web";
 import type { PageDetail } from "@rakazo/contracts";
 import { PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
+import type { PageSelection } from "@rakazo/core";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
 import { Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
@@ -30,6 +31,7 @@ export function PageView({
   onRename,
   renameError = null,
   composer,
+  onCite,
   onReply,
   routinePage,
   returnFocus,
@@ -46,6 +48,7 @@ export function PageView({
   onRename?: (title: string) => void;
   renameError?: string | null;
   composer?: ReactNode;
+  onCite?: (selection: PageSelection) => void;
   /** Takes a page's reply text into the docked composer. */
   onReply?: (text: unknown) => void;
   routinePage?: Pick<PageDetail, "id" | "version">;
@@ -60,6 +63,20 @@ export function PageView({
   const { t } = useLingui();
   const nativeMacChrome = windowChromeKind(desktopBridge()) === "darwin";
   const closeButton = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const sizeDock = useCallback((element: HTMLDivElement | null) => {
+    if (!element || typeof ResizeObserver === "undefined") return;
+    // Keep the last selectable line reachable as the draft grows, without reloading the Page.
+    const observer = new ResizeObserver(() => {
+      if (content.current)
+        content.current.style.bottom = `${Math.max(0, element.offsetHeight - 72)}px`;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (content.current) content.current.style.bottom = "";
+    };
+  }, []);
   // The frame stays hidden until the page inside reports it has drawn, so neither a blank
   // frame nor a browser error page shows; a page that never draws gets a way to try again.
   const frameDocument = notice === null ? document : null;
@@ -215,6 +232,7 @@ export function PageView({
           </div>
           {/* Keep the toolbar before the page's own tab stops. */}
           <section
+            ref={content}
             aria-label={title || undefined}
             className={`absolute inset-x-0 bottom-0 print:static ${compact ? "top-[50px]" : "top-[34px]"} ${nativeMacChrome ? "max-[380px]:top-[96px]" : ""}`}
           >
@@ -232,6 +250,7 @@ export function PageView({
                       title={title}
                       interactive
                       onReply={onReply}
+                      onCite={drawn && frame.committed && open ? onCite : undefined}
                       onRoutine={mayOffer && !routineId ? setRoutineId : undefined}
                       onHeight={onDrawn}
                       onPageDrawn={onPageDrawn}
@@ -271,7 +290,9 @@ export function PageView({
         ) : null}
         {composer ? (
           <div className="absolute inset-x-0 bottom-[12.5px] flex justify-center px-3 print:hidden">
-            <div className="w-full max-w-[551px]">{composer}</div>
+            <div ref={sizeDock} className="w-full max-w-[551px]">
+              {composer}
+            </div>
           </div>
         ) : null}
       </DialogContent>

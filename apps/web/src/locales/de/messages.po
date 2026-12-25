@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "Kommentieren"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "Anmerkung entfernen"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "Kommentar hinzufügen"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "Bis zu 8 Textstellen pro Nachricht."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "Ein Verweis konnte nicht aufgelöst werden."

@@ -1,5 +1,5 @@
 import type { AgentSkillCatalogEntry, ImageHandling, ThreadMessage } from "@rakazo/contracts";
-import type { ComposerMention } from "@rakazo/core";
+import type { ComposerMention, PageCitation } from "@rakazo/core";
 import { revokePendingAttachmentPreviews } from "./pending-attachments";
 
 export type PendingComposerAttachment = {
@@ -11,6 +11,7 @@ export type PendingComposerAttachment = {
 
 export type ComposerDraft = {
   text: string;
+  citations?: PageCitation[];
   imageHandling?: ImageHandling;
   deliveryNotice?: { imageHandling: ImageHandling; chatPath?: string };
   selectedSkill: AgentSkillCatalogEntry | null;
@@ -112,6 +113,7 @@ export function writeComposerDraft(key: string | null, change: ComposerDraftChan
     next.replyTarget !== current.replyTarget || next.replyQuote !== current.replyQuote;
   const contentChanged =
     next.text !== current.text ||
+    !sameItems(next.citations ?? [], current.citations ?? []) ||
     next.imageHandling !== current.imageHandling ||
     skillChanged ||
     mentionsChanged ||
@@ -162,6 +164,10 @@ export function consumeSubmittedComposerDraft(
   if (!patch.attachments?.length && current.imageHandling === submitted.imageHandling)
     patch.imageHandling = "confirm";
   if (current.deliveryNotice === submitted.deliveryNotice) patch.deliveryNotice = undefined;
+  if (submitted.citations?.length) {
+    const sent = new Set(submitted.citations);
+    patch.citations = current.citations?.filter((entry) => !sent.has(entry));
+  }
   if (current.slotVersions.skill === submitted.slotVersions.skill) patch.selectedSkill = null;
   if (current.slotVersions.mentions === submitted.slotVersions.mentions)
     patch.selectedMentions = [];
@@ -192,6 +198,7 @@ export function insertEmptyComposerDraft(
   const draft = readComposerDraft(key);
   if (
     draft.text !== "" ||
+    draft.citations?.length ||
     draft.attachments.length > 0 ||
     draft.selectedSkill !== null ||
     draft.selectedMentions.length > 0 ||

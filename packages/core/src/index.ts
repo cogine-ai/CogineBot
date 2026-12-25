@@ -63,6 +63,7 @@ export * from "./model-probe.js";
 export * from "./model-providers.js";
 export * from "./model-settings-form.js";
 export * from "./openapi-import-review.js";
+export * from "./page-citations.js";
 export * from "./page-links.js";
 export * from "./peer-receipts.js";
 export * from "./plugin-discovery.js";
