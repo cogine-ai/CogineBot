@@ -81,6 +81,63 @@ class ControlManageTest(unittest.TestCase):
                 self.assertFalse((profile_dir / "SingletonLock").exists())
                 self.assertEqual((default_dir / "Cookies").read_text(encoding="utf-8"), "keep-me")
 
+    def test_reclaim_own_screen_closes_cached_native_capture_before_killing_xvfb(self):
+        profile_a = "/home/rakazo/.browser-profiles/chromium-bot-" + ("d" * 32)
+        events = []
+
+        class FakeCapture:
+            def __init__(self, display_name):
+                self.display_name = display_name
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                events.append(("close_capture", self.display_name))
+
+        cap_primary = FakeCapture(":1")
+        cap_secondary = FakeCapture(":2")
+        control.NATIVE_CAPTURES.clear()
+        control.NATIVE_CAPTURES[":1"] = cap_primary
+        control.NATIVE_CAPTURES[":2"] = cap_secondary
+
+        scan_calls = {"n": 0}
+
+        def fake_scan(profile, display=None, debug_port=None, preserve_primary=True):
+            scan_calls["n"] += 1
+            if scan_calls["n"] == 1:
+                return ([301], 2, [], None)
+            return ([], 0, [], None)
+
+        def fake_kill(pid, sig):
+            events.append(("kill", pid, sig))
+
+        try:
+            with (
+                patch.object(control, "scan_own_processes", side_effect=fake_scan),
+                patch.object(control.os, "kill", side_effect=fake_kill),
+                patch.object(control, "clear_profile_session_restore", return_value=True),
+            ):
+                result = control.manage_own_resources(
+                    {
+                        "op": "reclaim",
+                        "scope": "own_screen",
+                        "profile": profile_a,
+                        "display": ":2",
+                        "debugPort": 9223,
+                        "preservePrimaryDisplay": True,
+                    }
+                )
+            self.assertTrue(result["ok"])
+            self.assertTrue(cap_secondary.closed)
+            self.assertNotIn(":2", control.NATIVE_CAPTURES)
+            # Primary :1 capture must remain untouched when reclaiming :2.
+            self.assertFalse(cap_primary.closed)
+            self.assertIn(":1", control.NATIVE_CAPTURES)
+            self.assertEqual(events[0], ("close_capture", ":2"))
+            self.assertEqual(events[1][0], "kill")
+        finally:
+            control.NATIVE_CAPTURES.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

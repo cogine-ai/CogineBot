@@ -109,6 +109,7 @@ import {
   sandboxTimeoutCommand,
   screenReleaseStopCommand,
   shouldReplayComputerActions,
+  stopBrowserCommand,
   stopExtraScreenCommand,
   teardownReleasedScreen,
   terminalCommand,
@@ -594,17 +595,22 @@ app.post("/computers/:id/reclaim", async (c) => {
       let fallbackReclaimed = false;
       let hostClearedSessions = false;
       if (scope === "own_screen") {
-        const homeDirPath = botId ? path.join(dataDir, "homes", botId) : undefined;
-        hostClearedSessions = await clearHostBrowserSessionRestore(homeDirPath, screenKey);
-        if (!manageReply?.ok && slot !== undefined) {
+        if (!manageReply?.ok) {
+          const fallbackCommand =
+            slot !== undefined
+              ? stopExtraScreenCommand(slot.index, screenKey)
+              : stopBrowserCommand(screenKey);
           const stopped = await runContainerCommand(managed.container, [
             "bash",
             "-c",
-            stopExtraScreenCommand(slot.index, screenKey),
+            fallbackCommand,
           ]).catch(() => undefined);
           if (stopped?.code === 0) fallbackReclaimed = true;
         }
-        if (manageReply?.ok || fallbackReclaimed || !slot) {
+        const shutdownConfirmed = Boolean(manageReply?.ok || fallbackReclaimed);
+        if (shutdownConfirmed) {
+          const homeDirPath = botId ? path.join(dataDir, "homes", botId) : undefined;
+          hostClearedSessions = await clearHostBrowserSessionRestore(homeDirPath, screenKey);
           assigned?.delete(screenKey);
         }
       }
@@ -638,11 +644,11 @@ app.post("/computers/:id/reclaim", async (c) => {
         };
       }
       return {
-        ok: scope === "own_screen" ? fallbackReclaimed || !slot : false,
+        ok: scope === "own_screen" ? fallbackReclaimed : false,
         scope,
         reclaimed: fallbackReclaimed || hostClearedSessions,
         ...(scope === "own_screen" ? { clearedSessionRestore: hostClearedSessions } : {}),
-        ...(!fallbackReclaimed && slot ? { reason: "control_unreachable" } : {}),
+        ...(!fallbackReclaimed ? { reason: "control_unreachable" } : {}),
         health,
       };
     });

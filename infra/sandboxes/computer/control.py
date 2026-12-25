@@ -75,11 +75,20 @@ class NativeCapture:
         library.rakazo_xcapture_damage.restype = ctypes.c_int
         library.rakazo_xinput_argv.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]
         library.rakazo_xinput_argv.restype = ctypes.c_int
+        library.rakazo_xcapture_close.argtypes = [ctypes.c_void_p]
+        library.rakazo_xcapture_close.restype = None
         context = library.rakazo_xcapture_open(display.encode("utf-8"))
         if not context:
             raise RuntimeError("MIT-SHM capture is unavailable")
         self.library = library
         self.context = context
+
+    def close(self):
+        context = self.context
+        if not context:
+            return
+        self.context = None
+        self.library.rakazo_xcapture_close(context)
 
     def copy(self):
         png = ctypes.POINTER(ctypes.c_ubyte)()
@@ -120,6 +129,18 @@ def native_capture(display):
 
 def drop_native_capture(display):
     NATIVE_CAPTURES.pop(display, None)
+
+
+def close_native_capture(display):
+    existing = NATIVE_CAPTURES.pop(display, None)
+    if existing is None:
+        return
+    close_fn = getattr(existing, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
 
 
 def _is_int_string(value):
@@ -632,87 +653,97 @@ def manage_own_resources(body):
     if scope != "own_screen":
         raise RuntimeError("unsupported reclaim scope")
 
-    killed = set()
-    if cdp is not None:
-        _close_cdp_browser_gracefully(cdp)
+    def _reclaim_screen():
+        disp_num = int(display[1:]) if display is not None else None
+        if display is not None and (not preserve_primary or disp_num != 1):
+            with NATIVE_LOCK:
+                close_native_capture(display)
 
-    for pid in browser_mains + pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-            killed.add(pid)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            pass
+        killed = set()
+        if cdp is not None:
+            _close_cdp_browser_gracefully(cdp)
 
-    deadline = time.monotonic() + 1.2
-    while time.monotonic() < deadline:
+        for pid in browser_mains + pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed.add(pid)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                pass
+
+        deadline = time.monotonic() + 1.2
+        while time.monotonic() < deadline:
+            remaining, _, _, _ = scan_own_processes(
+                profile, display=display, debug_port=debug_port, preserve_primary=preserve_primary
+            )
+            if not remaining:
+                break
+            time.sleep(0.05)
+
         remaining, _, _, _ = scan_own_processes(
             profile, display=display, debug_port=debug_port, preserve_primary=preserve_primary
         )
-        if not remaining:
-            break
-        time.sleep(0.05)
-
-    remaining, _, _, _ = scan_own_processes(
-        profile, display=display, debug_port=debug_port, preserve_primary=preserve_primary
-    )
-    for pid in remaining:
-        try:
-            os.kill(pid, signal.SIGKILL)
-            killed.add(pid)
-        except (ProcessLookupError, PermissionError):
-            pass
-
-    if remaining:
-        time.sleep(0.1)
-
-    cleared_sessions = clear_profile_session_restore(profile)
-    # Clean pid/display runtime markers matching desktop-runtime.ts
-    basename = os.path.basename(profile)
-    key_hash = (
-        basename.removeprefix("chromium-bot-")
-        if basename.startswith("chromium-bot-")
-        else hashlib.sha256(profile.encode("utf-8")).hexdigest()[:32]
-    )
-    for runtime_file in (f"/tmp/rakazo/browser-pid-{key_hash}",):
-        try:
-            if os.path.lexists(runtime_file):
-                os.unlink(runtime_file)
-        except OSError:
-            pass
-    if display is not None:
-        disp_num = int(display[1:])
-        for marker in (
-            f"/tmp/rakazo/browser-profile-{disp_num}",
-            f"/tmp/rakazo/browser-launch-{disp_num}",
-            f"/tmp/rakazo/control-token-{disp_num}",
-        ):
+        for pid in remaining:
             try:
-                if os.path.lexists(marker):
-                    os.unlink(marker)
+                os.kill(pid, signal.SIGKILL)
+                killed.add(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+        if remaining:
+            time.sleep(0.1)
+
+        cleared_sessions = clear_profile_session_restore(profile)
+        # Clean pid/display runtime markers matching desktop-runtime.ts
+        basename = os.path.basename(profile)
+        key_hash = (
+            basename.removeprefix("chromium-bot-")
+            if basename.startswith("chromium-bot-")
+            else hashlib.sha256(profile.encode("utf-8")).hexdigest()[:32]
+        )
+        for runtime_file in (f"/tmp/rakazo/browser-pid-{key_hash}",):
+            try:
+                if os.path.lexists(runtime_file):
+                    os.unlink(runtime_file)
             except OSError:
                 pass
-        if not preserve_primary or disp_num != 1:
-            for xlock in (f"/tmp/.X{disp_num}-lock", f"/tmp/.X11-unix/X{disp_num}"):
+        if disp_num is not None:
+            for marker in (
+                f"/tmp/rakazo/browser-profile-{disp_num}",
+                f"/tmp/rakazo/browser-launch-{disp_num}",
+                f"/tmp/rakazo/control-token-{disp_num}",
+            ):
                 try:
-                    if os.path.lexists(xlock):
-                        os.unlink(xlock)
+                    if os.path.lexists(marker):
+                        os.unlink(marker)
                 except OSError:
                     pass
+            if not preserve_primary or disp_num != 1:
+                for xlock in (f"/tmp/.X{disp_num}-lock", f"/tmp/.X11-unix/X{disp_num}"):
+                    try:
+                        if os.path.lexists(xlock):
+                            os.unlink(xlock)
+                    except OSError:
+                        pass
 
-    after_pids, after_threads, _, _ = scan_own_processes(
-        profile, display=display, debug_port=debug_port, preserve_primary=preserve_primary
-    )
-    return {
-        "ok": True,
-        "scope": "own_screen",
-        "reclaimed": bool(killed) or cleared_sessions,
-        "killedProcesses": len(killed),
-        "clearedSessionRestore": cleared_sessions,
-        "processes": len(after_pids),
-        "approxThreads": after_threads,
-    }
+        after_pids, after_threads, _, _ = scan_own_processes(
+            profile, display=display, debug_port=debug_port, preserve_primary=preserve_primary
+        )
+        return {
+            "ok": True,
+            "scope": "own_screen",
+            "reclaimed": bool(killed) or cleared_sessions,
+            "killedProcesses": len(killed),
+            "clearedSessionRestore": cleared_sessions,
+            "processes": len(after_pids),
+            "approxThreads": after_threads,
+        }
+
+    if display is not None:
+        with display_lock(display):
+            return _reclaim_screen()
+    return _reclaim_screen()
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -2704,4 +2704,116 @@ describe("computer network reclaim", () => {
       );
     });
   });
+
+  describe("reclaim fallback session cleanup ordering", () => {
+    it("clears host session restore after fallback stop succeeds and preserves locks when shutdown fails", async () => {
+      const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+      const { PassThrough } = await import("node:stream");
+      const { browserProfilePathForScreen } = await import("@rakazo/core/node/desktop-runtime");
+
+      const homeBotId = "team-reclaim-fallback";
+      const screenId = "bot-fallback";
+      const relativeProfile = browserProfilePathForScreen(screenId).replace(
+        /^\/home\/rakazo\/?/,
+        "",
+      );
+      const profileDir = path.join(process.env.DATA_DIR!, "homes", homeBotId, relativeProfile);
+      const sessionsDir = path.join(profileDir, "Default", "Sessions");
+      const singletonLock = path.join(profileDir, "SingletonLock");
+      mkdirSync(sessionsDir, { recursive: true });
+      writeFileSync(path.join(sessionsDir, "Session_1"), "tabs-before");
+      writeFileSync(singletonLock, "live-lock");
+
+      // Case 1: both /v1/manage (no control token -> unreachable) and exec fallback fail -> live locks & sessions MUST stay intact.
+      const failingStream = new PassThrough();
+      const failingContainer = {
+        id: "reclaim-fail",
+        inspect: vi.fn().mockResolvedValue({
+          Id: "reclaim-fail",
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": homeBotId,
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 256, limit: 256 },
+          memory_stats: { usage: 512 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            queueMicrotask(() => failingStream.end(Buffer.from("OCI runtime exec failed\n")));
+            return failingStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 126 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(failingContainer);
+
+      const { supervisorApp } = await import("./index.js");
+      const failedRes = await supervisorApp.request("/computers/reclaim-fail/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": homeBotId,
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": screenId,
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(failedRes.status).toBe(200);
+      expect(await failedRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        clearedSessionRestore: false,
+        reason: "control_unreachable",
+      });
+      expect(existsSync(singletonLock)).toBe(true);
+      expect(existsSync(sessionsDir)).toBe(true);
+
+      // Case 2: fallback stop succeeds and writes a session file during shutdown -> host cleanup runs AFTER stop and removes it.
+      const okStream = new PassThrough();
+      const okContainer = {
+        ...failingContainer,
+        id: "reclaim-ok",
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            // Simulate Chromium writing session restore state during graceful shutdown.
+            writeFileSync(path.join(sessionsDir, "Session_on_shutdown"), "rewritten-by-chromium");
+            queueMicrotask(() => okStream.end());
+            return okStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 0 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(okContainer);
+
+      const okRes = await supervisorApp.request("/computers/reclaim-ok/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": homeBotId,
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": screenId,
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toMatchObject({
+        ok: true,
+        reclaimed: true,
+        clearedSessionRestore: true,
+      });
+      expect(existsSync(sessionsDir)).toBe(false);
+      expect(existsSync(singletonLock)).toBe(false);
+    });
+  });
 });
