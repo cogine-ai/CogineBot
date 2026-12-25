@@ -27,7 +27,13 @@ describe("promptInvokesSkill", () => {
     expect(promptInvokesSkill("帮我执行每日后台巡检", "每日后台巡检")).toBe(true);
     expect(promptInvokesSkill("请运行「导出客户周报」", "导出客户周报")).toBe(true);
     expect(promptInvokesSkill("跑一下Export CRM吧", "Export CRM")).toBe(true);
+    expect(promptInvokesSkill("请运行导出运行日志", "导出运行日志")).toBe(true);
     expect(promptInvokesSkill("每日后台巡检昨天已经看过了", "每日后台巡检")).toBe(false);
+    expect(promptInvokesSkill("导出运行日志昨天已经看过了", "导出运行日志")).toBe(false);
+    expect(promptInvokesSkill("请解释使用说明整理的步骤", "使用说明整理")).toBe(false);
+    expect(promptInvokesSkill("运行Pro每日巡检", "每日巡检")).toBe(false);
+    expect(promptInvokesSkill("运行每日巡检Pro", "每日巡检")).toBe(false);
+    expect(promptInvokesSkill("运行每日巡检2", "每日巡检")).toBe(false);
     expect(promptInvokesSkill("运行Exporter脚本", "Export")).toBe(false);
   });
 });

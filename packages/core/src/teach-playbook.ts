@@ -242,7 +242,6 @@ export function buildPlaybookFromRecording(
 const SKILL_RUN_PROMPT_PREFIX = "run taught skill:";
 const SKILL_INVOCATION_VERB = /\b(run|use|do|repeat|perform|execute)\b/;
 const CJK_SKILL_INVOCATION_VERB = /(运行|执行|使用|调用|重复|跑一下|跑一遍)/u;
-const CJK_CHAR = /\p{Script=Han}/u;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -254,21 +253,24 @@ function hasSkillInvocationVerb(text: string): boolean {
 
 /**
  * A saved skill only takes over a task when the user actually asks for it: an invocation verb
- * plus the whole skill name. A bare substring match would hijack any request that happens to
- * mention a common word used as a skill name.
+ * outside the matched skill span plus the whole skill name bounded away from adjacent Latin
+ * letters or digits.
  */
 export function promptInvokesSkill(prompt: string, name: string): boolean {
   const skill = name.trim().toLowerCase();
   const text = prompt.toLowerCase();
-  const chars = Array.from(skill);
-  if (chars.length < 3) return false;
+  if (Array.from(skill).length < 3) return false;
   if (text.startsWith(SKILL_RUN_PROMPT_PREFIX)) return false;
-  if (!hasSkillInvocationVerb(text)) return false;
-  const firstChar = chars[0] ?? "";
-  const lastChar = chars.at(-1) ?? "";
-  const leftBoundary = CJK_CHAR.test(firstChar) ? "" : "(^|[^\\p{L}\\p{N}]|\\p{Script=Han})";
-  const rightBoundary = CJK_CHAR.test(lastChar) ? "" : "([^\\p{L}\\p{N}]|\\p{Script=Han}|$)";
-  return new RegExp(`${leftBoundary}${escapeRegExp(skill)}${rightBoundary}`, "u").test(text);
+  const boundaryPattern = new RegExp(
+    `(?<=^|[^\\p{L}\\p{N}]|\\p{Script=Han})${escapeRegExp(skill)}(?=[^\\p{L}\\p{N}]|\\p{Script=Han}|$)`,
+    "gu",
+  );
+  for (const match of text.matchAll(boundaryPattern)) {
+    const start = match.index ?? 0;
+    const surrounding = `${text.slice(0, start)} ${text.slice(start + skill.length)}`;
+    if (hasSkillInvocationVerb(surrounding)) return true;
+  }
+  return false;
 }
 
 export function formatSkillRunPrompt(name: string, playbook: SkillPlaybook, test = false): string {
