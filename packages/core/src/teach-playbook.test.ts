@@ -20,6 +20,15 @@ describe("promptInvokesSkill", () => {
   it("skips prompts that already carry the playbook and very short names", () => {
     expect(promptInvokesSkill("Run taught skill: Export\nSteps:", "Export")).toBe(false);
     expect(promptInvokesSkill("run cs now", "cs")).toBe(false);
+    expect(promptInvokesSkill("运行周报", "周报")).toBe(false);
+  });
+
+  it("matches Chinese and mixed CJK/English skill invocations without requiring spaces", () => {
+    expect(promptInvokesSkill("帮我执行每日后台巡检", "每日后台巡检")).toBe(true);
+    expect(promptInvokesSkill("请运行「导出客户周报」", "导出客户周报")).toBe(true);
+    expect(promptInvokesSkill("跑一下Export CRM吧", "Export CRM")).toBe(true);
+    expect(promptInvokesSkill("每日后台巡检昨天已经看过了", "每日后台巡检")).toBe(false);
+    expect(promptInvokesSkill("运行Exporter脚本", "Export")).toBe(false);
   });
 });
 
@@ -151,11 +160,38 @@ describe("buildPlaybookFromRecording", () => {
     expect(drag.steps).toEqual(["Drag left button from (10, 20) to (80, 90)."]);
   });
 
-  it("records scroll steps from a demo", () => {
+  it("records scroll steps from a demo and coalesces consecutive scrolls in one direction", () => {
     const playbook = buildPlaybookFromRecording("Scroll the list", [
       { at: "2026-01-01T00:00:00.000Z", kind: "scroll", type: "down", text: "3" },
     ]);
     expect(playbook.steps).toEqual(["Scroll down 3 times."]);
+
+    const burst = buildPlaybookFromRecording("Scan rows", [
+      { at: "2026-01-01T00:00:00.000Z", kind: "scroll", type: "down", text: "2" },
+      { at: "2026-01-01T00:00:00.100Z", kind: "scroll", type: "down", text: "4" },
+      { at: "2026-01-01T00:00:00.200Z", kind: "scroll", type: "up", text: "2" },
+    ]);
+    expect(burst.steps).toEqual(["Scroll down 6 times.", "Scroll up 2 times."]);
+  });
+
+  it("keeps intermediate snapshot checkpoints as steps without duplicating trailing stop snapshots", () => {
+    const playbook = buildPlaybookFromRecording(
+      "Export orders",
+      [
+        { at: "2026-01-01T00:00:00.000Z", kind: "pointer", x: 40, y: 30, type: "click" },
+        { at: "2026-01-01T00:00:01.000Z", kind: "snapshot", summary: "Orders table loaded" },
+        { at: "2026-01-01T00:00:01.500Z", kind: "snapshot", summary: "Orders table loaded" },
+        { at: "2026-01-01T00:00:02.000Z", kind: "pointer", x: 300, y: 80, type: "click" },
+        { at: "2026-01-01T00:00:03.000Z", kind: "snapshot", summary: "Export complete" },
+      ],
+      [{ at: "2026-01-01T00:00:03.000Z", summary: "Export complete" }],
+    );
+    expect(playbook.steps).toEqual([
+      "Click left button at (40, 30).",
+      "Confirm screen shows: Orders table loaded.",
+      "Click left button at (300, 80).",
+    ]);
+    expect(playbook.howToCheck).toContain("Export complete");
   });
 });
 

@@ -55,12 +55,18 @@ function describePointer(event: TeachRecordingEvent): string {
   return `${action === "click" ? "Click" : action} ${button} button at (${event.x ?? 0}, ${event.y ?? 0}).`;
 }
 
-function describeScroll(event: TeachRecordingEvent): string {
+function parseScrollAmount(event: TeachRecordingEvent): {
+  direction: "up" | "down";
+  amount: number;
+} {
   const direction = event.type === "up" ? "up" : "down";
-  const amount = Number(event.text ?? 3);
-  return Number.isFinite(amount) && amount > 1
-    ? `Scroll ${direction} ${amount} times.`
-    : `Scroll ${direction}.`;
+  const raw = event.text === undefined ? 3 : Number(event.text);
+  const amount = Number.isFinite(raw) && raw > 0 ? raw : 1;
+  return { direction, amount };
+}
+
+function formatScrollStep(direction: "up" | "down", amount: number): string {
+  return amount > 1 ? `Scroll ${direction} ${amount} times.` : `Scroll ${direction}.`;
 }
 
 const REDACTED_INPUT = "[redacted input]";
@@ -75,6 +81,13 @@ function isTypedCharacter(key: string): boolean {
   return key.length === 1;
 }
 
+function hasActionEventAfter(events: TeachRecordingEvent[], index: number): boolean {
+  for (let i = index + 1; i < events.length; i += 1) {
+    if (events[i]?.kind !== "snapshot") return true;
+  }
+  return false;
+}
+
 export function buildPlaybookFromRecording(
   goal: string,
   events: TeachRecordingEvent[],
@@ -85,6 +98,8 @@ export function buildPlaybookFromRecording(
   let typedSensitive = false;
   let drag: { button: string; fromX: number; fromY: number; toX: number; toY: number } | null =
     null;
+  let scroll: { direction: "up" | "down"; amount: number } | null = null;
+  let lastSnapshotSummary = "";
 
   function flushTyped() {
     if (!typed) return;
@@ -115,8 +130,16 @@ export function buildPlaybookFromRecording(
     drag = null;
   }
 
-  for (const event of events) {
+  function flushScroll() {
+    if (!scroll) return;
+    steps.push(formatScrollStep(scroll.direction, scroll.amount));
+    scroll = null;
+  }
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
     if (event.kind === "key") {
+      flushScroll();
       if (event.sensitive) {
         flushDrag();
         flushTyped();
@@ -137,6 +160,7 @@ export function buildPlaybookFromRecording(
     }
     flushPendingInput();
     if (event.kind === "pointer") {
+      flushScroll();
       const action = event.type ?? "click";
       const button = event.button ?? "left";
       const x = event.x ?? 0;
@@ -165,6 +189,7 @@ export function buildPlaybookFromRecording(
       steps.push(describePointer(event));
     } else if (event.kind === "clipboard") {
       flushDrag();
+      flushScroll();
       const text = event.sensitive
         ? REDACTED_INPUT
         : event.text
@@ -173,13 +198,29 @@ export function buildPlaybookFromRecording(
       if (text) steps.push(`Paste or type: ${text}.`);
     } else if (event.kind === "scroll") {
       flushDrag();
-      steps.push(describeScroll(event));
+      const nextScroll = parseScrollAmount(event);
+      if (scroll && scroll.direction === nextScroll.direction) {
+        scroll.amount += nextScroll.amount;
+      } else {
+        flushScroll();
+        scroll = nextScroll;
+      }
+    } else if (event.kind === "snapshot") {
+      flushDrag();
+      flushScroll();
+      const summary = event.summary?.trim() ?? "";
+      if (summary && summary !== lastSnapshotSummary && hasActionEventAfter(events, index)) {
+        steps.push(`Confirm screen shows: ${summary}.`);
+        lastSnapshotSummary = summary;
+      }
     } else {
       flushDrag();
+      flushScroll();
     }
   }
   flushPendingInput();
   flushDrag();
+  flushScroll();
 
   if (steps.length === 0) {
     steps.push("Repeat the demonstrated workflow using the same navigation pattern.");
@@ -200,9 +241,15 @@ export function buildPlaybookFromRecording(
 
 const SKILL_RUN_PROMPT_PREFIX = "run taught skill:";
 const SKILL_INVOCATION_VERB = /\b(run|use|do|repeat|perform|execute)\b/;
+const CJK_SKILL_INVOCATION_VERB = /(运行|执行|使用|调用|重复|跑一下|跑一遍)/u;
+const CJK_CHAR = /\p{Script=Han}/u;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasSkillInvocationVerb(text: string): boolean {
+  return SKILL_INVOCATION_VERB.test(text) || CJK_SKILL_INVOCATION_VERB.test(text);
 }
 
 /**
@@ -213,10 +260,15 @@ function escapeRegExp(value: string): string {
 export function promptInvokesSkill(prompt: string, name: string): boolean {
   const skill = name.trim().toLowerCase();
   const text = prompt.toLowerCase();
-  if (skill.length < 3) return false;
+  const chars = Array.from(skill);
+  if (chars.length < 3) return false;
   if (text.startsWith(SKILL_RUN_PROMPT_PREFIX)) return false;
-  if (!SKILL_INVOCATION_VERB.test(text)) return false;
-  return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(skill)}([^\\p{L}\\p{N}]|$)`, "u").test(text);
+  if (!hasSkillInvocationVerb(text)) return false;
+  const firstChar = chars[0] ?? "";
+  const lastChar = chars.at(-1) ?? "";
+  const leftBoundary = CJK_CHAR.test(firstChar) ? "" : "(^|[^\\p{L}\\p{N}]|\\p{Script=Han})";
+  const rightBoundary = CJK_CHAR.test(lastChar) ? "" : "([^\\p{L}\\p{N}]|\\p{Script=Han}|$)";
+  return new RegExp(`${leftBoundary}${escapeRegExp(skill)}${rightBoundary}`, "u").test(text);
 }
 
 export function formatSkillRunPrompt(name: string, playbook: SkillPlaybook, test = false): string {
