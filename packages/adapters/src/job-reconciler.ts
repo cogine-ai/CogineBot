@@ -127,6 +127,7 @@ export function createJobReconciler(
     reconcileCloudAgents?: () => Promise<void>;
     reconcileT3Watches?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
+    reconcileHoldingPullRequests?: () => Promise<void>;
     reconcileSignalPools?: () => Promise<void>;
     reconcileUsageChecks?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
@@ -237,6 +238,7 @@ export function createJobReconciler(
           deps.reconcileCloudAgents,
           deps.reconcileT3Watches,
           deps.reconcileHoldings,
+          deps.reconcileHoldingPullRequests,
           deps.reconcileSignalPools,
           deps.reconcileUsageChecks,
           deps.reconcileComputerUpdates,

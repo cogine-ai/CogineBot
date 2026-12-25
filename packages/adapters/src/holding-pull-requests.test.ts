@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import {
   createHoldingPullRequestReader,
+  createHoldingPullRequestSignalReconciler,
+  holdingPullRequestSignalDedupeKey,
   normalizeHoldingPullRequestUrl,
 } from "./holding-pull-requests.js";
 
@@ -273,4 +275,104 @@ it("lets an active Space use a slot after the first waiting Space stops polling"
   expect(
     fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname.split("/").at(-1)),
   ).toEqual(["44", "45", "46", "47", "43"]);
+});
+
+it("emits deduped github_pr signals when an open holding's PR fails or passes CI, and re-wakes on a new head SHA", async () => {
+  let now = 1_000_000;
+  const sha1 = "1".repeat(40);
+  const sha2 = "2".repeat(40);
+  let currentHead = sha1;
+  let currentCheckConclusion: "failure" | "success" | null = "failure";
+  let currentCheckStatus: "completed" | "in_progress" = "completed";
+
+  const seenSignals = new Set<string>();
+  const enqueuedSignals: Array<Record<string, unknown>> = [];
+  const prisma = {
+    scratchpadItem: {
+      findMany: vi.fn(async () => [
+        {
+          id: "holding-cli-1",
+          spaceId: space,
+          userId: "owner-1",
+          botId: "bot-chief",
+          title: "CLI CSV regression test",
+          pullRequestUrl: url,
+        },
+      ]),
+    },
+    bot: { findFirst: vi.fn(async () => ({ id: "bot-chief" })) },
+    botSignal: {
+      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+        let count = 0;
+        for (const row of data) {
+          const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+          if (!seenSignals.has(key)) {
+            seenSignals.add(key);
+            enqueuedSignals.push(row);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
+  };
+  const jobs = { enqueue: vi.fn(async () => undefined) };
+
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/pulls/42")) return pull(42, { headSha: currentHead });
+    if (path.endsWith("/check-runs")) {
+      return Response.json({
+        total_count: 1,
+        check_runs: [
+          {
+            name: "Test Suite (stable)",
+            status: currentCheckStatus,
+            conclusion: currentCheckConclusion,
+          },
+        ],
+      });
+    }
+    return Response.json({ total_count: 0, state: "pending" });
+  });
+
+  const reconcile = createHoldingPullRequestSignalReconciler({
+    prisma: prisma as never,
+    jobs,
+    fetchImpl,
+    now: () => now,
+  });
+
+  // 1. Initial failing CI on sha1 -> emits 1 checks_failed signal naming the failing check.
+  expect(await reconcile()).toBe(1);
+  expect(enqueuedSignals).toHaveLength(1);
+  expect(enqueuedSignals[0]).toMatchObject({
+    botId: "bot-chief",
+    source: "github_pr",
+    trusted: false,
+    dedupeKey: holdingPullRequestSignalDedupeKey("holding-cli-1", 42, sha1, "checks_failed"),
+  });
+  expect(String(enqueuedSignals[0]?.summary)).toContain("Test Suite (stable)");
+
+  // 2. Next pass on same sha1 (even after cache expiry) -> deduped, 0 duplicate signals.
+  now += 4 * 60_000;
+  expect(await reconcile()).toBe(0);
+  expect(enqueuedSignals).toHaveLength(1);
+
+  // 3. Bot pushes fix commit sha2 while CI is still in_progress -> 0 signals while running.
+  currentHead = sha2;
+  currentCheckStatus = "in_progress";
+  currentCheckConclusion = null;
+  now += 4 * 60_000;
+  expect(await reconcile()).toBe(0);
+
+  // 4. CI completes green on sha2 -> emits 1 checks_passed signal for sha2.
+  currentCheckStatus = "completed";
+  currentCheckConclusion = "success";
+  now += 4 * 60_000;
+  expect(await reconcile()).toBe(1);
+  expect(enqueuedSignals).toHaveLength(2);
+  expect(enqueuedSignals[1]).toMatchObject({
+    dedupeKey: holdingPullRequestSignalDedupeKey("holding-cli-1", 42, sha2, "checks_passed"),
+  });
 });

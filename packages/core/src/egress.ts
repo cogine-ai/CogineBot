@@ -66,6 +66,146 @@ export function sitesInText(text: string): Set<string> {
   return sites;
 }
 
+const RESERVED_GITHUB_TOP_PATHS = new Set([
+  "about",
+  "account",
+  "advisories",
+  "apps",
+  "codespaces",
+  "collections",
+  "contact",
+  "copilot",
+  "customer-stories",
+  "dashboard",
+  "enterprise",
+  "events",
+  "explore",
+  "features",
+  "gist",
+  "gists",
+  "import",
+  "issues",
+  "login",
+  "marketplace",
+  "new",
+  "notifications",
+  "orgs",
+  "pricing",
+  "pulls",
+  "readme",
+  "search",
+  "security",
+  "sessions",
+  "settings",
+  "signup",
+  "site",
+  "sponsors",
+  "stars",
+  "team",
+  "topics",
+  "trending",
+  "users",
+  "watching",
+]);
+
+const GITHUB_OWNER_SEGMENT = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
+const GITHUB_REPO_SEGMENT = /^[a-z0-9._-]{1,100}$/i;
+const BARE_GITHUB_REPO_IN_TEXT =
+  /(?<![\p{L}\p{N}\p{M}_@./\\-])(?:www\.)?github\.com\/[^\s<>"'`、，。；：！？（）【】「」『』《》]+/giu;
+const PATCH_DIFF_PATH = /^\/raw\/([^/]+)\/([^/]+)\/pull\/\d+\.(?:diff|patch)$/i;
+
+function canonicalGithubOwnerRepo(owner: string, rawRepo: string): string | undefined {
+  const repo = rawRepo.replace(/\.git$/i, "");
+  if (
+    !owner ||
+    !repo ||
+    repo === "." ||
+    repo === ".." ||
+    RESERVED_GITHUB_TOP_PATHS.has(owner.toLowerCase()) ||
+    !GITHUB_OWNER_SEGMENT.test(owner) ||
+    !GITHUB_REPO_SEGMENT.test(repo)
+  ) {
+    return undefined;
+  }
+  return `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+}
+
+/**
+ * Extract the canonical `<owner>/<repo>` identity from a GitHub repository URL or a strict
+ * read-only GitHub companion URL (`raw.githubusercontent.com` / `patch-diff.githubusercontent.com`).
+ */
+export function githubRepositoryFromUrl(input: string): string | undefined {
+  const url = httpUrl(input);
+  if (!url || /%2e|%2f|%5c/i.test(url.pathname)) return undefined;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "github.com" || host === "www.github.com") {
+    const [owner, rawRepo] = url.pathname.split("/").filter(Boolean);
+    return owner && rawRepo ? canonicalGithubOwnerRepo(owner, rawRepo) : undefined;
+  }
+  if (url.protocol !== "https:" || url.port || url.search || url.hash) return undefined;
+  if (host === "raw.githubusercontent.com") {
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments.length < 4 || segments.includes(".") || segments.includes("..")) return undefined;
+    return canonicalGithubOwnerRepo(segments[0]!, segments[1]!);
+  }
+  if (host === "patch-diff.githubusercontent.com") {
+    const match = PATCH_DIFF_PATH.exec(url.pathname);
+    return match ? canonicalGithubOwnerRepo(match[1]!, match[2]!) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Canonical `<owner>/<repo>` GitHub repositories the person named explicitly in their own words.
+ * Grants read-only companion access only to those exact repositories, never to all of
+ * `githubusercontent.com`.
+ */
+export function githubRepositoriesInText(text: string): Set<string> {
+  const repos = new Set<string>();
+  for (const [match] of text.matchAll(URL_IN_TEXT)) {
+    const cleaned = match.replace(/[.,;:!?)\]}]+$/, "");
+    const parsed = httpUrl(cleaned);
+    const host = parsed?.hostname.toLowerCase().replace(/\.$/, "");
+    if (host !== "github.com" && host !== "www.github.com") continue;
+    const repo = githubRepositoryFromUrl(cleaned);
+    if (repo) repos.add(repo);
+  }
+  const withoutLinksOrEmails = text.replace(URL_TOKEN_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
+  for (const [match] of withoutLinksOrEmails.matchAll(BARE_GITHUB_REPO_IN_TEXT)) {
+    const cleaned = match.replace(/[.,;:!?)\]}]+$/, "");
+    const repo = githubRepositoryFromUrl(`https://${cleaned}`);
+    if (repo) repos.add(repo);
+  }
+  return repos;
+}
+
+/**
+ * Whether `input` is a query-free HTTPS read-only companion URL (`raw.githubusercontent.com` or
+ * `patch-diff.githubusercontent.com`) belonging strictly to one of `authorizedRepos`.
+ */
+export function isAuthorizedGithubCompanionReadUrl(
+  input: string,
+  authorizedRepos: ReadonlySet<string>,
+): boolean {
+  if (authorizedRepos.size === 0) return false;
+  const url = httpUrl(input);
+  if (
+    url?.protocol !== "https:" ||
+    url.port ||
+    url.search ||
+    url.hash ||
+    /%2e|%2f|%5c/i.test(url.pathname)
+  ) {
+    return false;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (host !== "raw.githubusercontent.com" && host !== "patch-diff.githubusercontent.com") {
+    return false;
+  }
+  const repo = githubRepositoryFromUrl(url.href);
+  return repo !== undefined && authorizedRepos.has(repo);
+}
+
 function httpUrl(input: string): URL | undefined {
   let url: URL;
   try {

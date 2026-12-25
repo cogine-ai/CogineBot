@@ -391,6 +391,12 @@ export type T3PollDeps = {
   pushHealthy?: () => boolean;
   /** Optional post-completion deterministic verification & bounded auto-retry hook for Cloud T3. */
   verifyCompletedCloudT3?: CloudT3Verifier;
+  /**
+   * Opt-in mid-flight progress signals into `bot_signals`. Off by default so routine
+   * T3 compilation chatter does not consume the Bot's hourly wake budget; watchdog
+   * anomaly alerts (`command_loop` / `silent_stall`) and terminal/blocked wakes remain active.
+   */
+  emitMidFlightProgressSignals?: boolean;
 };
 
 /**
@@ -506,7 +512,12 @@ export async function pollT3Thread(deps: T3PollDeps, bindingId: string): Promise
             watchdogAlerted = Boolean(evaluated.alert);
           }
         }
-        if (activityData && !binding.workPoolRunId && !watchdogAlerted) {
+        if (
+          deps.emitMidFlightProgressSignals !== false &&
+          activityData &&
+          !binding.workPoolRunId &&
+          !watchdogAlerted
+        ) {
           const progressSnapshot = extractT3ProgressSnapshot(activityData, {
             t3ThreadId: binding.t3ThreadId,
             environmentId: binding.environmentId,

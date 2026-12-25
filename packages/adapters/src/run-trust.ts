@@ -15,7 +15,12 @@ import {
   pageReplyOwnerText,
   resolveActionApprovalDetail,
 } from "@rakazo/core";
-import { sitesInText, urlSite } from "@rakazo/core/egress";
+import {
+  githubRepositoriesInText,
+  githubRepositoryFromUrl,
+  sitesInText,
+  urlSite,
+} from "@rakazo/core/egress";
 import { isPageCardMessage } from "@rakazo/core/message-quote";
 import type { ClaimedSteeringMessage, Prisma, PrismaClient } from "@rakazo/db";
 import { historyMyChatsAllowed } from "@rakazo/db";
@@ -60,6 +65,7 @@ async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRu
   let child = run;
   const visited = new Set([run.id]);
   let sites: Set<string> | undefined;
+  let githubRepos: Set<string> | undefined;
   let allowsSpaceSetting = false;
   for (let depth = 0; depth <= MAX_WEBSITE_TRUST_HANDOFFS; depth++) {
     const isAssignment =
@@ -126,11 +132,18 @@ async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRu
       !sites &&
       source?.threadId === parent.threadId &&
       historyMyChatsAllowed(parent, source, Boolean(parent.thread.externalConversationId))
-    )
-      sites = sitesInText(textBlocks(source.blocks));
+    ) {
+      const ownerText = textBlocks(source.blocks);
+      sites = sitesInText(ownerText);
+      githubRepos = githubRepositoriesInText(ownerText);
+    }
     child = parent;
   }
-  return { sites: sites ?? new Set<string>(), allowsSpaceSetting };
+  return {
+    sites: sites ?? new Set<string>(),
+    githubRepos: githubRepos ?? new Set<string>(),
+    allowsSpaceSetting,
+  };
 }
 
 function textBlocks(blocks: unknown): string {
@@ -394,6 +407,7 @@ export function createRunTrust(
     })());
   const ownerSteeringWords = new Map<string, string>();
   const ownerSteeringSites = new Set<string>();
+  const ownerSteeringGithubRepos = new Set<string>();
   let ownerSourceClaimed = false;
   const recordSteering = (steering: readonly ClaimedSteeringMessage[]) => {
     for (const item of steering) {
@@ -408,6 +422,7 @@ export function createRunTrust(
       const words = textBlocks(item.blocks);
       ownerSteeringWords.set(item.id, words);
       for (const site of sitesInText(words)) ownerSteeringSites.add(site);
+      for (const repo of githubRepositoriesInText(words)) ownerSteeringGithubRepos.add(repo);
     }
   };
   const loadOwnerWords = async () =>
@@ -445,38 +460,72 @@ export function createRunTrust(
     }
     return sites;
   };
+  let passedWebFetchEffects: Promise<Array<{ request: unknown; result: unknown }>> | undefined;
+  const loadPassedWebFetchEffects = () =>
+    (passedWebFetchEffects ??= prisma.externalEffect?.findMany
+      ? prisma.externalEffect.findMany({
+          where: {
+            runId: run.id,
+            spaceId: run.spaceId,
+            kind: "web_fetch",
+            status: { in: PASSED_EFFECT_STATUSES },
+          },
+          select: { request: true, result: true },
+        })
+      : Promise.resolve([]));
   let trustedSites: Promise<Set<string>> | undefined;
   const loadTrustedSites = async () => {
-    trustedSites ??= prisma.externalEffect
-      .findMany({
-        where: {
-          runId: run.id,
-          spaceId: run.spaceId,
-          kind: "web_fetch",
-          status: { in: PASSED_EFFECT_STATUSES },
-        },
-        select: { request: true, result: true },
-      })
-      .then(async (rows) => {
-        const sites = sitesInText(
-          [await loadInitialOwnerWords(), input.waitingAnswer?.ownerWords]
-            .filter(Boolean)
-            .join("\n"),
-        );
-        if (run.trigger === "routine" || run.trigger === "webhook") {
-          for (const site of input.routineSites ?? []) sites.add(site);
-        }
-        for (const row of rows) {
-          if (wasBlockedByActionRule(row.result)) continue;
-          const url = (row.request as { url?: unknown } | null)?.url;
-          const site = typeof url === "string" ? urlSite(url) : undefined;
-          if (site) sites.add(site);
-        }
-        return sites;
-      });
+    trustedSites ??= loadPassedWebFetchEffects().then(async (rows) => {
+      const sites = sitesInText(
+        [await loadInitialOwnerWords(), input.waitingAnswer?.ownerWords].filter(Boolean).join("\n"),
+      );
+      if (run.trigger === "routine" || run.trigger === "webhook") {
+        for (const site of input.routineSites ?? []) sites.add(site);
+      }
+      for (const row of rows) {
+        if (wasBlockedByActionRule(row.result)) continue;
+        const url = (row.request as { url?: unknown } | null)?.url;
+        const site = typeof url === "string" ? urlSite(url) : undefined;
+        if (site) sites.add(site);
+      }
+      return sites;
+    });
     const sites = await trustedSites;
     for (const site of ownerSteeringSites) sites.add(site);
     return sites;
+  };
+  let authorizedGithubRepos: Promise<Set<string>> | undefined;
+  const loadAuthorizedGithubRepos = async () => {
+    authorizedGithubRepos ??= Promise.all([
+      loadWebsiteProvenance(),
+      loadPassedWebFetchEffects(),
+    ]).then(async ([provenance, rows]) => {
+      const repos = new Set(provenance.githubRepos);
+      const routineAllowsGithub =
+        (run.trigger === "routine" || run.trigger === "webhook") &&
+        (input.routineSites ?? []).includes("github.com");
+      if (
+        routineAllowsGithub ||
+        (run.trigger !== "routine" &&
+          run.trigger !== "webhook" &&
+          run.trigger !== SIGNAL_POOL_TRIGGER)
+      ) {
+        const words = [await loadInitialOwnerWords(), input.waitingAnswer?.ownerWords]
+          .filter(Boolean)
+          .join("\n");
+        for (const repo of githubRepositoriesInText(words)) repos.add(repo);
+      }
+      for (const row of rows) {
+        if (wasBlockedByActionRule(row.result)) continue;
+        const url = (row.request as { url?: unknown } | null)?.url;
+        const repo = typeof url === "string" ? githubRepositoryFromUrl(url) : undefined;
+        if (repo) repos.add(repo);
+      }
+      return repos;
+    });
+    const repos = await authorizedGithubRepos;
+    for (const repo of ownerSteeringGithubRepos) repos.add(repo);
+    return repos;
   };
   const routineSitePolicy = async (prompt: string, rules: ActionApprovalRule[]) => {
     const sites = [...sitesInText(prompt)];
@@ -541,9 +590,12 @@ export function createRunTrust(
     loadInheritedOwnerWebsiteSites,
     mayUseSpaceWebsiteAccess,
     loadTrustedSites,
+    loadAuthorizedGithubRepos,
     loadTrustedConnectors,
     invalidateDestinationTrust() {
+      passedWebFetchEffects = undefined;
       trustedSites = undefined;
+      authorizedGithubRepos = undefined;
       trustedConnectors = undefined;
     },
     routineSitePolicy,

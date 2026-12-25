@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { hostSite, normalizedHttpUrl, sitesInText, urlSite } from "./egress.js";
+import {
+  githubRepositoriesInText,
+  githubRepositoryFromUrl,
+  hostSite,
+  isAuthorizedGithubCompanionReadUrl,
+  normalizedHttpUrl,
+  sitesInText,
+  urlSite,
+} from "./egress.js";
 
 describe("urlSite", () => {
   it.each([
@@ -175,5 +183,87 @@ describe("sitesInText", () => {
         "Read https://ada.li@example.org/path and https://example.com/?email=ada.li@example.net",
       ),
     ]).toEqual(["example.com"]);
+  });
+});
+
+describe("GitHub repository companion read authorization", () => {
+  it("extracts canonical owner/repo slugs from explicit and bare GitHub URLs while skipping non-repo paths", () => {
+    const text = [
+      "Inspect the two open PRs on https://github.com/acme-org/code-metrics,",
+      "then review https://github.com/acme-org/security-playbooks/pull/38 and github.com/Vendor-Org/pdf-audit-mcp.git.",
+      "Skip organization pages https://github.com/orgs/acme-org/projects/11 and https://github.com/settings/tokens.",
+    ].join(" ");
+    expect([...githubRepositoriesInText(text)]).toEqual([
+      "acme-org/code-metrics",
+      "acme-org/security-playbooks",
+      "vendor-org/pdf-audit-mcp",
+    ]);
+  });
+
+  it("allows query-free HTTPS raw and patch-diff reads only for the exact authorized owner/repo", () => {
+    const authorized = new Set([
+      "acme-org/code-metrics",
+      "acme-org/security-playbooks",
+      "vendor-org/pdf-audit-mcp",
+    ]);
+
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://patch-diff.githubusercontent.com/raw/acme-org/code-metrics/pull/1.diff",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/main/.github/workflows/ci.yml",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/Vendor-Org/pdf-audit-mcp/main/package.json",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://patch-diff.githubusercontent.com/raw/acme-org/security-playbooks/pull/38.patch",
+        authorized,
+      ),
+    ).toBe(true);
+
+    // Different repository or owner on raw.githubusercontent.com stays blocked.
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/other-repo/main/README.md",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/attacker-org/code-metrics/main/exfil.txt",
+        authorized,
+      ),
+    ).toBe(false);
+    // Query strings, fragments, non-HTTPS, custom ports, and encoded traversal stay blocked.
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/main/README.md?leak=secret",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "http://raw.githubusercontent.com/acme-org/code-metrics/main/README.md",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/%2e%2e/other/file",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(githubRepositoryFromUrl("https://github.com/orgs/acme-org/projects/1")).toBeUndefined();
   });
 });
