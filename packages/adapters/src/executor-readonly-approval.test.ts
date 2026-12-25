@@ -760,6 +760,112 @@ function fixture({
   };
 }
 
+describe("private routine suggestions", () => {
+  it.each(["eligible", "ineligible", "concurrent", "write-first", "steered", "original"] as const)(
+    "passes a turn-local draft tool without authorizing a schedule (%s)",
+    async (scenario) => {
+      const eligible = scenario !== "ineligible";
+      const prompt = "Summarize last week's paid orders.";
+      const f = fixture({
+        builtin: true,
+        name: "suggest_routine",
+        prompt,
+        steering: [
+          {
+            id: "steer-owner",
+            messageId: scenario === "original" ? "report" : "replacement",
+            text: "Change the request",
+            ownerInput: true,
+            blocks: [{ kind: "text", text: "Change the request" }],
+          },
+        ],
+      });
+      Object.assign(f.runRecord, {
+        origin: "human",
+        receivedOutsideMessage: false,
+        sourceMessageId: "report",
+      });
+      const ownedBot = { ...(await f.prisma.bot.findUniqueOrThrow()), userId: f.runRecord.userId };
+      f.prisma.bot.findUniqueOrThrow.mockResolvedValue(ownedBot);
+      Object.assign(f.prisma.thread, {
+        findFirst: vi.fn(async () => (eligible ? { id: f.runRecord.threadId } : null)),
+      });
+      f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+        id: f.runRecord.threadId,
+        groupId: null,
+        botId: f.runRecord.botId,
+        userId: f.runRecord.userId,
+      }));
+      f.prisma.message.findUnique.mockResolvedValue({
+        role: "user",
+        authorUserId: f.runRecord.userId,
+        blocks: [{ kind: "text", text: prompt }],
+        steeringMessages: [],
+      });
+      const args = { name: "Sales", prompt, frequency: "weekly", time: "09:00" };
+      f.setCalls(eligible ? [{ args, executionId: "suggestion" }] : []);
+      let simultaneousWrite: unknown;
+      if (scenario === "steered" || scenario === "original") {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          f.results.push(await request.executeTool!("suggest_routine", args, "draft"));
+          await request.claimSteering?.([]);
+          if (scenario === "steered") {
+            const later = await request.executeTool!("suggest_routine", args, "stale");
+            expect(later).toMatchObject({ error: expect.any(String) });
+          }
+          yield { type: "done", text: "Updated answer." };
+        });
+      }
+      const concurrent = scenario === "concurrent" || scenario === "write-first";
+      if (concurrent) {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          const suggest = () => request.executeTool!("suggest_routine", args, "draft");
+          const schedule = () =>
+            request.executeTool!(
+              "schedule_create",
+              { name: args.name, prompt: args.prompt, timing: { cron: "0 9 * * 1" } },
+              "write",
+            );
+          const writeFirst = scenario === "write-first";
+          const pair = await Promise.all(
+            writeFirst ? [schedule(), suggest()] : [suggest(), schedule()],
+          );
+          f.results.push(pair[writeFirst ? 1 : 0]);
+          simultaneousWrite = pair[writeFirst ? 0 : 1];
+          yield { type: "done", text: "142 orders." };
+        });
+      }
+      await f.run();
+      const request = f.runtimeRun.mock.calls[0]![0];
+      expect(request.tools.some((tool) => tool.name === "suggest_routine")).toBe(eligible);
+      expect(request.prompt.includes("suggest_routine")).toBe(eligible);
+      expect(request.instructions).not.toContain("suggest_routine");
+      if (concurrent)
+        expect(simultaneousWrite).toMatchObject({
+          error: expect.stringContaining("reviewed and saved"),
+        });
+      if (scenario === "steered") {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed" }),
+        );
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      } else if (eligible) {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed", routineOffer: args }),
+        );
+      } else
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("attaching T3 session files", () => {
   const t3ReadRoute = {
     connectorId: "mcp",

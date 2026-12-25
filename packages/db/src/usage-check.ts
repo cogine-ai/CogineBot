@@ -4,34 +4,13 @@ import { ACTIVE_RUN_STATUSES, USAGE_COMMAND, usageAlert } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
 import { appendEventInTransaction } from "./events/stream.js";
 import { createThreadMessageInTransaction } from "./messages.js";
+import type { OwnerThreadScope as Scope } from "./private-owner-thread.js";
+import { privateOwnerThread as privateChat } from "./private-owner-thread.js";
 import { IsolationError } from "./scope.js";
 
 const DAY = 86_400_000;
-type Scope = { spaceId: string; userId: string; botId: string; threadId: string };
-type Reader = Pick<Prisma.TransactionClient, "$queryRaw" | "thread">;
 
-function privateChat({ spaceId, userId, botId, threadId }: Scope) {
-  return {
-    id: threadId,
-    spaceId,
-    userId,
-    botId,
-    memberGrant: null,
-    memberBotId: null,
-    space: { memberships: { some: { userId } } },
-    groupId: null,
-    teamBotId: null,
-    externalConversationId: null,
-    bot: {
-      id: botId,
-      spaceId,
-      userId,
-      archivedAt: null,
-      deletionPending: false,
-      OR: [{ teamAccessKey: null }, { sharedChat: false }],
-    },
-  };
-}
+type Reader = Pick<Prisma.TransactionClient, "$queryRaw" | "thread">;
 
 /** Count runs once, separately from the many metering events they can generate. */
 export async function readUsageCheck(

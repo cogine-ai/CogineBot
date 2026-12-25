@@ -322,6 +322,7 @@ import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-pro
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
+import type { AddRoutine } from "./shell/RoutineOfferCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -5142,9 +5143,15 @@ export function ShellPage() {
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
   }, []);
-  const addSkillRoutine = useCallback(
-    (name: string, prompt: string) => {
-      resetRoutineEditor(null, { ...emptyRoutineDraft(), name, prompt });
+  const addChatRoutine = useCallback<AddRoutine>(
+    (name, prompt, offer) => {
+      if (routineSavePending.current) return;
+      resetRoutineEditor(null, {
+        ...emptyRoutineDraft(),
+        name,
+        prompt,
+        ...(offer && { schedules: [offer.schedule], offerMessageId: offer.messageId }),
+      });
       setPanel("routine");
     },
     [resetRoutineEditor, setPanel],
@@ -7628,7 +7635,7 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
-              onAddRoutine={addSkillRoutine}
+              onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
               onSpeak={speakMessage}
@@ -8412,7 +8419,7 @@ export function ShellPage() {
                         ...(runAt ? { runAt } : {}),
                       });
                     } else {
-                      saved = await rpc.routines.create({
+                      const createInput = {
                         botId: targetBotId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
@@ -8427,7 +8434,11 @@ export function ShellPage() {
                         webhookEnabled: routineDraft.webhookEnabled,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
-                      });
+                      };
+                      const { offerMessageId } = routineDraft;
+                      saved = offerMessageId
+                        ? await rpc.routines.createFromOffer({ ...createInput, offerMessageId })
+                        : await rpc.routines.create(createInput);
                     }
                     if (
                       routineSaveRequest.current === saveRequest &&
@@ -8481,11 +8492,7 @@ export function ShellPage() {
                   }
                 }}
                 onDelete={() => {
-                  if (editingRoutine) {
-                    setDeleteRoutineTarget(editingRoutine);
-                    return;
-                  }
-                  setPanel("computer");
+                  if (editingRoutine) setDeleteRoutineTarget(editingRoutine);
                 }}
               />
             ) : null}

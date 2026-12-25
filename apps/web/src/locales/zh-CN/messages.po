@@ -10173,3 +10173,7 @@ msgstr "暂无公开 Bot"
 #: src/live/Live.tsx
 msgid "Connecting to live broadcast…"
 msgstr "正在连接直播…"
+
+#: src/pages/shell/RoutineOfferCard.tsx:78
+msgid "Set up routine"
+msgstr "设置例行任务"

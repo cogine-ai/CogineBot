@@ -9121,3 +9121,7 @@ msgstr "Routine queued"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "This routine changed or is no longer available."
+
+#: src/pages/shell/RoutineOfferCard.tsx:78
+msgid "Set up routine"
+msgstr "Set up routine"

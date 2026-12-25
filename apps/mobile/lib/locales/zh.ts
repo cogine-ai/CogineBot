@@ -1,4 +1,5 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Set up routine": "设置例行任务",
   "Could not check teaching status": "无法确认示教状态",
   "Input not confirmed. Check the screen.": "输入尚未确认，请检查电脑画面。",
   Recording: "录制中",

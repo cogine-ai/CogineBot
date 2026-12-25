@@ -129,6 +129,7 @@ export function selectBuiltinToolsForRun(options: {
   t3ConnectionEnabled?: boolean;
   t3ProjectInspectEnabled?: boolean;
   usageCheckEnabled?: boolean;
+  routineOfferEnabled?: boolean;
   imageGenerationEnabled?: boolean;
   /** Built-in names this bot turned off. Unknown names are ignored. */
   disabledBuiltinTools?: readonly string[];
@@ -170,6 +171,13 @@ export function selectBuiltinToolsForRun(options: {
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (options.t3ProjectInspectEnabled || tool.name !== "t3_project_inspect") &&
       (options.usageCheckEnabled || tool.name !== "inspect_usage") &&
+      (tool.name !== "suggest_routine" ||
+        (options.routineOfferEnabled &&
+          options.trigger === "user" &&
+          !options.groupId &&
+          !options.voiceCall &&
+          !options.messagingChannelRun &&
+          builtinOffered(disabled, "schedule_create"))) &&
       (options.imageGenerationEnabled !== false || tool.name !== "generate_image") &&
       (!isBackgroundRunTrigger(options.trigger) ||
         (options.trigger === "tickets" &&

@@ -1,4 +1,5 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Set up routine": "Настроить расписание",
   "Could not check teaching status": "Не удалось проверить статус записи",
   "Input not confirmed. Check the screen.": "Ввод не подтверждён. Проверьте экран.",
   Recording: "Запись",

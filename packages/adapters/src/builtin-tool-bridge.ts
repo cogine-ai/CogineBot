@@ -89,7 +89,7 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
       ["board_tickets", "task_catalog"].includes(name),
   ],
   ["skills", (name) => name.startsWith("skill_")],
-  ["schedules", (name) => name.startsWith("schedule_")],
+  ["schedules", (name) => name.startsWith("schedule_") || name === "suggest_routine"],
   ["memory", (name) => name.includes("memory")],
   ["media", (name) => name.startsWith("generate_") || name === "render_plot"],
   ["cloud agents", (name) => name.startsWith("cloud_agent_")],

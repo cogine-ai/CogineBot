@@ -1,4 +1,5 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Set up routine": "Routine einrichten",
   "Could not check teaching status": "Der Aufnahmestatus konnte nicht geprüft werden",
   "Input not confirmed. Check the screen.": "Eingabe unbestätigt. Bildschirm prüfen.",
   Recording: "Aufnahme",
