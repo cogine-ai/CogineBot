@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { NotificationProvider } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isMessagingChannelRun } from "@rakazo/core";
@@ -13,8 +14,11 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
+import { executeVerificationRoundTransition } from "./work-pool-merge-gate.js";
 import {
+  computeVerificationMergeDecision,
   isPrivilegedWorkPoolRole,
+  parseStoredVerdictFindings,
   parseWorkPoolOwners,
   resolveParallelVerifyRoleForIdentity,
   sanitizeVerdictFindings,
@@ -60,9 +64,16 @@ export type WorkPoolToolsDeps = {
   provider: WorkPoolProvider;
   prisma: PrismaClient;
   events: Pick<ThreadEvents, "notify">;
+  notifications?: NotificationProvider;
 };
 
-export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsDeps) {
+export function createWorkPoolTools({
+  config,
+  provider,
+  prisma,
+  events,
+  notifications,
+}: WorkPoolToolsDeps) {
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const logger = getLogger();
   const checkoutFor = (item: WorkPoolItem) =>
@@ -1009,10 +1020,10 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
     }
 
     // Short pure-DB transaction under item-scoped advisory lock (never holds lock across network I/O).
-    return await runAsSystem("record work pool verification verdict", () =>
+    const recorded = await runAsSystem("record work pool verification verdict", () =>
       prisma.$transaction(async (tx) => {
         const rechecked = await authorizedBoardRun(tx, run);
-        if (!rechecked) return { error: "This run has no work pool access" };
+        if (!rechecked) return { error: "This run has no work pool access" } as const;
         if (
           rechecked.botName !== auth.actor.botName ||
           resolveParallelVerifyRoleForIdentity(config, {
@@ -1020,7 +1031,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             botName: rechecked.botName,
           }) !== auth.role
         ) {
-          return { error: "Bot verifier identity changed during verdict submission." };
+          return { error: "Bot verifier identity changed during verdict submission." } as const;
         }
         if (!config.parallelVerifyRoleBotIds) {
           const matchingBotCount = await tx.bot.count({
@@ -1030,7 +1041,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             return {
               error:
                 "Verifier role name is ambiguous in this space; rename duplicate active bots before submitting a verdict.",
-            };
+            } as const;
           }
           const membership = await tx.spaceMember.findUnique({
             where: { spaceId_userId: { spaceId: config.spaceId, userId: run.userId } },
@@ -1044,14 +1055,14 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             return {
               error:
                 "Name-based verifier roles require an owner or admin bot; bind parallelVerifyRoleBotIds to authorize a specific bot ID.",
-            };
+            } as const;
           }
         }
         if (await isSupersededT3Wake(tx, run, rechecked.current, bindingId)) {
-          return { error: "A newer T3 wake is handling this work pool item" };
+          return { error: "A newer T3 wake is handling this work pool item" } as const;
         }
         if (bindingId && !(await assignment(tx, run, bindingId, rechecked))) {
-          return { error: "This T3 wake no longer has a board assignment" };
+          return { error: "This T3 wake no longer has a board assignment" } as const;
         }
 
         const lockKey = `work-pool-item:${run.spaceId}:${poolId}:${item!.id}`;
@@ -1071,7 +1082,20 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             error:
               "A verification round transition is already in progress for this item; retry shortly.",
             status: "retryable",
-          };
+          } as const;
+        }
+        if (
+          latestRound &&
+          latestRound.transitionStatus !== "none" &&
+          (!auth.initialRound ||
+            latestRound.id !== auth.initialRound.id ||
+            latestRound.transitionStatus !== auth.initialRound.transitionStatus)
+        ) {
+          return {
+            error:
+              "A verification round completed or changed while verifying; re-read the board card and retry if verification is still needed.",
+            status: "retryable",
+          } as const;
         }
 
         const activeRound =
@@ -1095,7 +1119,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
               error:
                 "Pull request head changed concurrently while verifying; re-read the PR and retry on the latest head.",
               status: "retryable",
-            };
+            } as const;
           }
           const supersededVerdict = await tx.workPoolRoleVerdict.findFirst({
             where: { roundId: activeRound.id, headSha: pr.headSha },
@@ -1105,7 +1129,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             return {
               error:
                 "Pull request head has already moved past this commit; re-read the PR and re-verify the latest head.",
-            };
+            } as const;
           }
         }
 
@@ -1188,11 +1212,85 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
           where: { roundId: round.id, headSha: pr.headSha },
           select: { role: true, verdict: true, botName: true, summary: true, findings: true },
         });
-        const peerRole = auth.role === "review" ? "testing" : "review";
-        const peer = sameHeadVerdicts.find((row) => row.role === peerRole) ?? null;
+        const reviewRow = sameHeadVerdicts.find((row) => row.role === "review") ?? null;
+        const testingRow = sameHeadVerdicts.find((row) => row.role === "testing") ?? null;
+        const peer = auth.role === "review" ? testingRow : reviewRow;
+
+        let scheduledTransition:
+          | {
+              roundId: string;
+              outcome: string;
+              targetStage: string;
+              targetOwner: string | null;
+            }
+          | undefined;
+
+        if (reviewRow && testingRow && round.transitionStatus === "none") {
+          const completedReworkRounds = await tx.workPoolVerificationRound.count({
+            where: {
+              spaceId: run.spaceId,
+              poolId,
+              itemId: item!.id,
+              transitionStatus: "completed",
+              transitionTargetStage: config.stages.development,
+            },
+          });
+          const effectiveRoundNumber = completedReworkRounds + 1;
+          const decision = computeVerificationMergeDecision({
+            poolId,
+            itemId: item!.id,
+            roundNumber: effectiveRoundNumber,
+            commentRoundKey: round.id,
+            maxRounds: config.parallelVerifyMaxRounds,
+            prNumber: pr.number,
+            prUrl: pr.url,
+            headSha: pr.headSha,
+            review: {
+              role: "review",
+              verdict: reviewRow.verdict,
+              botName: reviewRow.botName,
+              summary: reviewRow.summary,
+              findings: parseStoredVerdictFindings(reviewRow.findings),
+            },
+            testing: {
+              role: "testing",
+              verdict: testingRow.verdict,
+              botName: testingRow.botName,
+              summary: testingRow.summary,
+              findings: parseStoredVerdictFindings(testingRow.findings),
+            },
+            lastDevelopmentOwner: round.lastDevelopmentOwner ?? devOwner,
+            stages: config.stages,
+            bots: config.bots,
+          });
+
+          await tx.workPoolVerificationRound.update({
+            where: { id: round.id },
+            data: {
+              transitionStatus: "pending",
+              transitionTargetStage: decision.targetStage,
+              transitionTargetOwner: decision.targetOwner,
+              transitionCommentKey: decision.commentKey,
+              transitionCommentBody: decision.commentBody,
+              transitionExpectedStage: item!.stage,
+              transitionExpectedStageVersion: item!.stageVersion,
+              transitionExpectedOwner: item!.owner,
+              transitionExpectedOwnerVersion: item!.ownerVersion,
+              transitionError: null,
+              updatedAt: new Date(),
+            },
+          });
+
+          scheduledTransition = {
+            roundId: round.id,
+            outcome: decision.outcome,
+            targetStage: decision.targetStage,
+            targetOwner: decision.targetOwner,
+          };
+        }
 
         return {
-          recorded: true,
+          recorded: true as const,
           itemId: item!.id,
           roundNumber: round.roundNumber,
           role: auth.role,
@@ -1203,11 +1301,45 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
           statusCheckState: pr.statusCheckState,
           peerStatus: peer
             ? { role: peer.role, verdict: peer.verdict, botName: peer.botName }
-            : "pending",
-          bothSubmittedOnHead: Boolean(peer),
+            : ("pending" as const),
+          bothSubmittedOnHead: Boolean(reviewRow && testingRow),
+          scheduledTransition,
         };
       }),
     );
+
+    if ("error" in recorded) return recorded;
+
+    if (recorded.scheduledTransition) {
+      const execution = await executeVerificationRoundTransition(
+        { config, provider, prisma, events, notifications },
+        recorded.scheduledTransition.roundId,
+        stopping,
+      ).catch((error) => {
+        logger.warn("Immediate verification merge-gate transition deferred to reconciler", {
+          "run.id": run.id,
+          roundId: recorded.scheduledTransition!.roundId,
+          outcome: diagnostic(error),
+        });
+        return {
+          roundId: recorded.scheduledTransition!.roundId,
+          status: "pending" as const,
+        };
+      });
+      const { scheduledTransition, ...base } = recorded;
+      return {
+        ...base,
+        transition: {
+          outcome: scheduledTransition.outcome,
+          targetStage: scheduledTransition.targetStage,
+          targetOwner: scheduledTransition.targetOwner,
+          status: execution.status,
+        },
+      };
+    }
+
+    const { scheduledTransition: _unused, ...base } = recorded;
+    return base;
   }
 
   return {

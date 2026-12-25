@@ -119,6 +119,12 @@ export interface WorkPoolAssignmentReader {
     itemStates?: WorkPoolBoardItemState[];
   }>;
   verifyComment?: WorkPoolProvider["verifyComment"];
+  read?: WorkPoolProvider["read"];
+  readLinkedPullRequest?: WorkPoolProvider["readLinkedPullRequest"];
+  hasComment?: WorkPoolProvider["hasComment"];
+  comment?: WorkPoolProvider["comment"];
+  setStage?: WorkPoolProvider["setStage"];
+  setOwner?: WorkPoolProvider["setOwner"];
 }
 
 export type WorkPoolLinkedPullRequest = {
