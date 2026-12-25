@@ -130,7 +130,8 @@ export async function reconcileStaleWorkPoolCommentWrites(
 ) {
   if (
     typeof prisma.workPoolCommentWrite?.findMany !== "function" ||
-    typeof prisma.$queryRaw !== "function"
+    typeof prisma.$queryRaw !== "function" ||
+    typeof prisma.$transaction !== "function"
   ) {
     return;
   }
@@ -269,50 +270,58 @@ export async function reconcileStaleWorkPoolCommentWrites(
       }
     }
 
-    // 2. Atomically claim pending writes older than 1 hour so alerts fire at most once
-    // across concurrent scans and restarts. Scoped strictly to config.spaceId.
-    signal.throwIfAborted();
+    // 2. Atomically claim pending writes older than 1 hour AND persist their durable
+    // owner thread notice in the same transaction (one row per tx with FOR UPDATE SKIP LOCKED)
+    // so a transient failure or worker crash rolls back the claim and keeps delivery retryable
+    // without risking duplicates or multi-thread lock deadlocks.
     const staleCutoff = new Date(now - COMMENT_STALE_ALERT_MS);
     const notifiedAt = new Date(now);
-    const claimed = await prisma.$queryRaw<
-      {
-        id: string;
-        runId: string;
-        poolId: string | null;
-        itemId: string | null;
-        createdAt: Date;
-      }[]
-    >`
-      UPDATE "public"."work_pool_comment_writes"
-      SET "staleNotifiedAt" = ${notifiedAt}
-      WHERE "id" IN (
-        SELECT "id"
-        FROM "public"."work_pool_comment_writes"
-        WHERE "state" = 'pending'
-          AND "staleNotifiedAt" IS NULL
-          AND "createdAt" <= ${staleCutoff}
-          AND "spaceId" = ${config.spaceId}
-          AND ("poolId" = ${poolId} OR "poolId" IS NULL)
-        ORDER BY "createdAt" ASC
-        LIMIT ${COMMENT_STALE_ALERT_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      )
-        AND "state" = 'pending'
-        AND "staleNotifiedAt" IS NULL
-      RETURNING "id", "runId", "poolId", "itemId", "createdAt"
-    `;
-
-    for (const row of claimed) {
-      logger.warn("work_pool.comment_write_stale", {
-        commentWriteId: row.id,
-        runId: row.runId,
-        poolId: row.poolId ?? poolId,
-        itemId: row.itemId,
-        ageMs: Math.max(0, now - row.createdAt.getTime()),
-      });
-      if (!events) continue;
+    for (let index = 0; index < COMMENT_STALE_ALERT_BATCH_SIZE; index += 1) {
+      signal.throwIfAborted();
+      let outcome:
+        | {
+            row: {
+              id: string;
+              runId: string;
+              poolId: string | null;
+              itemId: string | null;
+              createdAt: Date;
+            };
+            notice?: { threadId: string; seq: number };
+          }
+        | undefined;
       try {
-        const notice = await prisma.$transaction(async (tx) => {
+        outcome = await prisma.$transaction(async (tx) => {
+          const [row] = await tx.$queryRaw<
+            {
+              id: string;
+              runId: string;
+              poolId: string | null;
+              itemId: string | null;
+              createdAt: Date;
+            }[]
+          >`
+            UPDATE "public"."work_pool_comment_writes"
+            SET "staleNotifiedAt" = ${notifiedAt}
+            WHERE "id" IN (
+              SELECT "id"
+              FROM "public"."work_pool_comment_writes"
+              WHERE "state" = 'pending'
+                AND "staleNotifiedAt" IS NULL
+                AND "createdAt" <= ${staleCutoff}
+                AND "spaceId" = ${config.spaceId}
+                AND ("poolId" = ${poolId} OR "poolId" IS NULL)
+              ORDER BY "createdAt" ASC
+              LIMIT 1
+              FOR UPDATE SKIP LOCKED
+            )
+              AND "state" = 'pending'
+              AND "staleNotifiedAt" IS NULL
+            RETURNING "id", "runId", "poolId", "itemId", "createdAt"
+          `;
+          if (!row) return undefined;
+          if (!events) return { row };
+
           const run = await tx.run.findFirst({
             where: {
               id: row.runId,
@@ -322,7 +331,7 @@ export async function reconcileStaleWorkPoolCommentWrites(
             },
             select: { botId: true, threadId: true, workPoolItemUrl: true },
           });
-          if (!run) return undefined;
+          if (!run) return { row };
           const safeUrl = run.workPoolItemUrl ? workPoolItemLink(run.workPoolItemUrl) : null;
           const target = safeUrl ? ` (${safeUrl})` : "";
           const blocks = [
@@ -350,16 +359,26 @@ export async function reconcileStaleWorkPoolCommentWrites(
               blocks,
             },
           });
-          return { threadId: run.threadId, seq: event.seq };
+          return { row, notice: { threadId: run.threadId, seq: event.seq } };
         });
-        if (notice) {
-          await events.notify(notice.threadId, notice.seq).catch(() => undefined);
-        }
       } catch (error) {
+        if (signal.aborted) return;
         logger.warn(
-          "Could not post owner notice for stale work pool comment write",
+          "Could not commit stale work pool comment write alert; will retry",
           assignmentFailureFields("reconcile_comment_writes", error),
         );
+        break;
+      }
+      if (!outcome) break;
+      logger.warn("work_pool.comment_write_stale", {
+        commentWriteId: outcome.row.id,
+        runId: outcome.row.runId,
+        poolId: outcome.row.poolId ?? poolId,
+        itemId: outcome.row.itemId,
+        ageMs: Math.max(0, now - outcome.row.createdAt.getTime()),
+      });
+      if (outcome.notice && events) {
+        await events.notify(outcome.notice.threadId, outcome.notice.seq).catch(() => undefined);
       }
     }
   });
@@ -445,9 +464,31 @@ export async function reconcileWorkPoolAssignments(
     return;
   }
 
-  const { projectId, assignments } = await scanStep("list_assignments", () =>
-    provider.listAssignments(AbortSignal.any([signal, AbortSignal.timeout(120_000)])),
-  );
+  let projectId: string;
+  let assignments: WorkPoolAssignmentCard[];
+  try {
+    const snapshot = await scanStep("list_assignments", () =>
+      provider.listAssignments(AbortSignal.any([signal, AbortSignal.timeout(120_000)])),
+    );
+    projectId = snapshot.projectId;
+    assignments = snapshot.assignments;
+  } catch (error) {
+    // Keep >1h stale comment alerts firing even when GitHub assignment scans fail.
+    if (!signal.aborted) {
+      await reconcileStaleWorkPoolCommentWrites(
+        { config, provider, prisma, events, cursorRef: commentReconcileCursor },
+        signal,
+      ).catch((reconcileError) => {
+        if (!signal.aborted) {
+          logger.warn(
+            "Work pool stale comment reconciliation failed; will retry",
+            assignmentFailureFields("reconcile_comment_writes", reconcileError),
+          );
+        }
+      });
+    }
+    throw error;
+  }
   signal.throwIfAborted();
 
   if (assignments.length) {
