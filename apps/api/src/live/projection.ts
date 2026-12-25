@@ -131,7 +131,7 @@ export async function readLive(prisma: PrismaClient, config: Broadcast): Promise
             threadId: thread.id,
             thread: { ...scope, botId, groupId: null, externalConversationId: null },
             OR: [
-              { role: "user", authorUserId: userId, botId: null, runId: null },
+              { role: "user", authorUserId: userId, botId: null },
               { role: "bot", botId, authorUserId: null },
             ],
           },

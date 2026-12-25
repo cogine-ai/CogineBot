@@ -93,11 +93,31 @@ it.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)(
       await msg(2, stranger.botId);
       await msg(3, privateBot.botId);
       const request = await msg(4, b.botId);
+      const task = await prisma.task.create({
+        data: {
+          ...a,
+          userId,
+          spaceId,
+          prompt: "Please start",
+          status: "completed",
+        },
+      });
+      const run = await prisma.run.create({
+        data: {
+          ...a,
+          taskId: task.id,
+          userId,
+          spaceId,
+          status: "completed",
+          trigger: "user",
+        },
+      });
       await prisma.message.create({
         data: {
           threadId: a.threadId,
           role: "user",
           authorUserId: userId,
+          runId: run.id,
           seq: 5,
           blocks: [{ kind: "text", text: "Please start" }],
         },
