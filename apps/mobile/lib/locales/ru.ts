@@ -95,6 +95,8 @@ export const RU_MESSAGES: Record<string, string> = {
   Conversation: "Режим чата",
   "Couldn’t update memory.": "Не удалось обновить память.",
   Decline: "Отклонить",
+  Discard: "Отменить изменения",
+  "Discard changes?": "Отменить изменения?",
   "Discard and reload": "Отменить изменения и загрузить заново",
   "Each person returns to their own chat. Shared history stays separate.":
     "Все вернутся в свои личные чаты. История общего чата сохранится отдельно.",
@@ -559,8 +561,6 @@ export const RU_MESSAGES: Record<string, string> = {
   "Delete routine": "Удалить задачу",
   "Delete routine?": "Удалить задачу?",
   "Direct message to Bot": "Личное сообщение боту",
-  Discard: "Отменить изменения",
-  "Discard changes?": "Отменить изменения?",
   Discussion: "Обсуждение",
   "Discussion ID": "ID обсуждения",
   "Drive ID": "ID диска",

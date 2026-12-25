@@ -93,6 +93,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   Conversation: "聊天模式",
   "Couldn’t update memory.": "无法更新记忆。",
   Decline: "拒绝",
+  Discard: "放弃更改",
+  "Discard changes?": "放弃更改？",
   "Discard and reload": "放弃更改并重新加载",
   "Each person returns to their own chat. Shared history stays separate.":
     "每个人都将回到自己的私聊。共享聊天记录会单独保留。",
@@ -532,8 +534,6 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Delete routine": "删除例行任务",
   "Delete routine?": "删除这个例行任务？",
   "Direct message to Bot": "Bot 收到私信",
-  Discard: "放弃",
-  "Discard changes?": "放弃更改？",
   Discussion: "讨论",
   "Discussion ID": "讨论 ID",
   "Drive ID": "云盘 ID",

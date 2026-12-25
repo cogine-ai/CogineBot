@@ -97,6 +97,8 @@ export const DE_MESSAGES: Record<string, string> = {
   Conversation: "Unterhaltung",
   "Couldn’t update memory.": "Das Gedächtnis konnte nicht aktualisiert werden.",
   Decline: "Ablehnen",
+  Discard: "Verwerfen",
+  "Discard changes?": "Änderungen verwerfen?",
   "Discard and reload": "Änderungen verwerfen und neu laden",
   "Each person returns to their own chat. Shared history stays separate.":
     "Alle kehren in ihren eigenen Chat zurück. Der gemeinsame Verlauf bleibt getrennt.",
@@ -571,8 +573,6 @@ export const DE_MESSAGES: Record<string, string> = {
   "Delete routine": "Routine löschen",
   "Delete routine?": "Routine löschen?",
   "Direct message to Bot": "Direktnachricht an den Bot",
-  Discard: "Verwerfen",
-  "Discard changes?": "Änderungen verwerfen?",
   Discussion: "Diskussion",
   "Discussion ID": "Diskussions-ID",
   "Drive ID": "Laufwerk-ID",
