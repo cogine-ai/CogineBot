@@ -13,9 +13,26 @@ export function isCenteredAgentEvent(blocks: readonly MessageBlock[]): boolean {
   );
 }
 
-export type MessagePresentationSegment =
-  | { kind: "content"; blocks: MessageBlock[] }
+export type MessagePresentationSegment = {
+  kind: "content";
+  blocks: MessageBlock[];
+};
+
+type ChartSegment =
+  | MessagePresentationSegment
   | { kind: "chart"; block: Extract<MessageBlock, { kind: "chart" }> };
+
+/** Keep every card on its original side of each plot, including files and saved pages. */
+export function messageChartSegments(blocks: readonly MessageBlock[]): ChartSegment[] {
+  const segments: ChartSegment[] = [];
+  for (const block of blocks) {
+    const last = segments.at(-1);
+    if (block.kind === "chart") segments.push({ kind: "chart", block });
+    else if (last?.kind === "content") last.blocks.push(block);
+    else segments.push({ kind: "content", blocks: [block] });
+  }
+  return segments;
+}
 
 /** Blocks the thread draws as their own native card instead of inside the text bubble. */
 function isCardBlock(block: MessageBlock): boolean {
@@ -32,25 +49,10 @@ export function messagePresentationSegments(
   blocks: readonly MessageBlock[],
   canRenderChoice = true,
 ): MessagePresentationSegment[] {
-  // Attachment captions share the same chart boundaries, but render no question cards.
-  const content = blocks.some((block) => block.kind === "image" || block.kind === "file")
-    ? blocks.filter(
-        (block) =>
-          block.kind === "chart" ||
-          block.kind === "text" ||
-          (block.kind === "channel_message" && block.text),
-      )
-    : messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
-        (block) => !isCardBlock(block) && !isToolActivityBlock(block),
-      );
-  const segments: MessagePresentationSegment[] = [];
-  for (const block of content) {
-    const last = segments.at(-1);
-    if (block.kind === "chart") segments.push({ kind: "chart", block });
-    else if (last?.kind === "content") last.blocks.push(block);
-    else segments.push({ kind: "content", blocks: [block] });
-  }
-  return segments;
+  const content = messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
+    (block) => !isCardBlock(block) && !isToolActivityBlock(block),
+  );
+  return content.length > 0 ? [{ kind: "content", blocks: content }] : [];
 }
 
 export function hasVisibleMessagePresentation(blocks: readonly MessageBlock[]): boolean {

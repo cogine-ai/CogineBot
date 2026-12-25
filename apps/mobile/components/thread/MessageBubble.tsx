@@ -21,7 +21,11 @@ import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
-import { messagePresentationSegments, threadCardWidth } from "../../lib/message-presentation";
+import {
+  messageChartSegments,
+  messagePresentationSegments,
+  threadCardWidth,
+} from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
@@ -206,7 +210,31 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
   );
 });
 
-function MessageBubbleContent({
+function MessageBubbleContent(props: MessageBubbleProps) {
+  const { message, actionProps } = props;
+  if (!message.blocks.some((block) => block.kind === "chart")) return <MessagePart {...props} />;
+  return (
+    <View style={{ gap: 8, width: "100%" }}>
+      {messageChartSegments(message.blocks).map((segment, index) =>
+        segment.kind === "chart" ? (
+          <ChartCard
+            key={`${message.id}-chart-${index}`}
+            block={segment.block}
+            actionProps={actionProps}
+          />
+        ) : (
+          <MessagePart
+            key={`${message.id}-part-${index}`}
+            {...props}
+            message={{ ...message, blocks: segment.blocks }}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+function MessagePart({
   onReplySubagent,
   artifactDescriptions,
   botId,
@@ -290,10 +318,9 @@ function MessageBubbleContent({
       </View>
     );
   }
-  const attachments = message.blocks.filter(
-    (block) => block.kind === "image" || block.kind === "file",
+  const hasAttachments = message.blocks.some(
+    (block) => block.kind === "file" || block.kind === "image",
   );
-  const hasAttachments = attachments.length > 0;
   let collaborationReceipt: ReactNode = null;
   const handoff = message.blocks.find((block) => block.kind === "handoff");
   if (handoff) {
@@ -661,55 +688,20 @@ function MessageBubbleContent({
   const historyCards = message.blocks.flatMap((block, index) =>
     block.kind === "history_sources" ? [<HistorySourcesCard key={index} block={block} />] : [],
   );
-  const content = messagePresentationSegments(message.blocks, Boolean(cardBotId)).map(
-    (segment, index) => {
-      if (segment.kind === "chart") {
-        return (
-          <ChartCard
-            key={`${message.id}-chart-${index}`}
-            block={segment.block}
-            actionProps={actionProps}
-          />
-        );
-      }
-      const key = `${message.id}-content-${index}`;
-      if (!hasAttachments) {
-        return (
-          <MessageTextCard
-            key={key}
-            message={{ ...message, blocks: segment.blocks }}
-            actionProps={actionProps}
-          />
-        );
-      }
-      const caption = segment.blocks
-        .flatMap((block) => {
-          if (block.kind === "channel_message" && block.text) {
-            return [
-              `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`,
-            ];
-          }
-          return block.kind === "text" && block.text ? [block.text] : [];
-        })
-        .join("\n");
-      return caption ? (
-        <MessageCaption
-          key={key}
-          role={message.role}
-          text={caption}
-          pageContext={
-            segment.blocks.flatMap((block) =>
-              block.kind === "text" && block.pageContext ? [block.pageContext] : [],
-            )[0]
-          }
-          tokens={tokens}
-          colorScheme={colorScheme}
-          streaming={message.id.startsWith("progress:")}
-        />
-      ) : null;
-    },
+  const attachments = message.blocks.filter(
+    (block) => block.kind === "image" || block.kind === "file",
   );
-  if (hasAttachments) {
+  const caption = message.blocks
+    .flatMap((block) => {
+      if (block.kind === "channel_message" && block.text) {
+        return [
+          `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`,
+        ];
+      }
+      return block.kind === "text" && block.text ? [block.text] : [];
+    })
+    .join("\n");
+  if (attachments.length > 0) {
     return (
       <View
         style={{
@@ -724,7 +716,20 @@ function MessageBubbleContent({
         }}
       >
         {collaborationReceipt}
-        {content}
+        {caption ? (
+          <MessageCaption
+            role={message.role}
+            text={caption}
+            pageContext={
+              message.blocks.flatMap((block) =>
+                block.kind === "text" && block.pageContext ? [block.pageContext] : [],
+              )[0]
+            }
+            tokens={tokens}
+            colorScheme={colorScheme}
+            streaming={message.id.startsWith("progress:")}
+          />
+        ) : null}
         {pageBlocks.map((block) => (
           <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
         ))}
@@ -855,6 +860,7 @@ function MessageBubbleContent({
       </View>
     );
   }
+  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
   const choiceBlocks = message.blocks.filter(
@@ -865,7 +871,13 @@ function MessageBubbleContent({
   );
   return (
     <View style={{ gap: 8, width: "100%" }}>
-      {content}
+      {segments.map((segment, index) => (
+        <MessageTextCard
+          key={`${message.id}-content-${index}`}
+          message={{ ...message, blocks: segment.blocks }}
+          actionProps={actionProps}
+        />
+      ))}
       {pageBlocks.map((block) => (
         <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
       ))}

@@ -7,6 +7,7 @@ import {
   DISMISSED_CHOICE_ANSWER_ID,
   hasVisibleMessagePresentation,
   isCenteredAgentEvent,
+  messageChartSegments,
   messagePresentationSegments,
   quotableMessageSegments,
   threadCardWidth,
@@ -24,8 +25,8 @@ describe("mobile message presentation", () => {
     const before = { kind: "text", text: "Monthly results" } satisfies MessageBlock;
     const after = { kind: "text", text: "Source: ledger" } satisfies MessageBlock;
     expect(hasVisibleMessagePresentation([chart])).toBe(true);
-    expect(messagePresentationSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
-    expect(messagePresentationSegments([before, chart, after, chart])).toEqual([
+    expect(messageChartSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
+    expect(messageChartSegments([before, chart, after, chart])).toEqual([
       { kind: "content", blocks: [before] },
       { kind: "chart", block: chart },
       { kind: "content", blocks: [after] },
@@ -41,10 +42,16 @@ describe("mobile message presentation", () => {
     const second = { kind: "text", text: "Orders by city" } satisfies MessageBlock;
     const a = { kind: "chart", name: "Daily", spec: {}, data: [] } satisfies MessageBlock;
     const b = { ...a, name: "City" };
-    expect(messagePresentationSegments([first, a, second, b, file])).toEqual([
-      { kind: "content", blocks: [first] },
+    const page = {
+      kind: "page",
+      pageId: "report",
+      version: 1,
+      title: "Report",
+    } satisfies MessageBlock;
+    expect(messageChartSegments([file, first, a, page, second, b])).toEqual([
+      { kind: "content", blocks: [file, first] },
       { kind: "chart", block: a },
-      { kind: "content", blocks: [second] },
+      { kind: "content", blocks: [page, second] },
       { kind: "chart", block: b },
     ]);
   });
