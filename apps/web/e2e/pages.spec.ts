@@ -224,7 +224,14 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
         {
           kind: "chart",
           name: "Sales",
-          spec: { marks: [{ type: "frame" }, { type: "dot", options: { x: "day", y: "sales" } }] },
+          spec: {
+            // Leave room between the points and the frame for a real pointer hit.
+            y: { domain: [0, 30] },
+            marks: [
+              { type: "frame" },
+              { type: "dot", options: { x: "day", y: "sales", fill: "currentColor", r: 5 } },
+            ],
+          },
           data: [
             { day: "Mon", sales: 24 },
             { day: "Tue", sales: 16 },
