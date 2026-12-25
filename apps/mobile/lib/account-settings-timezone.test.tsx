@@ -131,9 +131,11 @@ vi.mock("./sso", () => ({ continueWithSso: vi.fn() }));
 let cleanup = () => {};
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
-it("loads the real account editor without authorizing its obsolete selected Space", async () => {
+
+async function renderAccount() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.capture.mockImplementation(async (spaceId: string | null | undefined) => ({
     apiBase: "https://api.example.test",
@@ -167,9 +169,11 @@ it("loads the real account editor without authorizing its obsolete selected Spac
   const root = createRoot(container);
   cleanup = () => act(() => root.unmount());
   await act(async () => root.render(<Account />));
-  expect(container.querySelector('select[aria-label="Timezone"]')).not.toBeNull();
-  expect(mocks.capture).toHaveBeenCalledWith(null);
+  return container;
+}
 
+it("lets the user choose a supported interface language in Account", async () => {
+  const container = await renderAccount();
   const languages = container.querySelector<HTMLSelectElement>('select[aria-label="Language"]')!;
   expect([...languages.options].map((option) => option.text)).toEqual(
     UI_LOCALES.map((locale) => UI_LOCALE_LABELS[locale]),
@@ -180,4 +184,10 @@ it("loads the real account editor without authorizing its obsolete selected Spac
     languages.dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(setUiLocale).toHaveBeenCalledWith("pt-BR");
+});
+
+it("loads the real account editor without authorizing its obsolete selected Space", async () => {
+  const container = await renderAccount();
+  expect(container.querySelector('select[aria-label="Timezone"]')).not.toBeNull();
+  expect(mocks.capture).toHaveBeenCalledWith(null);
 });
