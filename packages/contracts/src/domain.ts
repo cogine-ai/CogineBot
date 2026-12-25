@@ -20,6 +20,7 @@ import {
 } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
+import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 import { BotT3SessionSchema } from "./t3-session.js";
@@ -575,6 +576,9 @@ export const UpdateBotInput = z
   });
 
 export const RoutineSchema = z.object({
+  watchUrl: z.string().nullable().optional(),
+  watchCheckedAt: IsoDate.nullable().optional(),
+  watchFailed: z.boolean().optional(),
   nativeTriggers: z.array(NativeRoutineTriggerSchema).optional(),
   id: Id,
   botId: Id,
@@ -608,6 +612,7 @@ export type Routine = z.infer<typeof RoutineSchema>;
 
 export const CreateRoutineInput = z
   .object({
+    watchUrl: RoutineWebpageUrl.optional(),
     botId: Id,
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),

@@ -968,6 +968,9 @@ export function throwIfAborted(signal?: AbortSignal) {
 
 export function mapRoutine(
   row: {
+    watchUrl?: string | null;
+    watchCheckedAt?: Date | null;
+    watchFailed?: boolean;
     id: string;
     botId: string;
     name: string;
@@ -994,6 +997,13 @@ export function mapRoutine(
 ): Routine {
   return {
     nativeTriggers,
+    ...(row.watchUrl
+      ? {
+          watchUrl: row.watchUrl,
+          watchCheckedAt: row.watchCheckedAt?.toISOString() ?? null,
+          watchFailed: row.watchFailed ?? false,
+        }
+      : {}),
     id: row.id,
     botId: row.botId,
     name: row.name,

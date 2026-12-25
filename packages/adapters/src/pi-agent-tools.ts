@@ -462,11 +462,18 @@ function toAgentTool(
           return { source: validated.args };
         }
         if (tool.name === "schedule_create" && properties?.timing && raw.timing === undefined) {
-          const { name, prompt, timezone, t3ThreadId, ...timing } = raw;
-          return { name, prompt, timezone, t3ThreadId, timing: compactScheduleInput(timing) };
+          const { name, prompt, timezone, t3ThreadId, watchUrl, ...timing } = raw;
+          return {
+            name,
+            prompt,
+            timezone,
+            t3ThreadId,
+            ...(watchUrl != null && { watchUrl }),
+            timing: compactScheduleInput(timing),
+          };
         }
         if (tool.name === "schedule_update" && properties?.timing && raw.timing === undefined) {
-          const { id, name, prompt, timezone, active, ...fields } = raw;
+          const { id, name, prompt, timezone, active, watchUrl, ...fields } = raw;
           const timing = compactScheduleInput(fields);
           return {
             id,
@@ -474,6 +481,7 @@ function toAgentTool(
             prompt,
             timezone,
             active,
+            ...(watchUrl != null && { watchUrl }),
             ...(Object.keys(timing).length ? { timing } : {}),
           };
         }

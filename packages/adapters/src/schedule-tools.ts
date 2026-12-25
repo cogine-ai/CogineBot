@@ -1,6 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { routineJobKey } from "@rakazo/adapter-kit";
-import { TimeZoneSchema } from "@rakazo/contracts";
+import { RoutineWebpageUrl, TimeZoneSchema } from "@rakazo/contracts";
 import {
   cronFromPreset,
   intervalUsesAnchor,
@@ -21,6 +21,7 @@ import {
   repeatStartAt,
   routineAdmissionError,
   routineNextRepeat,
+  routineWatchPatch,
   syncRoutineWakeup,
 } from "./routine-timing.js";
 
@@ -39,6 +40,10 @@ export function isRoutinePromptTool(name: string): boolean {
 
 const ROUTINE_SITE_APPROVAL_TAG = "routine-site-approval-v1";
 
+export function routinePromptSites(args: Record<string, unknown>) {
+  return [...sitesInText(typeof args.prompt === "string" ? args.prompt : "")];
+}
+
 /** Store the exact schedule arguments and destinations shown on its dedicated approval card. */
 export function routineSiteApprovalRequest(args: Record<string, unknown>, sites: string[]) {
   return [ROUTINE_SITE_APPROVAL_TAG, args, sites];
@@ -53,11 +58,13 @@ export function routineSiteApprovalDetails(
   if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
   if (
     !Array.isArray(sites) ||
-    sites.length === 0 ||
+    (args.watchUrl !== undefined
+      ? !RoutineWebpageUrl.safeParse(args.watchUrl).success
+      : sites.length === 0) ||
     !sites.every((site) => typeof site === "string")
   )
     return undefined;
-  const promptSites = [...sitesInText(typeof args.prompt === "string" ? args.prompt : "")];
+  const promptSites = routinePromptSites(args);
   if (
     promptSites.length !== sites.length ||
     promptSites.some((site, index) => site !== sites[index])
@@ -303,6 +310,7 @@ export async function createScheduleFromTool(
     groupScoped?: boolean;
     name: string;
     prompt: string;
+    watchUrl?: unknown;
     authorizedSites?: string[];
     timezone?: string;
     schedule: Record<string, unknown>;
@@ -324,6 +332,13 @@ export async function createScheduleFromTool(
   const timezone = String(input.timezone ?? "UTC");
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
+  let watch: ReturnType<typeof routineWatchPatch>;
+  try {
+    watch = routineWatchPatch(null, input.watchUrl, [resolved.cron]);
+  } catch (error) {
+    if (!(error instanceof RoutineTimingError)) throw error;
+    return { error: error.message };
+  }
   if (t3ThreadId && !resolved.oneShot) {
     return { error: "A check on a T3 task must be one-time." };
   }
@@ -362,6 +377,7 @@ export async function createScheduleFromTool(
               ...scope,
               name,
               prompt,
+              ...watch,
               ...(input.authorizedSites?.length ? { authorizedSites: input.authorizedSites } : {}),
               crons: [resolved.cron],
               timezone,
@@ -410,6 +426,7 @@ export async function createScheduleFromTool(
     routineId: row.id,
     name: row.name,
     cron: row.crons[0],
+    ...(row.watchUrl && { watchUrl: row.watchUrl }),
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
     oneShot: resolved.oneShot,
@@ -513,6 +530,7 @@ export async function updateScheduleFromTool(
   input: ScheduleUpdateTarget & {
     name?: string;
     prompt?: string;
+    watchUrl?: unknown;
     authorizedSites?: string[];
     timezone?: string;
     active?: boolean;
@@ -569,13 +587,20 @@ export async function updateScheduleFromTool(
     startAt === undefined &&
     name === undefined &&
     prompt === undefined &&
+    input.watchUrl === undefined &&
     input.active === undefined &&
     input.timezone === undefined
   )
     return { error: "Nothing to update." };
 
   let patch: ReturnType<typeof patchRoutineTiming>;
+  let watch: ReturnType<typeof routineWatchPatch>;
   try {
+    watch = routineWatchPatch(
+      current.watchUrl,
+      input.watchUrl,
+      timing ? [timing.cron] : current.crons,
+    );
     patch = patchRoutineTiming(
       current,
       {
@@ -593,7 +618,7 @@ export async function updateScheduleFromTool(
     return { error: error.message };
   }
   const promptChanged = prompt !== undefined && prompt !== current.prompt;
-  const timingTouched = patch.changed || input.active !== undefined;
+  const timingTouched = patch.changed || input.active !== undefined || input.watchUrl !== undefined;
   const result = await withTransactionRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
@@ -655,6 +680,7 @@ export async function updateScheduleFromTool(
           },
           data: {
             name,
+            ...watch,
             ...(promptChanged
               ? {
                   prompt,
@@ -666,7 +692,7 @@ export async function updateScheduleFromTool(
               : {}),
             ...(patch.changed ? patch.data : {}),
             ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
-            ...(patch.changed || input.active === false
+            ...(patch.changed || watch.watchUrl !== undefined || input.active === false
               ? { latestRunId: null, autoCompletedRunId: null }
               : {}),
           },
@@ -707,6 +733,7 @@ export async function updateScheduleFromTool(
     routineId: row.id,
     name: row.name,
     active: row.active,
+    ...(row.watchUrl && { watchUrl: row.watchUrl }),
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
   };
@@ -745,6 +772,11 @@ export async function listSchedulesFromTool(
       name: row.name,
       prompt: row.prompt,
       crons: row.crons,
+      ...(row.watchUrl && {
+        watchUrl: row.watchUrl,
+        watchCheckedAt: row.watchCheckedAt?.toISOString() ?? null,
+        watchFailed: row.watchFailed,
+      }),
       active: row.active,
       ...(input.currentThreadId
         ? {

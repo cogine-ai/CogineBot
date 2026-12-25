@@ -1198,6 +1198,8 @@ export interface WebSearchHit {
 
 export interface WebFetchRequest {
   url: string;
+  /** Bounded public HTTPS body text for change detection, without redirects or scripts. */
+  watchPage?: boolean;
   maxChars?: number;
   /** UTF-16 position in the extracted page text. Defaults to the beginning. */
   offset?: number;

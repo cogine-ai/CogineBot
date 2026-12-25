@@ -1,6 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
+import { RoutineWebpageUrl } from "@rakazo/contracts";
 import type { NativeRoutineTriggerDraft } from "@rakazo/core";
 import {
   type CronFreq,
@@ -46,7 +47,7 @@ import {
   Puzzle,
   X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
 import { rpc } from "../lib/rpc";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
@@ -86,6 +87,7 @@ export type RoutineDraftState = {
   name: string;
   prompt: string;
   schedules: CronPreset[];
+  watchUrl?: string | null;
   webhookEnabled: boolean;
   githubEnabled: boolean;
   messageProvider: string | null;
@@ -126,6 +128,7 @@ export function draftFromRoutine(routine: Routine): RoutineDraftState {
     name: routine.name,
     prompt: routine.prompt,
     schedules: routineCronPresets(routine.crons, routine.intervalBased),
+    watchUrl: routine.watchUrl ?? null,
     webhookEnabled: routine.webhookEnabled,
     githubEnabled: routine.githubEnabled,
     messageProvider: routine.messageProvider,
@@ -179,6 +182,7 @@ export function routineTriggerSummary(routine: Routine): string {
   if (routine.messageProvider === "slack") parts.push(t`Slack message`);
   else if (routine.messageProvider === "teams") parts.push(t`Teams message`);
   else if (routine.messageProvider) parts.push(t`Message event`);
+  if (routine.watchUrl) parts.push(routine.watchFailed ? t`Last check failed` : t`Webpage changes`);
   for (const cron of routine.crons) parts.push(formatCron(cron));
   return parts.length > 0 ? parts.join(" · ") : t`No trigger`;
 }
@@ -279,7 +283,17 @@ export function RoutineEditor({
   draft: RoutineDraftState;
   onChange: (next: RoutineDraftState) => void;
   editing: Routine | null;
-  liveTiming?: Pick<Routine, "active" | "startAt" | "nextRunAt" | "lastRunAt" | "timezone">;
+  liveTiming?: Pick<
+    Routine,
+    | "active"
+    | "startAt"
+    | "nextRunAt"
+    | "lastRunAt"
+    | "timezone"
+    | "watchUrl"
+    | "watchCheckedAt"
+    | "watchFailed"
+  >;
   timezone: string;
   webhook: { path: string; secret: string | null; configured: boolean };
   githubPath: string;
@@ -295,7 +309,7 @@ export function RoutineEditor({
   error: string | null;
   onBack: () => void;
   onClose: () => void;
-  onSave: () => void;
+  onSave: (watchUrl: string | null) => void;
   onTestRun: () => void;
   onDelete: () => void;
   onEnsureWebhook: () => Promise<void>;
@@ -355,6 +369,18 @@ export function RoutineEditor({
     timing != null && routineNeedsOneShotArm(timing, draft.schedules.map(cronFromPreset));
   const repeats =
     draft.schedules.length > 0 && !isOneShotRoutineCrons(draft.schedules.map(cronFromPreset));
+  const watching = draft.watchUrl != null;
+  const [triedSave, setTriedSave] = useState(false);
+  const watchInput = useRef<HTMLInputElement>(null);
+  const watch = RoutineWebpageUrl.nullable().safeParse(draft.watchUrl ?? null);
+  const watchError = !watching
+    ? null
+    : !repeats
+      ? t`Add a repeating schedule for webpage checks.`
+      : triedSave && !watch.success
+        ? t`Enter a public HTTPS URL.`
+        : null;
+  const checked = timing?.watchUrl === draft.watchUrl && timing?.watchCheckedAt;
   const nextRun = timing?.nextRunAt
     ? formatRoutineTime(timing.nextRunAt, timing.timezone, i18n?.locale)
     : null;
@@ -531,6 +557,56 @@ export function RoutineEditor({
             </div>
           ))}
 
+          {watching ? (
+            <div className="rounded-xl border bg-card p-3">
+              <div className="flex items-center gap-2 text-foreground">
+                <Globe className="size-4 text-muted-foreground" />
+                <label htmlFor={`${fieldId}-watch`} className="flex-1 font-medium">
+                  <Trans>Webpage changes</Trans>
+                </label>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t`Remove webpage check`}
+                  onClick={() => onChange({ ...draft, watchUrl: null })}
+                >
+                  <X />
+                </Button>
+              </div>
+              <Input
+                id={`${fieldId}-watch`}
+                ref={watchInput}
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t`Public HTTPS URL`}
+                aria-invalid={Boolean(watchError)}
+                aria-describedby={watchError ? `${fieldId}-watch-error` : undefined}
+                placeholder="https://example.com/pricing"
+                className="mt-2 text-foreground"
+                value={draft.watchUrl ?? ""}
+                onChange={(e) => onChange({ ...draft, watchUrl: e.target.value })}
+              />
+              {watchError ? (
+                <p
+                  id={`${fieldId}-watch-error`}
+                  role="alert"
+                  className="mt-2 text-xs text-destructive"
+                >
+                  {watchError}
+                </p>
+              ) : !checked || timing?.watchFailed ? (
+                <p className="mt-2 text-xs">
+                  {checked
+                    ? t`Last check failed`
+                    : t`The first check saves a baseline. Later checks run the Bot only if the text changes.`}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           {draft.webhookEnabled ? (
             <InboundTriggerCard
               kind="webhook"
@@ -584,7 +660,7 @@ export function RoutineEditor({
           ) : null}
           {repeats ? (
             <label htmlFor={`${fieldId}-start-at`} className="block text-sm text-muted-foreground">
-              <Trans>First run</Trans>
+              {watching ? <Trans>First check</Trans> : <Trans>First run</Trans>}
               <Input
                 id={`${fieldId}-start-at`}
                 type="datetime-local"
@@ -598,7 +674,7 @@ export function RoutineEditor({
           ) : null}
           {nextRun ? (
             <div>
-              <Trans>Next run: {nextRun}</Trans>
+              {watching ? <Trans>Next check: {nextRun}</Trans> : <Trans>Next run: {nextRun}</Trans>}
             </div>
           ) : null}
         </div>
@@ -638,6 +714,21 @@ export function RoutineEditor({
                 ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+
+            {!watching && (repeats || !draft.schedules.length) ? (
+              <DropdownMenuItem
+                onClick={() =>
+                  onChange({
+                    ...draft,
+                    watchUrl: "",
+                    schedules: repeats ? draft.schedules : [defaultCronPreset()],
+                  })
+                }
+              >
+                <Globe />
+                <Trans>Webpage changes</Trans>
+              </DropdownMenuItem>
+            ) : null}
 
             {editing?.groupScoped ? null : (
               <>
@@ -763,7 +854,18 @@ export function RoutineEditor({
       </details>
 
       <div className="mt-5">
-        <Button disabled={saving || running || !hasTriggers} onClick={onSave}>
+        <Button
+          disabled={saving || running || !hasTriggers}
+          onClick={() => {
+            if (!watch.success || watchError) {
+              setTriedSave(true);
+              watchInput.current?.focus();
+              return;
+            }
+            setTriedSave(false);
+            onSave(watch.data);
+          }}
+        >
           {saving ? t`Saving…` : draft.nativeTriggersDirty ? t`Save event changes` : t`Save`}
         </Button>
       </div>

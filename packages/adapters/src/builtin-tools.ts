@@ -100,6 +100,11 @@ export const DELEGATION_TOOL_NAMES = new Set([
 
 const scheduleCreateProperties = {
   name: { type: "string", description: "Short label shown in Routines." },
+  watchUrl: {
+    type: "string",
+    description:
+      "Repeats only. Check one public HTTPS page. First check saves a baseline, then run only on text changes. Requires approval.",
+  },
   prompt: {
     type: "string",
     description:

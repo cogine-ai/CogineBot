@@ -1,4 +1,5 @@
 import type { Routine } from "@rakazo/contracts";
+import { RoutineWebpageUrl } from "@rakazo/contracts";
 import type { CronPreset, NativeRoutineTriggerDraft } from "@rakazo/core";
 import {
   cronFromPreset,
@@ -17,6 +18,7 @@ export type RoutineDraft = Pick<
   "name" | "prompt" | "active" | "notify" | "webhookEnabled" | "githubEnabled" | "messageProvider"
 > & {
   schedules: CronPreset[];
+  watchUrl: string | null;
   startAt: string | null;
   nativeTriggers: NativeRoutineTriggerDraft[];
 };
@@ -31,6 +33,7 @@ export function newRoutineDraft(routine?: Routine): RoutineDraft {
       ? routineCronPresets(routine.crons, routine.intervalBased)
       : [defaultCronPreset()],
     startAt: routine?.startAt ?? null,
+    watchUrl: routine?.watchUrl ?? null,
     webhookEnabled: routine?.webhookEnabled ?? false,
     githubEnabled: routine?.githubEnabled ?? false,
     messageProvider: routine?.messageProvider ?? null,
@@ -70,6 +73,9 @@ export function routineChanges(draft: RoutineDraft, timezone: string, saved?: Ro
   const oneShot = saved && isOneShotRoutineCrons(saved.crons);
   const startAt = draft.startAt;
   const repeating = crons.length > 0 && !oneShot;
+  const watch = RoutineWebpageUrl.nullable().safeParse(draft.watchUrl);
+  if (!watch.success) throw new Error(t("Enter a public HTTPS URL."));
+  if (watch.data && !repeating) throw new Error(t("Add a repeating schedule for webpage checks."));
   if (changedTiming && crons.length) {
     try {
       if (
@@ -90,6 +96,7 @@ export function routineChanges(draft: RoutineDraft, timezone: string, saved?: Ro
     ...(draft.notify !== saved?.notify ? { notify: draft.notify } : {}),
     ...(!oneShot && draft.active !== saved?.active ? { active: draft.active } : {}),
     ...(changedTiming ? { crons, intervalBased } : {}),
+    ...(watch.data !== (saved?.watchUrl ?? null) ? { watchUrl: watch.data } : {}),
     // The server clears the floor when the final schedule is removed.
     // Even an explicit null startAt is invalid on event-only routines.
     ...(repeating && startAt !== (saved?.startAt ?? null) ? { startAt } : {}),
