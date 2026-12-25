@@ -6470,12 +6470,10 @@ msgstr "Не удалось загрузить аккаунты ChatGPT"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Локальное подключение отключено. Отзыв доступа на сервере не подтверждён; отключите приложение в настройках ChatGPT."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Достигнут лимит использования вашего плана ChatGPT. Проверьте настройки использования."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "Использование плана ChatGPT недоступно. Проверьте настройки использования или подключите ChatGPT заново."

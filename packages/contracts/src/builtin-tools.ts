@@ -15,6 +15,7 @@ export const BUILTIN_TOOL_NAMES = [
   "shell",
   "open_path",
   "launch_app",
+  "manage_computer",
   "request_takeover",
   "ask_user",
   "message_user",

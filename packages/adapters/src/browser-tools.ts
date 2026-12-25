@@ -7,7 +7,7 @@ import type {
   BrowserProvider,
   ComputerRef,
 } from "@rakazo/adapter-kit";
-import { MAX_BROWSER_UPLOAD_FILES } from "@rakazo/adapter-kit";
+import { ComputerResourceError, MAX_BROWSER_UPLOAD_FILES } from "@rakazo/adapter-kit";
 import { LoginFieldLabel } from "@rakazo/contracts";
 import type { LoginCredentialRevision, LoginField } from "./bot-secrets.js";
 import {
@@ -138,6 +138,7 @@ export async function browserNavigateFromTool(
     return formatBrowserResult(result);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (isDockerLoopback && isLoopbackNavigationFailure({ error: message })) {
       return {
@@ -165,6 +166,7 @@ export async function browserSnapshotFromTool(
     return formatBrowserResult(result);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) throw error;
     return {
       error: error instanceof Error ? error.message : String(error),
       fallback: "computer_act" as const,
@@ -325,6 +327,7 @@ export async function browserActFromTool(
     return redactBrowserResult(formatBrowserResult(outcome), options.redactions?.() ?? []);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) throw error;
     if (preparationSignal.aborted && !dispatchStarted) {
       return { ...refusedInput("Page browser action timed out before dispatch."), timedOut: true };
     }

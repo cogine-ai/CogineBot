@@ -169,7 +169,7 @@ describe("computer loopback provision lifecycle", () => {
     expect(container.exec).toHaveBeenCalledOnce();
   });
 
-  it("stops the computer after a failed checkpoint while reporting the failure", async () => {
+  it("degrades browser quiesce failures to a warning and still stops the container", async () => {
     const { supervisorApp } = await import("./index.js");
     const container = {
       inspect: vi.fn(async () => ({
@@ -178,10 +178,9 @@ describe("computer loopback provision lifecycle", () => {
         },
         State: { Running: true },
       })),
-      exec: vi.fn(async () => ({
-        start: async () => Readable.from([]),
-        inspect: async () => ({ ExitCode: 1 }),
-      })),
+      exec: vi.fn(async () => {
+        throw new Error("OCI runtime exec failed: procReady not received");
+      }),
       stop: vi.fn(async () => {}),
     };
     mocks.docker.getContainer.mockReturnValue(container);
@@ -193,7 +192,12 @@ describe("computer loopback provision lifecycle", () => {
         "x-rakazo-space-id": "space",
       },
     });
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      id: "failed-checkpoint",
+      ok: true,
+      powerState: "stopped",
+    });
     expect(container.stop).toHaveBeenCalledOnce();
   });
 
@@ -2631,6 +2635,73 @@ describe("computer network reclaim", () => {
       expect((await provision()).status).toBe(500);
       expect(existing.start).not.toHaveBeenCalled();
       expect(existing.remove).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("out-of-band resource failure classification on exec", () => {
+    it("emits resource_error when unmultiplexed OCI runtime exec failure lands on stdout", async () => {
+      const { PassThrough } = await import("node:stream");
+      const execStream = new PassThrough();
+      const container = {
+        id: "team-saturated",
+        inspect: vi.fn().mockResolvedValue({
+          Id: "team-saturated",
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": "team-space",
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 256, limit: 256 },
+          memory_stats: { usage: 512 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            queueMicrotask(() => {
+              execStream.end(
+                Buffer.from(
+                  "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\n",
+                ),
+              );
+            });
+            return execStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 126 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(container);
+
+      const { supervisorApp } = await import("./index.js");
+      const response = await supervisorApp.request("/computers/team-saturated/exec", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-space",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+        },
+        body: JSON.stringify({ argv: ["mkdir", "-p", "shared", "bots/bot-a"] }),
+      });
+
+      expect(response.status).toBe(200);
+      const events = (await response.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { type: string; kind?: string });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "resource_error",
+          kind: "threads_exhausted",
+        }),
+      );
     });
   });
 });

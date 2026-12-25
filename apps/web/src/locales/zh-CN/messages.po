@@ -6430,7 +6430,6 @@ msgstr "请在 10 分钟内从聊天应用向该线路发送 <0>{0}</0>。关联
 msgid "Showing saved chats."
 msgstr "正在显示已保存的聊天。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
@@ -6524,12 +6523,10 @@ msgstr "无法加载 ChatGPT 账号"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "已在本地断开连接。尚未确认远程授权撤销；请在 ChatGPT 设置中断开此应用。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "已达到 ChatGPT 套餐用量上限。请查看用量设置。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT 套餐用量暂不可用。请查看用量设置或重新连接 ChatGPT。"

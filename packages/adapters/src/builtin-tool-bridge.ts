@@ -73,7 +73,11 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
-  ["computer", (name) => BOT_COMPUTER_TOOLS.has(name) || name === "request_takeover"],
+  [
+    "computer",
+    (name) =>
+      BOT_COMPUTER_TOOLS.has(name) || name === "request_takeover" || name === "manage_computer",
+  ],
   ["browser", (name) => name.startsWith("browser_")],
   ["history", (name) => name === "search_history" || name === "read_history"],
   ["secrets", (name) => name.includes("secret")],

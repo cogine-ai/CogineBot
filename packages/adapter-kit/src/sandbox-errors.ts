@@ -1,5 +1,27 @@
 import { COMPUTER_RATE_LIMITED_ERROR_MESSAGE } from "@rakazo/contracts";
-import type { ComputerRef } from "./types.js";
+import type {
+  ComputerHealthSnapshot,
+  ComputerRef,
+  ComputerResourceExhaustionKind,
+} from "./types.js";
+
+/** Recoverable container or computer resource ceiling hit while the sandbox remains addressable. */
+export class ComputerResourceError extends Error {
+  readonly code = "COMPUTER_RESOURCE_EXHAUSTED";
+  readonly kind: ComputerResourceExhaustionKind;
+  readonly health?: ComputerHealthSnapshot;
+
+  constructor(
+    kind: ComputerResourceExhaustionKind,
+    message: string,
+    options?: { health?: ComputerHealthSnapshot; cause?: unknown },
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "ComputerResourceError";
+    this.kind = kind;
+    this.health = options?.health;
+  }
+}
 
 /** A managed write confirmed that its own workspace volume is out of space. */
 export class ComputerStorageFullError extends Error {
