@@ -2774,6 +2774,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        pages.store.onPageSave(pages.session.dock.get().page?.id, event);
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         if (
           event.type === "run.queued" ||
@@ -2857,6 +2858,8 @@ export function ShellPage() {
     memberGrant,
     isMemberChat,
     sharedChat,
+    pages.store,
+    pages.session,
     markBotReadIfVisible,
     notifyBrowserForEvent,
     observeThreadConnection,
