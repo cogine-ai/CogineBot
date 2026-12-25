@@ -920,6 +920,28 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         return undefined;
       });
     },
+    async resolveConclusionHeadSha(itemId: string, abortSignal?: AbortSignal) {
+      const trimmed = itemId.trim();
+      if (!trimmed) return null;
+      const reader = (
+        provider as WorkPoolProvider & {
+          readLinkedPullRequest?: (
+            id: string,
+            pr: string | number | undefined,
+            signal: AbortSignal,
+          ) => Promise<{ headSha?: string | null }>;
+        }
+      ).readLinkedPullRequest;
+      if (typeof reader !== "function") return null;
+      const timeout = AbortSignal.timeout(5_000);
+      const signal = abortSignal ? AbortSignal.any([timeout, abortSignal]) : timeout;
+      try {
+        const pr = await reader.call(provider, trimmed, undefined, signal);
+        return typeof pr?.headSha === "string" && pr.headSha.trim() ? pr.headSha.trim() : null;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 

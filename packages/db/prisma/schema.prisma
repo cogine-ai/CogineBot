@@ -286,6 +286,7 @@ model Space {
   workPoolAssignmentWakes     WorkPoolAssignmentWake[]
   workPoolDecisions           WorkPoolDecision[]
   workPoolItemStates          WorkPoolItemState[]
+  workPoolOwnerNotifications  WorkPoolOwnerNotification[]
 
   pages Page[]
 
@@ -1403,6 +1404,34 @@ model WorkPoolItemState {
   @@id([spaceId, poolId, itemId])
   @@index([spaceId, poolId, isTerminal])
   @@map("work_pool_item_states")
+  @@schema("public")
+}
+
+enum WorkPoolNotificationPushStatus {
+  pending
+  sent
+  skipped
+
+  @@schema("public")
+}
+
+model WorkPoolOwnerNotification {
+  id                String                         @id @default(cuid())
+  spaceId           String
+  space             Space                          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId            String
+  itemId            String
+  conclusionVersion String
+  conclusionKind    String
+  recipientUserId   String
+  botId             String
+  runId             String?
+  pushStatus        WorkPoolNotificationPushStatus @default(pending)
+  createdAt         DateTime                       @default(now())
+
+  @@unique([spaceId, poolId, itemId, conclusionVersion, conclusionKind, recipientUserId])
+  @@index([spaceId, poolId, itemId, createdAt])
+  @@map("work_pool_owner_notifications")
   @@schema("public")
 }
 
