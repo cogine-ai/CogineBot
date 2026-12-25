@@ -11,6 +11,13 @@ function store() {
 }
 
 describe("composer send retries", () => {
+  it("keeps a selected skill distinct from a same-named usage command", () => {
+    const send = { text: "/usage", target: { botId: "scout" }, attachments: [] };
+    expect(composerSendSignature(send)).not.toBe(
+      composerSendSignature({ ...send, fromSkill: true }),
+    );
+  });
+
   it("retries a definitively rejected Page context with the same owner-intent nonce and existing receipts", () => {
     const attempts = store();
     const first = attempts.acquire("thread-a", "same-payload", {

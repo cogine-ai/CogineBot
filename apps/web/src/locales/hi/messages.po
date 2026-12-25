@@ -8559,3 +8559,64 @@ msgstr "DingTalk"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "WeCom"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "उपयोग और प्रदर्शन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "पिछले 7 दिन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "दर्ज टोकन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "कुल रन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "पिछले 7 दिनों में इस चैट में कोई रन या उपयोग दर्ज नहीं हुआ।"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "पहले जवाब का मध्य समय"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "कतार में प्रतीक्षा का मध्य समय"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "सबसे लंबा रन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "रूटीन के टोकन"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "टोकन का कुल आँकड़ा उपलब्ध नहीं ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "पिछले 24 घंटों में {total} में से {failed} रन विफल हुए। फिर से कोशिश करने से पहले आखिरी विफलता जाँचें।"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "पिछले 24 घंटों में {total} में से {slow} पहले जवाबों में कम से कम 30 सेकंड लगे। कतार में प्रतीक्षा का समय जाँचें।"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Token usage"
+msgstr "टोकन उपयोग"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "पिछले 24 घंटे"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "प्रति सक्रिय दिन औसत"

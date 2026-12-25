@@ -965,6 +965,13 @@ export const builtinAgentTools: ConnectorTool[] = [
     readOnly: true,
   },
   {
+    name: "inspect_usage",
+    description:
+      "Check my recorded token usage, run failures and response times in this private chat over 7 days. Recent metrics cover the last 24 hours. Typical tokens average the prior active days. Durations are milliseconds. Null means unknown. These are recorded totals, not a bill or a remaining quota.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
     name: "holding_list",
     description:
       "Read your list: what you hold, what each item waits for, and its next wake. Closed items are left out unless includeClosed is true.",

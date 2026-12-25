@@ -1,4 +1,23 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Usage and performance": "Расход и скорость",
+  "Last 7 days": "За 7 дней",
+  "Recorded tokens": "Учтено токенов",
+  Runs: "Запуски",
+  "Not recorded": "Нет данных",
+  "No runs or usage recorded in this chat in the last 7 days.":
+    "За последние 7 дней в этом чате не было запусков или записей о расходе.",
+  "Median first reply": "Медиана времени до ответа",
+  "Median queue time": "Медиана ожидания в очереди",
+  "Longest run": "Самый долгий запуск",
+  "Routine tokens": "Токены регулярных задач",
+  "Missing token totals ({count})": "Нет данных об общем числе токенов ({count})",
+  "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying.":
+    "За 24 часа запусков с ошибкой — {failed} из {total}. Перед повтором проверьте последнюю ошибку.",
+  "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
+    "За 24 часа ожидание первого ответа заняло не менее 30 секунд в {slow} случаях из {total}. Проверьте время в очереди.",
+  "Token usage": "Расход токенов",
+  "Last 24 hours": "За 24 часа",
+  "Avg. per active day": "В среднем за активный день",
   "This prompt is no longer awaiting an answer": "Ответ на этот вопрос больше не требуется",
   "Bot workbench": "Работа ботов",
   "Waiting for you": "Ждут вас",

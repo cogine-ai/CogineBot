@@ -8559,3 +8559,64 @@ msgstr "DingTalk"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "WeCom"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "Kullanım ve performans"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "Son 7 gün"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "Kayıtlı token"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "Çalıştırma"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "Son 7 gün içinde bu sohbette çalışma veya kullanım kaydı yok."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "İlk yanıt süresi medyanı"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "Kuyrukta bekleme medyanı"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "En uzun çalışma"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "Rutin tokenları"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "Eksik token toplamları ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "Son 24 saatte {total} çalıştırmanın {failed} tanesi başarısız oldu. Yeniden denemeden önce son hatayı kontrol edin."
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "Son 24 saatte {total} ilk yanıtın {slow} tanesi en az 30 saniye sürdü. Kuyrukta bekleme süresini kontrol edin."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Token usage"
+msgstr "Token kullanımı"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "Son 24 saat"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "Aktif gün ortalaması"

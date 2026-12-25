@@ -61,6 +61,7 @@ import {
   ToolSteps,
 } from "../../components/ToolActivityDisclosure";
 import { SkillDraftCard } from "../../components/teach/SkillDraftCard";
+import { UsageCheckCard } from "../../components/UsageCheckCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { writeClipboard } from "../../lib/copy-text";
 import { copyableMessageText } from "../../lib/message-text";
@@ -578,6 +579,15 @@ export const MessageView = memo(function MessageView({
     );
   }
 
+  const [report] = message.blocks;
+  if (isNarration && message.blocks.length === 1 && report?.kind === "text" && report.usageCheck) {
+    return withContext(
+      <div className="relative w-fit max-w-full">
+        <UsageCheckCard check={report.usageCheck} />
+        {hoverActions}
+      </div>,
+    );
+  }
   if (isNarration) {
     if (visibleNarrationBlocks.length === 0) return null;
     if (isToolOnlyNarration(message.blocks, showToolActivity)) {

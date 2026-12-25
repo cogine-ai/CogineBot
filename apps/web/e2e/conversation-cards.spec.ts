@@ -153,6 +153,30 @@ async function seedCards(
       };
       const messages: MessageBlock[][] = [
         [chart],
+        [
+          {
+            kind: "text",
+            text: "Token usage increased in this chat.",
+            usageCheck: {
+              automatic: true,
+              alert: "tokens",
+              runs: 9,
+              failed: 0,
+              tokens: 103400,
+              routineTokens: 26700,
+              missingTokens: 0,
+              queueMs: 1700,
+              firstReplyMs: 4100,
+              longestMs: 48600,
+              recentRuns: 5,
+              recentFailed: 0,
+              recentReplies: 4,
+              recentSlow: 0,
+              recentTokens: 63400,
+              typicalTokens: 10000,
+            },
+          },
+        ],
         [cloud],
         [
           {
@@ -450,6 +474,16 @@ for (const theme of ["light", "dark"] as const) {
       "https://example.test/agents/order-history",
     );
     await cardScreenshot(chart, testInfo, `b-chart-${theme}`);
+    const usage = page.getByTestId("usage-check-card");
+    await expect(usage).toContainText("6.34×");
+    await expect(usage).not.toContainText("Last 7 days");
+    await cardScreenshot(usage, testInfo, `b-usage-alert-${theme}`);
+    await usage.getByRole("button", { name: "Details" }).click();
+    await expect(usage).toContainText("Last 7 days");
+    await expect(usage).toContainText("103,400");
+    await cardScreenshot(usage, testInfo, `b-usage-report-${theme}`);
+    await usage.getByRole("button", { name: "Collapse" }).click();
+    await expect(usage).not.toContainText("103,400");
     await cardScreenshot(cloud, testInfo, `b-cloud-failed-${theme}`);
     const cards = [
       [

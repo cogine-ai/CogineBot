@@ -315,6 +315,8 @@ const structuredMentionTarget = z.discriminatedUnion("kind", [
 const threadSendFields = threadTarget.safeExtend({
   memberGrant: Id.optional(),
   text: z.string().optional(),
+  /** An explicitly selected skill can have the same name as a built-in command. */
+  fromSkill: z.literal(true).optional(),
   artifactIds: z.array(Id).max(ATTACHMENT_MAX_COUNT).optional(),
   // Old servers must reject an unknown edit rather than sending a bare image.
   imageEdit: z.strictObject({ artifactId: Id, marks: ImageEditsSchema }).optional(),
@@ -394,7 +396,11 @@ const threadSendResult = z.union([
   threadSendReceipt.extend({ taskId: Id, runId: Id }),
   threadSendReceipt.extend({ modelRequired: z.literal(true) }),
 ]);
-export type ThreadSendResult = z.infer<typeof threadSendResult>;
+const composerSendResult = z.union([
+  threadSendResult,
+  threadSendReceipt.extend({ usageChecked: z.literal(true) }),
+]);
+export type ThreadSendResult = z.infer<typeof composerSendResult>;
 
 const spaceName = z.string().trim().min(1).max(60);
 
@@ -862,7 +868,7 @@ export const appContract = {
         ]),
       )
       .output(imageInputResult),
-    send: oc.input(threadSendInput).output(threadSendResult),
+    send: oc.input(threadSendInput).output(composerSendResult),
     askAboutScreen: oc
       .input(
         z.strictObject({

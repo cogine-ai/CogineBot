@@ -44,6 +44,7 @@ import {
   isBackgroundInputBlock,
   isBackgroundRunTrigger,
   isConversationalRun,
+  isUsageCommand,
   modelConnectionBlocks,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
@@ -72,6 +73,7 @@ import {
   lockSpaceModelSelection,
   lockTeamBotManager,
   Prisma,
+  postUsageCheck,
   RetainedChatError,
   readAloudForBot,
   readThinkingPreferences,
@@ -1688,9 +1690,26 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           input,
         );
       }),
-      send: newWork.threads.send.handler(({ context, input }) =>
-        sendComposerMessage(context.actor, input),
-      ),
+      send: newWork.threads.send.handler(async ({ context, input }) => {
+        if (!isUsageCommand(input)) return sendComposerMessage(context.actor, input);
+        const actor = context.actor;
+        const target = await resolveChatAction(deps.prisma, actor, input);
+        if (target.kind !== "bot" || target.memberGrant || target.sharedChat) {
+          throw new ORPCError("FORBIDDEN");
+        }
+        await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
+        const { botId, threadId } = target;
+        const receipt = await postUsageCheck(
+          deps.prisma,
+          { spaceId: actor.spaceId, userId: actor.userId, botId, threadId },
+          { kind: "command", clientNonce: input.clientNonce },
+        );
+        if (!receipt) throw new IsolationError();
+        await deps.events.notify(threadId, receipt.cursor).catch((error) => {
+          getLogger().error("usage check notification", error);
+        });
+        return { usageChecked: true as const, runIds: [], seq: receipt.seq };
+      }),
       askAboutScreen: newWork.threads.askAboutScreen.handler(({ context, input }) =>
         sendComposerMessage(context.actor, {
           botId: input.botId,

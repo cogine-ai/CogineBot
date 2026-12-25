@@ -7,16 +7,17 @@ import {
   attachmentLabels,
   clampMentionHighlightIndex,
   inferAttachmentMimeType,
+  matchingSlashActions,
   mentionChipKey,
   replyAttachment,
   resolveComposerSendPlan,
   resolveMentionPickerKey,
-  SLASH_ACTIONS,
   serializeComposerPrompt,
   truncateSlashDescription,
+  USAGE_COMMAND,
 } from "@rakazo/core";
 import { AttachmentPreview, Button, cn, MessageInput } from "@rakazo/ui-web";
-import { ArrowUp, Box, Mic, Plus, Settings, Square, X } from "lucide-react";
+import { Activity, ArrowUp, Box, Mic, Plus, Settings, Square, X } from "lucide-react";
 import type {
   ClipboardEvent,
   DragEvent,
@@ -72,7 +73,7 @@ export const Composer = memo(function Composer({
   historyMessages,
   onLoadOlderHistory,
   artifactTarget,
-  screenQuestionTarget,
+  privateChatTarget,
   onScreenQuestionSent,
   activeName,
   running,
@@ -116,7 +117,7 @@ export const Composer = memo(function Composer({
   historyMessages?: readonly ThreadMessage[];
   onLoadOlderHistory?: () => Promise<readonly ThreadMessage[] | undefined>;
   activeName?: string;
-  screenQuestionTarget?: { botId: string; threadId: string; name: string };
+  privateChatTarget?: { botId: string; threadId: string; name: string };
   onScreenQuestionSent?: (seq: number) => void;
   running: boolean;
   disabled?: boolean;
@@ -352,6 +353,13 @@ export const Composer = memo(function Composer({
   }
 
   function runSlashAction(action: SlashActionId) {
+    if (action === "check-usage") {
+      if (!canSend || sending || disabled || !draftKey) return;
+      setDraft(USAGE_COMMAND);
+      setSlashQuery(null);
+      void onSend(USAGE_COMMAND, [], readComposerDraft(draftKey).version);
+      return;
+    }
     setDraft("");
     setSlashQuery(null);
     onSlashAction?.(action);
@@ -401,11 +409,20 @@ export const Composer = memo(function Composer({
       .slice(0, 8);
   }, [agentSkills, slashQuery]);
 
-  const slashActionOptions = useMemo(() => {
-    if (slashQuery === null) return [];
-    const query = slashQuery.trim().toLowerCase();
-    return SLASH_ACTIONS.filter((action) => !query || action.label.toLowerCase().includes(query));
-  }, [slashQuery]);
+  const slashActionOptions =
+    slashQuery === null
+      ? []
+      : matchingSlashActions(
+          slashQuery,
+          Boolean(
+            privateChatTarget &&
+              !dock.node &&
+              !replyTarget &&
+              !pendingAttachments.length &&
+              !selectedMentions.length,
+          ),
+          (action) => slashActionLabel(action.id),
+        );
 
   const showSlashPicker =
     slashQuery !== null &&
@@ -775,7 +792,8 @@ export const Composer = memo(function Composer({
               </button>
             ))}
             {slashActionOptions.map((action) => {
-              const label = slashActionLabel(action.id);
+              const { label } = action;
+              const Icon = action.id === "check-usage" ? Activity : Settings;
               return (
                 <button
                   key={action.id}
@@ -784,11 +802,7 @@ export const Composer = memo(function Composer({
                   onClick={() => runSlashAction(action.id)}
                   className="flex w-full items-center gap-3 px-4 py-2.5 text-start hover:bg-accent"
                 >
-                  <Settings
-                    size={16}
-                    strokeWidth={1.7}
-                    className="shrink-0 text-muted-foreground"
-                  />
+                  <Icon size={16} strokeWidth={1.7} className="shrink-0 text-muted-foreground" />
                   <span className="text-[14px] text-foreground">{label}</span>
                 </button>
               );
@@ -925,10 +939,10 @@ export const Composer = memo(function Composer({
             >
               <Plus size={16} strokeWidth={2} />
             </Button>
-            {screenQuestionTarget && onScreenQuestionSent && (
+            {privateChatTarget && onScreenQuestionSent && (
               <PointAndAsk
-                key={screenQuestionTarget.threadId}
-                {...screenQuestionTarget}
+                key={privateChatTarget.threadId}
+                {...privateChatTarget}
                 disabled={Boolean(disabled || sending || running || disconnected)}
                 onSent={onScreenQuestionSent}
               />
@@ -1133,6 +1147,8 @@ export const Composer = memo(function Composer({
 
 function slashActionLabel(id: SlashActionId) {
   switch (id) {
+    case "check-usage":
+      return t`Usage and performance`;
     case "chat-settings":
       return t`Chat Settings`;
     case "settings-general":

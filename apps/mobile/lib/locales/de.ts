@@ -1,4 +1,23 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Usage and performance": "Nutzung und Leistung",
+  "Last 7 days": "Letzte 7 Tage",
+  "Recorded tokens": "Erfasste Token",
+  Runs: "Ausführungen",
+  "Not recorded": "Nicht erfasst",
+  "No runs or usage recorded in this chat in the last 7 days.":
+    "In diesem Chat wurden in den letzten 7 Tagen keine Ausführungen oder Nutzungsdaten erfasst.",
+  "Median first reply": "Zeit bis zur ersten Antwort (Median)",
+  "Median queue time": "Wartezeit (Median)",
+  "Longest run": "Längste Ausführung",
+  "Routine tokens": "Token für Routinen",
+  "Missing token totals ({count})": "Fehlende Token-Summen ({count})",
+  "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying.":
+    "In den letzten 24 Stunden sind {failed} von {total} Ausführungen fehlgeschlagen. Prüfe vor einem neuen Versuch den letzten Fehler.",
+  "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
+    "In den letzten 24 Stunden dauerten {slow} von {total} ersten Antworten mindestens 30 Sekunden. Prüfe die Wartezeit.",
+  "Token usage": "Tokenverbrauch",
+  "Last 24 hours": "Letzte 24 Stunden",
+  "Avg. per active day": "Ø pro aktivem Tag",
   "This prompt is no longer awaiting an answer": "Diese Frage erfordert keine Antwort mehr",
   "Bot workbench": "Bot-Arbeitsbereich",
   "Waiting for you": "Wartet auf dich",

@@ -8559,3 +8559,64 @@ msgstr "DingTalk"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "WeCom"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "사용량 및 성능"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "최근 7일"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "기록된 토큰"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "실행 횟수"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "최근 7일간 이 채팅에 실행 또는 사용량 기록이 없습니다."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "첫 응답 시간 중앙값"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "대기 시간 중앙값"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "최장 실행 시간"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "루틴 토큰"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "총 토큰 수 누락 ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "지난 24시간 동안 {total}회 실행 중 {failed}회 실패했어요. 재시도하기 전에 최근 실패 원인을 확인하세요."
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "지난 24시간 동안 첫 응답 {total}회 중 {slow}회에 30초 이상 걸렸어요. 대기 시간을 확인하세요."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Token usage"
+msgstr "토큰 사용량"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "최근 24시간"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "이전 활동일 평균"

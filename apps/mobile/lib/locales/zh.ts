@@ -1,4 +1,23 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Usage and performance": "用量与效率",
+  "Last 7 days": "近 7 天",
+  "Recorded tokens": "已记录的 Token",
+  Runs: "运行次数",
+  "Not recorded": "未记录",
+  "No runs or usage recorded in this chat in the last 7 days.":
+    "这个对话近 7 天没有运行或用量记录。",
+  "Median first reply": "首次回复时间中位数",
+  "Median queue time": "排队时间中位数",
+  "Longest run": "最长运行时间",
+  "Routine tokens": "定时任务用量",
+  "Missing token totals ({count})": "{count} 条记录缺少 Token 总数",
+  "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying.":
+    "过去 24 小时，我运行了 {total} 次，其中 {failed} 次失败。建议先查看最近一次失败的原因再重试。",
+  "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
+    "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。",
+  "Token usage": "Token 用量",
+  "Last 24 hours": "近 24 小时",
+  "Avg. per active day": "此前活跃日均",
   "This prompt is no longer awaiting an answer": "这个问题已无需回答",
   "Bot workbench": "Bot 工作台",
   "Waiting for you": "等你处理",
