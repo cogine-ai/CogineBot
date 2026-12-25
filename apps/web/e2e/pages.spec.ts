@@ -312,9 +312,13 @@ test("a Page reader annotates two passages and sends a single reviewed draft", a
     ["Search brought in 240 readers.", "Compare with May."],
     ["Review the new reader guide.", "Add the deadline."],
   ] as const) {
-    await frame.getByText(passage, { exact: true }).selectText();
+    // Select with the pointer so focus moves from the composer into both sandbox frames.
+    await frame
+      .getByText(passage, { exact: true })
+      .click({ clickCount: 3, position: { x: 10, y: 9 } });
     await frame.getByRole("button", { name: "Annotate" }).click();
     const note = page.getByRole("textbox", { name: "Add a comment" });
+    await expect(note).toBeFocused();
     await note.fill(comment);
     await note.press("Enter");
   }

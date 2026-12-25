@@ -185,7 +185,10 @@ export const Composer = memo(function Composer({
     return withPageCitations(
       serializeComposerPrompt(draft, selectedSkill, selectedMentions),
       citations,
-      replyTarget ? undefined : dock.page?.id,
+      // A group mention sends outside the Page session, so no card reply can carry the source.
+      replyTarget || selectedMentions.some((mention) => mention.kind === "group")
+        ? undefined
+        : dock.page?.id,
     );
   }
   const setSelectedSkill = (value: AgentSkillCatalogEntry | null) =>
