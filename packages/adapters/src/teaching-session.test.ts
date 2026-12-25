@@ -425,6 +425,27 @@ describe("recordTeachingInputEvent", () => {
     expect(current().recording.events).toHaveLength(0);
   });
 
+  it("does not replay a queued gesture in a replacement recording", async () => {
+    const { deps, current } = recordingDeps(skillRow({ id: "skill-b" }));
+    await expect(
+      recordTeachingInputEvent(
+        deps as never,
+        { spaceId: "workspace-1", userId: "user-1" } as never,
+        "bot-1",
+        {
+          kind: "pointer",
+          x: 20,
+          y: 30,
+          type: "click",
+          button: "left",
+          skillId: "skill-a",
+        },
+      ),
+    ).resolves.toBe("stale");
+    expect(deps.sandbox.sendInput).not.toHaveBeenCalled();
+    expect(current().recording.events).toHaveLength(0);
+  });
+
   it("does not apply protected input into a different active recording", async () => {
     const { deps, current, tx } = recordingDeps(skillRow({ id: "skill-b" }));
     const computer = {

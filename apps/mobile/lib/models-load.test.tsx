@@ -1391,6 +1391,7 @@ async function openRoutineEditor(
   editing = false,
   bot: Record<string, unknown> = {},
   offerMessageId?: string,
+  skillId?: string,
 ) {
   const normal = state.rpc.getMockImplementation()!;
   state.params = {
@@ -1398,12 +1399,29 @@ async function openRoutineEditor(
     spaceId: "space-1",
     ...(editing ? { routineId: "routine-1" } : {}),
     ...(offerMessageId ? { offerMessageId } : {}),
+    ...(skillId ? { skillId } : {}),
   };
   state.headers = true;
   state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
     if (procedure === "bots/get")
       return { id: "bot-1", name: "Chief", spaceId: "space-1", webhookConfigured: false, ...bot };
     if (procedure === "me") return { spaceId: "space-1", timezone: "Asia/Taipei" };
+    if (procedure === "skills/get")
+      return {
+        id: "lesson",
+        botId: "bot-1",
+        status: "saved",
+        name: "Sort notes",
+        playbook: {
+          whenToUse: "Daily",
+          inputs: [],
+          steps: ["Sort notes"],
+          howToCheck: "Read",
+          whatToReturn: "List",
+          approvalBoundaries: "Ask",
+          failureHandling: "Stop",
+        },
+      };
     if (procedure === "routines/offer")
       return { name: "Orders", prompt: "Read paid orders.", frequency: "weekly", time: "14:30" };
     if (procedure === "routines/list")
@@ -1445,6 +1463,23 @@ async function selectRoutineOption(label: string, key: string) {
     picker.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+it("keeps a taught skill separate from an offered routine", async () => {
+  await openRoutineEditor(false, {}, undefined, "lesson");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    name: "Sort notes",
+    prompt: expect.stringContaining("Run taught skill: Sort notes"),
+  });
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+});
+
+it("rejects a link combining a taught skill and an offer before loading either draft", async () => {
+  await openRoutineEditor(false, {}, "report", "lesson");
+  expect(container.textContent).toContain("Routine link is incomplete");
+  expect(routineRequests("skills/get")).toHaveLength(0);
+  expect(routineRequests("routines/offer")).toHaveLength(0);
+});
 
 it("lets the owner explicitly save the suggested schedule without changing a field", async () => {
   await openRoutineEditor(false, {}, "report");

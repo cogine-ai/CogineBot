@@ -892,7 +892,7 @@ export function createComputerRoutes({
       if (!computer.providerRef) return { ok: true as const };
       const sensitive = input.payload.sensitive === true;
       const skillId =
-        sensitive && typeof input.payload.skillId === "string" && input.payload.skillId
+        typeof input.payload.skillId === "string" && input.payload.skillId
           ? input.payload.skillId
           : undefined;
       const mapped = {
@@ -923,7 +923,11 @@ export function createComputerRoutes({
         ...(skillId ? { skillId } : {}),
       };
       const outcome = await taughtSkills.recordInput(context.actor, bot.id, mapped, computer);
-      if (outcome === "stale") return { ok: true as const };
+      if (outcome === "stale") {
+        if (skillId && !sensitive)
+          throw new ORPCError("CONFLICT", { message: "The teaching session changed" });
+        return { ok: true as const };
+      }
       if (outcome !== "recorded") {
         if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
           throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });

@@ -4,6 +4,7 @@ import type {
   ModelCredential,
   Routine,
   RoutineOfferDraft,
+  TaughtSkill,
 } from "@rakazo/contracts";
 import { AiConsentBlocked, isOneShotRoutineCrons, routineOfferPreset } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
@@ -42,9 +43,11 @@ import { deviceTimeZone } from "../lib/routine";
 import type { RoutineDraft } from "../lib/routine-draft";
 import { hasRoutineTrigger, newRoutineDraft, routineChanges } from "../lib/routine-draft";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { routineFromSkill } from "../lib/teaching";
 import { errorText } from "../lib/user-error";
 
 type Source = {
+  skill?: { skillId: string; name: string; prompt: string };
   bot: Bot;
   routine?: Routine;
   timezone: string;
@@ -56,11 +59,13 @@ type Destination = {
   botId?: string;
   spaceId?: string;
   routineId?: string;
+  skillId?: string;
   offerMessageId?: string;
 };
 
 export default function RoutineEditor() {
-  const { botId, spaceId, routineId, offerMessageId } = useLocalSearchParams<Destination>();
+  const { botId, spaceId, routineId, skillId, offerMessageId } =
+    useLocalSearchParams<Destination>();
   const router = useRouter();
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -77,7 +82,7 @@ export default function RoutineEditor() {
     setSource(undefined);
     setError("");
     void (async () => {
-      if (!botId || !spaceId || (routineId && offerMessageId))
+      if (!botId || !spaceId || [routineId, skillId, offerMessageId].filter(Boolean).length > 1)
         throw new Error(t("Routine link is incomplete"));
       const context = await spaceRequestContext(owner, isCurrent, spaceId);
       const requestContext = { ...context, isCurrent };
@@ -110,22 +115,35 @@ export default function RoutineEditor() {
             options,
           )
         : undefined;
-      if (isCurrent()) setSource({ bot, routine, timezone, requestContext, offer, offerMessageId });
+      let skill: Source["skill"];
+      if (skillId) {
+        // Resolve the saved playbook in the original Space, never from route text.
+        const row = await rpc<TaughtSkill>("skills/get", { skillId }, options);
+        const seed = routineFromSkill(row, botId, skillId);
+        if (!seed) throw new Error(t("This page isn't available"));
+        skill = { skillId, ...seed };
+      }
+      if (isCurrent())
+        setSource({ bot, routine, timezone, requestContext, skill, offer, offerMessageId });
     })().catch((cause) => {
       if (isCurrent()) setError(errorText(cause, t("Could not load routine")));
     });
     return () => controller.abort();
-  }, [owner, botId, spaceId, routineId, offerMessageId, attempt, t]);
+  }, [owner, botId, spaceId, routineId, skillId, offerMessageId, attempt, t]);
   if (
     valid &&
     source &&
     source.bot.id === botId &&
     source.bot.spaceId === spaceId &&
+    source.skill?.skillId === skillId &&
     source.routine?.id === routineId &&
     source.offerMessageId === offerMessageId
   ) {
     return (
-      <Editor key={JSON.stringify([botId, spaceId, routineId, offerMessageId])} source={source} />
+      <Editor
+        key={JSON.stringify([botId, spaceId, routineId, skillId, offerMessageId])}
+        source={source}
+      />
     );
   }
   return (
@@ -163,7 +181,9 @@ function Editor({ source }: { source: Source }) {
       ? { ...draft, name: offer.name, prompt: offer.prompt, schedules: [routineOfferPreset(offer)] }
       : draft;
   });
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(() =>
+    source.skill ? { ...initial, name: source.skill.name, prompt: source.skill.prompt } : initial,
+  );
   const [model, setModel] = useState(() => routineModelChoice(routine));
   const [models, setModels] = useState<{
     credentials: ModelCredential[];
