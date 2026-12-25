@@ -285,7 +285,7 @@ export async function reconcileStaleWorkPoolCommentWrites(
               runId: string;
               poolId: string | null;
               itemId: string | null;
-              createdAt: Date;
+              updatedAt: Date;
             };
             notice?: { threadId: string; seq: number };
           }
@@ -298,7 +298,7 @@ export async function reconcileStaleWorkPoolCommentWrites(
               runId: string;
               poolId: string | null;
               itemId: string | null;
-              createdAt: Date;
+              updatedAt: Date;
             }[]
           >`
             UPDATE "public"."work_pool_comment_writes"
@@ -308,16 +308,16 @@ export async function reconcileStaleWorkPoolCommentWrites(
               FROM "public"."work_pool_comment_writes"
               WHERE "state" = 'pending'
                 AND "staleNotifiedAt" IS NULL
-                AND "createdAt" <= ${staleCutoff}
+                AND "updatedAt" <= ${staleCutoff}
                 AND "spaceId" = ${config.spaceId}
                 AND ("poolId" = ${poolId} OR "poolId" IS NULL)
-              ORDER BY "createdAt" ASC
+              ORDER BY "updatedAt" ASC
               LIMIT 1
               FOR UPDATE SKIP LOCKED
             )
               AND "state" = 'pending'
               AND "staleNotifiedAt" IS NULL
-            RETURNING "id", "runId", "poolId", "itemId", "createdAt"
+            RETURNING "id", "runId", "poolId", "itemId", "updatedAt"
           `;
           if (!row) return undefined;
           if (!events) return { row };
@@ -375,7 +375,7 @@ export async function reconcileStaleWorkPoolCommentWrites(
         runId: outcome.row.runId,
         poolId: outcome.row.poolId ?? poolId,
         itemId: outcome.row.itemId,
-        ageMs: Math.max(0, now - outcome.row.createdAt.getTime()),
+        ageMs: Math.max(0, now - outcome.row.updatedAt.getTime()),
       });
       if (outcome.notice && events) {
         await events.notify(outcome.notice.threadId, outcome.notice.seq).catch(() => undefined);
