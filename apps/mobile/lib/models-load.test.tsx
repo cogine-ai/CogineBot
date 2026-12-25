@@ -1418,7 +1418,11 @@ async function openRoutineEditor(
           messageProvider: null,
         },
       ];
-    if (procedure === "routines/create" || procedure === "routines/update")
+    if (
+      procedure === "routines/create" ||
+      procedure === "routines/createFromOffer" ||
+      procedure === "routines/update"
+    )
       return { id: "routine-1", botId: "bot-1", ...input };
     return normal(procedure, input);
   });
@@ -1442,6 +1446,35 @@ async function selectRoutineOption(label: string, key: string) {
   });
 }
 
+it("lets the owner explicitly save the suggested schedule without changing a field", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+  expect(button("Create").disabled).toBe(false);
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Read paid orders.",
+    crons: ["30 14 * * 1"],
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("lets the owner retry the same offer after a lost response", async () => {
+  await openRoutineEditor(false, {}, "report");
+  state.rpc.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(false);
+  expect(state.back).not.toHaveBeenCalled();
+  await act(async () => button("Create").click());
+  const saves = routineRequests("routines/createFromOffer");
+  expect(saves).toHaveLength(2);
+  expect(saves[1]?.[1]).toEqual(saves[0]?.[1]);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
 it("loads only the referenced suggestion and waits for an explicit edited save", async () => {
   await openRoutineEditor(false, {}, "report");
   expect(routineRequests("routines/offer")[0]?.[1]).toEqual({
@@ -1451,7 +1484,7 @@ it("loads only the referenced suggestion and waits for an explicit edited save",
   expect(routineRequests("routines/create")).toHaveLength(0);
   await setRoutineField("Instructions", "Use the last complete week.");
   await act(async () => button("Create").click());
-  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
     botId: "bot-1",
     offerMessageId: "report",
     name: "Orders",

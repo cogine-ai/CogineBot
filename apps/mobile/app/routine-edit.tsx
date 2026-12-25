@@ -191,7 +191,7 @@ function Editor({ source }: { source: Source }) {
   const canSave =
     !busy &&
     !uncertain &&
-    dirty &&
+    (!routine || dirty) &&
     !needsSetup &&
     !!draft.name.trim() &&
     !!draft.prompt.trim() &&
@@ -287,7 +287,11 @@ function Editor({ source }: { source: Source }) {
           };
       creating = !routine;
       const saved = await rpc<Routine>(
-        routine ? "routines/update" : "routines/create",
+        routine
+          ? "routines/update"
+          : source.offerMessageId
+            ? "routines/createFromOffer"
+            : "routines/create",
         { ...target, ...changes, ...modelChanges },
         { requestContext },
       );
@@ -301,10 +305,11 @@ function Editor({ source }: { source: Source }) {
       if (!current()) return;
       pending.current = false;
       setBusy(false);
-      // A create may already have committed before the response was lost. Never replay it.
+      // Only offer-backed creates can recover a committed result after a lost response.
       const status = cause instanceof Error && "status" in cause ? Number(cause.status) : undefined;
       if (
         creating &&
+        !source.offerMessageId &&
         !(cause instanceof AiConsentBlocked) &&
         (!status || status === 408 || status >= 500)
       ) {

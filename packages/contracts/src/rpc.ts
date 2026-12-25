@@ -1096,7 +1096,13 @@ export const appContract = {
     history: oc
       .input(z.object({ routineId: Id, before: RoutineRunCursorSchema.optional() }))
       .output(RoutineHistorySchema),
-    create: oc.input(CreateRoutineInput).output(RoutineSchema),
+    create: oc
+      .input(CreateRoutineInput.safeExtend({ offerMessageId: z.never().optional() }))
+      .output(RoutineSchema),
+    // Older servers must reject an offer save rather than silently create a standalone routine.
+    createFromOffer: oc
+      .input(CreateRoutineInput.safeExtend({ offerMessageId: Id }))
+      .output(RoutineSchema),
     update: oc
       .input(
         z

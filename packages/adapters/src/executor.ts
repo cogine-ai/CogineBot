@@ -4055,7 +4055,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           activeAuthorize: resolved.authorize,
           registerSecrets: (values) => runSecrets.push(...values),
         });
-        const routineOfferEnabled =
+        let routineOfferEnabled =
           routineOfferEligible({
             privateOwnerChat,
             trigger: run.trigger,
@@ -9408,9 +9408,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const draft = prepareRoutineOffer(args, runSecrets);
             if (
               !draft ||
-              !routineOfferEnabled ||
               historyEvidence !== undefined ||
               (await trust.receivedOutsideMessage()) ||
+              !routineOfferEnabled ||
               routineOffer ||
               scheduleTouched
             ) {
@@ -12611,6 +12611,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   seenIds,
                   ...options,
                 });
+                // A suggestion belongs only to the request that started this attempt.
+                if (steering.some((item) => item.messageId !== run.sourceMessageId)) {
+                  routineOfferEnabled = false;
+                  routineOffer = undefined;
+                }
                 for (const message of steering) {
                   if (message.ownerInput && !taskOwnerMessageIds.includes(message.messageId))
                     taskOwnerMessageIds.push(message.messageId);

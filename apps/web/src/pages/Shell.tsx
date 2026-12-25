@@ -8419,9 +8419,8 @@ export function ShellPage() {
                         ...(runAt ? { runAt } : {}),
                       });
                     } else {
-                      saved = await rpc.routines.create({
+                      const createInput = {
                         botId: targetBotId,
-                        offerMessageId: routineDraft.offerMessageId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
                         name: routineDraft.name || t`Routine`,
@@ -8435,7 +8434,11 @@ export function ShellPage() {
                         webhookEnabled: routineDraft.webhookEnabled,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
-                      });
+                      };
+                      const { offerMessageId } = routineDraft;
+                      saved = offerMessageId
+                        ? await rpc.routines.createFromOffer({ ...createInput, offerMessageId })
+                        : await rpc.routines.create(createInput);
                     }
                     if (
                       routineSaveRequest.current === saveRequest &&

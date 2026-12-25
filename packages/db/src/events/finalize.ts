@@ -1,6 +1,10 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
-import type { MessageBlock, RoutineOfferDraft } from "@rakazo/contracts";
-import { HISTORY_SOURCE_UNAVAILABLE, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import type { MessageBlock } from "@rakazo/contracts";
+import {
+  HISTORY_SOURCE_UNAVAILABLE,
+  RoutineOfferDraft,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 import { isOneShotRoutineCrons, sanitizeJsonValue } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import type { Prisma, PrismaClient } from "../client.js";
@@ -363,11 +367,13 @@ async function finalizeRunOnce(
             ]
           : [];
     if (input.outcome === "completed" && input.routineOffer && !historyRevoked) {
+      const offer = RoutineOfferDraft.safeParse(input.routineOffer);
       const last = blocks.findLastIndex(
         (block) => block.kind === "text" && !!block.text.trim() && !block.pageCardFallbackFor,
       );
       const answer = blocks[last];
       if (
+        offer.success &&
         answer?.kind === "text" &&
         (await canOfferRoutine(tx, {
           userId: writableRun.userId,
@@ -378,7 +384,7 @@ async function finalizeRunOnce(
       ) {
         blocks[last] = {
           ...answer,
-          routineOffer: { status: "pending", draft: input.routineOffer },
+          routineOffer: { status: "pending", draft: offer.data },
         };
       }
     }

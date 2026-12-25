@@ -236,8 +236,8 @@ describePostgres("scheduled routine completion acceptance", () => {
       active: true,
     };
     const saves = await Promise.allSettled([
-      rpc(cookie, "routines/create", edit),
-      rpc(cookie, "routines/create", { ...edit, name: "Other device" }),
+      rpc(cookie, "routines/createFromOffer", edit),
+      rpc(cookie, "routines/createFromOffer", { ...edit, name: "Other device" }),
     ]);
     expect(saves.filter((s) => s.status === "fulfilled")).toHaveLength(1);
     const rows = await rpc<Routine[]>(cookie, "routines/list", { botId });
@@ -256,6 +256,32 @@ describePostgres("scheduled routine completion acceptance", () => {
     expect((await report({ cookie, bot })).draft).toBeUndefined();
   });
 
+  it("recovers the same reviewed routine after a lost response without repeating creation", async () => {
+    const owner = await privateChat();
+    const { messageId, botId } = await report(owner);
+    const input = {
+      offerMessageId: messageId,
+      botId,
+      name: offer.name,
+      prompt: offer.prompt,
+      crons: ["0 9 * * 1"],
+      active: true,
+    };
+    const save = (data = input) => rpc<Routine>(owner.cookie, "routines/createFromOffer", data);
+    await expect(rpc(owner.cookie, "routines/create", input)).rejects.toThrow(/400/);
+    const [first, concurrent] = await Promise.all([save(), save()]);
+    expect(concurrent.id).toBe(first.id);
+    const same = await save();
+    expect(same.id).toBe(first.id);
+    await expect(save({ ...input, prompt: "A different task" })).rejects.toThrow();
+    const other = await privateChat();
+    await expect(rpc(other.cookie, "routines/createFromOffer", input)).rejects.toThrow();
+    expect(await rpc(owner.cookie, "routines/list", { botId })).toHaveLength(1);
+    await database.prisma.routine.delete({ where: { id: first.id } });
+    await expect(save()).rejects.toThrow();
+    expect(await rpc(owner.cookie, "routines/list", { botId })).toHaveLength(0);
+  });
+
   it("does not offer for scheduled bots and rechecks tool access at save time", async () => {
     const existing = await fixture();
     expect((await report(existing)).draft).toBeUndefined();
@@ -267,7 +293,7 @@ describePostgres("scheduled routine completion acceptance", () => {
       data: { disabledBuiltinTools: ["schedule_create"] },
     });
     await expect(
-      rpc(owner.cookie, "routines/create", {
+      rpc(owner.cookie, "routines/createFromOffer", {
         botId,
         offerMessageId: messageId,
         name: offer.name,

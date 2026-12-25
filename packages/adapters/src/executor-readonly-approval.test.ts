@@ -761,12 +761,25 @@ function fixture({
 }
 
 describe("private routine suggestions", () => {
-  it.each(["eligible", "ineligible", "concurrent", "write-first"] as const)(
+  it.each(["eligible", "ineligible", "concurrent", "write-first", "steered", "original"] as const)(
     "passes a turn-local draft tool without authorizing a schedule (%s)",
     async (scenario) => {
       const eligible = scenario !== "ineligible";
       const prompt = "Summarize last week's paid orders.";
-      const f = fixture({ builtin: true, name: "suggest_routine", prompt });
+      const f = fixture({
+        builtin: true,
+        name: "suggest_routine",
+        prompt,
+        steering: [
+          {
+            id: "steer-owner",
+            messageId: scenario === "original" ? "report" : "replacement",
+            text: "Change the request",
+            ownerInput: true,
+            blocks: [{ kind: "text", text: "Change the request" }],
+          },
+        ],
+      });
       Object.assign(f.runRecord, {
         origin: "human",
         receivedOutsideMessage: false,
@@ -792,6 +805,17 @@ describe("private routine suggestions", () => {
       const args = { name: "Sales", prompt, frequency: "weekly", time: "09:00" };
       f.setCalls(eligible ? [{ args, executionId: "suggestion" }] : []);
       let simultaneousWrite: unknown;
+      if (scenario === "steered" || scenario === "original") {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          f.results.push(await request.executeTool!("suggest_routine", args, "draft"));
+          await request.claimSteering?.([]);
+          if (scenario === "steered") {
+            const later = await request.executeTool!("suggest_routine", args, "stale");
+            expect(later).toMatchObject({ error: expect.any(String) });
+          }
+          yield { type: "done", text: "Updated answer." };
+        });
+      }
       const concurrent = scenario === "concurrent" || scenario === "write-first";
       if (concurrent) {
         f.runtimeRun.mockImplementation(async function* (request) {
@@ -820,7 +844,15 @@ describe("private routine suggestions", () => {
         expect(simultaneousWrite).toMatchObject({
           error: expect.stringContaining("reviewed and saved"),
         });
-      if (eligible) {
+      if (scenario === "steered") {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed" }),
+        );
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      } else if (eligible) {
         expect(f.results).toMatchObject([{ ok: true, created: false }]);
         expect(f.finalizeRun).toHaveBeenCalledWith(
           expect.objectContaining({ outcome: "completed", routineOffer: args }),

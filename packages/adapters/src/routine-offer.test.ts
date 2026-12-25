@@ -85,4 +85,12 @@ describe("optional routine suggestions", () => {
     }
     expect(prepareRoutineOffer(draft, ["completed orders"])).toBeUndefined();
   });
+  it("keeps valid Unicode and skips drafts that cannot be written to JSONB", () => {
+    expect(prepareRoutineOffer({ ...draft, name: "Orders 📦" }, [])?.name).toBe("Orders 📦");
+    for (const bad of ["a\0b", "\uD800", "\uDC00"]) {
+      for (const field of ["name", "prompt"]) {
+        expect(prepareRoutineOffer({ ...draft, [field]: bad }, [])).toBeUndefined();
+      }
+    }
+  });
 });
