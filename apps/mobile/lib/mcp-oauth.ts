@@ -2,6 +2,9 @@ import { isMobileMcpState, MCP_MOBILE_RETURN, McpOAuthBeginResultSchema } from "
 import { rpc } from "./api";
 import type { useSpaceSettings } from "./space-settings";
 
+// Allow for the broker's 15-second handshake plus storage and network latency.
+const OAUTH_TIMEOUT_MS = 30_000;
+
 /** A browser login may belong to another account. Only the initiating App
  * session can finish this exchange, with its original Space and PKCE state. */
 export async function connectMcp(client: ReturnType<typeof useSpaceSettings>, serverId: string) {
@@ -10,7 +13,11 @@ export async function connectMcp(client: ReturnType<typeof useSpaceSettings>, se
   if (!client.isCurrent() || signal?.aborted) return "cancelled";
   // Let begin settle even on blur so a late attempt can be discarded.
   const started = McpOAuthBeginResultSchema.parse(
-    await rpc("mcp/oauth/begin", { serverId, mobile: true }, { requestContext }),
+    await rpc(
+      "mcp/oauth/begin",
+      { serverId, mobile: true },
+      { requestContext, timeoutMs: OAUTH_TIMEOUT_MS },
+    ),
   );
   if (started.status !== "authorization_required") return started.status;
   const { sessionId } = started;
@@ -44,11 +51,15 @@ export async function connectMcp(client: ReturnType<typeof useSpaceSettings>, se
     if (params.has("error")) return params.get("error") === "cancelled" ? "cancelled" : "failed";
     const code = params.get("code");
     if (!code || params.getAll("code").length !== 1) return "failed";
-    const completed = await client.rpc<{ ok: true }>("mcp/oauth/complete", {
-      sessionId,
-      state: sessionId,
-      code,
-    });
+    const completed = await client.rpc<{ ok: true }>(
+      "mcp/oauth/complete",
+      {
+        sessionId,
+        state: sessionId,
+        code,
+      },
+      { timeoutMs: OAUTH_TIMEOUT_MS },
+    );
     if (completed?.ok !== true) return "failed";
     cleared = true;
     return "connected";

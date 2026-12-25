@@ -456,6 +456,10 @@ it("completes browser authorization only in the issuing Space and refreshes the 
   await press("Connect OAuth");
   expect(state.open).toHaveBeenCalledWith(started.authorizationUrl, "coginebot://mcp-oauth");
   const [, input, options] = calls("mcp/oauth/complete")[0]!;
+  // Discovery and the token exchange can each spend 15 seconds at the broker.
+  for (const request of [calls("mcp/oauth/begin")[0]![2], options]) {
+    expect(request.timeoutMs).toBeGreaterThan(15_000);
+  }
   expect(input).toEqual({ sessionId, state: sessionId, code: "one+time" });
   expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
   expect(calls("mcp/oauth/cancel")).toHaveLength(0);
