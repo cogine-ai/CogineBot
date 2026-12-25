@@ -287,6 +287,7 @@ model Space {
   workPoolDecisions           WorkPoolDecision[]
   workPoolItemStates          WorkPoolItemState[]
   workPoolOwnerNotifications  WorkPoolOwnerNotification[]
+  workPoolVerificationRounds  WorkPoolVerificationRound[]
 
   pages Page[]
 
@@ -1317,6 +1318,7 @@ model WorkPoolAssignmentWake {
   itemId            String
   botId             String
   assignmentVersion String   @default("legacy")
+  stageVersion      String?
   createdAt         DateTime @default(now())
 
   @@id([spaceId, projectId, itemId, botId, assignmentVersion])
@@ -1395,9 +1397,10 @@ model WorkPoolItemState {
   itemId       String
   stage        String
   stageVersion String?
-  owner        String?
-  ownerVersion String?
-  isTerminal   Boolean  @default(false)
+  owner                String?
+  ownerVersion         String?
+  lastDevelopmentOwner String?
+  isTerminal           Boolean  @default(false)
   reopenId     String?
   syncedAt     DateTime @default(now())
 
@@ -1432,6 +1435,85 @@ model WorkPoolOwnerNotification {
   @@unique([spaceId, poolId, itemId, conclusionVersion, conclusionKind, recipientUserId])
   @@index([spaceId, poolId, itemId, createdAt])
   @@map("work_pool_owner_notifications")
+  @@schema("public")
+}
+
+enum WorkPoolVerificationRole {
+  review
+  testing
+
+  @@schema("public")
+}
+
+enum WorkPoolVerdictDecision {
+  pass
+  changes_requested
+  blocked
+
+  @@schema("public")
+}
+
+enum WorkPoolVerificationTransitionStatus {
+  none
+  pending
+  comment_posted
+  stage_updated
+  completed
+  aborted_external_change
+
+  @@schema("public")
+}
+
+model WorkPoolVerificationRound {
+  id                             String                               @id @default(cuid())
+  spaceId                        String
+  space                          Space                                @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId                         String
+  itemId                         String
+  roundNumber                    Int                                  @default(1)
+  prNumber                       Int?
+  prUrl                          String?
+  headSha                        String
+  lastDevelopmentOwner           String?
+  transitionStatus               WorkPoolVerificationTransitionStatus @default(none)
+  transitionTargetStage          String?
+  transitionTargetOwner          String?
+  transitionCommentKey           String?
+  transitionCommentBody          String?
+  transitionExpectedStageVersion String?
+  transitionExpectedOwnerVersion String?
+  transitionError                String?
+  createdAt                      DateTime                             @default(now())
+  updatedAt                      DateTime                             @default(now()) @updatedAt
+  verdicts                       WorkPoolRoleVerdict[]
+
+  @@unique([spaceId, poolId, itemId, roundNumber])
+  @@index([spaceId, poolId, transitionStatus])
+  @@map("work_pool_verification_rounds")
+  @@schema("public")
+}
+
+model WorkPoolRoleVerdict {
+  id        String                    @id @default(cuid())
+  roundId   String
+  round     WorkPoolVerificationRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  spaceId   String
+  poolId    String
+  itemId    String
+  headSha   String
+  role      WorkPoolVerificationRole
+  botId     String
+  botName   String
+  runId     String
+  verdict   WorkPoolVerdictDecision
+  summary   String
+  findings  Json                      @default("[]")
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @default(now()) @updatedAt
+
+  @@unique([roundId, headSha, role])
+  @@index([spaceId, poolId, itemId, headSha])
+  @@map("work_pool_role_verdicts")
   @@schema("public")
 }
 

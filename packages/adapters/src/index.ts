@@ -244,4 +244,5 @@ export * from "./web-tools.js";
 export * from "./work-pool.js";
 export * from "./work-pool-assignment-wakes.js";
 export * from "./work-pool-config.js";
+export * from "./work-pool-parallel.js";
 export type { WorkPoolAssignmentReader } from "./work-pool-provider.js";

@@ -8,6 +8,7 @@ import type {
   WorkPoolComment,
   WorkPoolCommentInput,
   WorkPoolItem,
+  WorkPoolLinkedPullRequest,
   WorkPoolListItem,
   WorkPoolProvider,
   WorkPoolRejection,
@@ -67,7 +68,7 @@ const itemFields = `
     __typename
     ... on DraftIssue { id title body }
     ... on Issue {
-      id title body url repository { nameWithOwner }
+      id title body url closed repository { nameWithOwner }
       timelineItems(last: 5, itemTypes: [REOPENED_EVENT]) {
         nodes { ... on ReopenedEvent { id actor { __typename login } } }
       }
@@ -122,6 +123,7 @@ type Issue = {
   title: string;
   body: string;
   url: string;
+  closed?: boolean;
   repository: { nameWithOwner: string };
   timelineItems?: {
     nodes: ({ id?: string; actor?: { __typename: string; login: string } | null } | null)[];
@@ -353,7 +355,10 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
     if (!project.stage?.id || !project.owner?.id || project.owner.dataType !== "TEXT")
       throw new Error("Work pool requires a single-select stage field and a text owner field");
     const stages = new Map(project.stage.options?.map(({ name, id }) => [name, id]));
-    if (Object.values(this.config.stages).some((stage) => !stages.has(stage)))
+    const configuredStages = Object.values(this.config.stages).filter((stage): stage is string =>
+      Boolean(stage),
+    );
+    if (configuredStages.some((stage) => !stages.has(stage)))
       throw new Error("GitHub Project is missing configured work pool stages");
     return {
       projectId: project.id,
@@ -378,7 +383,9 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
 
   async stages(signal: AbortSignal) {
     const fields = await this.fields(signal, true);
-    return Object.values(this.config.stages).filter((stage) => fields.stages.has(stage));
+    return Object.values(this.config.stages).filter(
+      (stage): stage is string => Boolean(stage) && fields.stages.has(stage),
+    );
   }
 
   async list(signal: AbortSignal): Promise<WorkPoolListItem[]> {
@@ -519,7 +526,10 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
           isTerminal,
         });
 
-        if (isTerminal || !owner) continue;
+        const inParallelVerify = Boolean(
+          this.config.stages.parallelVerify && stageRaw === this.config.stages.parallelVerify,
+        );
+        if (isTerminal || (!owner && !inParallelVerify)) continue;
         const content = item.content;
         const url =
           content.__typename === "Issue" && content.closed === false
@@ -534,11 +544,11 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
         ) {
           assignments.push({
             itemId: item.id,
-            owner,
+            owner: owner ?? "",
             url,
             ...(stage ? { stage } : {}),
             ...(stageVersion !== undefined ? { stageVersion } : {}),
-            ...(ownerVersion ? { ownerVersion } : {}),
+            ownerVersion: ownerVersion ?? null,
           });
         }
       }
@@ -859,6 +869,146 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
       signal,
     );
     return linked !== undefined;
+  }
+
+  private async findLinkedPullRequestNumbers(issue: Issue, signal: AbortSignal): Promise<number[]> {
+    const repository = issue.repository.nameWithOwner.toLowerCase();
+    const found = new Set<number>();
+    const collect = (body: string) => {
+      for (const url of markdownLinks(body)) {
+        const target = pullRequestTarget(url);
+        if (target?.repository === repository) found.add(target.number);
+      }
+    };
+    collect(issue.body);
+    let page: IssueComments | undefined = issue.comments;
+    while (page) {
+      for (const comment of page.nodes) {
+        if (comment) collect(comment.body);
+      }
+      page = await this.olderComments(issue.id, page, signal);
+    }
+    return [...found];
+  }
+
+  async readLinkedPullRequest(
+    itemId: string,
+    value: string | number | undefined,
+    signal: AbortSignal,
+  ): Promise<WorkPoolLinkedPullRequest> {
+    const fields = await this.fields(signal);
+    const node = await this.node(itemId, signal);
+    if (!this.belongsToPool(node, fields)) throw new WorkPoolPlacementChanged();
+    if (node.content?.__typename !== "Issue") {
+      throw new WorkPoolCommentTargetInvalid(
+        "Only GitHub Issues with a linked pull request support structured verification verdicts.",
+      );
+    }
+    const issue = node.content;
+    if (issue.closed === true) {
+      throw new WorkPoolCommentTargetInvalid(
+        "This work pool issue is closed. Cannot record a verification verdict.",
+      );
+    }
+    const repository = issue.repository.nameWithOwner;
+    let prNumber: number;
+    if (value !== undefined) {
+      const target = pullRequestTarget(value);
+      if (!target) {
+        throw new WorkPoolCommentTargetInvalid(
+          "Provide a GitHub pull request URL or a positive pull request number",
+        );
+      }
+      if (target.repository && target.repository !== repository.toLowerCase()) {
+        throw new WorkPoolCommentTargetInvalid(
+          "Choose a linked pull request in the work pool item's repository",
+        );
+      }
+      if (!(await this.linksPullRequest(issue, target.number, signal))) {
+        throw new WorkPoolCommentTargetInvalid(
+          "Choose a pull request with a GitHub pull request URL in the item's body or comments. Use work_pool_read to check the item.",
+        );
+      }
+      prNumber = target.number;
+    } else {
+      const linkedNumbers = await this.findLinkedPullRequestNumbers(issue, signal);
+      if (linkedNumbers.length === 0) {
+        throw new WorkPoolCommentTargetInvalid(
+          "No linked pull request URL was found in this item's body or comments.",
+        );
+      }
+      if (linkedNumbers.length > 1) {
+        throw new WorkPoolCommentTargetInvalid(
+          "Multiple pull requests are linked from this item; pass pullRequest explicitly.",
+        );
+      }
+      prNumber = linkedNumbers[0]!;
+    }
+
+    const [owner, name] = repository.split("/");
+    const result = await this.request<{
+      repository: {
+        nameWithOwner: string;
+        pullRequest: {
+          id: string;
+          number: number;
+          url: string;
+          state: "OPEN" | "CLOSED" | "MERGED";
+          isDraft: boolean;
+          headRefOid: string;
+          commits?: {
+            nodes?: Array<{
+              commit?: { statusCheckRollup?: { state?: string | null } | null } | null;
+            } | null>;
+          } | null;
+        } | null;
+      } | null;
+    }>(
+      `query WorkPoolPullRequestHead($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          nameWithOwner
+          pullRequest(number: $number) {
+            id
+            number
+            url
+            state
+            isDraft
+            headRefOid
+            commits(last: 1) {
+              nodes {
+                commit {
+                  statusCheckRollup { state }
+                }
+              }
+            }
+          }
+        }
+      }`,
+      { owner, name, number: prNumber },
+      signal,
+    );
+    const pr = result.repository?.pullRequest;
+    if (
+      !pr ||
+      result.repository?.nameWithOwner.toLowerCase() !== repository.toLowerCase() ||
+      typeof pr.headRefOid !== "string" ||
+      !/^[0-9a-f]{7,64}$/i.test(pr.headRefOid)
+    ) {
+      throw new WorkPoolCommentTargetInvalid(
+        "The linked pull request head commit is unavailable. Check its URL and work pool access.",
+      );
+    }
+    const statusCheckState = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
+    return {
+      id: pr.id,
+      number: pr.number,
+      url: pr.url.replaceAll(this.#token, "[redacted]"),
+      repository: result.repository.nameWithOwner,
+      state: pr.state,
+      isDraft: Boolean(pr.isDraft),
+      headSha: pr.headRefOid.toLowerCase(),
+      statusCheckState,
+    };
   }
 
   /** A pull request the issue links to, in the issue's repository. */

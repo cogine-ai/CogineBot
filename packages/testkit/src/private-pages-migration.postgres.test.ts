@@ -99,6 +99,8 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "work_pool_decisions",
       "work_pool_item_states",
       "work_pool_owner_notifications",
+      "work_pool_verification_rounds",
+      "work_pool_role_verdicts",
       "team_readers",
       "team_notes",
       "team_suggestions",
