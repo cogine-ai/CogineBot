@@ -91,6 +91,8 @@ import {
 } from "./message-cards";
 import type { AddRoutine } from "./RoutineOfferCard";
 import { RoutineOfferCard } from "./RoutineOfferCard";
+import type { SubagentDetails } from "./SubagentCard";
+import { SubagentCard } from "./SubagentCard";
 import { singleBotCardClass } from "./single-bot-message-layout";
 
 /** Identity colour for bots the roster no longer knows about. */
@@ -350,6 +352,7 @@ export const MessageView = memo(function MessageView({
   onReply,
   onOpenBot,
   onOpenPeerMessages,
+  subagentDetails,
   selectedPeerReceiptId,
   peerReplyTimes,
   receiptPlacement,
@@ -397,6 +400,7 @@ export const MessageView = memo(function MessageView({
   onOpenBot: (botId: string) => void;
   onReply?: (message: ThreadMessage) => void;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
+  subagentDetails?: SubagentDetails;
   selectedPeerReceiptId?: string;
   peerReplyTimes?: ReadonlyMap<string, string>;
   receiptPlacement?: "body" | "footer";
@@ -822,69 +826,15 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "subagent") {
-            const running = block.status === "running";
-            const failed = block.status === "failed";
-            const status = running ? t`Running` : failed ? t`Failed` : t`Completed`;
-            const canReply = !readOnly && onReply && replyableSubagent(message) === block;
             return (
-              <div
+              <SubagentCard
                 key={i}
-                className={cn(
-                  "w-[360px] max-w-full rounded-[18px] border border-border bg-muted px-4 py-3",
-                  !singleChat && "max-w-[90%]",
-                  cardClass,
-                )}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      running
-                        ? "bg-warning motion-safe:animate-pulse"
-                        : failed
-                          ? "bg-destructive"
-                          : "bg-success",
-                    )}
-                  />
-                  <span
-                    className="min-w-0 truncate text-[15px] font-medium"
-                    dir="auto"
-                    title={block.name}
-                  >
-                    {block.name}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{status}</span>
-                  {canReply && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="ms-auto shrink-0 rounded-full shadow-none [@media(hover:none)]:h-11"
-                      aria-label={`${t`Reply`} · ${block.name}`}
-                      onClick={() => onReply(message)}
-                    >
-                      <Reply aria-hidden="true" />
-                      <Trans>Reply</Trans>
-                    </Button>
-                  )}
-                </div>
-                {block.task && (
-                  <div
-                    className="mt-1.5 text-sm text-muted-foreground [overflow-wrap:anywhere]"
-                    dir="auto"
-                  >
-                    {block.task}
-                  </div>
-                )}
-                {block.progress || block.result ? (
-                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground">
-                    <ChatMarkdown onOpenPage={openPage} streaming={running}>
-                      {block.result || block.progress || ""}
-                    </ChatMarkdown>
-                  </div>
-                ) : null}
-              </div>
+                message={message}
+                block={block}
+                className={cn(!singleChat && "max-w-[90%]", cardClass)}
+                details={subagentDetails}
+                onReply={!readOnly && replyableSubagent(message) === block ? onReply : undefined}
+              />
             );
           }
           if (block.kind === "child_bot") {

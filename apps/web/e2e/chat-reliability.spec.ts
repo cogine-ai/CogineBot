@@ -417,13 +417,7 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
-test("a reply carries only the last selected live subtask as its target", async ({
-  page,
-}, testInfo) => {
-  const { state, errors } = await mockChat(page);
-  const stream = await controlledStream(page);
-  await ready(page);
-  await expect.poll(stream.activeTargets).toContain("bot:chief");
+async function startComparison(stream: Awaited<ReturnType<typeof controlledStream>>) {
   const start: ProductEvent = {
     id: "compare-started",
     spaceId: "space-primary",
@@ -451,6 +445,83 @@ test("a reply carries only the last selected live subtask as its target", async 
     }),
   );
   await stream.emit([start, ...helpers]);
+  return start;
+}
+
+test("subtask details follow the live result and switch to inline on narrow screens", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const start = await startComparison(stream);
+  const details = page.getByRole("button", { name: "Details · East" });
+  const panel = page.getByTestId("subagent-panel");
+  await details.click();
+  await expect(panel).toContainText("Count orders in the East region");
+  await expect(panel.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByTestId("reply-chip")).toHaveCount(0);
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(details).toBeFocused();
+  await details.click();
+  await stream.emit([
+    {
+      ...start,
+      id: "helper-east-done",
+      seq: 3,
+      type: "thread.message.created",
+      payload: {
+        messageId: "east-result",
+        messageSeq: 3,
+        role: "bot",
+        blocks: [
+          {
+            kind: "subagent",
+            agentId: "east",
+            name: "East",
+            task: "Count orders in the East region",
+            status: "completed",
+            result: "**142 paid orders**\n\nRefunded orders are excluded.",
+          },
+        ],
+      },
+    },
+  ]);
+  await expect(panel.getByText("142 paid orders", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reply · East" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reply · West" })).toBeVisible();
+  await captureScreenshot(page, testInfo, "subagent-details");
+  await panel.getByRole("button", { name: "Close panel" }).click();
+  await expect(details).toBeFocused();
+  await details.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toHaveCount(0);
+  const card = page.getByTestId("subagent-card").filter({ has: details });
+  await expect(card.getByText("Count orders in the East region", { exact: true })).toBeVisible();
+  await expect(card.getByText("142 paid orders", { exact: true })).toBeVisible();
+  const extra = card.getByText("Refunded orders are excluded.", { exact: true });
+  await expect(extra).toBeVisible();
+  await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(extra).toHaveCount(0);
+  await expect(details).toHaveAccessibleDescription(
+    "Count orders in the East region 142 paid orders",
+  );
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a reply carries only the last selected live subtask as its target", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  await startComparison(stream);
   const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
   await page.getByRole("button", { name: "Reply · West", exact: true }).click();
   await expect(page.getByTestId("reply-chip")).toContainText("Replying to West");
