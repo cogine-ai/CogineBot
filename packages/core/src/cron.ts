@@ -191,14 +191,18 @@ export function formatSchedule(preset: CronPreset): string {
   return [lead, detail].filter(Boolean).join(" ");
 }
 
+// The editor presets only represent Monday; cron also aliases Sunday as 7.
+export function weeklyCronTime(cron: string) {
+  const weekly = /^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])$/.exec(cron.trim());
+  if (!weekly || !isCronClock(weekly[1] ?? "", weekly[2] ?? "")) return null;
+  return { weekday: Number(weekly[3]) % 7, hour: Number(weekly[2]), minute: Number(weekly[1]) };
+}
+
 export function formatCron(cron: string): string {
   if (isOneShotRoutineCron(cron)) return "One-time";
-  // The editor presets only represent Monday; cron also aliases Sunday as 7.
-  const weekly = /^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])$/.exec(cron.trim());
-  if (weekly && isCronClock(weekly[1] ?? "", weekly[2] ?? "")) {
-    const time = formatClock(Number(weekly[2]), Number(weekly[1]));
-    const weekday = Number(weekly[3]) % 7;
-    return `Every ${WEEKDAY_NAMES[weekday]} at ${time}`;
+  const weekly = weeklyCronTime(cron);
+  if (weekly) {
+    return `Every ${WEEKDAY_NAMES[weekly.weekday]} at ${formatClock(weekly.hour, weekly.minute)}`;
   }
   return formatSchedule(presetFromCron(cron));
 }

@@ -125,7 +125,7 @@ vi.mock("./native", () => ({
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("./i18n", () => {
   const t = (text: string) => text;
-  return { t, useI18n: () => ({ t }) };
+  return { t, getActiveUiLocale: () => "en", useI18n: () => ({ t }) };
 });
 vi.mock("../components/native-action-button", () => ({
   NativeActionButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -251,13 +251,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("shows identity and description, hides empty Routines and opens native destinations", async () => {
+it("offers the first routine on the owner profile and opens native destinations", async () => {
   await render();
   expect(container.textContent).toContain("Collect useful references");
-  expect(container.textContent).not.toContain("Routines");
-  for (const label of ["Chat settings", "Artifacts", "Computer"])
+  expect(container.textContent).toContain("Routines");
+  for (const label of ["New routine", "Chat settings", "Artifacts", "Computer"])
     await act(async () => button(label).click());
   expect(state.push.mock.calls.map(([destination]) => destination)).toMatchObject([
+    { pathname: "/routine-edit", params: { botId: "bot-1", spaceId: "space-1" } },
     { pathname: "/bot-settings", params: { botId: "bot-1" } },
     { pathname: "/artifacts", params: { botId: "bot-1" } },
     { pathname: "/computer", params: { botId: "bot-1", name: "Assistant" } },
@@ -274,6 +275,7 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   expect(container.textContent).not.toContain("Chat settings");
   expect(container.textContent).not.toContain("Computer");
   expect(toggle()?.disabled).toBe(true);
+  expect(container.textContent).not.toContain("New routine");
   await act(async () => button("Morning review").click());
   expect(state.push).toHaveBeenCalledWith({
     pathname: "/routine",
@@ -797,6 +799,7 @@ it.each([true, false])(
     expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
     expect(container.textContent).not.toContain("Chat settings");
     expect(container.textContent).not.toContain("Computer");
+    expect(container.textContent).not.toContain("New routine");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
   },
