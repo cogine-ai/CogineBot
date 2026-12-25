@@ -356,16 +356,30 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
     }
   }, 45_000);
 
-  it.each(["allow", "deny", "rotated", "marker-only denial", "TeamChat", "Routine"] as const)(
+  it.each([
+    "allow",
+    "data",
+    "deny",
+    "rotated",
+    "marker-only denial",
+    "TeamChat",
+    "Routine",
+  ] as const)(
     "binds a real Pi public update to its reviewed change and one outcome (%s)",
     async (outcome) => {
       const pageId = randomUUID();
-      const args = { pageId, edits: [{ find: "Original value", replace: "Reviewed value" }] };
+      const refreshing = outcome === "data";
+      const original = refreshing
+        ? `/* page-sources\n{"sales":{"snapshot":"Original value"}}\n*/\n${source("Sales")}`
+        : source("Original value");
+      const args = refreshing
+        ? { pageId, data: { sales: { updated: "Reviewed value", id: 2 } } }
+        : { pageId, edits: [{ find: "Original value", replace: "Reviewed value" }] };
       const markerOnly = outcome === "marker-only denial";
       const denied = outcome === "deny" || markerOnly;
       const teamChat = outcome === "TeamChat";
       const routine = outcome === "Routine";
-      const allowed = outcome === "allow" || routine;
+      const allowed = outcome === "allow" || routine || refreshing;
       const prompt = routine
         ? `Update the shared inventory page with pageId ${pageId}. Stay silent after saving.`
         : "Update the shared inventory page.";
@@ -496,7 +510,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
               create: {
                 version: 1,
                 title: "Inventory",
-                source: source("Original value"),
+                source: original,
                 code: "fixture current render",
               },
             },
@@ -749,8 +763,18 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
             select: { source: true },
           }),
         ).toEqual([
-          { source: source("Original value") },
-          ...(allowed ? [{ source: source("Reviewed value") }] : []),
+          { source: original },
+          ...(refreshing
+            ? [
+                {
+                  source: expect.stringMatching(
+                    /"snapshot":\{"id":2,"updated":"Reviewed value"\},"asOf":"/,
+                  ),
+                },
+              ]
+            : allowed
+              ? [{ source: source("Reviewed value") }]
+              : []),
         ]);
       } finally {
         try {
@@ -1042,11 +1066,19 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       });
       const savePrompt = (args: Record<string, unknown>) =>
         `call save_page with ${JSON.stringify(args)}\nthen say NO_RESPONSE`;
+      const inventory = (
+        text: string,
+        sales: { snapshot: number[]; asOf?: string } = { snapshot: [9] },
+      ) =>
+        "/* page-sources\n" +
+        JSON.stringify({ sales, stock: { snapshot: 18 } }) +
+        "\n*/\n" +
+        source(text);
       const clock = new Date();
       const { id: routineId } = await rpc<{ id: string }>("routines/create", {
         botId,
         name: "Refresh inventory",
-        prompt: savePrompt({ title: "Inventory", source: source("Original value") }),
+        prompt: savePrompt({ title: "Inventory", source: inventory("Original value") }),
         crons: [`${clock.getUTCMinutes()} ${(clock.getUTCHours() + 6) % 24} * * *`],
         timezone: "UTC",
         active: true,
@@ -1102,8 +1134,8 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       await update({ edits: [{ find: "Original value", replace: "Current value" }] });
       expect(await messages(await fire())).toEqual([]);
       const expectedVersions = [
-        { version: 1, source: source("Original value") },
-        { version: 2, source: source("Current value") },
+        { version: 1, source: inventory("Original value") },
+        { version: 2, source: inventory("Current value") },
       ];
       const versions = () =>
         db.pageVersion.findMany({
@@ -1111,6 +1143,25 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
           orderBy: { version: "asc" },
           select: { version: true, source: true },
         });
+      expect(await versions()).toEqual(expectedVersions);
+
+      await update({ data: { sales: [11, 14] } });
+      const refreshed = await fire();
+      expect(await messages(refreshed)).toEqual([]);
+      const { createdAt } = await db.run.findUniqueOrThrow({ where: { id: refreshed } });
+      expectedVersions.push({
+        version: 3,
+        source: inventory("Current value", { snapshot: [11, 14], asOf: createdAt.toISOString() }),
+      });
+      expect(await versions()).toEqual(expectedVersions);
+
+      await update({ data: { sales: [0], missing: 1 } });
+      const invalid = await fire();
+      await expectSaveError(
+        invalid,
+        "Use only source ids declared in this page's page-sources comment.",
+      );
+      expect(await messages(invalid)).toEqual([]);
       expect(await versions()).toEqual(expectedVersions);
 
       await update({ source: "this is invalid JSX" });
@@ -1130,7 +1181,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       expect(await db.run.count({ where: { routineId } })).toBe(observedRunIds.length);
       expect(await versions()).toEqual(expectedVersions);
       expect(await db.page.findMany({ where: { botId } })).toMatchObject([
-        { id: pageId, currentVersion: 2 },
+        { id: pageId, currentVersion: 3 },
       ]);
 
       await expect(rpc("pages/remove", { pageId })).resolves.toEqual({ ok: true });

@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PageScreen from "../app/page";
 import type { PageFrame } from "../components/pages/page-frame";
-import { takePageReply, viewedPageShare } from "./pages";
+import { notifyPageSave, takePageReply, viewedPageShare } from "./pages";
 
 const host = vi.hoisted(() => ({
   frame: undefined as ComponentProps<typeof PageFrame> | undefined,
@@ -210,6 +210,60 @@ it("confirms saved instructions natively, ignores a stale dialog and opens the r
   await choose("View chat");
   expect(host.replace).toHaveBeenCalledWith({ pathname: "/thread", params: { botId: "bot-1" } });
   expect(takePageReply("/thread", "bot-1")).toBeNull();
+});
+
+it("keeps a fast routine save behind the native confirmation until Done", async () => {
+  let version = 1;
+  host.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "pages/get") return detail({ version, currentVersion: version });
+    if (proc === "bots/list") return [{ id: "bot-1" }];
+    if (proc === "routines/previewPageRun")
+      return { name: "Report", botName: "Scout", prompt: "Count orders", revision: "b".repeat(64) };
+    if (proc === "routines/runFromPage") {
+      version = 2;
+      notifyPageSave("bot-1", {
+        type: "agent.tool.completed",
+        payload: { name: "save_page", outcome: "succeeded" },
+      });
+      return { runId: "run-1" };
+    }
+    throw new Error(proc);
+  });
+  const choose = async (label: string) => {
+    const buttons = host.alert.mock.lastCall?.[2] as { text: string; onPress: () => void }[];
+    await act(async () => buttons.find((button) => button.text === label)!.onPress());
+  };
+  await show();
+  const initial = frame().documentKey;
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onRoutine?.("daily"));
+  await choose("Run once");
+  expect(host.alert.mock.lastCall?.[0]).toBe("Routine queued");
+  expect(frame().documentKey).toBe(initial);
+  await choose("Done");
+  expect(frame().documentKey).not.toBe(initial);
+});
+
+it("keeps the frame on unrelated saves and redraws after a new private version", async () => {
+  await show();
+  const before = frame().documentKey;
+  const event = {
+    type: "agent.tool.completed",
+    payload: { name: "save_page", outcome: "succeeded" },
+  };
+  const gets = () => host.rpc.mock.calls.filter(([proc]) => proc === "pages/get").length;
+  await act(async () => notifyPageSave("bot-2", event));
+  await act(async () =>
+    notifyPageSave("bot-1", { ...event, payload: { ...event.payload, outcome: "error" } }),
+  );
+  expect(gets()).toBe(1);
+  await act(async () => notifyPageSave("bot-1", event));
+  expect(frame().documentKey).toBe(before);
+  host.rpc.mockResolvedValueOnce(detail({ version: 2, currentVersion: 2, code: "new report" }));
+  await act(async () => notifyPageSave("bot-1", event));
+  expect(gets()).toBe(3);
+  expect(frame().documentKey).not.toBe(before);
+  expect(host.compile.mock.calls.at(-1)?.[1]).toBe("new report");
 });
 
 it("opens sharing with the actual title and version displayed by this viewer", async () => {

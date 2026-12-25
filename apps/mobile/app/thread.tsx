@@ -197,7 +197,7 @@ import {
   threadSpaceSwitchResult,
 } from "../lib/notification-open";
 import { useChatOnScreen } from "../lib/page-card-detail";
-import { pageScopeKey, subscribePageScope, takePageReply } from "../lib/pages";
+import { notifyPageSave, pageScopeKey, subscribePageScope, takePageReply } from "../lib/pages";
 import type { PickedAttachment } from "../lib/pick-attachments";
 import { pickDocuments, pickFromLibrary, takePhoto } from "../lib/pick-attachments";
 import { threadRefreshDelayMs } from "../lib/refresh";
@@ -2316,6 +2316,7 @@ function Thread({
                   ))
               )
                 return;
+              if (botId && !groupId) notifyPageSave(botId, event);
               replyEventObserver.current(event);
               if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
               cursor = Math.max(cursor, event.seq ?? -1);

@@ -102,6 +102,7 @@ function liveCleanupCallback(scope: Record<string, unknown>, commit: unknown) {
     currentSessionGeneration: () => 1,
     currentSpaceSelectionGeneration: () => 1,
     replyEventObserver: { current: vi.fn() },
+    notifyPageSave: vi.fn(),
     refreshDelegatedApprovals: { current: vi.fn() },
     refreshMentionBots: vi.fn(),
     isRunTerminalEvent: () => false,

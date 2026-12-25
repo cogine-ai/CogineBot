@@ -248,6 +248,54 @@ test("the chat tool creates and updates a private Page", async ({ page }, testIn
   expect(updated.items).toEqual([expect.objectContaining({ id: saved.id, currentVersion: 2 })]);
 });
 
+test("a routine refreshes only its data in the open Page without reloading", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `page-data-${Date.now()}@example.test`, "password12", "Report owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Order report";
+  const routine = await rpc<{ id: string }>(page, "routines/create", {
+    botId,
+    name: "Refresh orders",
+    prompt: "Refresh paid orders",
+    active: true,
+    crons: ["0 9 * * 1"],
+  });
+  const source = `/* page-sources
+{"orders":{"snapshot":1120},"stock":{"snapshot":386}}
+*/
+export default function Report(){
+  const orders=useSource("orders").value;
+  const stock=useSource("stock").value;
+  return <Page title="${title}">
+    <Section heading="This week" actions={<RunRoutineButton label="Refresh orders" routineId="${routine.id}" variant="primary" />}>
+      <Metrics metrics={[{label:"Paid orders",value:orders+" orders"},{label:"Inventory",value:stock+" items"}]} />
+    </Section>
+  </Page>;
+}`;
+  const pageId = await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await rpc(page, "routines/update", {
+    routineId: routine.id,
+    prompt: `call save_page with ${JSON.stringify({ pageId, data: { orders: 1248 } })}\nthen say NO_RESPONSE`,
+  });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const report = pageFrame(page, title);
+  await expect(report.getByText("1120 orders", { exact: true })).toBeVisible();
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "Refresh orders" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Run once" }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(report.getByText("1248 orders", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`[?&]page=${pageId}`));
+  await captureScreenshot(page, testInfo, "page-data-refresh");
+});
+
 test("a Page owner shares and revokes a read-only link", async ({ browser, page }, testInfo) => {
   await signup(page, `page-share-${Date.now()}@example.test`, "password12", "Page Owner");
   await completeOnboarding(page);

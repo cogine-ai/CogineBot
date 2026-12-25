@@ -23,6 +23,7 @@ import {
   pageScopeKey,
   previewPageRoutine,
   runPageRoutine,
+  subscribePageSaves,
   subscribePageScope,
 } from "../lib/pages";
 
@@ -51,6 +52,8 @@ export default function PageScreen() {
   const pageBackground = tokensForAppearance(theme).background;
   const scope = useSyncExternalStore(subscribePageScope, pageScopeKey, pageScopeKey);
   const [attempt, setAttempt] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const pendingSave = useRef(false);
   const documentKey = JSON.stringify([scope, pageId, theme, locale, attempt]);
   const [state, setLoaded] = useState<Loaded>({ status: "loading", scope: documentKey });
   const loaded: Loaded =
@@ -65,6 +68,7 @@ export default function PageScreen() {
       currentPage.current = null;
       drawnPage.current = null;
       routineRequest.current = null;
+      pendingSave.current = false;
     };
   }, [loaded]);
   // iOS keeps the native glass button as it is; Android's bordered button becomes a card circle.
@@ -73,7 +77,9 @@ export default function PageScreen() {
 
   useEffect(() => {
     let active = true;
-    setLoaded({ status: "loading", scope: documentKey });
+    const previous = currentPage.current;
+    if (previous?.status !== "ready" || previous.scope !== documentKey)
+      setLoaded({ status: "loading", scope: documentKey });
     if (typeof pageId !== "string" || !pageId) {
       setLoaded({ status: "error", error: { code: "NOT_FOUND" }, scope: documentKey });
       return;
@@ -82,6 +88,14 @@ export default function PageScreen() {
     void getLatestPage(pageId, { refresh: true })
       .then(async (page) => {
         if (!active || scope !== pageScopeKey()) return;
+        if (
+          previous?.status === "ready" &&
+          previous.scope === documentKey &&
+          previous.chat &&
+          previous.page.version === page.version &&
+          previous.page.title === page.title
+        )
+          return;
         const chatRead = getPageReplyChat(page).catch(() => null);
         const document = await pageDocument(
           apiBase,
@@ -129,7 +143,24 @@ export default function PageScreen() {
     return () => {
       active = false;
     };
-  }, [pageId, theme, locale, t, attempt, scope, documentKey]);
+  }, [pageId, theme, locale, t, attempt, scope, documentKey, revision]);
+
+  useEffect(
+    () =>
+      subscribePageSaves((botId) => {
+        const current = currentPage.current;
+        if (
+          scope !== pageScopeKey() ||
+          current?.status !== "ready" ||
+          current.page.botId !== botId ||
+          !canOfferPageRoutine(current.page)
+        )
+          return;
+        if (routineRequest.current) pendingSave.current = true;
+        else setRevision((n) => n + 1);
+      }),
+    [scope],
+  );
 
   function offerReply(text: string) {
     if (scope !== pageScopeKey() || loaded.status !== "ready" || !loaded.chat) return;
@@ -169,7 +200,12 @@ export default function PageScreen() {
     const request = Symbol();
     routineRequest.current = request;
     const release = () => {
-      if (routineRequest.current === request) routineRequest.current = null;
+      if (routineRequest.current !== request) return;
+      routineRequest.current = null;
+      if (pendingSave.current) {
+        pendingSave.current = false;
+        if (scope === pageScopeKey()) setRevision((n) => n + 1);
+      }
     };
     const failed = (error: unknown) => {
       release();
@@ -195,17 +231,22 @@ export default function PageScreen() {
               if (!current() || routineRequest.current !== request) return release();
               try {
                 await runPageRoutine({ ...input, revision }, current);
-                release();
-                if (current())
-                  Alert.alert(t("Routine queued"), name, [
-                    { text: t("Done"), style: "cancel" },
+                if (!current()) return release();
+                Alert.alert(
+                  t("Routine queued"),
+                  name,
+                  [
+                    { text: t("Done"), style: "cancel", onPress: release },
                     {
                       text: t("View chat"),
                       onPress: () => {
                         if (current()) openChat(chat);
+                        release();
                       },
                     },
-                  ]);
+                  ],
+                  { onDismiss: release },
+                );
               } catch (error) {
                 failed(error);
               }
