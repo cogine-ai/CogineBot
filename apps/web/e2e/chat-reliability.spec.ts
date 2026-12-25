@@ -37,6 +37,7 @@ function bot(id: string, name: string, spaceId = "space-primary"): Bot {
     spaceId,
     name,
     title: "",
+    role: "general",
     description: "",
     instructions: "",
     color: "#E4C05D",
@@ -2465,7 +2466,7 @@ for (const manual of [false, true]) {
           }
         : null,
       activeRuns: [],
-      computer: state.computer,
+      computer: state.computer ?? undefined,
     });
     state.bootstrap = (route, data) => json(route, { ...data, thread: snapshot(data.thread!) });
     state.thread = (route, data) => json(route, snapshot(data));
@@ -3351,7 +3352,7 @@ for (const group of [false, true]) {
           }
         : null,
       activeRuns: [],
-      computer: state.computer,
+      computer: state.computer ?? undefined,
     });
     state.bootstrap = (route, data) => json(route, { ...data, thread: snapshot(data.thread!) });
     state.thread = (route, data) => json(route, snapshot(data));
