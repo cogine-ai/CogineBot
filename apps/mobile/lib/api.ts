@@ -52,6 +52,7 @@ import {
   runFailureError,
   sanitizeRunErrorDetails,
   signupRequiresEmailVerification,
+  subagentBlockFromPayload,
   TAKEOVER_REMINDER_TEXT,
   type ThreadHistory,
   takeLiveMessage,
@@ -2124,23 +2125,12 @@ export function applyMobileThreadEvent(
   }
   if (event.type === "thread.subagent") {
     const agentId = String(event.payload?.agentId ?? event.id ?? "live");
-    const status = event.payload?.status;
     const streaming: MobileMessage = {
       id: `subagent:${agentId}`,
       role: "bot",
       ...(event.botId ? { botId: event.botId } : {}),
       ...(event.runId ? { runId: event.runId } : {}),
-      blocks: [
-        {
-          kind: "subagent",
-          agentId,
-          name: String(event.payload?.name ?? "subagent"),
-          task: String(event.payload?.task ?? ""),
-          status: status === "completed" || status === "failed" ? status : "running",
-          progress: event.payload?.progress ? String(event.payload.progress) : undefined,
-          result: event.payload?.result ? String(event.payload.result) : undefined,
-        },
-      ],
+      blocks: [subagentBlockFromPayload({ ...event.payload, agentId })],
     };
     return {
       ...prev,

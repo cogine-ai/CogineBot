@@ -160,6 +160,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     usageCheck: UsageCheck.optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
+    /** Server-resolved routing for a reply to a live helper, whose card has no message row yet. */
+    subagentReply: z.object({ agentId: Id, name: z.string() }).optional(),
     /** Transport-only text companion for clients without Page cards. */
     pageCardFallbackFor: z.strictObject({ pageId: Id, version: PageVersionSchema }).optional(),
   }),
@@ -241,6 +243,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("subagent"),
     agentId: z.string(),
+    acceptsReplies: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
     status: z.enum(["running", "completed", "failed"]),

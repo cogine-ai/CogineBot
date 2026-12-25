@@ -15,7 +15,8 @@ import {
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
   modelConnectionLabel,
 } from "@rakazo/contracts";
-import { modelOptionKey } from "@rakazo/core";
+import { AiConsentBlocked, modelOptionKey } from "@rakazo/core";
+import { setStringAsync } from "expo-clipboard";
 import type { ReactNode } from "react";
 import { act, useEffect, useLayoutEffect } from "react";
 import type { Root } from "react-dom/client";
@@ -25,6 +26,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Models from "../app/(settings)/models";
 import SpaceSettings from "../app/(settings)/space-settings";
 import RoutineDetail from "../app/routine";
+import RoutineEditor from "../app/routine-edit";
 import type { MenuPickerChoice } from "../components/menu-picker";
 import { resetI18nForTests } from "./i18n";
 import { presentMessageActionSheet } from "./message-action-sheet";
@@ -33,6 +35,8 @@ import { useSpaceSettings } from "./space-settings";
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   push: vi.fn(),
+  back: vi.fn(),
+  headers: false,
   alert: vi.fn(),
   approvalPicker: vi.fn<(onChange: (key: string) => void) => void>(),
   params: { botId: "bot-1", routineId: "routine-1" } as Record<string, string>,
@@ -74,8 +78,20 @@ vi.mock("./mobile-scope", () => {
   };
 });
 vi.mock("expo-router", () => ({
-  Stack: { Screen: () => null },
-  useRouter: () => ({ back: vi.fn(), push: state.push }),
+  Stack: {
+    Screen: ({
+      options,
+    }: {
+      options?: { headerLeft?: () => ReactNode; headerRight?: () => ReactNode };
+    }) =>
+      state.headers ? (
+        <>
+          {options?.headerLeft?.()}
+          {options?.headerRight?.()}
+        </>
+      ) : null,
+  },
+  useRouter: () => ({ back: state.back, push: state.push }),
   useLocalSearchParams: () => state.params,
   useFocusEffect: (effect: () => () => void) =>
     useEffect(() => {
@@ -114,6 +130,7 @@ vi.mock("./native", () => ({
   useThemedStyles: (factory: () => unknown) => factory(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
 vi.mock("../components/glass-title", () => ({ glassHeaderOptions: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -371,6 +388,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
   state.push.mockReset();
+  state.back.mockReset();
+  state.headers = false;
   state.alert.mockReset();
   state.approvalPicker.mockReset();
   state.params = { botId: "bot-1", routineId: "routine-1" };
@@ -1362,6 +1381,255 @@ it("shows a historical Routine without loading model credentials or exposing wri
         procedure === "routines/update",
     ),
   ).toBe(false);
+});
+
+function routineRequests(name: string) {
+  return state.rpc.mock.calls.filter(([procedure]) => procedure === name);
+}
+
+async function openRoutineEditor(editing = false, bot: Record<string, unknown> = {}) {
+  const normal = state.rpc.getMockImplementation()!;
+  state.params = {
+    botId: "bot-1",
+    spaceId: "space-1",
+    ...(editing ? { routineId: "routine-1" } : {}),
+  };
+  state.headers = true;
+  state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
+    if (procedure === "bots/get")
+      return { id: "bot-1", name: "Chief", spaceId: "space-1", webhookConfigured: false, ...bot };
+    if (procedure === "me") return { spaceId: "space-1", timezone: "Asia/Taipei" };
+    if (procedure === "routines/list")
+      return [
+        {
+          ...(await normal(procedure))[0],
+          crons: ["0 9 * * *"],
+          active: false,
+          notify: true,
+          githubEnabled: false,
+          webhookEnabled: false,
+          messageProvider: null,
+        },
+      ];
+    if (procedure === "routines/create" || procedure === "routines/update")
+      return { id: "routine-1", botId: "bot-1", ...input };
+    return normal(procedure, input);
+  });
+  await act(async () => root.render(<RoutineEditor />));
+}
+
+async function setRoutineField(label: string, value: string) {
+  await edit(container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!, value);
+}
+
+function addRoutineTrigger(key: string) {
+  return selectRoutineOption("Add a trigger", key);
+}
+
+async function selectRoutineOption(label: string, key: string) {
+  const picker = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  expect([...picker.options].some((option) => option.value === key)).toBe(true);
+  await act(async () => {
+    picker.value = key;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it("creates one routine in the verified Space and keeps Save locked until the sheet closes", async () => {
+  await openRoutineEditor();
+  expect(button("Create").disabled).toBe(true);
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "List my tasks.");
+  await act(async () => button("Create").click());
+  expect(state.back).toHaveBeenCalledOnce();
+  await act(async () => button("Create").click());
+  const calls = routineRequests("routines/create");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    timezone: "Asia/Taipei",
+    crons: ["0 9 * * *"],
+    name: "Morning",
+    prompt: "List my tasks.",
+  });
+  expect(calls[0]?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-1");
+});
+
+it("does not replay a create when the server may have accepted it", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "Review");
+  state.rpc.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(true);
+  expect(container.textContent).toContain("Check the routine list");
+  await act(async () => button("Done").click());
+  expect(state.back).toHaveBeenCalledOnce();
+  expect(routineRequests("routines/create")).toHaveLength(1);
+});
+
+it("lets a rejected request retry when no routine was created and blocks incomplete responses", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "Review");
+  for (const error of [
+    new AiConsentBlocked("Consent unavailable", new TypeError("Network request failed")),
+    Object.assign(new Error("Invalid name"), { status: 400 }),
+  ]) {
+    state.rpc.mockRejectedValueOnce(error);
+    await act(async () => button("Create").click());
+    expect(button("Create").disabled).toBe(false);
+  }
+  state.rpc.mockRejectedValueOnce(
+    new Error("Unreadable", { cause: new SyntaxError("Unexpected end of JSON") }),
+  );
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(true);
+});
+
+it("creates an event-only routine and keeps an invalid trigger editable without posting", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Review changes");
+  await setRoutineField("Instructions", "Summarize");
+  state.rpc.mockResolvedValueOnce([
+    {
+      id: "account-a",
+      displayName: "Example",
+      provider: "google-drive",
+      status: "connected",
+      connectorId: "native",
+    },
+  ]);
+  await addRoutineTrigger("event");
+  await act(async () => button("Remove schedule").click());
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  await selectRoutineOption("Account", "account-a");
+  await selectRoutineOption("Event", "drive.file_changed");
+  await setRoutineField("File ID", "file-a");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    crons: [],
+    nativeTriggers: [
+      { connectionId: "account-a", spec: { kind: "drive.file_changed", fileId: "file-a" } },
+    ],
+  });
+});
+
+it("offers a Slack trigger only for an eligible Bot installation", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    if (procedure === "messaging/installations/list")
+      return { available: true, workspaces: [{ botId: "bot-1", status: "active" }] };
+    return normal(procedure, input);
+  });
+  await openRoutineEditor(true);
+  await addRoutineTrigger("slack");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    routineId: "routine-1",
+    messageProvider: "slack",
+  });
+});
+
+it("updates only the instructions and keeps the previous pause and model choices", async () => {
+  await openRoutineEditor(true);
+  await setRoutineField("Instructions", "Review the latest tasks");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    routineId: "routine-1",
+    prompt: "Review the latest tasks",
+  });
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("keeps GitHub delivery URLs separate from generic webhooks and never rotates on selection", async () => {
+  await openRoutineEditor(false, { webhookConfigured: true });
+  await addRoutineTrigger("github");
+  await act(async () => button("Copy GitHub URL").click());
+  expect(setStringAsync).toHaveBeenLastCalledWith(
+    "https://api.example.test/api/v1/bots/bot-1/github",
+  );
+  await addRoutineTrigger("webhook");
+  await act(async () => button("Copy webhook URL").click());
+  expect(setStringAsync).toHaveBeenLastCalledWith(
+    "https://api.example.test/api/v1/bots/bot-1/webhook",
+  );
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+});
+
+it("requires confirmation for a new webhook key and rechecks the Bot before creating it", async () => {
+  await openRoutineEditor();
+  await addRoutineTrigger("webhook");
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+  await act(async () => button("Set up webhook").click());
+  const buttons = state.alert.mock.lastCall?.[2];
+  expect(buttons[0].style).toBe("cancel");
+  state.rpc.mockResolvedValueOnce({ id: "bot-1", spaceId: "space-1", webhookConfigured: true });
+  await act(async () => buttons[1].onPress());
+  expect(routineRequests("bots/get")).toHaveLength(2);
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+  expect(button("Copy webhook URL")).toBeTruthy();
+});
+
+it.each([{ archivedAt: "2026-01-02T00:00:00Z" }, { chatAccess: { kind: "member" } }])(
+  "refuses an unavailable bot before opening a routine editor",
+  async (bot) => {
+    await openRoutineEditor(true, bot);
+    expect(container.textContent).toContain("This page isn't available");
+    expect(routineRequests("routines/list")).toHaveLength(0);
+  },
+);
+
+it("does not save a draft or dismiss its new destination after a Space change", async () => {
+  await openRoutineEditor(true);
+  await setRoutineField("Name", "Changed");
+  state.spaceGeneration++;
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")).toHaveLength(0);
+  expect(state.back).not.toHaveBeenCalled();
+});
+
+it("confirms each manual run and reuses its nonce only until a successful receipt", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    if (procedure === "routines/testRun") {
+      if (routineRequests(procedure).length === 1) throw new TypeError("Network request failed");
+      if (routineRequests(procedure).length === 2) return {};
+      return { runId: "run-a" };
+    }
+    return normal(procedure, input);
+  });
+  await act(async () => root.render(<RoutineDetail />));
+  for (let i = 0; i < 4; i++) {
+    await act(async () => button("Run now").click());
+    const actions = state.alert.mock.lastCall?.[2];
+    expect(actions[0].style).toBe("cancel");
+    expect(routineRequests("routines/testRun")).toHaveLength(i);
+    await act(async () => actions[1].onPress());
+  }
+  const nonces = routineRequests("routines/testRun").map(([, input]) => input.clientNonce);
+  expect(nonces[0]).toBeTruthy();
+  expect(nonces[1]).toBe(nonces[0]);
+  expect(nonces[2]).toBe(nonces[1]);
+  expect(nonces[3]).not.toBe(nonces[2]);
+});
+
+it("ignores stale deletion confirmations, and closes only after confirmed deletion succeeds", async () => {
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Delete routine").click());
+  const remove = state.alert.mock.lastCall?.[2][1];
+  expect(remove.style).toBe("destructive");
+  expect(routineRequests("routines/remove")).toHaveLength(0);
+  state.sessionGeneration++;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => remove.onPress());
+  expect(routineRequests("routines/remove")).toHaveLength(0);
+  await act(async () => button("Delete routine").click());
+  state.rpc.mockResolvedValueOnce({ ok: true });
+  await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+  expect(routineRequests("routines/remove")[0]?.[1]).toEqual({ routineId: "routine-1" });
+  expect(state.back).toHaveBeenCalledOnce();
 });
 
 it("saves a repeat's first run through the mobile Routine editor, then pauses without reposting it", async () => {

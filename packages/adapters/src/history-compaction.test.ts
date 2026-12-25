@@ -541,6 +541,74 @@ describe("recordHistoryCompactAttemptsExhausted", () => {
 });
 
 describe("compactHistory", () => {
+  function helperReply(seq: number): HarnessMessage {
+    return {
+      seq,
+      role: "user",
+      blocks: [
+        {
+          kind: "text",
+          text: "Only count the west region",
+          subagentReply: { agentId: "helper-1", name: "Private helper" },
+        },
+      ],
+    };
+  }
+
+  it.each([null, 3])(
+    "omits helper-only turns without breaking sequence coverage at cursor %s",
+    async (cursor) => {
+      const harness = compactionHarness({
+        deploymentModelKey: "openrouter-key",
+        historyCompactedUpToSeq: cursor,
+        messages: [
+          { seq: 0, role: "user", blocks: [{ kind: "text", text: "Count both" }] },
+          helperReply(1),
+          { seq: 2, role: "bot", blocks: [{ kind: "text", text: "Total: 42" }] },
+          helperReply(3),
+        ],
+      });
+      await compactHistory(harness.deps, "thread-1");
+      expect(harness.runtime.run.mock.calls[0]?.[0].prompt).toBe(
+        "user: Count both\n\nbot: Total: 42",
+      );
+      expect(harness.thread.historyCompactedUpToSeq).toBe(3);
+    },
+  );
+
+  it("keeps the physical cursor at the last covered row when a helper precedes the size cutoff", async () => {
+    const text = "a".repeat(MAX_TRANSCRIPT_CHARS - "user: ".length);
+    const harness = compactionHarness({
+      deploymentModelKey: "openrouter-key",
+      messages: [
+        { seq: 0, role: "user", blocks: [{ kind: "text", text }] },
+        helperReply(1),
+        { seq: 2, role: "bot", blocks: [{ kind: "text", text: "Next batch" }] },
+      ],
+    });
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.thread.historyCompactedUpToSeq).toBe(1);
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.runtime.run.mock.calls[1]?.[0].prompt).toContain("Next batch");
+    expect(harness.thread.historyCompactedUpToSeq).toBe(2);
+  });
+
+  it("advances a helper-only batch without rewriting memory or consuming model tokens", async () => {
+    const harness = compactionHarness({
+      deploymentModelKey: "openrouter-key",
+      historyCompactedUpToSeq: 49,
+      historyCompactionSummary: "Parent summary.",
+      messages: Array.from({ length: 50 }, (_, i) => helperReply(i + 50)),
+      nextMessageSeq: 200,
+    });
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.runtime.run).not.toHaveBeenCalled();
+    expect(harness.saveMemory).not.toHaveBeenCalled();
+    expect(harness.thread.historyCompactedUpToSeq).toBe(99);
+    expect(harness.thread.historyCompactionSummary).toBe("Parent summary.");
+    expect(harness.jobs.enqueue).toHaveBeenCalledOnce();
+  });
+
   it("summarizes the next batch, saves it through the provider, and advances the cursor", async () => {
     const harness = compactionHarness({ deploymentModelKey: "openrouter-key" });
 

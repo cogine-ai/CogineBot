@@ -1,6 +1,6 @@
 import type { RoutineHistory } from "@rakazo/contracts";
-import { useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { activityStatusLabel } from "../lib/activity";
 import { rpc } from "../lib/api";
@@ -38,7 +38,9 @@ export function RoutineRunHistory({
   binding.current = { owner, spaceId, routineId, isCurrent };
   const ownerKey = JSON.stringify(owner);
 
-  async function load(older = false) {
+  const paged = useRef(false);
+
+  async function load(older = false, quiet = false) {
     if (request.current || !binding.current.isCurrent() || !isMobileScopeCurrent(owner)) return;
     const epoch = generation.current;
     const controller = new AbortController();
@@ -50,7 +52,7 @@ export function RoutineRunHistory({
       binding.current.spaceId === spaceId &&
       isMobileScopeCurrent(owner) &&
       binding.current.isCurrent();
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const context = await spaceRequestContext(owner, eligible, spaceId);
       if (!eligible()) return;
@@ -63,6 +65,7 @@ export function RoutineRunHistory({
         { requestContext: context, signal: controller.signal },
       );
       if (!eligible()) return;
+      paged.current = older;
       setHistory((current) =>
         older && current
           ? {
@@ -95,10 +98,28 @@ export function RoutineRunHistory({
     };
   }, [routineId, ownerKey, spaceId, revision]);
 
+  // Follow a new run only while the screen is visible. A first-page refresh
+  // must never discard older pages the user has requested.
+  useFocusEffect(
+    useCallback(() => {
+      if (loading || failed || paged.current) return;
+      const status = history?.runs[0]?.status;
+      if (status !== "queued" && status !== "leased" && status !== "running") return;
+      const timer = setTimeout(() => void load(false, true), 3000);
+      return () => clearTimeout(timer);
+    }, [history, loading, failed, routineId, ownerKey, spaceId]),
+  );
+
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ gap: 8, backgroundColor: tokens.card, borderRadius: 16, padding: 16 }}>
       <NativeActionButton
+        prominence="plain"
         label={t("Run history")}
+        icon={{
+          ios: expanded ? "chevron.down" : "chevron.right",
+          android: expanded ? "chevron-down" : "chevron-forward",
+          size: 14,
+        }}
         fill={false}
         onPress={() => setExpanded((value) => !value)}
       />
@@ -124,6 +145,7 @@ export function RoutineRunHistory({
           {run.error ? <RunErrorNotice key={`${ownerKey}:${run.id}`} error={run.error} /> : null}
           {run.messageId ? (
             <NativeActionButton
+              prominence="plain"
               label={t("View chat")}
               fill={false}
               onPress={() => {
@@ -143,6 +165,7 @@ export function RoutineRunHistory({
       {loading ? <Text style={{ color: tokens.mutedForeground }}>{t("Loading…")}</Text> : null}
       {expanded || failed ? (
         <NativeActionButton
+          prominence="quiet"
           label={t("Refresh")}
           fill={false}
           disabled={loading}
@@ -151,6 +174,7 @@ export function RoutineRunHistory({
       ) : null}
       {expanded && history?.nextCursor ? (
         <NativeActionButton
+          prominence="plain"
           label={t("Load more")}
           fill={false}
           disabled={loading}

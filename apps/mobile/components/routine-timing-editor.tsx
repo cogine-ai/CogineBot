@@ -17,8 +17,10 @@ import { useState } from "react";
 import { Platform, Text, TextInput, View } from "react-native";
 import { dateLocaleForUi, useI18n } from "../lib/i18n";
 import { native, useMobileTokens } from "../lib/native";
+import { frequencyLabel } from "../lib/routine";
 import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
+import { SettingsGroup, SettingsRow } from "./settings-group";
 
 export type RoutineTimingPatch = {
   active?: boolean;
@@ -31,7 +33,7 @@ export type RoutineTimingPatch = {
 const INTERVAL_UNITS: CronUnit[] = ["minutes", "hours", "days"];
 const pad = (n: number) => String(n).padStart(2, "0");
 
-function RepeatControl({
+export function RepeatControl({
   value,
   onChange,
 }: {
@@ -40,20 +42,12 @@ function RepeatControl({
 }) {
   const { t } = useI18n();
   const change = (patch: Partial<CronPreset>) => onChange({ ...value, ...patch });
-  const freqText: Record<CronFreq, string> = {
-    "Every hour": t("Every hour"),
-    "Every day": t("Every day"),
-    Weekdays: t("Weekdays"),
-    "Every week": t("Every Monday"),
-    "Every month": t("Monthly on the 1st"),
-    Interval: t("Interval"),
-    Advanced: t("Advanced"),
-  };
   return (
-    <View style={{ backgroundColor: native.fill, borderRadius: 16 }}>
+    <View style={{ backgroundColor: native.groupedCell, borderRadius: 16 }}>
       <MenuPicker
+        fullWidth
         label={t("How often")}
-        choices={CRON_FREQS.map((freq) => ({ key: freq, label: freqText[freq] }))}
+        choices={CRON_FREQS.map((freq) => ({ key: freq, label: frequencyLabel(freq) }))}
         value={value.freq}
         onChange={(key) => {
           const freq = key as CronFreq;
@@ -63,6 +57,7 @@ function RepeatControl({
       {value.freq === "Interval" ? (
         <>
           <MenuPicker
+            fullWidth
             label={t("Every")}
             choices={cronIntervalAmounts(value.unit, value.n).map((n) => ({
               key: String(n),
@@ -73,6 +68,7 @@ function RepeatControl({
             divider
           />
           <MenuPicker
+            fullWidth
             label={t("Unit")}
             choices={INTERVAL_UNITS.map((unit) => ({ key: unit, label: t(unit) }))}
             value={value.unit}
@@ -93,8 +89,18 @@ function RepeatControl({
           style={{ color: native.label, minHeight: 44, paddingHorizontal: 16 }}
         />
       ) : value.freq !== "Every hour" ? (
-        <View style={{ paddingHorizontal: 16, paddingBottom: 12, gap: 4 }}>
-          <Text style={{ color: native.secondaryLabel }}>{t("Time of day")}</Text>
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            gap: 8,
+          }}
+        >
+          <Text style={{ color: native.label, fontSize: 16 }}>{t("Time of day")}</Text>
           <LocalDateTimePicker
             value={clockToDate(value.time)}
             zone="UTC"
@@ -119,7 +125,7 @@ function clockFromDate(value: Date): string {
   return `${hour % 12 || 12}:${pad(minute)} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-function LocalDateTimePicker({
+export function LocalDateTimePicker({
   value,
   zone,
   timeOnly = false,
@@ -130,13 +136,15 @@ function LocalDateTimePicker({
   timeOnly?: boolean;
   onChange: (value: Date) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [pick, setPick] = useState<"date" | "time" | null>(null);
   if (Platform.OS === "ios") {
     return (
       <DateTimePicker
         mode={timeOnly ? "time" : "datetime"}
         display="compact"
+        locale={dateLocaleForUi(locale)}
+        style={timeOnly ? { width: 116, maxWidth: "100%" } : undefined}
         value={value}
         timeZoneName={zone}
         onValueChange={(_, date) => onChange(date)}
@@ -280,6 +288,7 @@ export function RoutineTimingEditor({
                 />
                 {repeating ? (
                   <NativeActionButton
+                    prominence="plain"
                     label={t("Use next occurrence")}
                     disabled={saving}
                     onPress={() => setStartAt(null)}
@@ -288,6 +297,7 @@ export function RoutineTimingEditor({
               </>
             ) : (
               <NativeActionButton
+                prominence="plain"
                 label={t("Set first run")}
                 disabled={saving}
                 onPress={() => chooseLocalStart(localNow())}
@@ -300,16 +310,19 @@ export function RoutineTimingEditor({
             onPress={() => void save()}
           />
           <NativeActionButton
+            prominence="plain"
             label={t("Cancel")}
             disabled={saving}
             onPress={() => setBaseline(null)}
           />
         </>
       ) : (
-        <>
+        <SettingsGroup>
           {repeating || canArm ? (
-            <NativeActionButton
-              label={canArm ? t("Set run time") : t("Edit schedule")}
+            <SettingsRow
+              accessibilityRole="button"
+              chevron="down"
+              title={canArm ? t("Set run time") : t("Edit schedule")}
               disabled={saving}
               onPress={() => {
                 const presets = routineCronPresets(routine.crons, routine.intervalBased);
@@ -324,13 +337,14 @@ export function RoutineTimingEditor({
             />
           ) : null}
           {routine.active || !oneShot ? (
-            <NativeActionButton
-              label={routine.active ? t("Pause") : t("Resume")}
+            <SettingsRow
+              accessibilityRole="button"
+              title={routine.active ? t("Pause") : t("Resume")}
               disabled={saving}
               onPress={() => void onSave({ active: !routine.active })}
             />
           ) : null}
-        </>
+        </SettingsGroup>
       )}
     </View>
   );

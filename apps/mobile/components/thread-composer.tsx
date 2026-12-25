@@ -117,6 +117,11 @@ export function ThreadComposer({
   >([]);
   const [selectedSkill, setSelectedSkill, skillValue] =
     useComposerValue<AgentSkillCatalogEntry | null>(null);
+  useLayoutEffect(() => {
+    if (!selectedSkill) return;
+    const latest = agentSkills.find((skill) => skill.id === selectedSkill.id);
+    if (!latest || latest.name !== selectedSkill.name) setSelectedSkill(latest ?? null);
+  }, [agentSkills, selectedSkill, setSelectedSkill]);
   useEffect(() => {
     onImageQuery?.(
       serializeComposerPrompt(draft, selectedSkill, selectedMentions),

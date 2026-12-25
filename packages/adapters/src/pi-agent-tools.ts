@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, Models } from "@earendil-works/pi-ai";
@@ -947,7 +948,10 @@ export function buildSubagentSystemPrompt(input: {
 async function executeSubagent(host: ToolHost, executionId: string, args: Record<string, unknown>) {
   if (host.depth > 0) return "Subagents cannot nest further.";
   await host.subagentGate.acquire();
-  const agentId = executionId;
+  // Provider call IDs can recur on retries. A live reply must address just this invocation,
+  // while the tool namespace stays stable for effect replay.
+  const readReplies = host.request.readSubagentReplies;
+  const agentId = readReplies ? randomUUID() : executionId;
   const name =
     String(args.name ?? "helper")
       .trim()
@@ -960,7 +964,6 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     name,
     task,
     status: "running",
-    progress: "starting…",
   });
 
   const requestedProvider = String(args.model_provider ?? "").trim();
@@ -1070,7 +1073,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       ? (selectedModel.credentials?.accessToken ?? selectedModel.apiKey)
       : selectedModel.apiKey,
     depth: 1,
-    agentNamespace: agentId,
+    agentNamespace: executionId,
     pendingShells: [],
     modelResponses: undefined,
     captureCheckpoint: undefined,
@@ -1160,11 +1163,14 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         requestModel.cacheCapabilities?.retentionMode,
       ),
   };
+  let replySeq = -1;
   nested = new Agent({
     finishTurn: async (turn, turnSignal) => {
       if (retryState.nextRecovery) return;
+      let followingUp = false;
       await deliverFinishedShells(
         (text) => {
+          followingUp = true;
           nested.followUp({
             role: "user",
             content: text,
@@ -1175,6 +1181,31 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         turn,
         turnSignal,
       );
+      if (
+        !readReplies ||
+        turnSignal?.aborted ||
+        host.pausePending ||
+        nestedHost.pausePending ||
+        host.toolCallBudget.exceeded ||
+        turn.message.stopReason === "error" ||
+        turn.message.stopReason === "aborted"
+      )
+        return;
+      // Flush progress before atomically checking for a racing last reply and closing the card.
+      await host.queue.waitForConsumer(host.signal);
+      const replies = await readReplies(
+        agentId,
+        replySeq,
+        !followingUp && !turn.toolResults.length,
+      );
+      if (!replies.length) return;
+      replySeq = replies[replies.length - 1]!.seq;
+      streamed = "";
+      nested.steer({
+        role: "user",
+        content: `The owner replied directly to this subtask:\n${replies.map(({ text }) => text).join("\n\n")}`,
+        timestamp: Date.now(),
+      });
     },
     sessionId: conversationSessionId(host.request.threadId, host.request.botId, agentId),
     streamFn: (_m, ctx, options) =>

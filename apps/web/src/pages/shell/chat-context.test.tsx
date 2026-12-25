@@ -68,6 +68,20 @@ it("navigates a one-line authoritative quote without a loaded parent", () => {
   act(() => container.querySelector("button")!.click());
   expect(onJump).toHaveBeenCalledWith("parent");
 });
+it("keeps the helper name on a sent instruction after the live card has disappeared", () => {
+  const instruction: ThreadMessage = {
+    ...message,
+    replyToMessageId: undefined,
+    replyPreview: undefined,
+    blocks: [
+      { kind: "text", text: "Count again", subagentReply: { agentId: "east", name: "East" } },
+    ],
+  };
+  act(() => root.render(<ReplyLine message={instruction} author="Bot" />));
+  expect(container.textContent).toContain("East");
+  expect(container.querySelector("button")).toBeNull();
+});
+
 it("renders a deleted target as static unavailable text", () => {
   act(() =>
     root.render(

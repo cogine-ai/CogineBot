@@ -613,6 +613,10 @@ for (const theme of ["light", "dark"] as const) {
     await expect(viewer.getByRole("img", { name: "Order review artwork" })).toBeVisible();
     await viewer.getByRole("button", { name: "Edit image" }).click();
     await expect(canvas).toBeVisible();
+    // The editor starts at 16:9 until the square fixture loads.
+    await expect
+      .poll(() => canvas.evaluate((node) => node.clientWidth / node.clientHeight))
+      .toBeCloseTo(1, 2);
     const bounds = await canvas.boundingBox();
     if (!bounds) throw new Error("Missing image bounds");
     await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height / 4);
@@ -625,7 +629,10 @@ for (const theme of ["light", "dark"] as const) {
     await note.fill("Lighten the background");
     await expect(sendEdits).toBeEnabled();
     await viewer.getByRole("button", { name: "Place pin" }).click();
-    await canvas.click({ position: { x: bounds.width * 0.75, y: bounds.height * 0.75 } });
+    // The first mark opens the edits panel and can resize the canvas.
+    const resized = await canvas.boundingBox();
+    if (!resized) throw new Error("Missing image bounds after the first edit");
+    await canvas.click({ position: { x: resized.width * 0.75, y: resized.height * 0.75 } });
     const secondNote = viewer.getByRole("textbox", { name: "Change 2" });
     await secondNote.fill("Round this corner");
     const firstBadge = viewer.getByRole("button", { name: "Change 1", exact: true });

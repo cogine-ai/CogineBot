@@ -1910,6 +1910,10 @@ msgid "Could not delete routine"
 msgstr "无法删除例行任务"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "技能已更新。请先复制修改内容，再重新打开。"
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "无法删除技能"
 
@@ -9358,6 +9362,14 @@ msgstr "请填写飞书 / Lark 的 App ID。"
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Enter your Feishu / Lark App Secret."
 msgstr "请填写飞书 / Lark 的 App Secret。"
+
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "回复子任务时只能发送纯文本。"
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "该子任务已停止接收回复。"
 
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Feishu"

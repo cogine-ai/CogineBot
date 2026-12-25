@@ -12,6 +12,7 @@ vi.mock("../components/computer-storage", () => ({ ComputerStorageRow: () => nul
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  exportMarkdown: vi.fn(),
   push: vi.fn(),
   alert: vi.fn(),
   follow: vi.fn(),
@@ -39,6 +40,7 @@ const state = vi.hoisted(() => ({
   focus: new Set<() => (() => void) | undefined>(),
   focused: true,
 }));
+vi.mock("./memory-export", () => ({ exportMemoryMarkdown: state.exportMarkdown }));
 vi.mock("./api", () => ({
   rpc: state.rpc,
   captureApiRequestContext: async () => ({
@@ -64,6 +66,7 @@ vi.mock("./live-notifications", () => ({
 vi.mock("./push", () => ({ registerPushToken: state.register }));
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
+  useIsFocused: () => state.focused,
   useRouter: () => ({ push: state.push }),
   useLocalSearchParams: () => state.params,
   useFocusEffect: (effect: () => (() => void) | undefined) => {
@@ -76,10 +79,17 @@ vi.mock("expo-router", () => ({
     }, [effect]);
   },
 }));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
 vi.mock("react-native", () => {
   const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     View,
+    Modal: View,
+    KeyboardAvoidingView: View,
+    ActivityIndicator: () => <span />,
     TextInput: ({
       value,
       onChangeText,
@@ -125,11 +135,19 @@ vi.mock("./native", () => ({
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("./i18n", () => {
   const t = (text: string) => text;
-  return { t, useI18n: () => ({ t }) };
+  return { t, getActiveUiLocale: () => "en", useI18n: () => ({ t }) };
 });
 vi.mock("../components/native-action-button", () => ({
-  NativeActionButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  NativeActionButton: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -241,27 +259,243 @@ beforeEach(() => {
   state.register.mockReset().mockResolvedValue(undefined);
   state.push.mockReset();
   state.alert.mockReset();
+  state.exportMarkdown.mockReset();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  await changeScope({ sessionGeneration: state.scope.sessionGeneration + 1 });
   container.remove();
   vi.unstubAllGlobals();
 });
 
-it("shows identity and description, hides empty Routines and opens native destinations", async () => {
+it("offers the first routine on the owner profile and opens native destinations", async () => {
   await render();
   expect(container.textContent).toContain("Collect useful references");
-  expect(container.textContent).not.toContain("Routines");
-  for (const label of ["Chat settings", "Artifacts", "Computer"])
+  expect(container.textContent).toContain("Routines");
+  for (const label of ["New routine", "Chat settings", "Artifacts", "Computer"])
     await act(async () => button(label).click());
   expect(state.push.mock.calls.map(([destination]) => destination)).toMatchObject([
+    { pathname: "/routine-edit", params: { botId: "bot-1", spaceId: "space-1" } },
     { pathname: "/bot-settings", params: { botId: "bot-1" } },
     { pathname: "/artifacts", params: { botId: "bot-1" } },
     { pathname: "/computer", params: { botId: "bot-1", name: "Assistant" } },
   ]);
+});
+
+const botNote = {
+  id: "one",
+  scope: "bot",
+  botId: bot.id,
+  path: "MEMORY.md",
+  revision: 3,
+  content: "Private preference",
+  updatedAt: "2026-10-21T00:00:00Z",
+};
+
+async function editMemory(content: string) {
+  const editor = container.querySelector("textarea")!;
+  await act(async () => {
+    editor.value = content;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function withMemory(read: () => unknown, update?: (input: { content: string }) => unknown) {
+  const original = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (procedure, input) => {
+    if (procedure === "me") return { spaceId: bot.spaceId };
+    if (procedure === "memory/list") return read();
+    if (procedure === "memory/update" && update) return update(input);
+    return original(procedure, input);
+  });
+}
+
+it("opens an ordinary bot's documents on demand and exports only the latest stored version", async () => {
+  let stored = botNote;
+  withMemory(
+    () => [stored],
+    ({ content }) => {
+      stored = { ...stored, revision: 4, content };
+      return stored;
+    },
+  );
+  await render();
+  expect(state.rpc.mock.calls.some(([proc]) => proc === "memory/list")).toBe(false);
+  await act(async () => button("Memory").click());
+  const read = state.rpc.mock.calls.find(([proc]) => proc === "memory/list")!;
+  expect(read[1]).toEqual({ scope: "bot", botId: bot.id });
+  expect(read[2].requestContext.headers["x-rakazo-space-id"]).toBe(bot.spaceId);
+  await act(async () => button(botNote.path).click());
+  await editMemory("New preference");
+  expect(container.textContent).not.toContain("Export Markdown");
+  await act(async () => button("Save").click());
+  expect(state.rpc.mock.calls.find(([proc]) => proc === "memory/update")?.[1]).toEqual({
+    documentId: botNote.id,
+    expectedRevision: 3,
+    content: "New preference",
+  });
+  await act(async () => button(botNote.path).click());
+  expect(container.querySelector("textarea")?.value).toBe("New preference");
+  await act(async () => button("Cancel").click());
+  stored = { ...stored, content: "Updated on web", revision: 5 };
+  await act(async () => button("Export Markdown").click());
+  expect(state.exportMarkdown).toHaveBeenCalledWith(
+    "memory.md",
+    "# MEMORY.md\n\nUpdated on web",
+    expect.any(Function),
+  );
+  await act(async () => button(botNote.path).click());
+  expect(container.querySelector("textarea")?.value).toBe("Updated on web");
+});
+
+it.each(["same", "newer", "committed", "signed-out"] as const)(
+  "recovers interrupted edits only for the verified document (%s)",
+  async (stateAfter) => {
+    let note = { ...botNote };
+    const writing = deferred<typeof botNote>();
+    withMemory(
+      () => [note],
+      () => writing.promise,
+    );
+    await render();
+    await act(async () => button("Memory").click());
+    await act(async () => button(note.path).click());
+    await editMemory("Interrupted draft");
+    await act(async () => button("Save").click());
+    await act(async () => root.render(null));
+    if (stateAfter === "newer") note = { ...note, revision: 4, content: "Remote change" };
+    if (stateAfter === "committed") note = { ...note, revision: 4, content: "Interrupted draft" };
+    if (stateAfter === "signed-out") await changeScope({ sessionGeneration: 1 });
+    await act(async () => writing.reject(new Error("interrupted")));
+    await render();
+    await act(async () => button("Memory").click());
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => button(note.path).click());
+    expect(container.querySelector("textarea")?.value).toBe(
+      stateAfter === "signed-out" ? botNote.content : "Interrupted draft",
+    );
+    expect(container.textContent?.includes("Memory changed")).toBe(stateAfter === "newer");
+    if (stateAfter === "newer") {
+      await editMemory("Still based on the old revision");
+      await act(async () => root.render(null));
+      await render();
+      await act(async () => button("Memory").click());
+      await act(async () => button(note.path).click());
+      expect(container.textContent).toContain("Memory changed");
+      expect(button("Refresh")).toBeDefined();
+    } else expect(button("Save").disabled).toBe(stateAfter !== "same");
+  },
+);
+
+it("preserves an unsaved draft on conflict and requires confirmation before discarding it", async () => {
+  let stored = botNote;
+  withMemory(
+    () => [stored],
+    () => {
+      throw Object.assign(new Error("stale"), { code: "CONFLICT" });
+    },
+  );
+  await render();
+  await act(async () => button("Memory").click());
+  await act(async () => button(botNote.path).click());
+  await editMemory("My unsaved draft");
+  stored = { ...stored, content: "Another edit", revision: 4 };
+  await act(async () => button("Save").click());
+  expect(container.querySelector("textarea")?.value).toBe("My unsaved draft");
+  expect(container.textContent).toContain("Memory changed");
+  expect(container.textContent).not.toContain("Export Markdown");
+  await act(async () => button("Refresh").click());
+  expect(state.alert).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("textarea")?.value).toBe("My unsaved draft");
+  await act(async () =>
+    state.alert.mock.calls[0]![2].find(
+      (a: { style: string }) => a.style === "destructive",
+    ).onPress(),
+  );
+  expect(container.querySelector("textarea")?.value).toBe("Another edit");
+  expect(state.exportMarkdown).not.toHaveBeenCalled();
+});
+
+it("retries a failed write with the original revision and never accepts a partial reply", async () => {
+  const update = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ id: botNote.id })
+    .mockResolvedValue({ ...botNote, content: "Retained", revision: 4 });
+  withMemory(() => [botNote], update);
+  await render();
+  await act(async () => button("Memory").click());
+  await act(async () => button(botNote.path).click());
+  await editMemory("Retained");
+  for (let i = 0; i < 2; i++) {
+    await act(async () => {
+      button("Save").click();
+      button("Save").click();
+    });
+    expect(update).toHaveBeenCalledTimes(i + 1);
+    expect(container.textContent).toContain("Could not save");
+    expect(container.querySelector("textarea")?.value).toBe("Retained");
+    expect(state.exportMarkdown).not.toHaveBeenCalled();
+  }
+  await act(async () => button("Save").click());
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(update.mock.calls.map(([input]) => input.expectedRevision)).toEqual([3, 3, 3]);
+});
+
+it("rejects a mixed-scope export and drops the stale list after an empty read", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce([botNote])
+    .mockResolvedValueOnce([botNote, { ...botNote, botId: null, scope: "user", path: "USER.md" }])
+    .mockResolvedValueOnce([]);
+  withMemory(read);
+  await render();
+  await act(async () => button("Memory").click());
+  await act(async () => button("Export Markdown").click());
+  expect(container.textContent).toContain("Could not export memory");
+  expect(container.textContent).not.toContain("USER.md");
+  await act(async () => button("Export Markdown").click());
+  expect(state.exportMarkdown).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("No notes yet");
+  expect(container.textContent).not.toContain("Export Markdown");
+});
+
+it("retains the draft if fetching a conflicting version fails", async () => {
+  const read = vi.fn().mockResolvedValueOnce([botNote]).mockRejectedValueOnce(new Error("offline"));
+  withMemory(read, () => {
+    throw Object.assign(new Error("stale"), { code: "CONFLICT" });
+  });
+  await render();
+  await act(async () => button("Memory").click());
+  await act(async () => button(botNote.path).click());
+  await editMemory("Keep until refreshed");
+  await act(async () => button("Save").click());
+  await act(async () => button("Refresh").click());
+  await act(async () =>
+    state.alert.mock.calls[0]![2].find(
+      (a: { style: string }) => a.style === "destructive",
+    ).onPress(),
+  );
+  expect(container.textContent).toContain("Could not load memory");
+  expect(container.querySelector("textarea")?.value).toBe("Keep until refreshed");
+  expect(button("Refresh")).toBeDefined();
+});
+
+it("does not export data returned after the session changed", async () => {
+  const pending = deferred<unknown>();
+  let initial = true;
+  withMemory(() => (initial ? [botNote] : pending.promise));
+  await render();
+  await act(async () => button("Memory").click());
+  initial = false;
+  await act(async () => button("Export Markdown").click());
+  await changeScope({ sessionGeneration: 1 });
+  await act(async () => pending.resolve([botNote]));
+  expect(state.exportMarkdown).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain(botNote.path);
 });
 
 it("loads archived identity with exact ID and keeps mutating destinations disabled", async () => {
@@ -271,9 +505,12 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   );
   await render();
   expect(container.textContent).toContain("Collect useful references");
+  expect(container.textContent).not.toContain("Shared skills");
   expect(container.textContent).not.toContain("Chat settings");
   expect(container.textContent).not.toContain("Computer");
+  expect(container.textContent).not.toContain("Memory");
   expect(toggle()?.disabled).toBe(true);
+  expect(container.textContent).not.toContain("New routine");
   await act(async () => button("Morning review").click());
   expect(state.push).toHaveBeenCalledWith({
     pathname: "/routine",
@@ -292,6 +529,15 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   });
   expect(state.rpc.mock.calls.some(([p]) => p === "bots/get" || p === "bots/update")).toBe(false);
   expect(state.register).not.toHaveBeenCalled();
+});
+
+it("opens shared skills for the bot's Space", async () => {
+  await render();
+  await act(async () => button("Shared skills").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/shared-skills",
+    params: { spaceId: bot.spaceId },
+  });
 });
 
 it("keeps successful preference enabled on OS denial and exposes an explicit settings action", async () => {
@@ -795,8 +1041,10 @@ it.each([true, false])(
     );
     await render();
     expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
+    expect(container.textContent).not.toContain("Shared skills");
     expect(container.textContent).not.toContain("Chat settings");
     expect(container.textContent).not.toContain("Computer");
+    expect(container.textContent).not.toContain("New routine");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
   },
@@ -805,12 +1053,12 @@ it.each([true, false])(
 it.each([true, false])(
   "shows team memory in both modes and only opens personal notes in private (shared %s)",
   async (sharedChat) => {
-    const note = { id: "one", path: "MEMORY.md", revision: 3, content: "Private preference" };
+    const note = botNote;
     state.rpc.mockImplementation(async (proc) => {
       if (proc === "bots/teamMemory")
         return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
       if (proc === "memory/list") return [note];
-      if (proc === "memory/update") return { ...note, revision: 4 };
+      if (proc === "memory/update") return { ...note, content: "Updated preference", revision: 4 };
       return {
         ...bot,
         chatAccess: { kind: "member", sharedChat, canWithdraw: false, revision: "r", grant: "g" },
@@ -887,8 +1135,7 @@ it("keeps a private draft open while retrying a failed team memory read", async 
       if (++attempts === 1) throw new Error("offline");
       return retry.promise;
     }
-    if (proc === "memory/list")
-      return [{ id: "one", path: "MEMORY.md", revision: 3, content: "Private" }];
+    if (proc === "memory/list") return [botNote];
     return { ...bot, chatAccess: { kind: "member", sharedChat: false, grant: "g" } };
   });
   await render();

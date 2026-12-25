@@ -96,6 +96,7 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "work_pool_dispatches",
       "work_pool_comment_writes",
       "work_pool_assignment_wakes",
+      "work_pool_decisions",
       "team_readers",
       "team_notes",
       "team_suggestions",

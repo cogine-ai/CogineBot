@@ -6,7 +6,9 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
+  formatWorkPoolDecisionsPromptBlock,
   isDatabaseUnavailable,
+  listActiveWorkPoolDecisions,
   Prisma,
   runAsSystem,
   workPoolItemLink,
@@ -644,13 +646,20 @@ export async function reconcileWorkPoolAssignments(
                   ? [projectId, itemId, target.botId]
                   : [projectId, itemId, target.botId, assignmentVersion];
               const nonce = createHash("sha256").update(JSON.stringify(nonceInput)).digest("hex");
+              const decisions = await listActiveWorkPoolDecisions(tx, {
+                spaceId,
+                poolId,
+                itemId,
+                limit: 12,
+              });
+              const decisionsBlock = formatWorkPoolDecisionsPromptBlock(decisions);
               return createOutboxWakeRun(tx, {
                 ...target,
                 clientNonce: `work-pool-assignment:${nonce}`,
                 trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
                 workPoolPoolId: poolId,
                 workPoolItemId: itemId,
-                prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.`,
+                prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.${decisionsBlock}`,
               });
             });
           } catch (error) {

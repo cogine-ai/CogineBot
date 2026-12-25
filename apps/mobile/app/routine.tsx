@@ -1,21 +1,22 @@
 import type { ModelCatalogEntry, ModelCredential, Routine, ThinkingLevel } from "@rakazo/contracts";
-import {
-  connectedModelChoices,
-  credentialForModel,
-  modelOptionKey,
-  parseModelOptionKey,
-} from "@rakazo/core";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, ScrollView, Text, View } from "react-native";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ActivityIndicator, Alert, ScrollView, Text, View } from "react-native";
 import { glassHeaderOptions } from "../components/glass-title";
-import { MenuPicker } from "../components/menu-picker";
 import { NativeActionButton } from "../components/native-action-button";
+import {
+  RoutineModelFields,
+  routineModelChoice,
+  routineModelPatch,
+} from "../components/routine-model-fields";
 import { RoutineRunHistory } from "../components/routine-run-history";
 import type { RoutineTimingPatch } from "../components/routine-timing-editor";
 import { RoutineTimingEditor } from "../components/routine-timing-editor";
+import { SettingsGroup, SettingsRow } from "../components/settings-group";
+import { trailingHeaderOptions } from "../components/sheet-header";
 import type { ApiRequestContext } from "../lib/api";
 import { rpc } from "../lib/api";
+import { newClientNonce } from "../lib/client-nonce";
 import { useI18n } from "../lib/i18n";
 import type { MobileScope } from "../lib/mobile-scope";
 import {
@@ -24,7 +25,6 @@ import {
   mobileScopeKey,
   subscribeMobileScope,
 } from "../lib/mobile-scope";
-import { thinkingLevelLabel } from "../lib/model-catalog";
 import { native, useMobileTokens } from "../lib/native";
 import { routineStatusLine } from "../lib/routine";
 import { spaceRequestContext } from "../lib/space-request-context";
@@ -32,8 +32,7 @@ import { errorText } from "../lib/user-error";
 
 type RoutineScope = MobileScope & {
   generation: number;
-  owner: { key: string };
-  verifiedSpaceId?: string;
+  owner: { key: string; spaceId?: string; testNonce?: string };
 };
 
 export default function RoutineDetail() {
@@ -55,7 +54,7 @@ export default function RoutineDetail() {
   const readOnly = readOnlyParam === "1";
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
   const routeKey = JSON.stringify([botId, routineId, readOnly, scopeKey]);
-  const routeOwner = useRef({ key: routeKey });
+  const routeOwner = useRef<RoutineScope["owner"]>({ key: routeKey });
   if (routeOwner.current.key !== routeKey) routeOwner.current = { key: routeKey };
   const router = useRouter();
   const routeGeneration = useRef(0);
@@ -72,27 +71,29 @@ export default function RoutineDetail() {
   const [modelsReady, setModelsReady] = useState(false);
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
-  const [modelKey, setModelKey] = useState("");
-  const [modelRevision, setModelRevision] = useState<number | undefined>();
-  const [thinkingLevel, setThinkingLevel] = useState("");
-  const [saving, setSaving] = useState(false);
-  const modelOptions = connectedModelChoices(credentials, catalog);
-  const selectedModel = modelKey ? parseModelOptionKey(modelKey) : null;
-  const selectedCredential = credentialForModel(
-    credentials,
-    selectedModel?.provider,
-    selectedModel?.modelId,
-    selectedModel?.modelCredentialId,
-  );
-  const selectedEntry = catalog.find(
-    (entry) => entry.provider === selectedModel?.provider && entry.id === selectedModel?.modelId,
-  );
-  const thinkingOptions = (
-    selectedCredential?.thinkingLevels ??
-    selectedEntry?.thinkingLevels ??
-    []
-  ).filter((level) => level !== "off");
+  const [model, setModel] = useState(() => routineModelChoice());
+  const [pendingWrite, setPendingWrite] = useState<"model" | "action" | null>(null);
+  const saving = pendingWrite !== null;
+  const modelPatch = routineModelPatch(model);
+  const changedModel =
+    routine &&
+    (modelPatch.modelProvider !== routine.modelProvider ||
+      modelPatch.modelId !== routine.modelId ||
+      modelPatch.modelCredentialId !== (routine.modelCredentialId ?? null) ||
+      modelPatch.thinkingLevel !== routine.thinkingLevel);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const editing = useRef<RoutineScope | null>(null);
 
+  useFocusEffect(
+    useCallback(() => {
+      const previous = editing.current;
+      editing.current = null;
+      if (previous && previous === scopeRef.current && isMobileScopeCurrent(previous)) {
+        setRefreshVersion((n) => n + 1);
+      }
+    }, []),
+  );
   function current(scope: RoutineScope): boolean {
     return (
       scopeRef.current === scope &&
@@ -110,7 +111,7 @@ export default function RoutineDetail() {
     setModelsError(null);
     try {
       const requestContext =
-        initialContext ?? (await spaceRequestContext(scope, eligible, scope.verifiedSpaceId));
+        initialContext ?? (await spaceRequestContext(scope, eligible, scope.owner.spaceId));
       if (!eligible()) return;
       const [nextCatalog, nextCredentials] = await Promise.all([
         rpc<ModelCatalogEntry[]>("models/list", {}, { requestContext }),
@@ -141,30 +142,27 @@ export default function RoutineDetail() {
     setModelsReady(false);
     setModelsError(null);
     setModelsLoading(!readOnly);
-    setModelKey("");
-    setModelRevision(undefined);
-    setThinkingLevel("");
+    setModel(routineModelChoice());
     if (!botId || !routineId) {
       setError(t("Routine link is incomplete"));
       setLoading(false);
     } else {
       setLoading(true);
       void (async () => {
-        const requestContext = await spaceRequestContext(scope, () => current(scope));
+        const requestContext = await spaceRequestContext(
+          scope,
+          () => current(scope),
+          scope.owner.spaceId,
+        );
         if (!current(scope)) return;
         if (!readOnly) void loadModels(scope, requestContext);
         const routines = await rpc<Routine[]>("routines/list", { botId }, { requestContext });
         if (!current(scope)) return;
         const match = routines.find((item) => item.id === routineId && item.botId === botId);
         if (match) {
-          scope.verifiedSpaceId = requestContext.headers["x-rakazo-space-id"];
+          scope.owner.spaceId = requestContext.headers["x-rakazo-space-id"];
           setRoutine(match);
-          setModelKey(
-            match.modelProvider && match.modelId
-              ? modelOptionKey(match.modelProvider, match.modelId, match.modelCredentialId)
-              : "",
-          );
-          setThinkingLevel(match.thinkingLevel ?? "");
+          setModel(routineModelChoice(match));
         } else setError(t("This routine no longer exists"));
       })()
         .catch((loadError) => {
@@ -177,11 +175,13 @@ export default function RoutineDetail() {
     return () => {
       if (scopeRef.current === scope) scopeRef.current = null;
     };
-  }, [botId, routineId, readOnly, scopeKey]);
+  }, [botId, routineId, readOnly, scopeKey, refreshVersion]);
 
   const shownScope = scopeRef.current;
   async function saveRoutine(
     patch:
+      | "testRun"
+      | "remove"
       | RoutineTimingPatch
       | {
           modelProvider: string | null;
@@ -196,11 +196,38 @@ export default function RoutineDetail() {
     const request = ++saveRequest.current;
     const eligible = () => current(scope) && request === saveRequest.current;
     saveInFlight.current = true;
-    setSaving(true);
+    setPendingWrite(typeof patch === "object" && "modelProvider" in patch ? "model" : "action");
     setError(null);
     try {
-      const requestContext = await spaceRequestContext(scope, eligible, scope.verifiedSpaceId);
+      const context = await spaceRequestContext(scope, eligible, scope.owner.spaceId);
       if (!eligible()) return false;
+      const requestContext = { ...context, isCurrent: eligible };
+      if (patch === "remove") {
+        const removed = await rpc<{ ok: true }>(
+          "routines/remove",
+          { routineId: routine.id },
+          { requestContext },
+        );
+        if (!removed?.ok) throw new Error(t("Could not save"));
+        if (eligible()) router.back();
+        return true;
+      }
+      if (patch === "testRun") {
+        // Keep the nonce across a detail refresh if the previous response was lost.
+        scope.owner.testNonce ??= newClientNonce();
+        const receipt = await rpc<{ runId: string }>(
+          "routines/testRun",
+          { routineId: routine.id, clientNonce: scope.owner.testNonce },
+          { requestContext },
+        );
+        if (!receipt?.runId) throw new Error(t("Could not save"));
+        if (eligible()) {
+          scope.owner.testNonce = undefined;
+          setHistoryVersion((n) => n + 1);
+          Alert.alert(t("Run queued"));
+        }
+        return true;
+      }
       const saved = await rpc<Routine>(
         "routines/update",
         {
@@ -210,6 +237,8 @@ export default function RoutineDetail() {
         { requestContext },
       );
       if (!eligible()) return false;
+      if (saved?.id !== routine.id || saved.botId !== routine.botId)
+        throw new Error(t("Could not save"));
       setRoutine(saved);
       return true;
     } catch (err) {
@@ -217,32 +246,58 @@ export default function RoutineDetail() {
       return false;
     } finally {
       saveInFlight.current = false;
-      if (scopeRef.current) setSaving(false);
+      if (scopeRef.current) setPendingWrite(null);
     }
+  }
+
+  function edit() {
+    if (
+      !shownScope?.owner.spaceId ||
+      !current(shownScope) ||
+      !routine ||
+      readOnly ||
+      saveInFlight.current
+    )
+      return;
+    editing.current = shownScope;
+    router.push({
+      pathname: "/routine-edit",
+      params: { botId: routine.botId, routineId: routine.id, spaceId: shownScope.owner.spaceId },
+    });
+  }
+
+  function confirm(action: "testRun" | "remove") {
+    if (!routine || readOnly || !shownScope || !current(shownScope) || saveInFlight.current) return;
+    const removing = action === "remove";
+    Alert.alert(removing ? t("Delete routine?") : t("Run now?"), routine.name, [
+      { text: t("Cancel"), style: "cancel" },
+      {
+        text: removing ? t("Delete") : t("Run now"),
+        style: removing ? "destructive" : "default",
+        onPress: () => void saveRoutine(action),
+      },
+    ]);
   }
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: tokens.background }}
-      contentContainerStyle={{ padding: 24, gap: 18 }}
+      style={{ flex: 1, backgroundColor: native.groupedPage }}
+      contentContainerStyle={{ padding: 16, gap: 18 }}
       contentInsetAdjustmentBehavior="automatic"
     >
-      <Stack.Screen options={glassHeaderOptions(routine?.name ?? t("Routine"))} />
+      <Stack.Screen
+        options={{
+          ...glassHeaderOptions(routine?.name ?? t("Routine")),
+          ...(!readOnly && routine ? trailingHeaderOptions(t("Edit"), edit, saving) : {}),
+        }}
+      />
       {loading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}
       {error ? <Text style={{ color: tokens.destructive, fontSize: 15 }}>{error}</Text> : null}
       {routine ? (
         <>
-          <View
-            style={{
-              borderRadius: 16,
-              backgroundColor: native.fill,
-              padding: 18,
-            }}
-          >
-            <Text style={{ color: tokens.mutedForeground, fontSize: 14 }}>
-              {routineStatusLine(routine)}
-            </Text>
-          </View>
+          <Text style={{ color: native.secondaryLabel, fontSize: 15, paddingHorizontal: 16 }}>
+            {routineStatusLine(routine)}
+          </Text>
           <RoutineTimingEditor
             key={routeKey}
             routine={routine}
@@ -250,12 +305,7 @@ export default function RoutineDetail() {
             saving={saving}
             onSave={saveRoutine}
           />
-          <View style={{ gap: 8 }}>
-            <Text
-              style={{ color: tokens.mutedForeground, fontSize: 13, textTransform: "uppercase" }}
-            >
-              {t("Prompt")}
-            </Text>
+          <SettingsGroup label={t("Instructions")}>
             <Text
               selectable
               style={{
@@ -263,13 +313,13 @@ export default function RoutineDetail() {
                 fontSize: 15,
                 lineHeight: 23,
                 borderRadius: 16,
-                backgroundColor: native.fill,
-                padding: 18,
+                backgroundColor: native.groupedCell,
+                padding: 16,
               }}
             >
               {routine.prompt}
             </Text>
-          </View>
+          </SettingsGroup>
           {!readOnly && modelsLoading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}
           {!readOnly && modelsError ? (
             <View style={{ gap: 8 }}>
@@ -285,77 +335,51 @@ export default function RoutineDetail() {
           ) : null}
           {!readOnly && modelsReady && !modelsLoading && !modelsError ? (
             <>
-              <View style={{ backgroundColor: native.fill, borderRadius: 16 }}>
-                <MenuPicker
-                  label={t("Model")}
-                  value={modelKey}
-                  choices={[
-                    { key: "", label: t("Bot model") },
-                    ...(modelKey && !modelOptions.some((entry) => entry.key === modelKey)
-                      ? [{ key: modelKey, label: selectedModel?.modelId ?? modelKey }]
-                      : []),
-                    ...modelOptions.map((entry) => ({ key: entry.key, label: entry.label })),
-                  ]}
-                  onChange={(key) => {
-                    if (!shownScope || !current(shownScope) || saving) return;
-                    setModelKey(key);
-                    setModelRevision(
-                      modelOptions.find((entry) => entry.key === key)?.connectionRevision,
-                    );
-                    setThinkingLevel("");
-                  }}
-                />
-                {thinkingOptions.length ? (
-                  <MenuPicker
-                    label={t("Thinking")}
-                    value={thinkingLevel}
-                    choices={[
-                      { key: "", label: t("Default") },
-                      ...thinkingOptions.map((level) => ({
-                        key: level,
-                        label: thinkingLevelLabel(level, t),
-                      })),
-                    ]}
-                    onChange={(level) => {
-                      if (!shownScope || !current(shownScope) || saving) return;
-                      setThinkingLevel(level);
-                      setModelRevision(modelRevision ?? selectedCredential?.connectionRevision);
-                    }}
-                    divider
-                  />
-                ) : null}
-              </View>
-              <NativeActionButton
-                label={saving ? t("Saving…") : t("Save model")}
-                disabled={
-                  saving ||
-                  ((selectedModel?.provider ?? null) === routine.modelProvider &&
-                    (selectedModel?.modelId ?? null) === routine.modelId &&
-                    (selectedModel?.modelCredentialId ?? null) ===
-                      (routine.modelCredentialId ?? null) &&
-                    (thinkingLevel || null) === routine.thinkingLevel)
-                }
-                onPress={() => {
-                  if (!modelsReady || modelsLoading || modelsError) return;
-                  void saveRoutine({
-                    modelProvider: selectedModel?.provider ?? null,
-                    modelId: selectedModel?.modelId ?? null,
-                    modelCredentialId: selectedModel?.modelCredentialId ?? null,
-                    thinkingLevel: (thinkingLevel || null) as ThinkingLevel | null,
-                    expectedRevision: selectedModel ? modelRevision : undefined,
-                  });
+              <RoutineModelFields
+                credentials={credentials}
+                catalog={catalog}
+                value={model}
+                disabled={saving}
+                onChange={(choice) => {
+                  if (shownScope && current(shownScope) && !saveInFlight.current) setModel(choice);
                 }}
               />
+              {changedModel || pendingWrite === "model" ? (
+                <NativeActionButton
+                  label={saving ? t("Saving…") : t("Save model")}
+                  disabled={saving}
+                  onPress={() => {
+                    if (modelsReady && !modelsLoading && !modelsError) void saveRoutine(modelPatch);
+                  }}
+                />
+              ) : null}
             </>
           ) : null}
-          {!readOnly && shownScope?.verifiedSpaceId && routineId ? (
+          {!readOnly && shownScope?.owner.spaceId && routineId ? (
             <RoutineRunHistory
-              key={routeKey}
+              key={JSON.stringify([routeKey, historyVersion])}
               routineId={routineId}
               owner={shownScope}
-              spaceId={shownScope.verifiedSpaceId}
+              spaceId={shownScope.owner.spaceId}
               isCurrent={() => current(shownScope)}
             />
+          ) : null}
+          {!readOnly ? (
+            <SettingsGroup>
+              <SettingsRow
+                accessibilityRole="button"
+                title={t("Run now")}
+                disabled={saving}
+                onPress={() => confirm("testRun")}
+              />
+              <SettingsRow
+                accessibilityRole="button"
+                title={t("Delete routine")}
+                destructive
+                disabled={saving}
+                onPress={() => confirm("remove")}
+              />
+            </SettingsGroup>
           ) : null}
           {origin !== "profile" && !readOnly ? (
             <NativeActionButton

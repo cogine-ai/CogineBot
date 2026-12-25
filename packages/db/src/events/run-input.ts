@@ -57,6 +57,7 @@ import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
 import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
 import { withTransactionRetry } from "../transaction-retry.js";
 import { writeWorkPoolConclusionInTransaction } from "../work-pool-conclusion.js";
+import { recordWorkPoolDecisionsInTransaction } from "../work-pool-decisions.js";
 import {
   appendEventInTransaction,
   notifyCommittedEvent,
@@ -87,8 +88,6 @@ export interface PauseRunForInput {
   leaseOwner: string;
   leaseFence: number;
   blocks: MessageBlock[];
-  /** Set only for the runtime's ordinary ask event on a work pool assignment. */
-  workPoolQuestion?: boolean;
   historyGrant?: { userId: string; sourceMessageId: string | null };
   /**
    * Unredacted choice actions for resume. Persisted only on the run checkpoint
@@ -159,6 +158,8 @@ export interface AnswerRunInput {
   answerSourceMessageId?: string;
   /** Identifies a spoken answer as part of a live voice call. */
   clientNonce?: string;
+  /** Explicit call provenance forwarded from threads.send without duplicating the call message. */
+  fromCall?: boolean;
   /** Only for a login card; `answer` carries its password. */
   username?: string;
   login?: WebsiteLoginAnswer;
@@ -245,7 +246,9 @@ async function commitAnswerRunInput(
       botId: true,
       userId: true,
       origin: true,
-      workPoolScope: true,
+      workPoolPoolId: true,
+      workPoolItemId: true,
+      workPoolSourceRunId: true,
       parentRunId: true,
       memberGrant: true,
       collaborationMessageId: true,
@@ -703,32 +706,10 @@ async function commitAnswerRunInput(
       : block,
   );
   await tx.message.update({ where: { id: message.id }, data: { blocks } });
-  const workPoolOwnerAnswer =
-    run.workPoolScope &&
-    run.origin === "work_pool" &&
-    input.answeredByUserId === run.userId &&
-    !isCallClientNonce(input.clientNonce) &&
-    !secretAsk &&
-    !approvalAsk &&
-    !pendingAsk.botSettings &&
-    !pendingAsk.loginRequestEffectId &&
-    !pendingAsk.credential &&
-    (await tx.event.findFirst({
-      where: {
-        runId: input.runId,
-        threadId: input.threadId,
-        spaceId: input.spaceId,
-        botId: run.botId,
-        type: "thread.message.created",
-        AND: [
-          { payload: { path: ["messageId"], equals: message.id } },
-          { payload: { path: ["workPoolQuestion"], equals: true } },
-        ],
-      },
-      select: { id: true },
-    }));
+  const fromCall =
+    Boolean(input.fromCall) || recordsCallUtterance || isCallClientNonce(input.clientNonce);
   const taskOwnerAnswer =
-    !secretAsk && !approvalAsk && !recordsCallUtterance && input.answeredByUserId === run.userId
+    !secretAsk && !approvalAsk && !fromCall && input.answeredByUserId === run.userId
       ? cardAnswer?.kind === "multiple"
         ? cardAnswer.selected
             .map(({ id }) => pendingAsk.actions?.find((action) => action.id === id)?.label ?? id)
@@ -748,7 +729,6 @@ async function commitAnswerRunInput(
       messageSeq: message.seq,
       role: "bot",
       blocks,
-      ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
       ...(taskOwnerAnswer && {
         taskOwnerAnswer,
         taskOwnerQuestion: pendingAsk.text,
@@ -766,6 +746,71 @@ async function commitAnswerRunInput(
         : {}),
     },
   });
+  if (
+    input.answeredByUserId === run.userId &&
+    !run.memberGrant &&
+    !secretAsk &&
+    !approvalAsk &&
+    !fromCall
+  ) {
+    let workPoolPoolId = run.workPoolPoolId ?? null;
+    let workPoolItemId = run.workPoolItemId ?? null;
+    if ((!workPoolPoolId || !workPoolItemId) && run.workPoolSourceRunId) {
+      const sourceRun = await tx.run.findFirst({
+        where: {
+          id: run.workPoolSourceRunId,
+          spaceId: input.spaceId,
+          userId: run.userId,
+          botId: run.botId,
+          threadId: input.threadId,
+        },
+        select: { workPoolPoolId: true, workPoolItemId: true },
+      });
+      workPoolPoolId = sourceRun?.workPoolPoolId ?? null;
+      workPoolItemId = sourceRun?.workPoolItemId ?? null;
+    }
+    if (workPoolPoolId && workPoolItemId) {
+      const decisionEntries =
+        batchAnswer && batch
+          ? batchAnswer.flatMap((answer, index) => {
+              const questionBlock = batch[index];
+              if (
+                !questionBlock ||
+                questionBlock.input === "secret" ||
+                questionBlock.credential ||
+                questionBlock.loginRequestEffectId ||
+                questionBlock.approvalEffectId ||
+                questionBlock.reviewMode ||
+                questionBlock.botSettings
+              ) {
+                return [];
+              }
+              const resolved = answer.selected
+                ? answer.selected.map(({ label }) => label).join(", ")
+                : answer.text;
+              return resolved ? [{ question: questionBlock.text, answer: resolved }] : [];
+            })
+          : !pendingAsk.botSettings &&
+              !pendingAsk.loginRequestEffectId &&
+              !pendingAsk.credential &&
+              !pendingAsk.reviewMode &&
+              taskOwnerAnswer
+            ? [{ question: pendingAsk.text, answer: taskOwnerAnswer }]
+            : [];
+      if (decisionEntries.length) {
+        await recordWorkPoolDecisionsInTransaction(tx, {
+          spaceId: input.spaceId,
+          poolId: workPoolPoolId,
+          itemId: workPoolItemId,
+          answeredByUserId: input.answeredByUserId,
+          sourceMessageId: message.id,
+          sourceEventSeq: updated.seq,
+          sourceRunId: input.runId,
+          entries: decisionEntries,
+        });
+      }
+    }
+  }
   if (taskOwnerAnswer) {
     const ownerReference = `answer:${updated.id}`;
     await tx.run.updateMany({
@@ -954,6 +999,7 @@ export async function findEligibleWaitingTextAsk(
     taskPrompt?: string;
     choiceAnswer?: string;
     answerSourceMessageId?: string;
+    fromCall?: boolean;
     beforeMessageSeq?: number;
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
@@ -1175,7 +1221,6 @@ export async function pauseRunForInput(
         messageSeq: message.seq,
         role: "bot",
         blocks: input.blocks,
-        ...(input.workPoolQuestion && { workPoolQuestion: true }),
       },
     });
     const waitingEvent = await appendEventInTransaction(tx, {

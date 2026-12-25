@@ -164,6 +164,17 @@ export function ReplyLine({
   const { t } = useLingui();
   // Peer receipts use internal reply links for routing; their bodies belong in the peer view.
   if (isPeerReceiptBlocks(message.blocks)) return null;
+  const block = message.blocks[0];
+  if (message.role === "user" && block?.kind === "text" && block.subagentReply)
+    return (
+      <div
+        data-testid="subagent-reply"
+        className={cn("max-w-full truncate text-xs text-muted-foreground", className)}
+        dir="auto"
+      >
+        ↪ {block.subagentReply.name}
+      </div>
+    );
   if (!message.replyToMessageId && message.replyQuote == null) return null;
   const unavailable = message.replyPreview === null || !message.replyToMessageId;
   if (unavailable)

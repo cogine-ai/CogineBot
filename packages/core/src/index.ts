@@ -47,6 +47,7 @@ export * from "./load-failure.js";
 export * from "./markdown-plain.js";
 export * from "./mcp.js";
 export * from "./memory-cleanup-observation.js";
+export * from "./memory-documents.js";
 export * from "./message-pages.js";
 export * from "./message-presentation.js";
 export * from "./message-reactions.js";
@@ -70,6 +71,7 @@ export * from "./plugin-server-setup.js";
 export * from "./remote-images.js";
 export * from "./reply-announcement.js";
 export * from "./response-bytes.js";
+export * from "./routine-native-events.js";
 export {
   defaultRoutineDateTimeLocal,
   formatRoutineTime,
