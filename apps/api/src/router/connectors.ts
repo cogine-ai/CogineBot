@@ -2349,11 +2349,15 @@ export function createMcpRoutes({
       begin: authed.mcp.oauth.begin.handler(async ({ context, input }) => {
         try {
           const expectedRedirect = new URL("/mcp/oauth/callback", deps.env.webOrigin).toString();
-          if (new URL(input.redirectUri).toString() !== expectedRedirect) {
+          if (
+            "redirectUri" in input &&
+            new URL(input.redirectUri).toString() !== expectedRedirect
+          ) {
             throw new Error("MCP OAuth redirect URI is not allowed");
           }
           return await mcpOAuth.begin({
             ...input,
+            redirectUri: expectedRedirect,
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
           });
@@ -2363,6 +2367,14 @@ export function createMcpRoutes({
             ...(needsMcpOAuthClient(error) ? { data: { code: MCP_OAUTH_CLIENT_REQUIRED } } : {}),
           });
         }
+      }),
+      cancel: authed.mcp.oauth.cancel.handler(async ({ context, input }) => {
+        await mcpOAuth.cancel({
+          sessionId: input.sessionId,
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+        });
+        return { ok: true as const };
       }),
       complete: authed.mcp.oauth.complete.handler(async ({ context, input }) => {
         try {

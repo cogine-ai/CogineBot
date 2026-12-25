@@ -206,7 +206,7 @@ import {
   IntegrationProviderConfigSchema,
   IntegrationSetupStateSchema,
 } from "./integration-settings.js";
-import { PluginServerConnectionInputSchema } from "./mcp.js";
+import { McpOAuthBeginResultSchema, PluginServerConnectionInputSchema } from "./mcp.js";
 import {
   MessagingInstallAttemptSchema,
   MessagingInstallationsSchema,
@@ -1411,18 +1411,15 @@ export const appContract = {
         .output(z.array(BotMcpServerSchema)),
     },
     oauth: {
-      begin: oc.input(z.object({ serverId: Id, redirectUri: z.string().url() })).output(
-        z.discriminatedUnion("status", [
-          z.object({
-            status: z.literal("authorization_required"),
-            sessionId: Id,
-            authorizationUrl: z.string().url(),
-          }),
-          z.object({
-            status: z.enum(["already_connected", "authorization_not_requested"]),
-          }),
-        ]),
-      ),
+      begin: oc
+        .input(
+          z.union([
+            z.object({ serverId: Id, redirectUri: z.string().url() }),
+            z.strictObject({ serverId: Id, mobile: z.literal(true) }),
+          ]),
+        )
+        .output(McpOAuthBeginResultSchema),
+      cancel: oc.input(z.object({ sessionId: Id })).output(z.object({ ok: z.literal(true) })),
       complete: oc
         .input(z.object({ sessionId: Id, code: z.string().min(1), state: z.string().min(1) }))
         .output(z.object({ ok: z.literal(true) })),

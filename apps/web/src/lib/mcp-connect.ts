@@ -3,6 +3,11 @@ import { rpc } from "./rpc";
 export const MCP_OAUTH_CHANNEL = "rakazo-mcp-oauth";
 const MCP_OAUTH_TIMEOUT_MS = 2 * 60 * 1000;
 
+export function returnToMobileMcp(destination: string) {
+  window.history.replaceState(window.history.state, "", window.location.pathname);
+  window.location.replace(destination);
+}
+
 export type McpOauthResult =
   | "connected"
   | "cancelled"

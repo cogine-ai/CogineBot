@@ -1,0 +1,685 @@
+// @vitest-environment jsdom
+import type { McpServer } from "@rakazo/contracts";
+import type { ReactNode } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import McpSettings from "../app/(settings)/mcp";
+
+const state = vi.hoisted(() => ({
+  params: {} as { serverId?: string; mode?: string },
+  generation: 0,
+  selection: "space" as string | null,
+  scope: vi.fn(),
+  rpc: vi.fn(),
+  alert: vi.fn(),
+  open: vi.fn(),
+  listeners: new Set<() => void>(),
+  router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => true },
+}));
+
+vi.mock("expo-router", () => ({
+  Stack: { Screen: () => null },
+  useIsFocused: () => true,
+  useLocalSearchParams: () => state.params,
+  useRouter: () => state.router,
+}));
+vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: state.open }));
+vi.mock("./integrations-cache", () => ({
+  integrationsCacheScope: state.scope,
+}));
+vi.mock("./api", () => ({
+  selectedSpaceId: () => state.selection,
+  rpc: state.rpc,
+  captureApiRequestContext: async () => ({ headers: {} }),
+}));
+vi.mock("./mobile-scope", () => ({
+  captureMobileScope: () => state.generation,
+  mobileScopeKey: () => String(state.generation),
+  isMobileScopeCurrent: (generation: number) => generation === state.generation,
+  subscribeMobileScope: (listener: () => void) => {
+    state.listeners.add(listener);
+    return () => state.listeners.delete(listener);
+  },
+}));
+vi.mock("./native", () => ({
+  native: {},
+  useThemedStyles: (create: () => unknown) => create(),
+}));
+vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/settings-group", () => ({
+  SettingsGroup: ({
+    label,
+    children,
+    footer,
+  }: {
+    label?: string;
+    children: ReactNode;
+    footer?: string;
+  }) => (
+    <div>
+      {label}
+      {children}
+      {footer}
+    </div>
+  ),
+  SettingsRow: ({
+    title,
+    detail,
+    value,
+    trailing,
+    onPress,
+    disabled,
+  }: {
+    title: string;
+    detail?: string;
+    value?: string;
+    trailing?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <div>
+      {onPress ? (
+        <button type="button" disabled={disabled} onClick={onPress}>
+          {title}
+        </button>
+      ) : (
+        title
+      )}
+      {detail}
+      {value}
+      {trailing}
+    </div>
+  ),
+}));
+vi.mock("../components/menu-picker", () => ({
+  MenuPicker: ({
+    choices,
+    onChange,
+  }: {
+    choices: { key: string; label: string }[];
+    onChange: (value: string) => void;
+  }) =>
+    choices.map(({ key, label }) => (
+      <button key={key} type="button" onClick={() => onChange(key)}>
+        {label}
+      </button>
+    )),
+}));
+vi.mock("../components/native-switch", () => ({
+  NativeSwitch: ({
+    value,
+    onValueChange,
+    accessibilityLabel: label,
+  }: {
+    value: boolean;
+    onValueChange: (v: boolean) => void;
+    accessibilityLabel: string;
+  }) => (
+    <button type="button" aria-pressed={value} onClick={() => onValueChange(!value)}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../components/native-action-button", () => ({
+  NativeActionButton: ({
+    label,
+    disabled,
+    onPress,
+  }: {
+    label: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("react-native", () => {
+  const view = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  return {
+    Platform: { OS: "ios" },
+    Alert: { alert: state.alert },
+    ActivityIndicator: () => <span role="progressbar" />,
+    RefreshControl: () => null,
+    Text: view,
+    View: view,
+    ScrollView: view,
+    StyleSheet: { create: (styles: unknown) => styles },
+    TextInput: ({
+      accessibilityLabel,
+      value,
+      onChangeText,
+      secureTextEntry,
+      keyboardType,
+    }: {
+      accessibilityLabel: string;
+      value: string;
+      onChangeText: (s: string) => void;
+      secureTextEntry?: boolean;
+      keyboardType?: string;
+    }) => (
+      <input
+        aria-label={accessibilityLabel}
+        data-keyboard={keyboardType}
+        type={secureTextEntry ? "password" : "text"}
+        value={value}
+        onChange={(e) => onChangeText(e.target.value)}
+      />
+    ),
+  };
+});
+
+const row = {
+  id: "one",
+  spaceId: "space",
+  name: "Notes",
+  slug: "notes",
+  description: "",
+  transport: "streamable_http",
+  endpoint: "https://example.test/mcp?private=hidden",
+  command: null,
+  args: [],
+  envKeys: [],
+  headerKeys: [],
+  hasSecret: false,
+  enabled: true,
+  oauthStatus: "none",
+  verbatimResults: false,
+  allowServerGuidance: false,
+  guidanceChanged: false,
+  botScope: "all",
+  botIds: [],
+  allowAllTools: false,
+  allowedTools: [],
+  revision: 4,
+  createdAt: "",
+  updatedAt: "",
+} satisfies McpServer;
+
+let node: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+let server: McpServer;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.resetAllMocks();
+  state.params = {};
+  state.generation = 0;
+  state.selection = "space";
+  state.scope.mockResolvedValue({ spaceId: "space" });
+  server = { ...row };
+  state.rpc.mockImplementation(async (path, input) => {
+    if (path === "me") return { spaceId: "space", isDeploymentOwner: true };
+    if (path === "mcp/servers/list") return [server];
+    if (path === "mcp/servers/create") return server;
+    if (path === "mcp/servers/setTools") return { ...server, ...input, revision: 5 };
+    if (path === "mcp/servers/remove" || path === "mcp/oauth/disconnect") return { ok: true };
+    throw new Error(path);
+  });
+  node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  node.remove();
+  vi.unstubAllGlobals();
+});
+async function render(params: typeof state.params = {}) {
+  state.params = params;
+  await act(async () => root.render(<McpSettings />));
+}
+async function press(label: string) {
+  const button = [...node.querySelectorAll("button")].find((el) => el.textContent === label);
+  expect(button, label).toBeDefined();
+  await act(async () => button?.click());
+}
+function field(label: string) {
+  const input = node.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`Missing ${label}`);
+  return input;
+}
+async function type(label: string, value: string) {
+  const input = field(label);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+function calls(path: string) {
+  return state.rpc.mock.calls.filter(([procedure]) => procedure === path);
+}
+it("opens a configured server or a native add form without showing endpoint secrets", async () => {
+  await render();
+  expect(node.textContent).not.toContain("hidden");
+  await press("Notes");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+  await press("Add server");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { mode: "add" },
+  });
+});
+it("submits just the selected authentication and replaces the form with the new server", async () => {
+  await render({ mode: "add" });
+  await type("Server name", " Notes ");
+  await type("Server URL", "https://example.test/mcp");
+  await press("Bearer token");
+  await type("Access token", "discard");
+  expect(field("Access token").type).toBe("password");
+  await press("Header");
+  await type("Header name", "X-Example");
+  await type("Header value", "synthetic");
+  expect(field("Header value").type).toBe("password");
+  await press("SSE");
+  await press("Keep tool results whole");
+  await press("Add server");
+  const [, input, options] = calls("mcp/servers/create")[0]!;
+  expect(input).toMatchObject({
+    name: "Notes",
+    slug: "notes",
+    transport: "sse",
+    endpoint: "https://example.test/mcp",
+    headers: { "X-Example": "synthetic" },
+    verbatimResults: true,
+  });
+  expect(input.secret).toBeUndefined();
+  expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+});
+
+it("preserves name and credentials for a duplicate and never renders server error details", async () => {
+  await render({ mode: "add" });
+  await press("Add server");
+  expect(node.textContent).toContain("Add a server name.");
+  await type("Server name", "Notes");
+  await type("Server URL", "file:///tmp/fake");
+  await press("Add server");
+  expect(node.textContent).toContain("Enter a valid server URL.");
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  await type("Server URL", "https://example.test/mcp");
+  await press("Bearer token");
+  await type("Access token", "example-only");
+  // The settings client verifies the Space before its first write.
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockRejectedValueOnce(Object.assign(new Error("example-only"), { status: 409 }));
+  await press("Add server");
+  expect(node.textContent).toContain("An MCP server with this name already exists.");
+  expect(node.textContent).not.toContain("example-only");
+  expect(field("Access token").value).toBe("example-only");
+  expect(field("Server name").value).toBe("Notes");
+  await type("Server name", "Other");
+  await press("Add server");
+  expect(calls("mcp/servers/create")[1]?.[1]).toMatchObject({
+    transport: "streamable_http",
+    name: "Other",
+    secret: "example-only",
+    headers: {},
+  });
+});
+it("resets HTTP credentials before STDIO and leaves the instance in charge of command access", async () => {
+  await render({ mode: "add" });
+  await type("Server name", "Local");
+  await type("Server URL", "https://example.test/mcp");
+  await press("Header");
+  await type("Header value", "demo");
+  await press("STDIO");
+  expect(node.textContent).toContain("Commands run on the connected instance.");
+  await press("Add server");
+  expect(node.textContent).toContain("Add a stdio command.");
+  expect(field("Command").dataset.keyboard).toBe("ascii-capable");
+  expect(field("Arguments").dataset.keyboard).toBe("ascii-capable");
+  await type("Command", "catalog");
+  await type("Arguments", " --list  --sample ");
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockRejectedValueOnce(Object.assign(new Error("private response"), { status: 403 }));
+  await press("Add server");
+  expect(node.textContent).toContain("You don't have permission to add this server.");
+  expect(field("Command").value).toBe("catalog");
+  const input = calls("mcp/servers/create")[0]?.[1];
+  expect(input).toMatchObject({
+    transport: "stdio",
+    command: "catalog",
+    args: ["--list", "--sample"],
+    env: {},
+  });
+  expect(input).not.toHaveProperty("endpoint");
+  expect(input).not.toHaveProperty("headers");
+  expect(input).not.toHaveProperty("secret");
+  expect(node.textContent).not.toContain("private response");
+});
+function catalog(revision = 4) {
+  return {
+    revision,
+    health: { status: "ok", code: null, message: null, toolCount: 2, checkedAt: null },
+    tools: [
+      { name: "search", description: "", requiresApproval: false },
+      { name: "write", description: "", requiresApproval: true },
+    ],
+  };
+}
+it("discovers tools on demand and preserves selections that are missing from discovery", async () => {
+  server.allowedTools = ["another"];
+  server.allowServerGuidance = true;
+  server.botScope = "selected";
+  await render({ serverId: "one" });
+  expect(calls("mcp/servers/listTools")).toHaveLength(0);
+  expect(node.textContent).not.toContain("hidden");
+  state.rpc.mockResolvedValueOnce(catalog());
+  await press("View tools");
+  await press("search");
+  await press("Allow server instructions & workflows");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({
+    id: "one",
+    revision: 4,
+    allowAllTools: false,
+    allowedTools: ["another", "search"],
+    verbatimResults: false,
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
+  });
+  expect(node.textContent).toContain("Tool access saved.");
+});
+it("rejects changed catalogs until the server revision is refreshed", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(catalog(5));
+  await press("View tools");
+  expect(node.textContent).toContain("Server changed.");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  server = { ...server, revision: 5 };
+  await press("Reload settings");
+  await press("Share all tools with this space");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    revision: 5,
+    allowAllTools: true,
+    allowedTools: [],
+  });
+});
+function confirmation() {
+  return state.alert.mock.calls
+    .at(-1)?.[2]
+    .find((item: { style: string }) => item.style === "destructive").onPress;
+}
+it("only removes a server after confirmation", async () => {
+  await render({ serverId: "one" });
+  await press("Remove server");
+  expect(calls("mcp/servers/remove")).toHaveLength(0);
+  await act(async () => confirmation()());
+  expect(calls("mcp/servers/remove")[0]?.[1]).toEqual({ id: "one" });
+  expect(state.router.back).toHaveBeenCalledOnce();
+});
+async function switchAccount() {
+  await act(async () => {
+    state.generation++;
+    for (const callback of state.listeners) callback();
+  });
+}
+it("drops drafts and cannot use a pending confirmation after a Space change", async () => {
+  await render({ serverId: "one" });
+  await press("Remove server");
+  const remove = confirmation();
+  await switchAccount();
+  await act(async () => remove());
+  expect(node.textContent).not.toContain("Remove server");
+  expect(calls("mcp/servers/remove")).toHaveLength(0);
+});
+
+const sessionId = "mobile-a8e4121d-52e9-4e73-8565-19c165aba24a";
+const started = {
+  status: "authorization_required",
+  sessionId,
+  authorizationUrl: `https://auth.example.test/authorize?state=${sessionId}`,
+};
+const callback = {
+  type: "success",
+  url: `coginebot://mcp-oauth#state=${sessionId}&code=one%2Btime`,
+};
+it("completes browser authorization only in the issuing Space and refreshes the status", async () => {
+  await render({ serverId: "one" });
+  state.rpc
+    .mockResolvedValueOnce(started)
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce([{ ...server, oauthStatus: "connected" }]);
+  state.open.mockResolvedValue(callback);
+  await press("Connect OAuth");
+  expect(state.open).toHaveBeenCalledWith(started.authorizationUrl, "coginebot://mcp-oauth");
+  const [, input, options] = calls("mcp/oauth/complete")[0]!;
+  expect(input).toEqual({ sessionId, state: sessionId, code: "one+time" });
+  expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(calls("mcp/oauth/cancel")).toHaveLength(0);
+  expect(node.textContent).toContain("OAuth connected");
+  await press("Disconnect OAuth");
+  expect(calls("mcp/oauth/disconnect")).toHaveLength(0);
+  await act(async () => confirmation()());
+  expect(calls("mcp/oauth/disconnect")[0]?.[1]).toEqual({ serverId: "one" });
+  expect(node.textContent).toContain("Connect OAuth");
+});
+it.each([
+  [{ type: "cancel" }, "Authorization cancelled."],
+  [
+    { type: "success", url: "coginebot://mcp-oauth#state=other&code=example" },
+    "Authorization failed.",
+  ],
+  [
+    { type: "success", url: `coginebot://other#state=${sessionId}&code=example` },
+    "Authorization failed.",
+  ],
+  [
+    { type: "success", url: `coginebot://mcp-oauth#state=${sessionId}&error=cancelled` },
+    "Authorization cancelled.",
+  ],
+] as const)(
+  "abandons a cancelled or mismatched attempt without disconnecting the grant (%j)",
+  async (result, notice) => {
+    server = { ...server, oauthStatus: "reconnect" };
+    await render({ serverId: "one" });
+    state.rpc.mockResolvedValueOnce(started);
+    state.open.mockResolvedValue(result);
+    await press("Reconnect OAuth");
+    expect(node.textContent).toContain(notice);
+    expect(calls("mcp/oauth/cancel")[0]?.[1]).toEqual({ sessionId });
+    expect(calls("mcp/oauth/complete")).toHaveLength(0);
+    expect(calls("mcp/oauth/disconnect")).toHaveLength(0);
+    expect(node.textContent).toContain("Reconnect OAuth");
+  },
+);
+it("never opens an unsafe authorization URL or displays provider diagnostics", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce({ ...started, authorizationUrl: "file:///not-a-provider" });
+  await press("Connect OAuth");
+  expect(state.open).not.toHaveBeenCalled();
+  expect(calls("mcp/oauth/cancel")).toHaveLength(1);
+  state.rpc.mockRejectedValueOnce(new Error("private diagnostic"));
+  await press("Connect OAuth");
+  expect(node.textContent).not.toContain("private diagnostic");
+  expect(node.textContent).toContain("Authorization failed.");
+});
+it("checks unknown status and handles a server without OAuth", async () => {
+  server = { ...server, oauthStatus: "unknown", hasSecret: true };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Connection status unavailable.");
+  expect(node.textContent).not.toContain("Credential saved");
+  expect(node.textContent).not.toContain("No OAuth connection");
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  expect(node.textContent).not.toContain("Connect OAuth");
+  server = { ...server, oauthStatus: "none" };
+  await press("Check status");
+  state.rpc.mockResolvedValueOnce({ status: "authorization_not_requested" });
+  await press("Connect OAuth");
+  expect(node.textContent).toContain("This server did not request browser authorization.");
+  expect(state.open).not.toHaveBeenCalled();
+});
+it("keeps STDIO OAuth controls available after saving a policy-only response", async () => {
+  server = {
+    ...server,
+    transport: "stdio",
+    endpoint: null,
+    command: "catalog",
+    stdioOAuthConfigured: true,
+  };
+  await render({ serverId: "one" });
+  const response = { ...server, revision: 5 };
+  delete response.stdioOAuthConfigured;
+  state.rpc.mockResolvedValueOnce(response);
+  await press("Save tool access");
+  expect(node.textContent).toContain("Connect OAuth");
+  await press("Keep tool results whole");
+  expect(node.textContent).not.toContain("Tool access saved.");
+});
+it("allows a retry after the authority expires the attempt", async () => {
+  await render({ serverId: "one" });
+  state.rpc
+    .mockResolvedValueOnce(started)
+    .mockRejectedValueOnce(new Error("MCP OAuth session is invalid or expired"));
+  state.open.mockResolvedValue(callback);
+  await press("Connect OAuth");
+  expect(node.textContent).toContain("Authorization timed out.");
+  expect(node.textContent).toContain("Connect OAuth");
+});
+it("drops a callback after the account changes and cancels in the original context", async () => {
+  let finish!: (value: typeof callback) => void;
+  state.open.mockReturnValue(
+    new Promise<typeof callback>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(started);
+  await press("Connect OAuth");
+  expect(state.open).toHaveBeenCalledOnce();
+  await switchAccount();
+  await act(async () => finish(callback));
+  expect(calls("mcp/oauth/complete")).toHaveLength(0);
+  const [, input, options] = calls("mcp/oauth/cancel")[0]!;
+  expect(input).toEqual({ sessionId });
+  expect(options).toMatchObject({ requestContext: { headers: { "x-rakazo-space-id": "space" } } });
+  expect(node.textContent).not.toContain("Notes");
+});
+
+// Entry points that previously opened the server picker now push a detail screen.
+function checked(label: string) {
+  return [...node.querySelectorAll("button")]
+    .find((element) => element.textContent === label)
+    ?.getAttribute("aria-pressed");
+}
+it("retries MCP server identity after an initial failure instead of leaving Reload inert", async () => {
+  state.selection = null;
+  state.scope.mockRejectedValueOnce(new Error("Unavailable"));
+  await render();
+  expect(calls("mcp/servers/list")).toHaveLength(0);
+  await press("Retry");
+  expect(state.scope).toHaveBeenCalledTimes(2);
+  expect(node.textContent).toContain("Notes");
+});
+it.each([false, true])(
+  "opens the requested MCP server without granting tools after a first-load failure: %s",
+  async (firstLoadFails) => {
+    if (firstLoadFails) state.rpc.mockRejectedValueOnce(new Error("Unavailable"));
+    await render({ serverId: "one" });
+    if (firstLoadFails) await press("Retry");
+    expect(checked("Share all tools with this space")).toBe("false");
+    expect(calls("mcp/servers/list")).toHaveLength(1);
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  },
+);
+it("keeps the selected MCP server visible while saving the exact reviewed revision", async () => {
+  await render({ serverId: "one" });
+  let finish!: (s: McpServer) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise<McpServer>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({
+    id: "one",
+    revision: 4,
+    allowAllTools: false,
+    allowedTools: [],
+    verbatimResults: false,
+  });
+  expect(node.textContent).toContain("example.test");
+  expect(node.textContent).not.toContain("No MCP servers yet.");
+  await act(async () => finish({ ...server, revision: 5 }));
+  expect(node.textContent).toContain("Tool access saved.");
+});
+it.each([false, true])(
+  "edits the native whole-result preference from %s only on explicit Save without changing tool access",
+  async (whole) => {
+    server = { ...server, allowedTools: ["lookup"], verbatimResults: whole };
+    await render({ serverId: "one" });
+    expect(checked("Keep tool results whole")).toBe(String(whole));
+    await press("Keep tool results whole");
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+    expect(checked("Share all tools with this space")).toBe("false");
+    await press("Save tool access");
+    expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({
+      id: "one",
+      revision: 4,
+      allowAllTools: false,
+      allowedTools: ["lookup"],
+      verbatimResults: !whole,
+    });
+    expect(checked("Keep tool results whole")).toBe(String(!whole));
+    expect(node.textContent).toContain("Tool access saved.");
+  },
+);
+it("discards a native whole-result draft when its editor is closed", async () => {
+  await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  expect(checked("Keep tool results whole")).toBe("true");
+  await render();
+  await render({ serverId: "one" });
+  expect(checked("Keep tool results whole")).toBe("false");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+it("keeps the native whole-result draft when its reviewed revision is rejected", async () => {
+  await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  state.rpc.mockRejectedValueOnce(
+    Object.assign(new Error("Server changed; reload settings"), { status: 409 }),
+  );
+  await press("Save tool access");
+  expect(node.textContent).toContain("Server changed.");
+  expect(node.textContent).not.toContain("Tool access saved.");
+  expect(checked("Keep tool results whole")).toBe("true");
+});
+it("ignores a late native preference save response after the actor scope changes", async () => {
+  await render({ serverId: "one" });
+  let finish!: (s: McpServer) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise<McpServer>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  await switchAccount();
+  await act(async () => finish({ ...server, revision: 5 }));
+  expect(node.textContent).not.toContain("Tool access saved.");
+  expect(node.textContent).not.toContain("example.test");
+});
+it("surfaces paused server guidance on mobile and lets the user disable it cleanly", async () => {
+  server = { ...server, allowServerGuidance: true, guidanceChanged: true };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Server instructions or workflows changed");
+  await press("Allow server instructions & workflows");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    allowServerGuidance: false,
+    approvedGuidanceHash: null,
+  });
+  expect(node.textContent).toContain("Tool access saved.");
+});

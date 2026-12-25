@@ -710,6 +710,48 @@ export const DE_MESSAGES: Record<string, string> = {
   "Could not load MCP servers": "MCP-Server konnten nicht geladen werden",
   "Choose a server": "Server auswählen",
   "MCP server": "MCP-Server",
+  "Uninstall the plugin to remove its servers.":
+    "Deinstalliere das Plugin, um seine Server zu entfernen.",
+  "This server did not request browser authorization.":
+    "Dieser Server hat keine Browserautorisierung angefordert.",
+  "Disconnect OAuth before authorizing again.":
+    "Trenne OAuth, bevor du die Verbindung erneut autorisierst.",
+  "Authorization cancelled.": "Autorisierung abgebrochen.",
+  "Authorization failed. Try again.": "Autorisierung fehlgeschlagen. Versuche es erneut.",
+  "Remove server?": "Server entfernen?",
+  "Disconnect OAuth?": "OAuth trennen?",
+  "Could not remove MCP server": "MCP-Server konnte nicht entfernt werden",
+  "Add server": "Server hinzufügen",
+  "Connect OAuth": "OAuth verbinden",
+  "Reconnect OAuth": "OAuth erneut verbinden",
+  "Disconnect OAuth": "OAuth trennen",
+  "Remove server": "Server entfernen",
+  "An MCP server with this name already exists.":
+    "Ein MCP-Server mit diesem Namen ist bereits vorhanden.",
+  "You don't have permission to add this server.": "Du darfst diesen Server nicht hinzufügen.",
+  "STDIO is disabled on this instance.": "STDIO ist auf dieser Instanz deaktiviert.",
+  "This command isn't allowed on this instance.":
+    "Dieser Befehl ist auf dieser Instanz nicht zulässig.",
+  "Could not add MCP server": "MCP-Server konnte nicht hinzugefügt werden",
+  "Add a server name.": "Gib einen Servernamen ein.",
+  "Add a stdio command.": "Gib einen STDIO-Befehl ein.",
+  "Enter a valid server URL.": "Gib eine gültige Server-URL ein.",
+  "Enter a credential or choose no authentication.":
+    "Gib Zugangsdaten ein oder wähle „Keine Authentifizierung“.",
+  "Check the header name and value.": "Prüfe Namen und Wert des Headers.",
+  "Check the server settings.": "Prüfe die Servereinstellungen.",
+  "Commands run on the connected instance.":
+    "Befehle werden auf der verbundenen Instanz ausgeführt.",
+  "Server name": "Servername",
+  Transport: "Transport",
+  Arguments: "Argumente",
+  Authentication: "Authentifizierung",
+  Header: "Header",
+  "Access token": "Zugriffstoken",
+  "View tools": "Tools anzeigen",
+  "Requires approval": "Freigabe erforderlich",
+  "Enter tool names": "Toolnamen eingeben",
+  "Add MCP tool source": "MCP-Toolquelle hinzufügen",
   "MCP servers": "MCP-Server",
   "Disconnect did not complete. Review the remaining accounts before trying again.":
     "Trennen nicht abgeschlossen. Verbleibende Konten vor erneutem Versuch prüfen.",
