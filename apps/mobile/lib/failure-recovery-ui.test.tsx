@@ -2,7 +2,7 @@
 
 import type { RoutineHistory } from "@rakazo/contracts";
 import type { ReactNode } from "react";
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +18,10 @@ vi.mock("react-native", () => ({
   Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) =>
     createElement("span", { role: accessibilityRole }, children),
 }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: state.push }) }));
+vi.mock("expo-router", () => ({
+  useRouter: () => ({ push: state.push }),
+  useFocusEffect: (effect: () => undefined | (() => void)) => useEffect(effect, [effect]),
+}));
 vi.mock("./api", () => ({ rpc: state.rpc }));
 vi.mock("./mobile-scope", () => ({ isMobileScopeCurrent: () => state.current }));
 vi.mock("./space-request-context", () => ({
@@ -203,6 +206,36 @@ it("pages history without duplicating rows or inventing links for silent runs", 
     pathname: "/thread",
     params: { groupId: "group-b", messageId: "message-b" },
   });
+});
+
+it("refreshes a running result and stops reading when it completes", async () => {
+  vi.useFakeTimers();
+  try {
+    state.rpc
+      .mockResolvedValueOnce({ runs: [row("a", { status: "running" })], nextCursor: null })
+      .mockResolvedValueOnce({
+        runs: [row("a", { status: "completed", messageId: "result" })],
+        nextCursor: null,
+      });
+    await render(
+      <RoutineRunHistory
+        routineId="routine-a"
+        owner={owner}
+        spaceId="space-a"
+        isCurrent={() => true}
+      />,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(container.textContent).toContain("View chat");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("aborts a closed history read and ignores its late response", async () => {

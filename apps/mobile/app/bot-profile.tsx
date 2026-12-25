@@ -442,6 +442,20 @@ function Profile({
       ) : null}
       {bot && !member ? (
         <SettingsGroup label={t("Routines")}>
+          {!readOnly ? (
+            <SettingsRow
+              accessibilityRole="button"
+              title={t("New routine")}
+              chevron="right"
+              onPress={() => {
+                if (current())
+                  router.push({
+                    pathname: "/routine-edit",
+                    params: { botId, spaceId: bot.spaceId },
+                  });
+              }}
+            />
+          ) : null}
           {routinesError ? (
             <SettingsRow
               accessibilityRole="button"

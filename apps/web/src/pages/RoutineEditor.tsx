@@ -1,6 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
+import type { NativeRoutineTriggerDraft } from "@rakazo/core";
 import {
   type CronFreq,
   type CronPreset,
@@ -9,6 +10,8 @@ import {
   cronFromPreset,
   defaultCronPreset,
   defaultRoutineDateTimeLocal,
+  draftFromNativeRoutineTrigger,
+  emptyNativeRoutineTriggerDraft,
   formatCron,
   formatRoutineTime,
   isOneShotRoutineCrons,
@@ -49,11 +52,6 @@ import { rpc } from "../lib/rpc";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
 import { RoutineRunHistory } from "./RoutineRunHistory";
 import { RoutineSchedule } from "./RoutineSchedule";
-import type { NativeRoutineTriggerDraft } from "./routine-native-events";
-import {
-  draftFromNativeRoutineTrigger,
-  emptyNativeRoutineTriggerDraft,
-} from "./routine-native-events";
 
 export function routineNeedsOneShotArm(
   routine: Pick<Routine, "nextRunAt" | "lastRunAt">,
