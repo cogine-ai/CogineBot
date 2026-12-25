@@ -205,85 +205,125 @@ describe("mid-flight T3 progress signals", () => {
     expect(afterCooldown.nextState?.pendingCommits).toHaveLength(0);
   });
 
-  it("emits periodic_progress after 10m of substantial work without commits, and stays silent on trivial activity or terminal status", () => {
+  it("stays silent by default during long compilations without commits, and supports opt-in periodic_progress", () => {
     const start = new Date("2026-12-22T10:00:00.000Z");
 
-    // 5 minutes with 4 file edits -> below 10m interval, no signal yet.
-    const tick1 = evaluateMidFlightT3Progress(null, {
-      runId: "run-periodic",
-      t3ThreadId: "t3-periodic",
-      title: "Refactor engine",
+    // 12 minutes of active Rust compilation + commentary messages without git commits -> silent by default!
+    const defaultCompile = evaluateMidFlightT3Progress(null, {
+      runId: "run-compile",
+      t3ThreadId: "t3-compile",
+      title: "Workspace CI diagnosis",
       status: "running",
-      now: new Date(start.getTime() + 5 * 60_000),
+      now: new Date(start.getTime() + 12 * 60_000),
       runStartedAt: start,
-      lastPosition: 10,
-      lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
+      lastPosition: 14,
+      lastUpdatedAt: new Date(start.getTime() + 12 * 60_000),
       commits: [],
-      assistantMessages: [],
-      completedTestCommands: [],
-      fileChangePositions: [3, 4],
-      recentFiles: ["src/a.ts", "src/b.ts"],
-      completedCommandPositions: [],
+      assistantMessages: [
+        { position: 9, excerpt: "Checking Rust 1.100.0 clippy diagnostics now", updatedAt: null },
+      ],
+      completedTestCommands: [
+        { position: 12, command: "cargo test", excerpt: "18 passed", updatedAt: null },
+      ],
+      fileChangePositions: [3, 4, 11],
+      recentFiles: ["src/lib.rs", "tests/cli_csv.rs"],
+      completedCommandPositions: [12],
     });
+    expect(defaultCompile.signal).toBeNull();
+
+    // 5 minutes with 4 file edits (opt-in periodic) -> below 10m interval, no signal yet.
+    const optInPeriodic = { emitPeriodicCheckpoints: true };
+    const tick1 = evaluateMidFlightT3Progress(
+      null,
+      {
+        runId: "run-periodic",
+        t3ThreadId: "t3-periodic",
+        title: "Refactor engine",
+        status: "running",
+        now: new Date(start.getTime() + 5 * 60_000),
+        runStartedAt: start,
+        lastPosition: 10,
+        lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
+        commits: [],
+        assistantMessages: [],
+        completedTestCommands: [],
+        fileChangePositions: [3, 4],
+        recentFiles: ["src/a.ts", "src/b.ts"],
+        completedCommandPositions: [],
+      },
+      optInPeriodic,
+    );
     expect(tick1.signal).toBeNull();
 
     // 10m00s with only 2 total edits and 0 tests -> below threshold (3), stays silent.
-    const trivial = evaluateMidFlightT3Progress(tick1.nextState, {
-      runId: "run-periodic",
-      t3ThreadId: "t3-periodic",
-      title: "Refactor engine",
-      status: "running",
-      now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs),
-      runStartedAt: start,
-      lastPosition: 10,
-      lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
-      commits: [],
-      assistantMessages: [],
-      completedTestCommands: [],
-      fileChangePositions: [3, 4],
-      recentFiles: ["src/a.ts", "src/b.ts"],
-      completedCommandPositions: [],
-    });
+    const trivial = evaluateMidFlightT3Progress(
+      tick1.nextState,
+      {
+        runId: "run-periodic",
+        t3ThreadId: "t3-periodic",
+        title: "Refactor engine",
+        status: "running",
+        now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs),
+        runStartedAt: start,
+        lastPosition: 10,
+        lastUpdatedAt: new Date(start.getTime() + 5 * 60_000),
+        commits: [],
+        assistantMessages: [],
+        completedTestCommands: [],
+        fileChangePositions: [3, 4],
+        recentFiles: ["src/a.ts", "src/b.ts"],
+        completedCommandPositions: [],
+      },
+      optInPeriodic,
+    );
     expect(trivial.signal).toBeNull();
 
-    // 1 more file edit + passing test at 10m30s -> emits periodic_progress.
-    const checkpoint = evaluateMidFlightT3Progress(trivial.nextState, {
-      runId: "run-periodic",
-      t3ThreadId: "t3-periodic",
-      title: "Refactor engine",
-      status: "running",
-      now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs + 30_000),
-      runStartedAt: start,
-      lastPosition: 12,
-      lastUpdatedAt: new Date(start.getTime() + 10 * 60_000 + 25_000),
-      commits: [],
-      assistantMessages: [],
-      completedTestCommands: [
-        { position: 12, command: "pnpm test", excerpt: "40 passed", updatedAt: null },
-      ],
-      fileChangePositions: [11],
-      recentFiles: ["src/c.ts"],
-      completedCommandPositions: [12],
-    });
+    // 1 more file edit + passing test at 10m30s -> emits periodic_progress when opted in.
+    const checkpoint = evaluateMidFlightT3Progress(
+      trivial.nextState,
+      {
+        runId: "run-periodic",
+        t3ThreadId: "t3-periodic",
+        title: "Refactor engine",
+        status: "running",
+        now: new Date(start.getTime() + DEFAULT_T3_PROGRESS_POLICY.periodicIntervalMs + 30_000),
+        runStartedAt: start,
+        lastPosition: 12,
+        lastUpdatedAt: new Date(start.getTime() + 10 * 60_000 + 25_000),
+        commits: [],
+        assistantMessages: [],
+        completedTestCommands: [
+          { position: 12, command: "pnpm test", excerpt: "40 passed", updatedAt: null },
+        ],
+        fileChangePositions: [11],
+        recentFiles: ["src/c.ts"],
+        completedCommandPositions: [12],
+      },
+      optInPeriodic,
+    );
     expect(checkpoint.signal?.reason).toBe("periodic_progress");
     expect(checkpoint.signal?.summary).toContain("3 file edits");
     expect(checkpoint.signal?.summary).toContain("pnpm test");
 
     // Terminal status clears state.
-    const done = evaluateMidFlightT3Progress(checkpoint.nextState, {
-      runId: "run-periodic",
-      t3ThreadId: "t3-periodic",
-      status: "completed",
-      now: new Date(start.getTime() + 15 * 60_000),
-      lastPosition: 13,
-      lastUpdatedAt: null,
-      commits: [],
-      assistantMessages: [],
-      completedTestCommands: [],
-      fileChangePositions: [],
-      recentFiles: [],
-      completedCommandPositions: [],
-    });
+    const done = evaluateMidFlightT3Progress(
+      checkpoint.nextState,
+      {
+        runId: "run-periodic",
+        t3ThreadId: "t3-periodic",
+        status: "completed",
+        now: new Date(start.getTime() + 15 * 60_000),
+        lastPosition: 13,
+        lastUpdatedAt: null,
+        commits: [],
+        assistantMessages: [],
+        completedTestCommands: [],
+        fileChangePositions: [],
+        recentFiles: [],
+        completedCommandPositions: [],
+      },
+      optInPeriodic,
+    );
     expect(done).toEqual({ nextState: null, signal: null });
   });
 
@@ -543,23 +583,27 @@ describe("mid-flight T3 progress signals", () => {
     expect(terminalSnap).toBeNull();
 
     // 3. Running commit at pos 5 while assistant_message at pos 6 completes first:
-    // reporting pos 6 must NOT drop pos 5 when it finishes after cooldown.
-    const step1 = evaluateMidFlightT3Progress(null, {
-      runId: "run-ooo",
-      t3ThreadId: "t3-ooo",
-      title: "Out of order",
-      status: "running",
-      now: new Date(t0.getTime() + 2 * 60_000),
-      runStartedAt: t0,
-      lastPosition: 6,
-      lastUpdatedAt: new Date(t0.getTime() + 2 * 60_000),
-      commits: [],
-      assistantMessages: [{ position: 6, excerpt: "Finishing commit now", updatedAt: null }],
-      completedTestCommands: [],
-      fileChangePositions: [4],
-      recentFiles: ["src/x.ts"],
-      completedCommandPositions: [],
-    });
+    // reporting pos 6 (when commentary updates are opted in) must NOT drop pos 5 when it finishes after cooldown.
+    const step1 = evaluateMidFlightT3Progress(
+      null,
+      {
+        runId: "run-ooo",
+        t3ThreadId: "t3-ooo",
+        title: "Out of order",
+        status: "running",
+        now: new Date(t0.getTime() + 2 * 60_000),
+        runStartedAt: t0,
+        lastPosition: 6,
+        lastUpdatedAt: new Date(t0.getTime() + 2 * 60_000),
+        commits: [],
+        assistantMessages: [{ position: 6, excerpt: "Finishing commit now", updatedAt: null }],
+        completedTestCommands: [],
+        fileChangePositions: [4],
+        recentFiles: ["src/x.ts"],
+        completedCommandPositions: [],
+      },
+      { emitCommentaryUpdates: true },
+    );
     expect(step1.signal?.reason).toBe("milestone_message");
 
     // 3m05s later, pos 5 completes (below pos 6) -> still detected and reported!

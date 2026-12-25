@@ -25,6 +25,7 @@ import {
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
+  createHoldingPullRequestSignalReconciler,
   createHoldingTimerPrecheck,
   createJobReconciler,
   createMessagingContextLoader,
@@ -388,6 +389,7 @@ async function main() {
       },
     );
   const holdingBeforeTimerWake = createHoldingTimerPrecheck();
+  const reconcileHoldingPullRequests = createHoldingPullRequestSignalReconciler({ prisma, jobs });
   const jobHandlers = createBackgroundJobHandlers({
     nativeEvents,
     executor,
@@ -446,6 +448,9 @@ async function main() {
         notifications,
         beforeTimerWake: holdingBeforeTimerWake,
       });
+    },
+    reconcileHoldingPullRequests: async () => {
+      await reconcileHoldingPullRequests();
     },
     reconcileSignalPools: async () => {
       await reconcilePendingSignals({ prisma, jobs });
