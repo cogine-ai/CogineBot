@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { NotificationProvider } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isMessagingChannelRun } from "@rakazo/core";
@@ -13,6 +14,17 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
+import { executeVerificationRoundTransition } from "./work-pool-merge-gate.js";
+import {
+  computeVerificationMergeDecision,
+  isPrivilegedWorkPoolRole,
+  parseStoredVerdictFindings,
+  parseWorkPoolOwners,
+  resolveParallelVerifyRoleForIdentity,
+  sanitizeVerdictFindings,
+  sanitizeVerdictText,
+  WorkPoolSubmitVerdictArgsSchema,
+} from "./work-pool-parallel.js";
 import type { WorkPoolItem, WorkPoolProvider } from "./work-pool-provider.js";
 import {
   pullRequestTarget,
@@ -52,9 +64,16 @@ export type WorkPoolToolsDeps = {
   provider: WorkPoolProvider;
   prisma: PrismaClient;
   events: Pick<ThreadEvents, "notify">;
+  notifications?: NotificationProvider;
 };
 
-export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsDeps) {
+export function createWorkPoolTools({
+  config,
+  provider,
+  prisma,
+  events,
+  notifications,
+}: WorkPoolToolsDeps) {
   const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
   const logger = getLogger();
   const checkoutFor = (item: WorkPoolItem) =>
@@ -454,6 +473,9 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
     bindingId?: string,
     stopping?: AbortSignal,
   ) {
+    if (name === "work_pool_submit_verdict") {
+      return await submitVerdict(run, args, bindingId, stopping);
+    }
     const standaloneComment = name === "work_pool_comment";
     const budget = standaloneComment ? COMMENT_TOOL_MS : TOOL_MS;
     let reservedComment = false;
@@ -492,7 +514,17 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             : undefined);
         if (bindingId && !assigned)
           return { error: "This T3 wake no longer has a board assignment" };
-        const itemId = requested || assigned?.itemId;
+        const boundRun =
+          !requested && !assigned
+            ? await tx.run.findFirst({
+                where: { id: run.id, spaceId: run.spaceId },
+                select: { workPoolPoolId: true, workPoolItemId: true },
+              })
+            : null;
+        const itemId =
+          requested ||
+          assigned?.itemId ||
+          (boundRun?.workPoolPoolId === poolId ? (boundRun.workPoolItemId ?? "") : "");
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
         if (name === "work_pool_read") {
           const item = await provider.read(itemId, signal);
@@ -503,7 +535,29 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             itemId: item.id,
             limit: 20,
           });
-          return { ...facts(item), decisions };
+          const verifyStages = new Set(
+            [config.stages.parallelVerify, config.stages.review, config.stages.testing].filter(
+              (stage): stage is string => Boolean(stage),
+            ),
+          );
+          const linkedPr =
+            provider.readLinkedPullRequest && verifyStages.has(item.stage)
+              ? await provider.readLinkedPullRequest(item.id, undefined, signal).catch(() => null)
+              : null;
+          return {
+            ...facts(item),
+            decisions,
+            ...(linkedPr && {
+              linkedPullRequest: {
+                number: linkedPr.number,
+                url: linkedPr.url,
+                state: linkedPr.state,
+                isDraft: linkedPr.isDraft,
+                headSha: linkedPr.headSha,
+                statusCheckState: linkedPr.statusCheckState,
+              },
+            }),
+          };
         }
         const entry = assigned?.itemId === itemId ? assigned : undefined;
         const check = async (store: Prisma.TransactionClient) => {
@@ -798,6 +852,494 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         status: "needs_verification",
       };
     }
+  }
+
+  async function submitVerdict(
+    run: WorkPoolRun,
+    args: Record<string, unknown>,
+    bindingId?: string,
+    stopping?: AbortSignal,
+  ) {
+    const parsedArgs = WorkPoolSubmitVerdictArgsSchema.safeParse(args);
+    if (!parsedArgs.success) {
+      const issue = parsedArgs.error.issues[0];
+      return {
+        error: issue
+          ? `Invalid verdict input (${issue.path.join(".") || "args"}): ${issue.message}`
+          : "Invalid verdict input.",
+      };
+    }
+    if (!provider.readLinkedPullRequest) {
+      return {
+        error: "Structured pull request verdicts are not supported by this work pool provider.",
+      };
+    }
+
+    const summary = sanitizeVerdictText(parsedArgs.data.summary, 2000);
+    if (!summary) return { error: "Provide a non-empty summary for your verdict." };
+    const findings = sanitizeVerdictFindings(parsedArgs.data.findings);
+
+    const auth = await runAsSystem("authorize work pool verdict submission", async () => {
+      const actor = await authorizedBoardRun(prisma, run);
+      if (!actor) return { error: "This run has no work pool access" } as const;
+      if (await isSupersededT3Wake(prisma, run, actor.current, bindingId)) {
+        return { error: "A newer T3 wake is handling this work pool item" } as const;
+      }
+      const role = resolveParallelVerifyRoleForIdentity(config, {
+        botId: run.botId,
+        botName: actor.botName,
+      });
+      if (!role) {
+        return {
+          error: "This bot is not configured as a review or testing verifier for this work pool.",
+        } as const;
+      }
+      const activeBots = await prisma.bot.findMany({
+        where: { spaceId: config.spaceId, archivedAt: null },
+        select: { id: true, name: true },
+      });
+      if (!config.parallelVerifyRoleBotIds) {
+        const matchingBots = activeBots.filter((bot) => bot.name === actor.botName);
+        if (matchingBots.length !== 1 || matchingBots[0]!.id !== run.botId) {
+          return {
+            error:
+              "Verifier role name is ambiguous in this space; rename duplicate active bots before submitting a verdict.",
+          } as const;
+        }
+        const membership = await prisma.spaceMember.findUnique({
+          where: { spaceId_userId: { spaceId: config.spaceId, userId: run.userId } },
+          select: { role: true, member: { select: { role: true } } },
+        });
+        if (
+          !membership ||
+          (!isPrivilegedWorkPoolRole(membership.role) &&
+            !isPrivilegedWorkPoolRole(membership.member.role))
+        ) {
+          return {
+            error:
+              "Name-based verifier roles require an owner or admin bot; bind parallelVerifyRoleBotIds to authorize a specific bot ID.",
+          } as const;
+        }
+      }
+      const knownBotNames = new Set(activeBots.map((bot) => bot.name));
+      const requested = parsedArgs.data.itemId?.trim() ?? "";
+      const assigned =
+        !requested || bindingId || run.trigger === WORK_POOL_TRIGGER
+          ? await assignment(prisma, run, bindingId, actor)
+          : undefined;
+      if (bindingId && !assigned) {
+        return { error: "This T3 wake no longer has a board assignment" } as const;
+      }
+      const boundRun =
+        !requested && !assigned
+          ? await prisma.run.findFirst({
+              where: { id: run.id, spaceId: run.spaceId },
+              select: { workPoolPoolId: true, workPoolItemId: true },
+            })
+          : null;
+      const itemId =
+        requested ||
+        assigned?.itemId ||
+        (boundRun?.workPoolPoolId === poolId ? (boundRun.workPoolItemId ?? "") : "");
+      if (!itemId) return { error: "Provide itemId from work_pool_list" } as const;
+      const initialRound = await prisma.workPoolVerificationRound.findFirst({
+        where: { spaceId: run.spaceId, poolId, itemId },
+        orderBy: { roundNumber: "desc" },
+        select: { id: true, headSha: true, transitionStatus: true },
+      });
+      return { actor, role, itemId, knownBotNames, initialRound } as const;
+    });
+    if ("error" in auth) return auth;
+
+    // Fetch live board card & authenticated linked PR head OUTSIDE any DB lock/transaction.
+    const timeout = AbortSignal.timeout(COMMENT_TOOL_MS);
+    const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
+    let item: WorkPoolItem | null;
+    let pr: Awaited<ReturnType<NonNullable<WorkPoolProvider["readLinkedPullRequest"]>>>;
+    try {
+      item = await provider.read(auth.itemId, signal);
+      if (!item) return { error: "This work pool item is unavailable" };
+      const verifyStages = new Set(
+        [config.stages.parallelVerify, config.stages.review, config.stages.testing].filter(
+          (stage): stage is string => Boolean(stage),
+        ),
+      );
+      if (!verifyStages.has(item.stage)) {
+        return {
+          error: `Work pool item is in stage "${item.stage}", not an active verification stage.`,
+        };
+      }
+      const inParallelVerify = Boolean(
+        config.stages.parallelVerify && item.stage === config.stages.parallelVerify,
+      );
+      const liveOwners = parseWorkPoolOwners(item.owner, auth.knownBotNames);
+      if (!inParallelVerify && !liveOwners.includes(auth.actor.botName)) {
+        return {
+          error: "This bot is not currently assigned to verify this work pool item on the board.",
+        };
+      }
+      pr = await provider.readLinkedPullRequest(item.id, parsedArgs.data.pullRequest, signal);
+    } catch (error) {
+      if (error instanceof WorkPoolCommentTargetInvalid) return { error: error.message };
+      if (error instanceof WorkPoolPlacementChanged) {
+        return { error: "The work pool item is no longer available on the board." };
+      }
+      if (error instanceof WorkPoolCooldown) {
+        return {
+          error: "GitHub is rate limiting work pool requests. Try after the rate limit resets.",
+          status: "rate_limited",
+          retryAfterSeconds: Math.max(0, Math.ceil((error.retryAt - Date.now()) / 1000)),
+        };
+      }
+      logger.warn("Work pool verdict preflight failed", {
+        "run.id": run.id,
+        tool: "work_pool_submit_verdict",
+        outcome: diagnostic(error),
+      });
+      return { error: "Could not read the linked pull request for this work pool item." };
+    }
+
+    if (pr.state !== "OPEN") {
+      return {
+        error: `Pull request #${pr.number} is ${pr.state}, not OPEN. Cannot record a verification verdict.`,
+      };
+    }
+    const inspectedSha = parsedArgs.data.headSha.toLowerCase();
+    const liveSha = pr.headSha.toLowerCase();
+    if (inspectedSha !== liveSha) {
+      return {
+        error: `Pull request #${pr.number} head moved from ${inspectedSha} to ${liveSha}; inspect the latest commit before submitting your verdict.`,
+        status: "head_changed",
+        currentHeadSha: liveSha,
+      };
+    }
+    if (pr.isDraft && parsedArgs.data.verdict === "pass") {
+      return {
+        error: `Pull request #${pr.number} is still a draft. Cannot record a pass verdict on a draft pull request.`,
+      };
+    }
+
+    // Short pure-DB transaction under item-scoped advisory lock (never holds lock across network I/O).
+    const recorded = await runAsSystem("record work pool verification verdict", () =>
+      prisma.$transaction(async (tx) => {
+        const rechecked = await authorizedBoardRun(tx, run);
+        if (!rechecked) return { error: "This run has no work pool access" } as const;
+        if (
+          rechecked.botName !== auth.actor.botName ||
+          resolveParallelVerifyRoleForIdentity(config, {
+            botId: run.botId,
+            botName: rechecked.botName,
+          }) !== auth.role
+        ) {
+          return { error: "Bot verifier identity changed during verdict submission." } as const;
+        }
+        if (!config.parallelVerifyRoleBotIds) {
+          const matchingBotCount = await tx.bot.count({
+            where: { spaceId: config.spaceId, name: rechecked.botName, archivedAt: null },
+          });
+          if (matchingBotCount !== 1) {
+            return {
+              error:
+                "Verifier role name is ambiguous in this space; rename duplicate active bots before submitting a verdict.",
+            } as const;
+          }
+          const membership = await tx.spaceMember.findUnique({
+            where: { spaceId_userId: { spaceId: config.spaceId, userId: run.userId } },
+            select: { role: true, member: { select: { role: true } } },
+          });
+          if (
+            !membership ||
+            (!isPrivilegedWorkPoolRole(membership.role) &&
+              !isPrivilegedWorkPoolRole(membership.member.role))
+          ) {
+            return {
+              error:
+                "Name-based verifier roles require an owner or admin bot; bind parallelVerifyRoleBotIds to authorize a specific bot ID.",
+            } as const;
+          }
+        }
+        if (await isSupersededT3Wake(tx, run, rechecked.current, bindingId)) {
+          return { error: "A newer T3 wake is handling this work pool item" } as const;
+        }
+        if (bindingId && !(await assignment(tx, run, bindingId, rechecked))) {
+          return { error: "This T3 wake no longer has a board assignment" } as const;
+        }
+
+        const lockKey = `work-pool-item:${run.spaceId}:${poolId}:${item!.id}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+
+        const latestRound = await tx.workPoolVerificationRound.findFirst({
+          where: { spaceId: run.spaceId, poolId, itemId: item!.id },
+          orderBy: { roundNumber: "desc" },
+        });
+        if (
+          latestRound &&
+          (latestRound.transitionStatus === "pending" ||
+            latestRound.transitionStatus === "comment_posted" ||
+            latestRound.transitionStatus === "stage_updated")
+        ) {
+          return {
+            error:
+              "A verification round transition is already in progress for this item; retry shortly.",
+            status: "retryable",
+          } as const;
+        }
+        if (
+          latestRound &&
+          latestRound.transitionStatus !== "none" &&
+          (!auth.initialRound ||
+            latestRound.id !== auth.initialRound.id ||
+            latestRound.transitionStatus !== auth.initialRound.transitionStatus)
+        ) {
+          return {
+            error:
+              "A verification round completed or changed while verifying; re-read the board card and retry if verification is still needed.",
+            status: "retryable",
+          } as const;
+        }
+
+        const activeRound =
+          latestRound && latestRound.transitionStatus === "none" ? latestRound : null;
+        if (
+          activeRound &&
+          ((activeRound.prNumber !== null && activeRound.prNumber !== pr.number) ||
+            (activeRound.prUrl && activeRound.prUrl !== pr.url))
+        ) {
+          return {
+            error: `Active verification round ${activeRound.roundNumber} is bound to pull request #${activeRound.prNumber}; cannot mix verdicts from pull request #${pr.number} in the same round.`,
+          };
+        }
+        if (activeRound && activeRound.headSha !== pr.headSha) {
+          const movedConcurrently =
+            !auth.initialRound ||
+            auth.initialRound.id !== activeRound.id ||
+            auth.initialRound.headSha !== activeRound.headSha;
+          if (movedConcurrently) {
+            return {
+              error:
+                "Pull request head changed concurrently while verifying; re-read the PR and retry on the latest head.",
+              status: "retryable",
+            } as const;
+          }
+          const supersededVerdict = await tx.workPoolRoleVerdict.findFirst({
+            where: { roundId: activeRound.id, headSha: pr.headSha },
+            select: { id: true },
+          });
+          if (supersededVerdict) {
+            return {
+              error:
+                "Pull request head has already moved past this commit; re-read the PR and re-verify the latest head.",
+            } as const;
+          }
+        }
+
+        const mirroredState = await tx.workPoolItemState.findUnique({
+          where: {
+            spaceId_poolId_itemId: {
+              spaceId: run.spaceId,
+              poolId,
+              itemId: item!.id,
+            },
+          },
+          select: { lastDevelopmentOwner: true },
+        });
+        const devOwner =
+          mirroredState?.lastDevelopmentOwner ??
+          latestRound?.lastDevelopmentOwner ??
+          config.bots?.development ??
+          null;
+
+        const round = activeRound
+          ? await tx.workPoolVerificationRound.update({
+              where: { id: activeRound.id },
+              data: {
+                prNumber: pr.number,
+                prUrl: pr.url,
+                headSha: pr.headSha,
+                ...(devOwner && !activeRound.lastDevelopmentOwner
+                  ? { lastDevelopmentOwner: devOwner }
+                  : {}),
+                updatedAt: new Date(),
+              },
+            })
+          : await tx.workPoolVerificationRound.create({
+              data: {
+                spaceId: run.spaceId,
+                poolId,
+                itemId: item!.id,
+                roundNumber: (latestRound?.roundNumber ?? 0) + 1,
+                prNumber: pr.number,
+                prUrl: pr.url,
+                headSha: pr.headSha,
+                lastDevelopmentOwner: devOwner,
+              },
+            });
+
+        await tx.workPoolRoleVerdict.upsert({
+          where: {
+            roundId_headSha_role: {
+              roundId: round.id,
+              headSha: pr.headSha,
+              role: auth.role,
+            },
+          },
+          create: {
+            roundId: round.id,
+            spaceId: run.spaceId,
+            poolId,
+            itemId: item!.id,
+            headSha: pr.headSha,
+            role: auth.role,
+            botId: run.botId,
+            botName: auth.actor.botName,
+            runId: run.id,
+            verdict: parsedArgs.data.verdict,
+            summary,
+            findings,
+          },
+          update: {
+            botId: run.botId,
+            botName: auth.actor.botName,
+            runId: run.id,
+            verdict: parsedArgs.data.verdict,
+            summary,
+            findings,
+            updatedAt: new Date(),
+          },
+        });
+
+        const sameHeadVerdicts = await tx.workPoolRoleVerdict.findMany({
+          where: { roundId: round.id, headSha: pr.headSha },
+          select: { role: true, verdict: true, botName: true, summary: true, findings: true },
+        });
+        const reviewRow = sameHeadVerdicts.find((row) => row.role === "review") ?? null;
+        const testingRow = sameHeadVerdicts.find((row) => row.role === "testing") ?? null;
+        const peer = auth.role === "review" ? testingRow : reviewRow;
+
+        let scheduledTransition:
+          | {
+              roundId: string;
+              outcome: string;
+              targetStage: string;
+              targetOwner: string | null;
+            }
+          | undefined;
+
+        if (reviewRow && testingRow && round.transitionStatus === "none") {
+          const completedReworkRounds = await tx.workPoolVerificationRound.count({
+            where: {
+              spaceId: run.spaceId,
+              poolId,
+              itemId: item!.id,
+              transitionStatus: "completed",
+              transitionTargetStage: config.stages.development,
+            },
+          });
+          const effectiveRoundNumber = completedReworkRounds + 1;
+          const decision = computeVerificationMergeDecision({
+            poolId,
+            itemId: item!.id,
+            roundNumber: effectiveRoundNumber,
+            commentRoundKey: round.id,
+            maxRounds: config.parallelVerifyMaxRounds,
+            prNumber: pr.number,
+            prUrl: pr.url,
+            headSha: pr.headSha,
+            review: {
+              role: "review",
+              verdict: reviewRow.verdict,
+              botName: reviewRow.botName,
+              summary: reviewRow.summary,
+              findings: parseStoredVerdictFindings(reviewRow.findings),
+            },
+            testing: {
+              role: "testing",
+              verdict: testingRow.verdict,
+              botName: testingRow.botName,
+              summary: testingRow.summary,
+              findings: parseStoredVerdictFindings(testingRow.findings),
+            },
+            lastDevelopmentOwner: round.lastDevelopmentOwner ?? devOwner,
+            stages: config.stages,
+            bots: config.bots,
+          });
+
+          await tx.workPoolVerificationRound.update({
+            where: { id: round.id },
+            data: {
+              transitionStatus: "pending",
+              transitionTargetStage: decision.targetStage,
+              transitionTargetOwner: decision.targetOwner,
+              transitionCommentKey: decision.commentKey,
+              transitionCommentBody: decision.commentBody,
+              transitionExpectedStage: item!.stage,
+              transitionExpectedStageVersion: item!.stageVersion,
+              transitionExpectedOwner: item!.owner,
+              transitionExpectedOwnerVersion: item!.ownerVersion,
+              transitionError: null,
+              updatedAt: new Date(),
+            },
+          });
+
+          scheduledTransition = {
+            roundId: round.id,
+            outcome: decision.outcome,
+            targetStage: decision.targetStage,
+            targetOwner: decision.targetOwner,
+          };
+        }
+
+        return {
+          recorded: true as const,
+          itemId: item!.id,
+          roundNumber: round.roundNumber,
+          role: auth.role,
+          verdict: parsedArgs.data.verdict,
+          headSha: pr.headSha,
+          prNumber: pr.number,
+          prUrl: pr.url,
+          statusCheckState: pr.statusCheckState,
+          peerStatus: peer
+            ? { role: peer.role, verdict: peer.verdict, botName: peer.botName }
+            : ("pending" as const),
+          bothSubmittedOnHead: Boolean(reviewRow && testingRow),
+          scheduledTransition,
+        };
+      }),
+    );
+
+    if ("error" in recorded) return recorded;
+
+    if (recorded.scheduledTransition) {
+      const execution = await executeVerificationRoundTransition(
+        { config, provider, prisma, events, notifications },
+        recorded.scheduledTransition.roundId,
+        stopping,
+      ).catch((error) => {
+        logger.warn("Immediate verification merge-gate transition deferred to reconciler", {
+          "run.id": run.id,
+          roundId: recorded.scheduledTransition!.roundId,
+          outcome: diagnostic(error),
+        });
+        return {
+          roundId: recorded.scheduledTransition!.roundId,
+          status: "pending" as const,
+        };
+      });
+      const { scheduledTransition, ...base } = recorded;
+      return {
+        ...base,
+        transition: {
+          outcome: scheduledTransition.outcome,
+          targetStage: scheduledTransition.targetStage,
+          targetOwner: scheduledTransition.targetOwner,
+          status: execution.status,
+        },
+      };
+    }
+
+    const { scheduledTransition: _unused, ...base } = recorded;
+    return base;
   }
 
   return {

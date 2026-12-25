@@ -273,6 +273,7 @@ async function main() {
       provider: workPoolProvider,
       prisma,
       events,
+      notifications,
     });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
@@ -551,6 +552,7 @@ async function main() {
       prisma,
       jobs,
       events,
+      notifications,
       leadership: createPostgresReconciliationLeadership(pool, { lockId: 2 }),
     });
   }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { JobPublisher } from "@rakazo/adapter-kit";
+import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { routineJobKey, routineWakeupJob, runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import { isOneShotRoutineCrons } from "@rakazo/core";
@@ -23,6 +23,12 @@ import { patchRoutineTiming } from "./routine-timing.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
+import { reconcilePendingVerificationTransitions } from "./work-pool-merge-gate.js";
+import {
+  isPrivilegedWorkPoolRole,
+  parseWorkPoolOwners,
+  resolveParallelVerifyRoles,
+} from "./work-pool-parallel.js";
 import type {
   WorkPoolAssignmentCard,
   WorkPoolAssignmentReader,
@@ -38,6 +44,7 @@ type AssignmentWakeDeps = {
   prisma: PrismaClient;
   jobs: Pick<JobPublisher, "enqueue"> & Partial<Pick<JobPublisher, "cancel">>;
   events?: Pick<ThreadEvents, "notify">;
+  notifications?: NotificationProvider;
   leadership?: ReconciliationLeadership;
   commentReconcileCursor?: CommentReconcileCursor;
 };
@@ -61,7 +68,8 @@ type FailureStage =
   | "publish_wake"
   | "verify_comment"
   | "reconcile_comment_writes"
-  | "reconcile_item_states";
+  | "reconcile_item_states"
+  | "reconcile_verification_transitions";
 
 class AssignmentScanError extends Error {
   constructor(
@@ -79,9 +87,17 @@ function workPoolId(config: WorkPoolConfig) {
 }
 
 export function assignmentVersionForCard(
-  card: Pick<WorkPoolAssignmentCard, "ownerVersion">,
+  card: Pick<WorkPoolAssignmentCard, "ownerVersion" | "stageVersion" | "stage">,
+  options?: { parallelVerifyStage?: string; stageScoped?: boolean },
 ): string {
-  const raw = card.ownerVersion?.trim();
+  const stageScoped = Boolean(
+    options?.stageScoped ||
+      (options?.parallelVerifyStage && card.stage === options.parallelVerifyStage),
+  );
+  const raw =
+    (stageScoped && card.stageVersion?.trim() ? `stage:${card.stageVersion.trim()}` : "") ||
+    card.ownerVersion?.trim() ||
+    "";
   if (!raw) return LEGACY_ASSIGNMENT_VERSION;
   if (raw === LEGACY_ASSIGNMENT_VERSION || raw.length > 256) {
     return `sha256:${createHash("sha256").update(raw).digest("hex")}`;
@@ -411,6 +427,7 @@ export async function reconcileWorkPoolItemStates(
   const poolId = workPoolId(config);
   const { spaceId } = config;
   const now = new Date();
+  const parallelRoles = resolveParallelVerifyRoles(config);
 
   await runAsSystem("reconcile mirrored work pool item states and done auto-stop", async () => {
     const batchSize = 100;
@@ -420,6 +437,16 @@ export async function reconcileWorkPoolItemStates(
 
       for (const item of batch) {
         signal.throwIfAborted();
+        const parsedDevOwners =
+          item.stage === config.stages.development && item.owner?.trim()
+            ? parseWorkPoolOwners(item.owner, new Set())
+            : [];
+        const singleDevOwner =
+          parsedDevOwners.length === 1 &&
+          parsedDevOwners[0] !== parallelRoles?.review &&
+          parsedDevOwners[0] !== parallelRoles?.testing
+            ? parsedDevOwners[0]
+            : undefined;
         await prisma.workPoolItemState.upsert({
           where: {
             spaceId_poolId_itemId: {
@@ -436,6 +463,7 @@ export async function reconcileWorkPoolItemStates(
             stageVersion: item.stageVersion ?? null,
             owner: item.owner,
             ownerVersion: item.ownerVersion ?? null,
+            ...(singleDevOwner ? { lastDevelopmentOwner: singleDevOwner } : {}),
             isTerminal: item.isTerminal,
             reopenId: item.reopenId ?? null,
             syncedAt: now,
@@ -445,6 +473,7 @@ export async function reconcileWorkPoolItemStates(
             stageVersion: item.stageVersion ?? null,
             owner: item.owner,
             ownerVersion: item.ownerVersion ?? null,
+            ...(singleDevOwner ? { lastDevelopmentOwner: singleDevOwner } : {}),
             isTerminal: item.isTerminal,
             ...(item.reopenId !== undefined ? { reopenId: item.reopenId } : {}),
             syncedAt: now,
@@ -681,33 +710,48 @@ export async function reconcileWorkPoolItemStates(
 }
 
 export async function reconcileWorkPoolAssignments(
-  { config, provider, prisma, jobs, events, commentReconcileCursor }: AssignmentWakeDeps,
+  {
+    config,
+    provider,
+    prisma,
+    jobs,
+    events,
+    notifications,
+    commentReconcileCursor,
+  }: AssignmentWakeDeps,
   signal: AbortSignal,
 ) {
   const poolId = workPoolId(config);
   const logger = getLogger();
 
   // When assignment wakes are not enabled, avoid scanning GitHub unless there is
-  // actually a pending comment write or a work-pool-bound routine/holding to reconcile.
+  // actually a pending comment write, bound follow-up, or verification transition to reconcile.
   if (!config.assignmentWakesEnabled) {
-    if (typeof prisma.workPoolCommentWrite?.findFirst !== "function") return;
+    const canCheckComments = typeof prisma.workPoolCommentWrite?.findFirst === "function";
+    const canCheckRoutines = typeof prisma.routine?.findFirst === "function";
+    const canCheckHoldings = typeof prisma.scratchpadItem?.findFirst === "function";
+    const canCheckRounds = typeof prisma.workPoolVerificationRound?.findFirst === "function";
+    if (!canCheckComments && !canCheckRoutines && !canCheckHoldings && !canCheckRounds) return;
     let workNeeded: {
       hasPending: boolean;
       hasDriftCandidate: boolean;
       hasBoundFollowUps: boolean;
+      hasPendingTransitions: boolean;
     };
     try {
       workNeeded = await runAsSystem("check pending work pool maintenance work", async () => {
-        const anyPending = await prisma.workPoolCommentWrite.findFirst({
-          where: {
-            state: "pending",
-            spaceId: config.spaceId,
-            OR: [{ poolId }, { poolId: null }],
-          },
-          select: { id: true },
-        });
+        const anyPending = canCheckComments
+          ? await prisma.workPoolCommentWrite.findFirst({
+              where: {
+                state: "pending",
+                spaceId: config.spaceId,
+                OR: [{ poolId }, { poolId: null }],
+              },
+              select: { id: true },
+            })
+          : null;
         let hasDriftCandidate = false;
-        if (anyPending && provider.verifyComment) {
+        if (anyPending && canCheckComments && provider.verifyComment) {
           const graceCutoff = new Date(Date.now() - COMMENT_INVALIDATION_GRACE_MS);
           const driftCandidate = await prisma.workPoolCommentWrite.findFirst({
             where: {
@@ -722,20 +766,19 @@ export async function reconcileWorkPoolAssignments(
           });
           hasDriftCandidate = Boolean(driftCandidate);
         }
-        const boundRoutine =
-          typeof prisma.routine?.findFirst === "function"
-            ? await prisma.routine.findFirst({
-                where: {
-                  spaceId: config.spaceId,
-                  workPoolPoolId: poolId,
-                  workPoolItemId: { not: null },
-                  OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
-                },
-                select: { id: true },
-              })
-            : null;
+        const boundRoutine = canCheckRoutines
+          ? await prisma.routine.findFirst({
+              where: {
+                spaceId: config.spaceId,
+                workPoolPoolId: poolId,
+                workPoolItemId: { not: null },
+                OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
+              },
+              select: { id: true },
+            })
+          : null;
         const boundHolding =
-          !boundRoutine && typeof prisma.scratchpadItem?.findFirst === "function"
+          !boundRoutine && canCheckHoldings
             ? await prisma.scratchpadItem.findFirst({
                 where: {
                   spaceId: config.spaceId,
@@ -746,10 +789,21 @@ export async function reconcileWorkPoolAssignments(
                 select: { id: true },
               })
             : null;
+        const pendingTransition = canCheckRounds
+          ? await prisma.workPoolVerificationRound.findFirst({
+              where: {
+                spaceId: config.spaceId,
+                poolId,
+                transitionStatus: { in: ["pending", "comment_posted", "stage_updated"] },
+              },
+              select: { id: true },
+            })
+          : null;
         return {
           hasPending: Boolean(anyPending),
           hasDriftCandidate,
           hasBoundFollowUps: Boolean(boundRoutine || boundHolding),
+          hasPendingTransitions: Boolean(pendingTransition),
         };
       });
     } catch (error) {
@@ -761,7 +815,13 @@ export async function reconcileWorkPoolAssignments(
       }
       return;
     }
-    if (!workNeeded.hasPending && !workNeeded.hasBoundFollowUps) return;
+    if (
+      !workNeeded.hasPending &&
+      !workNeeded.hasBoundFollowUps &&
+      !workNeeded.hasPendingTransitions
+    ) {
+      return;
+    }
     let assignments: WorkPoolAssignmentCard[] | undefined;
     let itemStates: WorkPoolBoardItemState[] | undefined;
     if (workNeeded.hasDriftCandidate || workNeeded.hasBoundFollowUps) {
@@ -803,6 +863,21 @@ export async function reconcileWorkPoolAssignments(
           logger.warn(
             "Work pool stale comment reconciliation failed; will retry",
             assignmentFailureFields("reconcile_comment_writes", error),
+          );
+        }
+      }
+    }
+    if (workNeeded.hasPendingTransitions) {
+      try {
+        await reconcilePendingVerificationTransitions(
+          { config, provider, prisma, events, notifications },
+          signal,
+        );
+      } catch (error) {
+        if (!signal.aborted) {
+          logger.warn(
+            "Work pool verification transition reconciliation failed; will retry",
+            assignmentFailureFields("reconcile_verification_transitions", error),
           );
         }
       }
@@ -864,6 +939,23 @@ export async function reconcileWorkPoolAssignments(
         }),
       );
       const targets = new Map<string, WakeDeliveryTarget | null>();
+      const targetsById = new Map<string, WakeDeliveryTarget>();
+      const privilegedUserIds = new Set<string>();
+      if (
+        config.stages.parallelVerify &&
+        !config.parallelVerifyRoleBotIds &&
+        typeof prisma.spaceMember?.findMany === "function"
+      ) {
+        const memberships = await prisma.spaceMember.findMany({
+          where: { spaceId },
+          select: { userId: true, role: true, member: { select: { role: true } } },
+        });
+        for (const m of memberships) {
+          if (isPrivilegedWorkPoolRole(m.role) || isPrivilegedWorkPoolRole(m.member.role)) {
+            privilegedUserIds.add(m.userId);
+          }
+        }
+      }
       for (const bot of bots) {
         const target = bot.thread && {
           spaceId,
@@ -871,9 +963,13 @@ export async function reconcileWorkPoolAssignments(
           botId: bot.id,
           threadId: bot.thread.id,
         };
+        if (target) targetsById.set(bot.id, target);
         // A name shared by multiple active Bots cannot identify an assignee.
         targets.set(bot.name, targets.has(bot.name) ? null : target);
       }
+      const knownBotNames = new Set(targets.keys());
+      const parallelRoles = resolveParallelVerifyRoles(config);
+      const parallelRoleBotIds = config.parallelVerifyRoleBotIds;
 
       // Avoid starting a transaction for each already-observed assignment on every scan.
       const batchSize = 100;
@@ -888,11 +984,12 @@ export async function reconcileWorkPoolAssignments(
             );
           return wakes.findMany({
             where: { spaceId, projectId, itemId: { in: batch.map(({ itemId }) => itemId) } },
-            select: { itemId: true, botId: true, assignmentVersion: true },
+            select: { itemId: true, botId: true, assignmentVersion: true, stageVersion: true },
           });
         });
 
         const recordedByPair = new Map<string, Set<string>>();
+        const recordedStagesByPair = new Map<string, Set<string>>();
         const itemHasNonLegacy = new Set<string>();
         for (const row of recorded) {
           const pairKey = JSON.stringify([row.itemId, row.botId]);
@@ -902,6 +999,14 @@ export async function reconcileWorkPoolAssignments(
             recordedByPair.set(pairKey, versions);
           }
           versions.add(row.assignmentVersion);
+          if (row.stageVersion) {
+            let stages = recordedStagesByPair.get(pairKey);
+            if (!stages) {
+              stages = new Set();
+              recordedStagesByPair.set(pairKey, stages);
+            }
+            stages.add(row.stageVersion);
+          }
           if (row.assignmentVersion !== LEGACY_ASSIGNMENT_VERSION) {
             itemHasNonLegacy.add(row.itemId);
           }
@@ -910,147 +1015,226 @@ export async function reconcileWorkPoolAssignments(
         for (const card of batch) {
           const { itemId, owner, url } = card;
           signal.throwIfAborted();
-          const target = targets.get(owner);
-          if (!target) continue;
-
-          const assignmentVersion = assignmentVersionForCard(card);
-          const pairKey = JSON.stringify([itemId, target.botId]);
-          const versions = recordedByPair.get(pairKey);
-          if (versions?.has(assignmentVersion)) continue;
-
-          // Zero-storm upgrade path: atomically adopt a pre-upgrade "legacy" baseline row
-          // in-place ONLY while no non-legacy handoff exists for this card in the DB.
-          if (
-            assignmentVersion !== LEGACY_ASSIGNMENT_VERSION &&
-            versions?.has(LEGACY_ASSIGNMENT_VERSION) &&
-            !itemHasNonLegacy.has(itemId)
-          ) {
-            let adopted = false;
-            try {
-              const updatedCount = await prisma.$executeRaw`
-                UPDATE "public"."work_pool_assignment_wakes"
-                SET "assignmentVersion" = ${assignmentVersion}
-                WHERE "spaceId" = ${spaceId}
-                  AND "projectId" = ${projectId}
-                  AND "itemId" = ${itemId}
-                  AND "botId" = ${target.botId}
-                  AND "assignmentVersion" = ${LEGACY_ASSIGNMENT_VERSION}
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM "public"."work_pool_assignment_wakes" AS w2
-                    WHERE w2."spaceId" = ${spaceId}
-                      AND w2."projectId" = ${projectId}
-                      AND w2."itemId" = ${itemId}
-                      AND w2."assignmentVersion" <> ${LEGACY_ASSIGNMENT_VERSION}
-                  )
-              `;
-              if (updatedCount > 0) {
-                adopted = true;
-              } else {
-                const alreadyExists = await prisma.workPoolAssignmentWake.findUnique({
-                  where: {
-                    spaceId_projectId_itemId_botId_assignmentVersion: {
-                      spaceId,
-                      projectId,
-                      itemId,
-                      botId: target.botId,
-                      assignmentVersion,
-                    },
-                  },
-                  select: { assignmentVersion: true },
-                });
-                adopted = Boolean(alreadyExists);
-              }
-            } catch (error) {
-              if (signal.aborted) return;
-              if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-                adopted = true;
-              } else {
-                logger.warn(
-                  "Could not adopt legacy work pool assignment wake baseline; will retry",
-                  assignmentFailureFields("adopt_legacy_wake", error),
-                );
-                continue;
-              }
+          const inParallelVerify = Boolean(
+            config.stages.parallelVerify && card.stage === config.stages.parallelVerify,
+          );
+          const resolvedTargets: WakeDeliveryTarget[] = [];
+          const seenTargetBots = new Set<string>();
+          if (inParallelVerify && parallelRoleBotIds) {
+            for (const botId of [parallelRoleBotIds.review, parallelRoleBotIds.testing]) {
+              const candidate = targetsById.get(botId);
+              if (!candidate || seenTargetBots.has(candidate.botId)) continue;
+              seenTargetBots.add(candidate.botId);
+              resolvedTargets.push(candidate);
             }
-            if (adopted) {
-              versions.delete(LEGACY_ASSIGNMENT_VERSION);
-              versions.add(assignmentVersion);
-              itemHasNonLegacy.add(itemId);
+          } else {
+            const candidateNames =
+              inParallelVerify && parallelRoles
+                ? new Set<string>([parallelRoles.review, parallelRoles.testing])
+                : new Set<string>(parseWorkPoolOwners(owner, knownBotNames));
+            for (const botName of candidateNames) {
+              const candidate = targets.get(botName);
+              if (!candidate || seenTargetBots.has(candidate.botId)) continue;
+              if (inParallelVerify && !privilegedUserIds.has(candidate.userId)) continue;
+              seenTargetBots.add(candidate.botId);
+              resolvedTargets.push(candidate);
+            }
+          }
+          if (!resolvedTargets.length) continue;
+
+          const isMultiTarget = resolvedTargets.length > 1 || inParallelVerify;
+          const inVerifyStage = Boolean(
+            inParallelVerify ||
+              (card.stage &&
+                (card.stage === config.stages.review || card.stage === config.stages.testing)),
+          );
+          const assignmentVersion = assignmentVersionForCard(card, {
+            parallelVerifyStage: config.stages.parallelVerify,
+            stageScoped: inParallelVerify || (isMultiTarget && inVerifyStage),
+          });
+
+          for (const target of resolvedTargets) {
+            signal.throwIfAborted();
+            const pairKey = JSON.stringify([itemId, target.botId]);
+            const versions = recordedByPair.get(pairKey);
+            if (versions?.has(assignmentVersion)) continue;
+
+            // Multi-owner expansion guard: when expanding "Review" -> "Review, Testing"
+            // on the same stageVersion, do NOT double-wake the Bot already woken on that stageVersion.
+            if (
+              isMultiTarget &&
+              card.stageVersion &&
+              recordedStagesByPair.get(pairKey)?.has(card.stageVersion)
+            ) {
               continue;
             }
-            // Another scan recorded a non-legacy handoff for this item concurrently;
-            // fall through and queue a fresh wake for this version.
-            itemHasNonLegacy.add(itemId);
-          }
 
-          const key = {
-            spaceId,
-            projectId,
-            itemId,
-            botId: target.botId,
-            assignmentVersion,
-          };
-          let runId: string | undefined;
-          try {
-            runId = await prisma.$transaction(async (tx) => {
-              if (!(await lockReachableWakeTarget(tx, target))) return;
-              signal.throwIfAborted();
+            // Zero-storm upgrade path: atomically adopt a pre-upgrade "legacy" baseline row
+            // in-place ONLY while no non-legacy handoff exists for this card in the DB.
+            if (
+              assignmentVersion !== LEGACY_ASSIGNMENT_VERSION &&
+              versions?.has(LEGACY_ASSIGNMENT_VERSION) &&
+              !itemHasNonLegacy.has(itemId)
+            ) {
+              let adopted = false;
+              try {
+                const updatedCount = await prisma.$executeRaw`
+                  UPDATE "public"."work_pool_assignment_wakes"
+                  SET "assignmentVersion" = ${assignmentVersion},
+                      "stageVersion" = ${card.stageVersion ?? null}
+                  WHERE "spaceId" = ${spaceId}
+                    AND "projectId" = ${projectId}
+                    AND "itemId" = ${itemId}
+                    AND "botId" = ${target.botId}
+                    AND "assignmentVersion" = ${LEGACY_ASSIGNMENT_VERSION}
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM "public"."work_pool_assignment_wakes" AS w2
+                      WHERE w2."spaceId" = ${spaceId}
+                        AND w2."projectId" = ${projectId}
+                        AND w2."itemId" = ${itemId}
+                        AND w2."assignmentVersion" <> ${LEGACY_ASSIGNMENT_VERSION}
+                    )
+                `;
+                if (updatedCount > 0) {
+                  adopted = true;
+                } else {
+                  const alreadyExists = await prisma.workPoolAssignmentWake.findUnique({
+                    where: {
+                      spaceId_projectId_itemId_botId_assignmentVersion: {
+                        spaceId,
+                        projectId,
+                        itemId,
+                        botId: target.botId,
+                        assignmentVersion,
+                      },
+                    },
+                    select: { assignmentVersion: true },
+                  });
+                  adopted = Boolean(alreadyExists);
+                }
+              } catch (error) {
+                if (signal.aborted) return;
+                if (
+                  error instanceof Prisma.PrismaClientKnownRequestError &&
+                  error.code === "P2002"
+                ) {
+                  adopted = true;
+                } else {
+                  logger.warn(
+                    "Could not adopt legacy work pool assignment wake baseline; will retry",
+                    assignmentFailureFields("adopt_legacy_wake", error),
+                  );
+                  continue;
+                }
+              }
+              if (adopted) {
+                versions.delete(LEGACY_ASSIGNMENT_VERSION);
+                versions.add(assignmentVersion);
+                itemHasNonLegacy.add(itemId);
+                continue;
+              }
+              // Another scan recorded a non-legacy handoff for this item concurrently;
+              // fall through and queue a fresh wake for this version.
+              itemHasNonLegacy.add(itemId);
+            }
 
-              const observed = await tx.workPoolAssignmentWake.createMany({
-                data: [key],
-                skipDuplicates: true,
+            const key = {
+              spaceId,
+              projectId,
+              itemId,
+              botId: target.botId,
+              assignmentVersion,
+              stageVersion: card.stageVersion ?? null,
+            };
+            let runId: string | undefined;
+            try {
+              runId = await prisma.$transaction(async (tx) => {
+                if (!(await lockReachableWakeTarget(tx, target))) return;
+                signal.throwIfAborted();
+
+                const observed = await tx.workPoolAssignmentWake.createMany({
+                  data: [key],
+                  skipDuplicates: true,
+                });
+                if (observed.count === 0) return;
+                const nonceInput =
+                  assignmentVersion === LEGACY_ASSIGNMENT_VERSION
+                    ? [projectId, itemId, target.botId]
+                    : [projectId, itemId, target.botId, assignmentVersion];
+                const nonce = createHash("sha256").update(JSON.stringify(nonceInput)).digest("hex");
+                const decisions = await listActiveWorkPoolDecisions(tx, {
+                  spaceId,
+                  poolId,
+                  itemId,
+                  limit: 12,
+                });
+                const decisionsBlock = formatWorkPoolDecisionsPromptBlock(decisions);
+                const parallelHint = inParallelVerify
+                  ? "\nNote: This card is in the parallel verification stage. You are responsible for independent verification regardless of the card's owner text field. Call work_pool_read to inspect the card and linkedPullRequest.headSha, then submit your independent verdict via work_pool_submit_verdict rather than moving the board stage manually."
+                  : isMultiTarget
+                    ? "\nNote: Multiple roles are assigned in parallel on this card. Call work_pool_read to inspect the card and linkedPullRequest.headSha, then submit your independent verdict via work_pool_submit_verdict rather than moving the board stage manually."
+                    : "";
+                return createOutboxWakeRun(tx, {
+                  ...target,
+                  clientNonce: `work-pool-assignment:${nonce}`,
+                  trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
+                  workPoolPoolId: poolId,
+                  workPoolItemId: itemId,
+                  prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.${parallelHint}${decisionsBlock}`,
+                });
               });
-              if (observed.count === 0) return;
-              const nonceInput =
-                assignmentVersion === LEGACY_ASSIGNMENT_VERSION
-                  ? [projectId, itemId, target.botId]
-                  : [projectId, itemId, target.botId, assignmentVersion];
-              const nonce = createHash("sha256").update(JSON.stringify(nonceInput)).digest("hex");
-              const decisions = await listActiveWorkPoolDecisions(tx, {
-                spaceId,
-                poolId,
-                itemId,
-                limit: 12,
-              });
-              const decisionsBlock = formatWorkPoolDecisionsPromptBlock(decisions);
-              return createOutboxWakeRun(tx, {
-                ...target,
-                clientNonce: `work-pool-assignment:${nonce}`,
-                trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
-                workPoolPoolId: poolId,
-                workPoolItemId: itemId,
-                prompt: `The work pool lists you as the assignee for this card: ${url}\nCard ID: ${JSON.stringify(itemId)}\nCheck the card's current state and decide whether to take it on.${decisionsBlock}`,
-              });
-            });
-          } catch (error) {
-            if (signal.aborted) return;
-            logger.warn(
-              "Could not queue a work pool assignment wake; the next scan will retry current assignments",
-              assignmentFailureFields("queue_wake", error),
-            );
-          }
-          if (!runId) continue;
-          if (!versions) {
-            recordedByPair.set(pairKey, new Set([assignmentVersion]));
-          } else {
-            versions.add(assignmentVersion);
-          }
-          if (assignmentVersion !== LEGACY_ASSIGNMENT_VERSION) {
-            itemHasNonLegacy.add(itemId);
-          }
-          // The queued run is durable. The normal job reconciler republishes it if this process stops
-          // or publication fails after commit.
-          await jobs.enqueue({ ...runContinueJob(runId), keepExisting: true }).catch((error) => {
-            if (!signal.aborted)
+            } catch (error) {
+              if (signal.aborted) return;
               logger.warn(
-                "Could not publish a queued work pool assignment wake",
-                assignmentFailureFields("publish_wake", error),
+                "Could not queue a work pool assignment wake; the next scan will retry current assignments",
+                assignmentFailureFields("queue_wake", error),
               );
-          });
+            }
+            if (!runId) continue;
+            if (!versions) {
+              recordedByPair.set(pairKey, new Set([assignmentVersion]));
+            } else {
+              versions.add(assignmentVersion);
+            }
+            if (card.stageVersion) {
+              let stages = recordedStagesByPair.get(pairKey);
+              if (!stages) {
+                stages = new Set();
+                recordedStagesByPair.set(pairKey, stages);
+              }
+              stages.add(card.stageVersion);
+            }
+            if (assignmentVersion !== LEGACY_ASSIGNMENT_VERSION) {
+              itemHasNonLegacy.add(itemId);
+            }
+            // The queued run is durable. The normal job reconciler republishes it if this process stops
+            // or publication fails after commit.
+            await jobs.enqueue({ ...runContinueJob(runId), keepExisting: true }).catch((error) => {
+              if (!signal.aborted)
+                logger.warn(
+                  "Could not publish a queued work pool assignment wake",
+                  assignmentFailureFields("publish_wake", error),
+                );
+            });
+          }
         }
       }
     });
+  }
+
+  try {
+    await reconcilePendingVerificationTransitions(
+      { config, provider, prisma, jobs, events, notifications, projectId, assignments },
+      signal,
+    );
+  } catch (error) {
+    if (!signal.aborted) {
+      logger.warn(
+        "Work pool verification transition reconciliation failed; will retry",
+        assignmentFailureFields("reconcile_verification_transitions", error),
+      );
+    }
   }
 
   try {

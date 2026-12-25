@@ -578,6 +578,7 @@ async function buildApp(
       provider: workPoolProvider,
       prisma,
       events,
+      notifications,
     });
   const auth = createAuth(prisma, {
     passwordAuth: env.passwordAuth,
@@ -787,10 +788,19 @@ async function buildApp(
           provider: {
             listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider),
             verifyComment: workPoolProvider.verifyComment.bind(workPoolProvider),
+            read: workPoolProvider.read.bind(workPoolProvider),
+            hasComment: workPoolProvider.hasComment.bind(workPoolProvider),
+            comment: workPoolProvider.comment.bind(workPoolProvider),
+            setStage: workPoolProvider.setStage.bind(workPoolProvider),
+            setOwner: workPoolProvider.setOwner.bind(workPoolProvider),
+            ...(workPoolProvider.readLinkedPullRequest && {
+              readLinkedPullRequest: workPoolProvider.readLinkedPullRequest.bind(workPoolProvider),
+            }),
           },
           prisma,
           jobs,
           events,
+          notifications,
         })
       : undefined;
 
