@@ -58,6 +58,7 @@ export const BUILTIN_TOOL_NAMES = [
   "work_pool_list",
   "work_pool_read",
   "work_pool_comment",
+  "work_pool_submit_verdict",
   "schedule_create",
   "schedule_list",
   "schedule_update",

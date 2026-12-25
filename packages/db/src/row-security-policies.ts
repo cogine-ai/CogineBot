@@ -618,6 +618,16 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         tenantPredicate: local(),
       },
       {
+        model: "WorkPoolVerificationRound",
+        table: "work_pool_verification_rounds",
+        scope: "explicit-system",
+      },
+      {
+        model: "WorkPoolRoleVerdict",
+        table: "work_pool_role_verdicts",
+        scope: "explicit-system",
+      },
+      {
         model: "NativeSlackEventInbox",
         table: "native_slack_event_inbox",
         scope: "explicit-system",

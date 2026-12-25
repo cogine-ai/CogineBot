@@ -9521,12 +9521,51 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (redactedUpdate !== undefined && containsSecret(redactedUpdate, runSecrets)) {
               return finish({ error: "Refusing to post a secret in a work pool update." });
             }
+            const redactedSummary =
+              name === "work_pool_submit_verdict" && typeof args.summary === "string"
+                ? redactSecrets(args.summary, runSecrets)
+                : undefined;
+            if (redactedSummary !== undefined && containsSecret(redactedSummary, runSecrets)) {
+              return finish({ error: "Refusing to record a secret in a work pool verdict." });
+            }
+            let redactedFindings: unknown;
+            if (name === "work_pool_submit_verdict" && Array.isArray(args.findings)) {
+              redactedFindings = args.findings.map((entry) => {
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+                const record = entry as Record<string, unknown>;
+                return {
+                  ...record,
+                  ...(typeof record.key === "string"
+                    ? { key: redactSecrets(record.key, runSecrets) }
+                    : {}),
+                  ...(typeof record.title === "string"
+                    ? { title: redactSecrets(record.title, runSecrets) }
+                    : {}),
+                  ...(typeof record.detail === "string"
+                    ? { detail: redactSecrets(record.detail, runSecrets) }
+                    : {}),
+                };
+              });
+              for (const entry of redactedFindings as unknown[]) {
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+                const record = entry as Record<string, unknown>;
+                if (
+                  (typeof record.key === "string" && containsSecret(record.key, runSecrets)) ||
+                  (typeof record.title === "string" && containsSecret(record.title, runSecrets)) ||
+                  (typeof record.detail === "string" && containsSecret(record.detail, runSecrets))
+                ) {
+                  return finish({ error: "Refusing to record a secret in a work pool verdict." });
+                }
+              }
+            }
             const redactedArgs = {
               ...args,
               ...(typeof args.body === "string"
                 ? { body: redactSecrets(args.body, runSecrets) }
                 : {}),
               ...(redactedUpdate !== undefined ? { update: redactedUpdate } : {}),
+              ...(redactedSummary !== undefined ? { summary: redactedSummary } : {}),
+              ...(redactedFindings !== undefined ? { findings: redactedFindings } : {}),
             };
             const result = await deps.workPool.tool(
               workPoolRun,

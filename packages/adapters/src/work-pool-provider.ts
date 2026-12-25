@@ -121,10 +121,26 @@ export interface WorkPoolAssignmentReader {
   verifyComment?: WorkPoolProvider["verifyComment"];
 }
 
+export type WorkPoolLinkedPullRequest = {
+  id: string;
+  number: number;
+  url: string;
+  repository: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  headSha: string;
+  statusCheckState: string | null;
+};
+
 export interface WorkPoolProvider {
   list(signal: AbortSignal): Promise<WorkPoolListItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
+  readLinkedPullRequest?(
+    itemId: string,
+    pullRequest: string | number | undefined,
+    signal: AbortSignal,
+  ): Promise<WorkPoolLinkedPullRequest>;
   commentSubject(
     itemId: string,
     pullRequest: string | number | undefined,

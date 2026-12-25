@@ -812,7 +812,12 @@ it("offers work pool tools to Bots in the configured Space across triggers", () 
     })
       .map(({ name }) => name)
       .filter(isWorkPoolTool);
-  const expectedTools = ["work_pool_list", "work_pool_read", "work_pool_comment"];
+  const expectedTools = [
+    "work_pool_list",
+    "work_pool_read",
+    "work_pool_comment",
+    "work_pool_submit_verdict",
+  ];
   expect(names("user", false)).toEqual([]);
   expect(names(WORK_POOL_TRIGGER, false)).toEqual([]);
   expect(names("user", true)).toEqual(expectedTools);

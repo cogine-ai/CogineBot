@@ -118,12 +118,14 @@ describe("GitHub work pool assignment reads", () => {
         {
           itemId: "open",
           owner: "Code",
+          ownerVersion: null,
           url: "https://github.com/fixture/repo/issues/1",
           stage: config.stages.testing,
         },
         {
           itemId: "draft",
           owner: "Code",
+          ownerVersion: null,
           url: "https://github.com/orgs/fixture/projects/1?pane=issue&itemId=42",
           stage: config.stages.testing,
         },
