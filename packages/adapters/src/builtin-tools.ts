@@ -1351,37 +1351,36 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "run_subagent",
     description:
-      "Run a short-lived helper inside this turn only. It is not a bot: no list entry, no thread, no computer of its own, and it disappears when this turn ends. Never call this because the user asked to create a bot — that is spawn_bot, and spawn_bot alone.",
+      "Run a helper for this turn only, with no bot, thread or computer of its own. To create a bot use spawn_bot alone.",
     inputSchema: {
       type: "object",
       properties: {
         name: {
           type: "string",
-          description: "Short label shown in the thread, e.g. scout or reviewer.",
+          description: "Short thread label, e.g. scout.",
         },
-        task: { type: "string", description: "The work the helper should complete." },
+        task: { type: "string" },
         instructions: {
           type: "string",
-          description: "Optional extra system instructions for the helper.",
+          description: "Extra helper system instructions.",
         },
         model_provider: {
           type: "string",
-          description: "Optional connected model provider. Set together with model_id.",
+          description: "Connected provider. Requires model_id.",
         },
         model_id: {
           type: "string",
-          description: "Optional connected model ID. Set together with model_provider.",
+          description: "Connected ID. Requires model_provider.",
         },
         model_credential_id: {
           type: "string",
           description:
-            "Connection identity for the selected model. Required to change connections or providers; omit to stay on the current provider's connection.",
+            "Required to change provider or connection. Omit to keep the current connection.",
         },
         thinking_level: {
           type: "string",
           enum: ThinkingLevelSchema.options,
-          description:
-            "Reasoning effort for this helper only. Prefer low for simple lookups and high for complex analysis. Omit to inherit the selected model's setting.",
+          description: "Helper only. Omit to inherit. Use low for lookups, high for analysis.",
         },
       },
       required: ["name", "task"],
