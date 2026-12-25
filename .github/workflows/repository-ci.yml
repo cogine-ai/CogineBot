@@ -634,21 +634,22 @@ jobs:
           SCREENSHOTS_RESULT: ${{ needs.screenshots.result }}
         run: |
           set -euo pipefail
-          [[ "$REPOSITORY_RESULT" == success ]]
+          [[ "$REPOSITORY_RESULT" == success ]] || exit 1
           if [[ "$CHECKS_SELECTED" == true ]]; then
-            [[ "$CHECKS_RESULT" == success ]]
+            [[ "$CHECKS_RESULT" == success ]] || exit 1
           else
-            [[ "$CHECKS_RESULT" == skipped ]]
+            [[ "$CHECKS_RESULT" == skipped ]] || exit 1
           fi
           if [[ "$SCREENSHOTS_SELECTED" == true ]]; then
-            [[ "$SCREENSHOTS_RESULT" == success ]]
+            [[ "$SCREENSHOTS_RESULT" == success ]] || exit 1
           else
-            [[ "$SCREENSHOTS_RESULT" == skipped ]]
+            [[ "$SCREENSHOTS_RESULT" == skipped ]] || exit 1
           fi
 
   publish-mobile-update:
     name: Publish compatible mobile update
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # PR-only screenshots are skipped on main. Trust the aggregate result and honor cancellation.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.result.result == 'success'
     needs: result
     runs-on: ubuntu-latest
     timeout-minutes: 20

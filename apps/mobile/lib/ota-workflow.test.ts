@@ -106,8 +106,9 @@ describe("production mobile OTA workflow", () => {
 
   it("only publishes after all read-only checks pass on a main push", () => {
     expect(workflow).toContain("permissions:\n  contents: read");
-    expect(mobileJob).toContain(
-      "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    const condition = mobileJob.match(/^ {4}if: (.+)$/m)?.[1];
+    expect(condition).toBe(
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.result.result == 'success'",
     );
     expect(mobileJob).toContain("needs: result");
     expect(workflow).toContain("needs: [repository, checks, screenshots]");
@@ -222,6 +223,14 @@ describe("CI result gate", () => {
       encoding: "utf8",
     }).status;
   }
+
+  it("accepts a main push with passing checks and skipped PR screenshots", () => {
+    const main = { SCREENSHOTS_SELECTED: "false", SCREENSHOTS_RESULT: "skipped" };
+    expect(gate(main)).toBe(0);
+    for (const status of ["failure", "cancelled", "skipped"]) {
+      expect(gate({ ...main, CHECKS_RESULT: status }), status).not.toBe(0);
+    }
+  });
 
   it("accepts all selected checks and intentional documentation-only skips", () => {
     expect(resultJob).toContain("if: always()");
