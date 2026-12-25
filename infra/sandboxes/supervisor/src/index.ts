@@ -14,6 +14,8 @@ import {
 } from "@rakazo/contracts";
 import {
   boundedSandboxCommandTimeoutMs,
+  canReleaseScreenLease,
+  canTakeScreenLease,
   readBoundedJsonResponse,
   resolveSupervisorToken,
 } from "@rakazo/core";
@@ -534,15 +536,25 @@ app.get("/computers/:id/health", async (c) => {
 
 app.post("/computers/:id/reclaim", async (c) => {
   const id = c.req.param("id");
+  const rawBody = await c.req.text();
+  let jsonBody: unknown = {};
+  if (rawBody.trim() !== "") {
+    try {
+      jsonBody = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+  }
   const parsed = z
     .object({ scope: z.enum(["own_screen", "extra_tabs"]).optional() })
-    .safeParse(await c.req.json().catch(() => ({})));
+    .safeParse(jsonBody);
   if (!parsed.success) return c.json({ error: "invalid reclaim request" }, 400);
   const scope = parsed.data.scope ?? "own_screen";
   try {
     const botId = c.req.header("x-rakazo-bot-id");
     const spaceId = c.req.header("x-rakazo-space-id");
     const screenKey = c.req.header("x-rakazo-screen-id") || botId || id;
+    const screenLeaseId = c.req.header("x-rakazo-screen-lease-id");
     const managed = await managedContainer(id, botId, spaceId);
     if (!managed.info.State?.Running) {
       const result: SupervisorReclaimResult = {
@@ -574,6 +586,25 @@ app.post("/computers/:id/reclaim", async (c) => {
           scope,
           reclaimed: false,
           reason: "screen_under_user_control",
+          health,
+        };
+      }
+      const leaseAuthorized =
+        !slot?.leaseId ||
+        (Boolean(screenLeaseId) &&
+          (canReleaseScreenLease(slot.leaseId, screenLeaseId) ||
+            canTakeScreenLease(slot.leaseId, screenLeaseId)));
+      if (!leaseAuthorized) {
+        const health = await computerHealthForRequest(
+          c,
+          { container: managed.container, info },
+          true,
+        );
+        return {
+          ok: false,
+          scope,
+          reclaimed: false,
+          reason: "stale_screen_lease",
           health,
         };
       }
@@ -625,8 +656,9 @@ app.post("/computers/:id/reclaim", async (c) => {
         const clearedSessionRestore = Boolean(
           manageReply.clearedSessionRestore || hostClearedSessions,
         );
+        const ok = manageReply.ok !== false || fallbackReclaimed;
         return {
-          ok: manageReply.ok !== false,
+          ok,
           scope,
           reclaimed: Boolean(manageReply.reclaimed || hostClearedSessions || fallbackReclaimed),
           ...(typeof manageReply.closedTabs === "number"
@@ -639,7 +671,7 @@ app.post("/computers/:id/reclaim", async (c) => {
             ? { killedProcesses: manageReply.killedProcesses }
             : {}),
           ...(scope === "own_screen" ? { clearedSessionRestore } : {}),
-          ...(manageReply.reason ? { reason: manageReply.reason } : {}),
+          ...(!fallbackReclaimed && manageReply.reason ? { reason: manageReply.reason } : {}),
           health,
         };
       }

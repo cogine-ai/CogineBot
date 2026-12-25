@@ -327,7 +327,17 @@ export async function browserActFromTool(
     return redactBrowserResult(formatBrowserResult(outcome), options.redactions?.() ?? []);
   } catch (error) {
     context.signal.throwIfAborted();
-    if (error instanceof ComputerResourceError) throw error;
+    if (error instanceof ComputerResourceError) {
+      if (dispatchStarted) {
+        options.onLoginFillOutcome?.(LOGIN_FILL_UNKNOWN_NOTE);
+        throw new ComputerResourceError(
+          error.kind,
+          `${error.message} The browser action may have already run; inspect the page after recovery before repeating it.`,
+          { health: error.health, cause: error, uncertain: true },
+        );
+      }
+      throw error;
+    }
     if (preparationSignal.aborted && !dispatchStarted) {
       return { ...refusedInput("Page browser action timed out before dispatch."), timedOut: true };
     }

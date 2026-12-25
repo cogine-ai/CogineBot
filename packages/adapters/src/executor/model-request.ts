@@ -303,6 +303,7 @@ export function persistentComputerInstruction(options: {
       "computer_act",
       "open_path",
       "launch_app",
+      "manage_computer",
       "shell",
       ...FILE_TOOL_NAMES,
     ];

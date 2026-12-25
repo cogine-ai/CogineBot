@@ -5,6 +5,7 @@ import type { AdapterContext, JobPublisher } from "@rakazo/adapter-kit";
 import { ComputerResourceError } from "@rakazo/adapter-kit";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { browserActFromTool } from "./browser-tools.js";
 import {
   CORE_BUILTIN_TOOL_NAMES,
   findTools,
@@ -15,6 +16,7 @@ import {
   persistentComputerInstruction,
   selectBuiltinToolsForRun,
 } from "./executor/model-request.js";
+import { FakeBrowserProvider } from "./fake-browser.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { LocalAgentHomeStore } from "./home.js";
 import {
@@ -569,5 +571,58 @@ describe("manage_computer out-of-band self-healing, teammate isolation, and reco
       action: "recover_computer",
       reason: "run_recovery_limit_reached",
     });
+  });
+
+  it("preserves uncertain outcome when ComputerResourceError happens after browser_act dispatch", async () => {
+    const f = await createTeamFixture();
+    const onLoginFillOutcome = vi.fn();
+    const contextWithSignal = { ...f.contextA, signal: new AbortController().signal };
+    const browserProvider = new FakeBrowserProvider();
+    vi.spyOn(browserProvider, "act").mockRejectedValueOnce(
+      new ComputerResourceError("threads_exhausted", "Thread limit exhausted.", {
+        health: { mode: "team", threads: { used: 256, limit: 256 } },
+      }),
+    );
+    let caught: unknown;
+    try {
+      await browserActFromTool(
+        browserProvider,
+        f.provisioned,
+        contextWithSignal,
+        { actions: [{ kind: "click", ref: "btn-submit" }] },
+        { onLoginFillOutcome },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ComputerResourceError);
+    expect((caught as ComputerResourceError).uncertain).toBe(true);
+    expect((caught as ComputerResourceError).message).toMatch(/may have already run/i);
+    expect(onLoginFillOutcome).toHaveBeenCalledOnce();
+
+    const formatted = await formatRecoverableComputerToolError({
+      error: caught,
+      prisma: f.prisma,
+      sandbox: f.sandbox,
+      computerId: f.row.id,
+      computerMode: "team",
+      botId: "bot-a",
+      runId: "run-a",
+      context: f.contextA,
+    });
+    expect(formatted.uncertain).toBe(true);
+    expect(formatted.resourceExhausted).toBe("threads_exhausted");
+    expect(formatted.error).toMatch(/may have already run/i);
+  });
+
+  it("omits manage_computer guidance from persistentComputerInstruction when only manage_computer is disabled", () => {
+    const instruction = persistentComputerInstruction({
+      heldForTakeover: false,
+      graphicalToolsAllowed: true,
+      graphical: true,
+      disabled: new Set(["manage_computer"]),
+    });
+    expect(instruction).not.toContain("manage_computer");
+    expect(instruction).toContain("report an unavailable browser instead");
   });
 });

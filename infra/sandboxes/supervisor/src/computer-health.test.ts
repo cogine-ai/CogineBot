@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { browserProfilePathForScreen } from "@rakazo/core/node/desktop-runtime";
 import type Docker from "dockerode";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   classifyContainerResourceFailure,
   clearCachedComputerMetrics,
@@ -12,6 +12,7 @@ import {
   formatComputerPressureWarning,
   readOutOfBandComputerHealth,
 } from "./computer-health.js";
+import type { ScreenAssignment } from "./supervisor-logic.js";
 
 const controlPath = path.resolve(import.meta.dirname, "../../computer/control.py");
 
@@ -147,6 +148,57 @@ describe("out-of-band computer health & pressure threshold", () => {
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }
+  });
+
+  it("refuses to traverse bot-created symlinks outside the home directory", async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "rakazo-symlink-guard-"));
+    try {
+      const botHome = path.join(rootDir, "bot-home");
+      const victimDir = path.join(rootDir, "other-bot-profile");
+      mkdirSync(path.join(botHome, ".browser-profiles"), { recursive: true });
+      mkdirSync(path.join(victimDir, "Default", "Sessions"), { recursive: true });
+      writeFileSync(path.join(victimDir, "Default", "Sessions", "Session_victim"), "do-not-delete");
+      writeFileSync(path.join(victimDir, "SingletonLock"), "victim-lock");
+
+      const botId = "bot-symlink-escape";
+      const relProfile = browserProfilePathForScreen(botId).replace(/^\/home\/rakazo\/?/, "");
+      const symlinkProfile = path.join(botHome, relProfile);
+      symlinkSync(victimDir, symlinkProfile);
+
+      await expect(clearHostBrowserSessionRestore(botHome, botId)).resolves.toBe(false);
+      expect(existsSync(path.join(victimDir, "Default", "Sessions", "Session_victim"))).toBe(true);
+      expect(existsSync(path.join(victimDir, "SingletonLock"))).toBe(true);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("derives ownScreen.running from docker top process count when control is unavailable", async () => {
+    const container = {
+      inspect: vi.fn().mockResolvedValue({
+        HostConfig: { PidsLimit: 4096, Memory: 2048 * 1024 * 1024 },
+      }),
+      stats: vi.fn().mockResolvedValue({
+        pids_stats: { current: 40, limit: 4096 },
+        memory_stats: { usage: 256 * 1024 * 1024, limit: 2048 * 1024 * 1024 },
+      }),
+      top: vi.fn().mockResolvedValue({
+        Titles: ["PID", "NLWP", "ARGS"],
+        Processes: [["1", "1", "/usr/local/bin/rakazo-computer"]],
+      }),
+    } as unknown as Docker.Container;
+
+    const assignedScreens = new Map<string, ScreenAssignment>([["bot-exited", { index: 1 }]]);
+    const health = await readOutOfBandComputerHealth({
+      containerId: "top-zero-procs",
+      container,
+      homeKey: "team-space-1",
+      screenKey: "bot-exited",
+      assignedScreens,
+      deep: true,
+    });
+    expect(health.ownScreen?.running).toBe(false);
+    expect(health.ownScreen?.processes).toBe(0);
   });
 });
 

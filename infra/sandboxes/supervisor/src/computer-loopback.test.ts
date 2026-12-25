@@ -2815,5 +2815,124 @@ describe("computer network reclaim", () => {
       expect(existsSync(sessionsDir)).toBe(false);
       expect(existsSync(singletonLock)).toBe(false);
     });
+
+    it("rejects malformed JSON on /reclaim with 400 without touching the container", async () => {
+      const { supervisorApp } = await import("./index.js");
+      mocks.docker.getContainer.mockClear();
+      const res = await supervisorApp.request("/computers/malformed-reclaim/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "bot-1",
+          "x-rakazo-space-id": "space",
+        },
+        body: "{bad-json",
+      });
+      expect(res.status).toBe(400);
+      expect(mocks.docker.getContainer).not.toHaveBeenCalled();
+    });
+
+    it("rejects stale or missing screen leases before reclaiming a leased screen", async () => {
+      const { PassThrough } = await import("node:stream");
+      const containerId = "reclaim-lease-guard";
+      const makeStream = (stdout = "") => {
+        const stream = new PassThrough();
+        queueMicrotask(() => stream.end(Buffer.from(stdout)));
+        return stream;
+      };
+      const container = {
+        id: containerId,
+        inspect: vi.fn().mockResolvedValue({
+          Id: containerId,
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": "team-lease",
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 100, limit: 256 },
+          memory_stats: { usage: 256 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockImplementation(async ({ Cmd }: { Cmd: string[] }) => ({
+          start: vi
+            .fn()
+            .mockImplementation(async () =>
+              makeStream(
+                Cmd[0] === "/usr/local/bin/rakazo-page-browser"
+                  ? JSON.stringify({ ok: true, capabilities: {} })
+                  : "",
+              ),
+            ),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 0 }),
+        })),
+      };
+      mocks.docker.getContainer.mockReturnValue(container);
+
+      const { supervisorApp } = await import("./index.js");
+      // Establish a leased screen owned by run-2:2.
+      const setupRes = await supervisorApp.request(`/computers/${containerId}/browser`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+          "x-rakazo-screen-lease-id": "run-2:2",
+        },
+        body: JSON.stringify({ command: "capabilities" }),
+      });
+      expect(setupRes.status).toBe(200);
+      container.exec.mockClear();
+
+      // Older lease run-1:1 must be rejected without invoking exec or stopping the browser.
+      const staleRes = await supervisorApp.request(`/computers/${containerId}/reclaim`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+          "x-rakazo-screen-lease-id": "run-1:1",
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(staleRes.status).toBe(200);
+      expect(await staleRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        reason: "stale_screen_lease",
+      });
+      expect(container.exec).not.toHaveBeenCalled();
+
+      // Missing lease header on a leased slot must also be rejected.
+      const missingLeaseRes = await supervisorApp.request(`/computers/${containerId}/reclaim`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(missingLeaseRes.status).toBe(200);
+      expect(await missingLeaseRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        reason: "stale_screen_lease",
+      });
+      expect(container.exec).not.toHaveBeenCalled();
+    });
   });
 });

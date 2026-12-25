@@ -10,16 +10,18 @@ export class ComputerResourceError extends Error {
   readonly code = "COMPUTER_RESOURCE_EXHAUSTED";
   readonly kind: ComputerResourceExhaustionKind;
   readonly health?: ComputerHealthSnapshot;
+  readonly uncertain?: boolean;
 
   constructor(
     kind: ComputerResourceExhaustionKind,
     message: string,
-    options?: { health?: ComputerHealthSnapshot; cause?: unknown },
+    options?: { health?: ComputerHealthSnapshot; cause?: unknown; uncertain?: boolean },
   ) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = "ComputerResourceError";
     this.kind = kind;
     this.health = options?.health;
+    this.uncertain = options?.uncertain;
   }
 }
 

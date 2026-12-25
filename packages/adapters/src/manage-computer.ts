@@ -130,6 +130,7 @@ export async function formatRecoverableComputerToolError(input: {
 }): Promise<{
   error: string;
   resourceExhausted: ComputerResourceExhaustionKind;
+  uncertain?: boolean;
   computerHealth?: ComputerHealthSnapshot;
   recoveryHint: string;
 }> {
@@ -167,9 +168,11 @@ export async function formatRecoverableComputerToolError(input: {
       ? input.error.message
       : "Computer resource limit exhausted.";
 
+  const uncertain = input.error instanceof ComputerResourceError && input.error.uncertain === true;
   return {
     error: message,
     resourceExhausted: kind,
+    ...(uncertain ? { uncertain: true } : {}),
     ...(computerHealth ? { computerHealth } : {}),
     recoveryHint: MANAGE_COMPUTER_RECOVERY_HINT,
   };

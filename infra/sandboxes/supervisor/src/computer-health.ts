@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { rm, statfs } from "node:fs/promises";
+import { lstat, realpath, rm, statfs, unlink } from "node:fs/promises";
 import path from "node:path";
 import { readBoundedJsonResponse } from "@rakazo/core";
 import { browserProfilePathForScreen, screenPorts } from "@rakazo/core/node/desktop-runtime";
@@ -381,7 +380,7 @@ export async function readOutOfBandComputerHealth(input: {
       layout?.displayNumber,
     );
     ownScreen = {
-      running: Boolean(slot || (topFallback && topFallback.processes > 0)),
+      running: topFallback ? topFallback.processes > 0 : Boolean(slot),
       ...(layout ? { display: layout.display } : {}),
       ...(typeof slot?.lastOpenTabs === "number" ? { openTabs: slot.lastOpenTabs } : {}),
       ...(topFallback ? topFallback : {}),
@@ -484,29 +483,71 @@ export function classifyContainerResourceFailure(
   return undefined;
 }
 
+async function resolveContainedRealDirectory(
+  parentRealPath: string,
+  segments: readonly string[],
+): Promise<string | undefined> {
+  let current = parentRealPath;
+  for (const segment of segments) {
+    const next = path.join(current, segment);
+    const stat = await lstat(next).catch(() => undefined);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return undefined;
+    const resolved = await realpath(next).catch(() => undefined);
+    if (!resolved?.startsWith(`${current}${path.sep}`)) return undefined;
+    current = resolved;
+  }
+  return current;
+}
+
 export async function clearHostBrowserSessionRestore(
   homeDirPath: string | undefined,
   screenKey: string,
 ): Promise<boolean> {
   if (!homeDirPath) return false;
-  const relativeProfile = browserProfilePathForScreen(screenKey).replace(/^\/home\/rakazo\/?/, "");
-  const hostProfileDir = path.resolve(homeDirPath, relativeProfile);
-  const resolvedHome = path.resolve(homeDirPath);
-  if (!hostProfileDir.startsWith(`${resolvedHome}${path.sep}`)) return false;
+  const realHome = await realpath(homeDirPath).catch(() => undefined);
+  if (!realHome) return false;
+
+  const relativeSegments = browserProfilePathForScreen(screenKey)
+    .replace(/^\/home\/rakazo\/?/, "")
+    .split("/")
+    .filter(Boolean);
+  if (relativeSegments.length === 0) return false;
+
+  // Verify every ancestor segment (.browser-profiles and chromium-bot-<hash>) is a real
+  // non-symlink directory contained inside realHome so a bot-created symlink cannot escape.
+  const realProfileDir = await resolveContainedRealDirectory(realHome, relativeSegments);
+  if (!realProfileDir) return false;
 
   let cleared = false;
   for (const lock of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
-    await rm(path.join(hostProfileDir, lock), { force: true }).catch(() => undefined);
+    const lockPath = path.join(realProfileDir, lock);
+    const lockStat = await lstat(lockPath).catch(() => undefined);
+    if (!lockStat || lockStat.isDirectory()) continue;
+    await unlink(lockPath).catch(() => undefined);
   }
-  const defaultDir = path.join(hostProfileDir, "Default");
+
+  const realDefaultDir = await resolveContainedRealDirectory(realProfileDir, ["Default"]);
+  if (!realDefaultDir) return false;
+
   for (const entry of SESSION_RESTORE_ENTRIES) {
-    const entryPath = path.join(defaultDir, entry);
-    if (!existsSync(entryPath)) continue;
-    await rm(entryPath, { recursive: true, force: true })
-      .then(() => {
-        cleared = true;
-      })
-      .catch(() => undefined);
+    const entryPath = path.join(realDefaultDir, entry);
+    const entryStat = await lstat(entryPath).catch(() => undefined);
+    if (!entryStat) continue;
+    if (entryStat.isSymbolicLink() || entryStat.isFile()) {
+      await unlink(entryPath)
+        .then(() => {
+          cleared = true;
+        })
+        .catch(() => undefined);
+    } else if (entryStat.isDirectory()) {
+      const realEntry = await realpath(entryPath).catch(() => undefined);
+      if (!realEntry?.startsWith(`${realDefaultDir}${path.sep}`)) continue;
+      await rm(realEntry, { recursive: true, force: true })
+        .then(() => {
+          cleared = true;
+        })
+        .catch(() => undefined);
+    }
   }
   return cleared;
 }

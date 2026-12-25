@@ -40,6 +40,8 @@ class ControlManageTest(unittest.TestCase):
         threads = {100: 42, 101: 18, 200: 50, 300: 2, 301: 2}
 
         with (
+            patch.object(control.os, "getpid", return_value=99999),
+            patch.object(control.os, "getppid", return_value=99998),
             patch.object(control.os, "listdir", return_value=[str(p) for p in cmdlines]),
             patch.object(control, "_read_proc_cmdline", side_effect=lambda pid: cmdlines.get(pid, [])),
             patch.object(control, "_read_proc_threads", side_effect=lambda pid: threads.get(pid, 1)),
@@ -115,6 +117,8 @@ class ControlManageTest(unittest.TestCase):
             with (
                 patch.object(control, "scan_own_processes", side_effect=fake_scan),
                 patch.object(control.os, "kill", side_effect=fake_kill),
+                patch.object(control.os.path, "lexists", return_value=False),
+                patch.object(control.os, "unlink"),
                 patch.object(control, "clear_profile_session_restore", return_value=True),
             ):
                 result = control.manage_own_resources(

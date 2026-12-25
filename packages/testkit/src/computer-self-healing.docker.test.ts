@@ -30,7 +30,11 @@ describe.skipIf(process.env.RUN_COMPUTER_SELF_HEALING_DOCKER !== "1")(
           "DATA_DIR and SANDBOX_SUPERVISOR_TOKEN are required for the isolated Docker self-healing check",
         );
       }
-      const pidsLimit = Number(process.env.RAKAZO_COMPUTER_PIDS_LIMIT ?? 448);
+      const previousPidsLimit = process.env.RAKAZO_COMPUTER_PIDS_LIMIT;
+      if (!previousPidsLimit?.trim()) {
+        process.env.RAKAZO_COMPUTER_PIDS_LIMIT = "448";
+      }
+      const pidsLimit = Number(process.env.RAKAZO_COMPUTER_PIDS_LIMIT);
 
       const { supervisorApp } = await import("../../../infra/sandboxes/supervisor/src/index.js");
       const server = serve({ fetch: supervisorApp.fetch, hostname: "127.0.0.1", port: 0 });
@@ -637,6 +641,11 @@ describe.skipIf(process.env.RUN_COMPUTER_SELF_HEALING_DOCKER !== "1")(
           server.close(() => resolve());
           server.closeAllConnections?.();
         });
+        if (previousPidsLimit === undefined) {
+          delete process.env.RAKAZO_COMPUTER_PIDS_LIMIT;
+        } else {
+          process.env.RAKAZO_COMPUTER_PIDS_LIMIT = previousPidsLimit;
+        }
       }
     }, 240_000);
   },
