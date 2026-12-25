@@ -42,6 +42,7 @@ import {
   configureForegroundNotifications,
   resumeLiveNotifications,
 } from "../lib/live-notifications";
+import { clearAbandonedMemoryExport } from "../lib/memory-export";
 import { native, useMobileTokens, useResolvedAppearance } from "../lib/native";
 import { useNotificationResponses } from "../lib/open-notification";
 import {
@@ -56,6 +57,8 @@ import { startUnsentSends } from "../lib/unsent-sends";
 
 configureForegroundNotifications();
 registerSessionDiskCache(clearSavedChats);
+clearAbandonedMemoryExport();
+registerSessionDiskCache(clearAbandonedMemoryExport);
 // Keep the splash up until the saved appearance applies, so the first frame isn't in the OS scheme.
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 

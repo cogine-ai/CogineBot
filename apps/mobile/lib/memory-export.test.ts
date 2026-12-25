@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { exportMemoryMarkdown } from "./memory-export";
+import { clearAbandonedMemoryExport, exportMemoryMarkdown } from "./memory-export";
 
 const io = vi.hoisted(() => ({
   platform: { OS: "ios" },
@@ -10,6 +10,7 @@ const io = vi.hoisted(() => ({
   create: vi.fn(),
   write: vi.fn(),
   removeFolder: vi.fn(),
+  exists: false,
   removeFile: vi.fn(),
 }));
 
@@ -19,6 +20,9 @@ vi.mock("expo-file-system", () => ({
   Paths: { cache: "cache" },
   Directory: class {
     static pickDirectoryAsync = io.pick;
+    get exists() {
+      return io.exists;
+    }
     create = io.create;
     delete = io.removeFolder;
   },
@@ -38,7 +42,29 @@ beforeEach(() => {
   vi.resetAllMocks();
   io.platform.OS = "ios";
   io.app.currentState = "active";
+  io.exists = false;
   io.available.mockResolvedValue(true);
+});
+
+it("cleans an abandoned iOS export after restart without touching an active share", async () => {
+  clearAbandonedMemoryExport();
+  expect(io.removeFolder).not.toHaveBeenCalled();
+  io.exists = true;
+  clearAbandonedMemoryExport();
+  expect(io.removeFolder).toHaveBeenCalledOnce();
+  io.exists = false;
+  io.removeFolder.mockClear();
+  io.share.mockImplementationOnce(async () => {
+    io.exists = true;
+    clearAbandonedMemoryExport();
+    expect(io.removeFolder).not.toHaveBeenCalled();
+  });
+  await exportMemoryMarkdown("memory.md", "note", current);
+  expect(io.removeFolder).toHaveBeenCalledOnce();
+  io.removeFolder.mockClear();
+  io.platform.OS = "android";
+  clearAbandonedMemoryExport();
+  expect(io.removeFolder).not.toHaveBeenCalled();
 });
 
 it.each([true, false])(

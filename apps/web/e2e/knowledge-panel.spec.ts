@@ -64,7 +64,16 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   // Export must fetch fresh content and exclude the bot's private document.
   const sharedDocument = sharedDocuments.find((doc) => doc.path === "MEMORY.md")!;
   const latestMarker = `Latest shared memory ${stamp}`;
-  await rpc(page, "memory/update", { documentId: sharedDocument.id, content: latestMarker });
+  await rpc(page, "memory/update", {
+    documentId: sharedDocument.id,
+    content: latestMarker,
+    expectedRevision: sharedDocument.revision,
+  });
+  await docEditor.fill("Pending personal edit");
+  await spaceDocs.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(spaceDocs.getByRole("alert")).toContainText("This memory changed");
+  await expect(docEditor).toHaveValue("Pending personal edit");
+  await captureScreenshot(page, testInfo, "84-space-memory-conflict");
   const downloadPromise = page.waitForEvent("download");
   await spaceDocs.getByRole("button", { name: "Download as markdown" }).click();
   const download = await downloadPromise;

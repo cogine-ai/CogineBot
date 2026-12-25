@@ -40,7 +40,6 @@ export function KnowledgeSection({
           load={() => rpc.memory.list({ botId, scope: "bot" })}
           exportFilename="memory.md"
           testId="bot-knowledge-memory"
-          checkRevision
         />
       </div>
       <div className="space-y-2 border-t border-sidebar-border pt-3">
@@ -66,7 +65,6 @@ export function PersonalMemory({ botId }: { botId: string }) {
         load={() => rpc.memory.list({ botId, scope: "bot" })}
         exportFilename="memory.md"
         testId="bot-knowledge-memory"
-        checkRevision
       />
     </section>
   );
@@ -96,13 +94,11 @@ function MemoryDocumentList({
   exportFilename,
   testId,
   shared = false,
-  checkRevision = false,
 }: {
   load: () => Promise<MemoryDocument[]>;
   exportFilename: string;
   testId: string;
   shared?: boolean;
-  checkRevision?: boolean;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -158,14 +154,14 @@ function MemoryDocumentList({
       const updated = await rpc.memory.update({
         documentId: doc.id,
         content: draft,
-        ...(checkRevision && { expectedRevision: openedRevision }),
+        expectedRevision: openedRevision,
       });
       if (!scopeCurrent() || current !== generation.current) return;
       setDocs((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
       setOpenId(null);
     } catch (failure) {
       if (!scopeCurrent()) return;
-      if (checkRevision && failure instanceof ORPCError && failure.code === "CONFLICT") {
+      if (failure instanceof ORPCError && failure.code === "CONFLICT") {
         setConflict(true);
         return;
       }

@@ -17,6 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useI18n } from "../lib/i18n";
 import { exportMemoryMarkdown } from "../lib/memory-export";
+import { subscribeMobileScope } from "../lib/mobile-scope";
 import { native, useMobileTokens } from "../lib/native";
 import { useSpaceSettings, useSpaceSettingsKey } from "../lib/space-settings";
 import { NativeActionButton } from "./native-action-button";
@@ -49,6 +50,30 @@ export function MemoryDocumentsRow(props: Target) {
   );
 }
 
+// Navigation can dismiss the native sheet while a write is in flight. Keep only
+// unsaved text in process memory and require a fresh, authorized read to reopen it.
+const drafts = new Map<string, { revision: number; content: string }>();
+let stopWatching: (() => void) | undefined;
+
+function forgetDraft(id: string) {
+  drafts.delete(id);
+  if (!drafts.size) {
+    stopWatching?.();
+    stopWatching = undefined;
+  }
+}
+
+function retainDraft(key: string, doc: MemoryDocument, content: string) {
+  if (content === doc.content) return forgetDraft(key);
+  const revision = drafts.get(key)?.revision ?? doc.revision;
+  drafts.set(key, { revision, content });
+  stopWatching ??= subscribeMobileScope(() => {
+    drafts.clear();
+    stopWatching?.();
+    stopWatching = undefined;
+  });
+}
+
 const documents = MemoryDocumentSchema.array();
 
 type SheetProps = Target & { close: () => void };
@@ -65,6 +90,10 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
   const busy = useRef(false);
   const dirty = opened && draft !== opened.content;
   const needsRefresh = error === "conflict" || error === "load";
+  const draftKey = useCallback(
+    (id: string) => JSON.stringify([spaceId, botId, id]),
+    [spaceId, botId],
+  );
 
   const load = useCallback(
     async (action: "list" | "export" | { reopen: string } = "list") => {
@@ -90,6 +119,7 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
         setNotes(list);
         setError(undefined);
         if (typeof action === "object") {
+          forgetDraft(draftKey(action.reopen));
           const fresh = list.find((doc) => doc.id === action.reopen);
           setOpened(fresh);
           setDraft(fresh?.content ?? "");
@@ -110,7 +140,7 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
         }
       }
     },
-    [botId, isCurrent, rpc, signal],
+    [botId, isCurrent, rpc, signal, draftKey],
   );
 
   useEffect(() => {
@@ -128,6 +158,7 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
         void load({ reopen: opened.id });
         return;
       }
+      forgetDraft(draftKey(opened.id));
       setOpened(undefined);
       setDraft("");
       setError(undefined);
@@ -173,6 +204,7 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
       ) {
         throw new Error("Unconfirmed memory update");
       }
+      forgetDraft(draftKey(opened.id));
       setNotes((list) => list.map((doc) => (doc.id === saved.id ? saved : doc)));
       setOpened(undefined);
       setDraft("");
@@ -256,7 +288,11 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
             <TextInput
               accessibilityLabel={opened.path}
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={(text) => {
+                if (!isCurrent() || busy.current) return;
+                setDraft(text);
+                retainDraft(draftKey(opened.id), opened, text);
+              }}
               multiline
               autoCorrect={false}
               editable={!pending}
@@ -309,9 +345,16 @@ function MemorySheet({ spaceId, botId, title, close }: SheetProps) {
                       disabled={!!pending}
                       onPress={() => {
                         if (busy.current || !isCurrent()) return;
-                        setError(undefined);
+                        const key = draftKey(note.id);
+                        if (drafts.get(key)?.content === note.content) forgetDraft(key);
+                        const pendingDraft = drafts.get(key);
+                        setError(
+                          pendingDraft && pendingDraft.revision !== note.revision
+                            ? "conflict"
+                            : undefined,
+                        );
                         setOpened(note);
-                        setDraft(note.content);
+                        setDraft(pendingDraft?.content ?? note.content);
                       }}
                     />
                   ))}

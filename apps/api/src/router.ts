@@ -711,8 +711,8 @@ export function createRouter(deps: RouterDeps) {
           include: { memberThread: { select: { id: true, memberGrant: true } } },
         });
         if (!doc) throw new IsolationError();
-        if (doc.scope === "bot" && input.expectedRevision === undefined)
-          throw new ORPCError("CONFLICT", { message: "Open the latest Bot memory before saving." });
+        if (input.expectedRevision === undefined)
+          throw new ORPCError("CONFLICT", { message: "Open the latest memory before saving." });
         const updated = await deps.memory
           .commit(
             {

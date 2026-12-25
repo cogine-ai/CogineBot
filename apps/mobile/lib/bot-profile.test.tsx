@@ -138,8 +138,16 @@ vi.mock("./i18n", () => {
   return { t, useI18n: () => ({ t }) };
 });
 vi.mock("../components/native-action-button", () => ({
-  NativeActionButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  NativeActionButton: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -258,6 +266,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  await changeScope({ sessionGeneration: state.scope.sessionGeneration + 1 });
   container.remove();
   vi.unstubAllGlobals();
 });
@@ -340,6 +349,45 @@ it("opens an ordinary bot's documents on demand and exports only the latest stor
   await act(async () => button(botNote.path).click());
   expect(container.querySelector("textarea")?.value).toBe("Updated on web");
 });
+
+it.each(["same", "newer", "committed", "signed-out"] as const)(
+  "recovers interrupted edits only for the verified document (%s)",
+  async (stateAfter) => {
+    let note = { ...botNote };
+    const writing = deferred<typeof botNote>();
+    withMemory(
+      () => [note],
+      () => writing.promise,
+    );
+    await render();
+    await act(async () => button("Memory").click());
+    await act(async () => button(note.path).click());
+    await editMemory("Interrupted draft");
+    await act(async () => button("Save").click());
+    await act(async () => root.render(null));
+    if (stateAfter === "newer") note = { ...note, revision: 4, content: "Remote change" };
+    if (stateAfter === "committed") note = { ...note, revision: 4, content: "Interrupted draft" };
+    if (stateAfter === "signed-out") await changeScope({ sessionGeneration: 1 });
+    await act(async () => writing.reject(new Error("interrupted")));
+    await render();
+    await act(async () => button("Memory").click());
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => button(note.path).click());
+    expect(container.querySelector("textarea")?.value).toBe(
+      stateAfter === "signed-out" ? botNote.content : "Interrupted draft",
+    );
+    expect(container.textContent?.includes("Memory changed")).toBe(stateAfter === "newer");
+    if (stateAfter === "newer") {
+      await editMemory("Still based on the old revision");
+      await act(async () => root.render(null));
+      await render();
+      await act(async () => button("Memory").click());
+      await act(async () => button(note.path).click());
+      expect(container.textContent).toContain("Memory changed");
+      expect(button("Refresh")).toBeDefined();
+    } else expect(button("Save").disabled).toBe(stateAfter !== "same");
+  },
+);
 
 it("preserves an unsaved draft on conflict and requires confirmation before discarding it", async () => {
   let stored = botNote;
