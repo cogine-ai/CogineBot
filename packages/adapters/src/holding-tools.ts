@@ -400,6 +400,9 @@ export async function addHoldingFromTool(
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
     requestIds?: unknown;
+    /** Server-owned work pool card binding inherited from the active run. Never LLM-supplied. */
+    workPoolPoolId?: string | null;
+    workPoolItemId?: string | null;
   },
 ) {
   const title = input.title.trim();
@@ -448,6 +451,12 @@ export async function addHoldingFromTool(
     planRequired: false,
     ownerMessageIds: input.ownerMessageIds ?? [],
     pullRequestUrl,
+    ...(input.workPoolPoolId && input.workPoolItemId
+      ? {
+          workPoolPoolId: input.workPoolPoolId,
+          workPoolItemId: input.workPoolItemId,
+        }
+      : {}),
   };
   const created =
     linked?.ids.length || input.requestIds !== undefined
@@ -648,6 +657,10 @@ export async function updateHoldingFromTool(
         }
       }
       if (input.pullRequestUrl !== undefined) data.pullRequestUrl = pullRequestUrl;
+      if (input.status !== undefined) {
+        data.workPoolAutoClosedAt = null;
+        if (nextStatus !== "done") data.closedOutcome = null;
+      }
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
         where: {
@@ -784,6 +797,7 @@ export async function closeHoldingFromTool(
         wakeRunId: null,
         wakeAttempts: 0,
         handoffWakePrompt: null,
+        workPoolAutoClosedAt: null,
       },
     });
     if (transitioned.count === 0) {
@@ -815,6 +829,12 @@ export async function closeHoldingFromTool(
           handoffFromItemId: updated.id,
           handoffFromBotId: updated.botId,
           handoffInitiator: input.initiatedByOwner ? "owner" : "bot",
+          ...(updated.workPoolPoolId && updated.workPoolItemId
+            ? {
+                workPoolPoolId: updated.workPoolPoolId,
+                workPoolItemId: updated.workPoolItemId,
+              }
+            : {}),
         },
       });
       await tx.scratchpadItem.update({

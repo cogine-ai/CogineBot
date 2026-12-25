@@ -453,6 +453,7 @@ export function createRoutineRoutes({
                     ? { authorizedInstructions: input.prompt, authorizedSites: [] }
                     : {}),
                   ...(timing.changed ? timing.data : {}),
+                  ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
                   webhookEnabled: input.webhookEnabled,
                   githubEnabled: input.githubEnabled,

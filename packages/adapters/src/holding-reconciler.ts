@@ -2,6 +2,11 @@ import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import {
+  clearEndedRunState,
+  hasActiveWorkPoolObservationGrant,
+  isWorkPoolItemTerminalInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
   BILLING_BREAKER_WINDOW_MS,
@@ -140,6 +145,51 @@ export async function processHoldingWake(
     const decision = decideHoldingWake(holding, holding.bot.archivedAt !== null, now);
     if (decision.action === "none") return null;
 
+    if (
+      holding.status === "open" &&
+      holding.workPoolPoolId &&
+      holding.workPoolItemId &&
+      !hasActiveWorkPoolObservationGrant(holding.workPoolObservationGrant, now) &&
+      (await isWorkPoolItemTerminalInTransaction(tx, {
+        spaceId: holding.spaceId,
+        poolId: holding.workPoolPoolId,
+        itemId: holding.workPoolItemId,
+      }))
+    ) {
+      await tx.scratchpadItem.updateMany({
+        where: { id: holding.id, status: "open" },
+        data: {
+          status: "done",
+          closedOutcome: "work_pool_done",
+          nextWakeAt: null,
+          ...NO_WAKE_DELIVERY,
+          handoffWakePrompt: null,
+          missedPlans: 0,
+          attentionAt: null,
+          workPoolAutoClosedAt: now,
+        },
+      });
+      const queued = await tx.run.updateManyAndReturn({
+        where: { spaceId: holding.spaceId, holdingId: holding.id, status: "queued" },
+        data: {
+          status: "cancelled",
+          error: "work_pool_done",
+          completedAt: now,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+        },
+        select: { id: true, taskId: true, spaceId: true, userId: true },
+      });
+      if (queued.length) {
+        await clearEndedRunState(tx, queued);
+        await tx.task.updateMany({
+          where: { id: { in: queued.map((run) => run.taskId) } },
+          data: { status: "cancelled" },
+        });
+      }
+      return {};
+    }
+
     const targetThreadId = await resolveTargetThreadId(tx, holding);
     if (!targetThreadId) return null;
     const target = {
@@ -148,7 +198,15 @@ export async function processHoldingWake(
       botId: holding.botId,
       threadId: targetThreadId,
     };
-    const wakeRunMetadata = { trigger: HOLDING_TRIGGER };
+    const wakeRunMetadata = {
+      trigger: HOLDING_TRIGGER,
+      ...(holding.workPoolPoolId && holding.workPoolItemId
+        ? {
+            workPoolPoolId: holding.workPoolPoolId,
+            workPoolItemId: holding.workPoolItemId,
+          }
+        : {}),
+    };
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;
