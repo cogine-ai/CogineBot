@@ -5,12 +5,14 @@ import { join } from "node:path";
 import type { ThreadMessage } from "@rakazo/contracts";
 import {
   appendEvent,
+  createThreadEvents,
   loadRunHistoryMessages,
   readHistory,
   readSubagentReplies,
   searchHistory,
 } from "@rakazo/db";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { compactHistory } from "../../../packages/adapters/src/history-compaction.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { startModelEmulator } from "../../../packages/testkit/src/model-emulator.js";
 import { createApp } from "./app.js";
@@ -69,7 +71,7 @@ async function ownerChat() {
   const threadId = bot.thread!.id;
   const botId = bot.id;
   const scope = { ...identity, botId, threadId };
-  return { prisma, signup, call, scope, identity };
+  return { handles, prisma, signup, call, scope, identity };
 }
 
 async function fixture() {
@@ -116,7 +118,7 @@ async function fixture() {
 
 describe.skipIf(!enabled)("live subagent replies", () => {
   it("delivers a live card reply through the worker to just its selected Pi helper", async () => {
-    const { prisma, call, scope, identity } = await ownerChat();
+    const { handles, prisma, call, scope, identity } = await ownerChat();
     const computer = await prisma.computer.create({
       data: {
         ...identity,
@@ -168,6 +170,15 @@ describe.skipIf(!enabled)("live subagent replies", () => {
             expect(history).not.toContain(instruction);
           },
           response: { type: "text", text: "Both counts ready" },
+        },
+        {
+          expect(request) {
+            const transcript = JSON.stringify(request.messages);
+            expect(transcript).toContain("Compare both regions.");
+            expect(transcript).toContain("Both counts ready");
+            expect(transcript).not.toContain(instruction);
+          },
+          response: { type: "text", text: "The bot compared both regions." },
         },
       ],
     });
@@ -229,6 +240,20 @@ describe.skipIf(!enabled)("live subagent replies", () => {
         { timeout: 10000 },
       )
       .toBe("completed");
+    await compactHistory(
+      {
+        prisma,
+        runtime: handles.runtime,
+        jobs: handles.jobs,
+        events: createThreadEvents(prisma),
+        memoryProviders: { resolve: async () => null },
+        resolveModel: (owner) => handles.executor.resolveModel(owner),
+      },
+      scope.threadId,
+    );
+    const thread = await prisma.thread.findUniqueOrThrow({ where: { id: scope.threadId } });
+    expect(thread.historyCompactedUpToSeq).toBe(thread.nextMessageSeq - 1);
+    expect(thread.historyCompactionSummary).toBe("The bot compared both regions.");
     model.assertComplete();
     expect(await cards()).toEqual([]);
     expect(await prisma.run.count({ where: scope })).toBe(1);
