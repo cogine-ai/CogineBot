@@ -146,6 +146,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1367,6 +1368,10 @@ export function ShellPage() {
     ]),
     settingsCurrentSpaceId,
   );
+  // Changing the Page binding must not restart the chat reader during a Space switch.
+  const observePageSave = useEffectEvent((event: ProductEvent) => {
+    pages.store.onPageSave(pages.session.dock.get().page?.id, event);
+  });
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
   const voiceStatusRequest = useRef(0);
   const refreshSettingsVoiceStatus = useCallback(async () => {
@@ -2775,6 +2780,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        observePageSave(event);
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         if (
           event.type === "run.queued" ||
@@ -7555,6 +7561,7 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
+              memberGrant={activeSnapshot?.memberGrant}
               messages={displayMessages}
               peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}

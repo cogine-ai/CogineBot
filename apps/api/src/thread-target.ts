@@ -1245,7 +1245,7 @@ async function sharedSender(
 }
 
 // Call while holding the thread row lock that serializes sends and Stop with mode changes.
-async function assertPrivateBotMode(tx: Prisma.TransactionClient, botId: string) {
+export async function assertPrivateBotMode(tx: Prisma.TransactionClient, botId: string) {
   if (
     await tx.bot.findFirst({
       where: { id: botId, sharedChat: true, teamAccessKey: { not: null } },

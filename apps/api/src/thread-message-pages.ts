@@ -296,6 +296,18 @@ export async function loadAllMessages(
   return pages.reverse().flat();
 }
 
+/** Resolve just one persisted reply with the same visibility rules as the transcript. */
+export async function visibleBotReply(prisma: MessageDb, threadId: string, id: string) {
+  const row = await prisma.message.findFirst({
+    where: { id, threadId, role: "bot" },
+    select: { runId: true, blocks: true },
+  });
+  if (!row) return undefined;
+  const [visible] = await withoutPeerRunMessages(prisma, [row]);
+  const blocks = MessageBlockSchema.array().safeParse(visible?.blocks);
+  return blocks.success ? { id, role: "bot" as const, blocks: blocks.data } : undefined;
+}
+
 async function withoutPeerRunMessages<
   T extends {
     runId: string | null;

@@ -58,7 +58,7 @@ async function send(page: Page, text: string) {
 async function seedPage(
   page: Page,
   target: { botId: string } | { groupId: string; authorBotId: string },
-  input: { title: string; source: string; reply: string; pageId?: string },
+  input: { title: string; source: string; reply: string; pageId?: string; extra?: MessageBlock[] },
 ) {
   const actor = await rpc<Me>(page, "me", {});
   const thread = await rpc<ThreadSnapshot>(page, "threads/get", target);
@@ -108,7 +108,7 @@ async function seedPage(
           });
       const messages: MessageBlock[][] = [
         [{ kind: "page", pageId: saved.id, version, title: input.title }],
-        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }],
+        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }, ...(input.extra ?? [])],
       ];
       for (const blocks of messages) {
         const message = await createThreadMessageInTransaction(tx, {
@@ -201,6 +201,90 @@ test("a private Page asks once before running the saved routine in its chat", as
   expect(activeBotId(page)).toBe(botId);
 });
 
+test("a reply with a chart becomes a private Page only after confirmation", async ({
+  page,
+}, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await signup(page, `reply-page-${Date.now()}@example.test`, "password12", "Page reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly sales";
+  const list = () =>
+    rpc<{ items: { id: string; title: string; sharedByLink?: boolean }[] }>(page, "pages/list", {
+      botId,
+    });
+  await seedPage(
+    page,
+    { botId },
+    {
+      title: "Previous report",
+      source: 'export default function App() { return <Page title="Previous report" />; }',
+      reply:
+        '# Weekly sales\n\nMonday was our busiest day.\n\n> ```js\n> const label = "*sales*";\n> ```',
+      extra: [
+        {
+          kind: "chart",
+          name: "Sales",
+          spec: {
+            // Leave room between the points and the frame for a real pointer hit.
+            y: { domain: [0, 30] },
+            marks: [
+              { type: "frame" },
+              { type: "dot", options: { x: "day", y: "sales", fill: "currentColor", r: 5 } },
+            ],
+          },
+          data: [
+            { day: "Mon", sales: 24 },
+            { day: "Tue", sales: 16 },
+          ],
+        },
+      ],
+    },
+  );
+  const row = page.locator("[data-message-id]").filter({ hasText: "Monday was our busiest day." });
+  const offer = async () => {
+    await row.hover();
+    await row.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Share as page" }).click();
+    await expect(page.getByText(/including hidden columns/)).toBeVisible();
+  };
+  await offer();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await list()).items).toHaveLength(1);
+  await offer();
+  await captureScreenshot(page, testInfo, "reply-page-confirmation");
+  const create = page.getByRole("button", { name: "Create page", exact: true });
+  // Lose the response after the server commits, then retry from the same dialog.
+  await page.route(
+    "**/rpc/pages/fromReply",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("internetdisconnected");
+    },
+    { times: 1 },
+  );
+  await create.click();
+  await expect(page.getByText("Could not create page", { exact: true })).toBeVisible();
+  expect((await list()).items).toHaveLength(2);
+  await create.click();
+  await expect(page.getByText("Share “Weekly sales”", { exact: true })).toBeVisible();
+  const frame = pageFrame(page, title);
+  await expect(frame.getByText("Monday was our busiest day.")).toBeVisible();
+  await expect(frame.locator(".rk-plot svg").first()).toBeVisible();
+  await expect(frame.locator("pre code")).toHaveText('const label = "*sales*";');
+  await captureScreenshot(page, testInfo, "reply-page-sharing");
+  await page.keyboard.press("Escape");
+  await frame.locator('.rk-plot [aria-label="dot"] circle').first().hover();
+  await expect(frame.locator('.rk-plot [aria-label="tip"]')).toContainText("24");
+  await captureScreenshot(page, testInfo, "reply-page-chart");
+  const pages = (await list()).items;
+  expect(pages).toHaveLength(2);
+  const copied = pages.find((item) => item.title === title);
+  expect(copied).toBeDefined();
+  expect(copied?.sharedByLink).toBeFalsy();
+});
+
 test("the chat tool creates and updates a private Page", async ({ page }, testInfo) => {
   await signup(page, `page-tool-${Date.now()}@example.test`, "password12", "Page Tool");
   await completeOnboarding(page);
@@ -246,6 +330,54 @@ test("the chat tool creates and updates a private Page", async ({ page }, testIn
   await captureScreenshot(page, testInfo, "page-chat-tool");
   const updated = await rpc<typeof result>(page, "pages/list", { botId });
   expect(updated.items).toEqual([expect.objectContaining({ id: saved.id, currentVersion: 2 })]);
+});
+
+test("a routine refreshes only its data in the open Page without reloading", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `page-data-${Date.now()}@example.test`, "password12", "Report owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Order report";
+  const routine = await rpc<{ id: string }>(page, "routines/create", {
+    botId,
+    name: "Refresh orders",
+    prompt: "Refresh paid orders",
+    active: true,
+    crons: ["0 9 * * 1"],
+  });
+  const source = `/* page-sources
+{"orders":{"snapshot":1120},"stock":{"snapshot":386}}
+*/
+export default function Report(){
+  const orders=useSource("orders").value;
+  const stock=useSource("stock").value;
+  return <Page title="${title}">
+    <Section heading="This week" actions={<RunRoutineButton label="Refresh orders" routineId="${routine.id}" variant="primary" />}>
+      <Metrics metrics={[{label:"Paid orders",value:orders+" orders"},{label:"Inventory",value:stock+" items"}]} />
+    </Section>
+  </Page>;
+}`;
+  const pageId = await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await rpc(page, "routines/update", {
+    routineId: routine.id,
+    prompt: `call save_page with ${JSON.stringify({ pageId, data: { orders: 1248 } })}\nthen say NO_RESPONSE`,
+  });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const report = pageFrame(page, title);
+  await expect(report.getByText("1120 orders", { exact: true })).toBeVisible();
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "Refresh orders" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Run once" }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(report.getByText("1248 orders", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`[?&]page=${pageId}`));
+  await captureScreenshot(page, testInfo, "page-data-refresh");
 });
 
 test("a Page owner shares and revokes a read-only link", async ({ browser, page }, testInfo) => {

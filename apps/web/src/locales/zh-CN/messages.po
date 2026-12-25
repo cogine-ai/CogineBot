@@ -7491,6 +7491,30 @@ msgstr "页面操作"
 msgid "Page link"
 msgstr "页面链接"
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "分享为页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "创建私有页面？"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "只复制这条回复的文字。文件和其他消息会留在聊天中。"
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。"
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "创建页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "无法创建页面"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"
@@ -7776,6 +7800,9 @@ msgstr "Slack 授权已过期，请重试。"
 
 msgid "Reconnect required"
 msgstr "需要重新连接"
+
+msgid "Resume"
+msgstr "恢复"
 
 msgid "Bot unavailable"
 msgstr "Bot 不可用"
@@ -10067,6 +10094,85 @@ msgstr "已加入运行队列"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "任务已变更或不可用。"
+
+msgid "Play"
+msgstr "播放"
+
+#: src/live/Live.tsx
+msgid "Waiting for owner"
+msgstr "等负责人回答"
+
+#: src/live/Live.tsx
+msgid "Open tasks"
+msgstr "有待办"
+
+#: src/live/Live.tsx
+msgid "Idle"
+msgstr "空闲"
+
+#: src/live/Live.tsx
+msgid "Conversation"
+msgstr "对话"
+
+#: src/live/Live.tsx
+msgid "Back to conversation"
+msgstr "返回对话"
+
+#: src/live/Live.tsx
+msgid "Collaboration history"
+msgstr "协作记录"
+
+#: src/live/Live.tsx
+msgid "View {botName} conversation"
+msgstr "查看 {botName} 的对话"
+
+#: src/live/Live.tsx
+msgid "Task"
+msgstr "任务"
+
+#: src/live/Live.tsx
+msgid "No related exchanges today"
+msgstr "今天暂无相关往来"
+
+#: src/live/Live.tsx
+msgid "{activeBotName} has no public messages yet"
+msgstr "{activeBotName} 还没有公开消息"
+
+#: src/live/Live.tsx
+msgid "Sensitive content hidden"
+msgstr "已隐藏敏感内容"
+
+#: src/live/Live.tsx
+msgid "Replay"
+msgstr "回放"
+
+#: src/live/Live.tsx
+msgid "Connecting"
+msgstr "连接中"
+
+#: src/live/Live.tsx
+msgid "Viewer connections"
+msgstr "观看连接数"
+
+#: src/live/Live.tsx
+msgid "Workbench"
+msgstr "工作台"
+
+#: src/live/Live.tsx
+msgid "Back to live broadcast"
+msgstr "返回直播"
+
+#: src/live/Live.tsx
+msgid "Live broadcast unavailable"
+msgstr "直播暂不可用"
+
+#: src/live/Live.tsx
+msgid "No public bots yet"
+msgstr "暂无公开 Bot"
+
+#: src/live/Live.tsx
+msgid "Connecting to live broadcast…"
+msgstr "正在连接直播…"
 
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"

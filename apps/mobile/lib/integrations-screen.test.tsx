@@ -5,11 +5,11 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Integrations from "../app/(settings)/integrations";
-import McpSettings from "../app/(settings)/mcp";
 import { ConnectorIcon } from "../components/connector-icon";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  push: vi.fn(),
   read: vi.fn(),
   write: vi.fn(),
   current: true,
@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
   scopeChanged: undefined as (() => void) | undefined,
 }));
 vi.mock("expo-router", () => ({
-  router: { push: vi.fn() },
+  router: { push: state.push },
   useLocalSearchParams: () => state.params,
   Stack: { Screen: () => null },
   useFocusEffect: (callback: () => undefined | (() => void)) => {
@@ -238,6 +238,7 @@ beforeEach(() => {
   state.read.mockReset().mockReturnValue(null);
   state.write.mockReset();
   state.alert.mockReset();
+  state.push.mockReset();
   const pending = new Promise<(typeof item)[]>((resolve, reject) => {
     resolveCatalog = resolve;
     rejectCatalog = reject;
@@ -585,14 +586,13 @@ it("paints persisted cached rows while identity is pending or offline", async ()
   expect(container.textContent).toContain("Retry");
 });
 
-it("retries the Slack management link in the verified Space", async () => {
+it("opens native Slack settings for the verified Space after retrying a failed read", async () => {
   let reads = 0;
   state.rpc.mockImplementation(async (proc: string) => {
     if (proc !== "messaging/installations/list") return [];
     if (++reads === 1) throw new Error("temporary fixture failure");
     return {
       available: true,
-      managementUrl: "https://example.test/sign-in?next=fixture",
       workspaces: [],
     };
   });
@@ -601,7 +601,12 @@ it("retries the Slack management link in the verified Space", async () => {
   expect(container.textContent).not.toContain("Manage Slack messaging in browser");
   await press("Retry");
   expect(reads).toBe(2);
-  expect(container.textContent).toContain("Manage Slack messaging in browser");
+  expect(container.textContent).not.toContain("Manage Slack messaging in browser");
+  await press("Slack workspaces");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a" },
+  });
   expect(container.textContent).not.toContain("Couldn't load messaging settings");
 });
 
@@ -816,288 +821,15 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   expect(container.textContent).toContain("New space appAdd");
 });
 
-it("retries MCP server identity after an initial failure instead of leaving Reload inert", async () => {
-  state.scope.mockRejectedValueOnce(new Error("Unavailable"));
-  state.rpc.mockResolvedValue([]);
-  await render(<McpSettings />);
-  expect(container.textContent).toContain("Unavailable");
-  state.scope.mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
-  state.rpc.mockResolvedValue([
-    { id: "server-a", name: "Fixture", revision: 2, allowAllTools: false, allowedTools: [] },
-  ]);
-  await act(async () =>
-    [...container.querySelectorAll("button")]
-      .find((button) => button.textContent === "Reload settings")
-      ?.click(),
-  );
-  expect(state.scope).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain("Fixture");
-  expect(container.textContent).not.toContain("Unavailable");
-});
-
-it.each([false, true])(
-  "opens the requested MCP server without granting tools after a first-load failure: %s",
-  async (firstLoadFails) => {
-    state.params = { serverId: "server-target" };
-    if (firstLoadFails) state.scope.mockRejectedValueOnce(new Error("Unavailable"));
-    state.rpc.mockResolvedValue([
-      { id: "server-other", name: "Other", revision: 1, allowAllTools: true, allowedTools: [] },
-      {
-        id: "server-target",
-        name: "Imported",
-        revision: 2,
-        allowAllTools: false,
-        allowedTools: [],
-      },
-    ]);
-    await render(<McpSettings />);
-    if (firstLoadFails) {
-      expect(container.textContent).toContain("Unavailable");
-      await press("Reload settings");
-    }
-    expect(
-      container.querySelector<HTMLSelectElement>('select[aria-label="MCP server"]')?.value,
-    ).toBe("server-target");
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Share all tools with this space"]',
-      )?.checked,
-    ).toBe(false);
-    expect(state.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["mcp/servers/list"]);
-  },
-);
-
-it("keeps the selected MCP server visible while saving the exact reviewed revision", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  };
-  let finish!: (value: unknown) => void;
-  state.rpc.mockImplementation((proc: string) =>
-    proc === "mcp/servers/setTools"
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await act(async () => {
-    const picker = container.querySelector("select")!;
-    picker.value = "server-a";
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await act(async () =>
-    [...container.querySelectorAll("button")]
-      .find((button) => button.textContent === "Save tool access")
-      ?.click(),
-  );
-  expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
-    id: "server-a",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  });
-  expect(container.textContent).toContain("Fixture");
-  expect(container.textContent).not.toContain("No MCP servers yet.");
-  await act(async () => finish({ ...server, revision: 3 }));
-  expect(container.textContent).toContain("Tool access saved.");
-});
-
-async function selectMcpServer(id = "server-a") {
-  await act(async () => {
-    const picker = container.querySelector<HTMLSelectElement>('select[aria-label="MCP server"]')!;
-    picker.value = id;
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-
-it.each([false, true])(
-  "edits the native whole-result preference from %s only on explicit Save without changing tool access",
-  async (verbatimResults) => {
-    const server = {
-      id: "server-a",
-      name: "Fixture",
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: ["lookup"],
-      verbatimResults,
-    };
-    state.rpc.mockImplementation((procedure: string) =>
-      Promise.resolve(
-        procedure === "mcp/servers/setTools"
-          ? { ...server, revision: 3, verbatimResults: !verbatimResults }
-          : [server],
-      ),
-    );
-    await render(<McpSettings />);
-    await selectMcpServer();
-    const preference = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Keep tool results whole"]',
-    )!;
-    expect(preference.checked).toBe(verbatimResults);
-    await act(async () => preference.click());
-    expect(
-      state.rpc.mock.calls.filter(([procedure]) => procedure === "mcp/servers/setTools"),
-    ).toHaveLength(0);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Share all tools with this space"]',
-      )?.checked,
-    ).toBe(false);
-    await press("Save tool access");
-    expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
-      id: server.id,
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: ["lookup"],
-      verbatimResults: !verbatimResults,
-    });
-    expect(container.textContent).toContain("Tool access saved.");
-    expect(
-      container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-        ?.checked,
-    ).toBe(!verbatimResults);
-  },
-);
-
-it("discards a native whole-result draft when its editor is closed", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: true,
-  };
-  state.rpc.mockResolvedValue([server]);
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await selectMcpServer("");
-  expect(container.querySelector('input[aria-label="Keep tool results whole"]')).toBeNull();
-  await selectMcpServer();
-  expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
-  ).toBe(true);
-  expect(
-    state.rpc.mock.calls.filter(([procedure]) => procedure === "mcp/servers/setTools"),
-  ).toHaveLength(0);
-});
-
-it("keeps the native whole-result draft when its reviewed revision is rejected", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: true,
-  };
-  state.rpc.mockImplementation((procedure: string) =>
-    procedure === "mcp/servers/setTools"
-      ? Promise.reject(new Error("Server changed; reload settings"))
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await press("Save tool access");
-  expect(container.textContent).toContain("Server changed; reload settings");
-  expect(container.textContent).not.toContain("Tool access saved.");
-  expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
-  ).toBe(false);
-});
-
-it("ignores a late native preference save response after the actor scope changes", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  };
-  let finish!: (value: unknown) => void;
-  state.rpc.mockImplementation((procedure: string) =>
-    procedure === "mcp/servers/setTools"
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await press("Save tool access");
-  state.current = false;
-  await act(async () => finish({ ...server, revision: 3, verbatimResults: false }));
-  expect(container.textContent).not.toContain("Tool access saved.");
-  expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
-  ).toBe(true);
-});
-
-it("surfaces paused server guidance on mobile and lets the user disable it cleanly", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-    allowServerGuidance: true,
-    guidanceChanged: true,
-  };
-  state.rpc.mockImplementation((procedure: string) =>
-    procedure === "mcp/servers/setTools"
-      ? Promise.resolve({
-          ...server,
-          revision: 3,
-          allowServerGuidance: false,
-          guidanceChanged: false,
-        })
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await selectMcpServer();
-  expect(container.textContent).toContain("Server instructions or workflows changed");
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Allow server instructions & workflows"]')
-      ?.click(),
-  );
-  await press("Save tool access");
-  expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
-    id: "server-a",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-    allowServerGuidance: false,
-    approvedGuidanceHash: null,
-  });
-  expect(container.textContent).toContain("Tool access saved.");
+it("opens MCP management from the app list and its search without installing a tool source", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).toContain("MCP servers");
+  await fillSource("Search apps", "mcp");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("MCP servers");
+  expect(state.push).toHaveBeenCalledWith("/(settings)/mcp");
+  expect(state.rpc.mock.calls.some(([name]) => name === "capabilities/install")).toBe(false);
 });
 
 it("a Native route hint selects the exact live Native app without starting account authorization", async () => {
@@ -1355,7 +1087,7 @@ it("hides Ready for an invalid native preview while retaining rejection diagnost
 const manualSourceKinds = ["mcp", "graphql", "executor", "treg"] as const;
 type ManualSourceKind = (typeof manualSourceKinds)[number];
 const manualSourceEntries = {
-  mcp: { label: "Add MCP server", url: "https://example.com/mcp", credential: "Bearer token" },
+  mcp: { label: "Add MCP tool source", url: "https://example.com/mcp", credential: "Bearer token" },
   graphql: { label: "Add GraphQL", url: "https://example.com/graphql", credential: "Bearer token" },
   executor: {
     label: "Add Executor",
@@ -1524,30 +1256,6 @@ it.each(["kind", "actor-space"])(
     expect(state.rpc.mock.calls.filter(([proc]) => proc === "capabilities/list")).toHaveLength(1);
   },
 );
-
-it("shows unknown MCP credential status without claiming saved credentials or OAuth access", async () => {
-  state.rpc.mockResolvedValue([
-    {
-      id: "server-a",
-      name: "Fixture",
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: [],
-      oauthStatus: "unknown",
-      hasSecret: true,
-    },
-  ]);
-  await render(<McpSettings />);
-  await act(async () => {
-    const picker = container.querySelector("select")!;
-    picker.value = "server-a";
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(container.textContent).toContain("Connection status unavailable.");
-  expect(container.textContent).not.toContain("Credential saved");
-  expect(container.textContent).not.toContain("No OAuth connection");
-  expect(state.rpc.mock.calls.filter((call) => call[0] === "mcp/oauth/begin")).toHaveLength(0);
-});
 
 it("saves a GitHub working repository and warns if access is removed", async () => {
   const data = {

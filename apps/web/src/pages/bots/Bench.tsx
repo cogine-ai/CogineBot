@@ -4,9 +4,9 @@ import { BotAvatar, cn, Popover, PopoverContent, PopoverTrigger } from "@rakazo/
 import { Check, ChevronRight, Flag, Mail, Pause } from "lucide-react";
 import type { CSSProperties } from "react";
 import { Companion } from "./Companion";
-import { useKindLabel } from "./Detail";
 import type { Position } from "./flow";
 import { contacts, ink, questionText } from "./flow";
+import { useKindLabel } from "./use-kind-label";
 
 function Contacts({
   botId,
@@ -53,6 +53,9 @@ export function Bench({
   data,
   events,
   parked,
+  onBot,
+  active,
+  activity,
   select,
   selected,
   replay,
@@ -61,6 +64,9 @@ export function Bench({
   data: BotWorkbench;
   events: BotExchange[];
   parked: BotExchange[];
+  active?: boolean;
+  activity?: string;
+  onBot?: (id: string) => void;
   select: (id: string) => void;
   selected?: string;
   replay: boolean;
@@ -106,6 +112,7 @@ export function Bench({
   return (
     <section
       aria-label={bot.name}
+      data-watching={active || undefined}
       className="wb-desk absolute flex -translate-x-1/2 flex-col px-2 pb-2"
       style={style}
     >
@@ -116,29 +123,49 @@ export function Bench({
         right={bot.column % 2 === Number(bot.top)}
         showProp={bot.top || parked.length === 0}
       />
+      {onBot && (
+        <button
+          className="live-desk-hit"
+          type="button"
+          aria-label={bot.name}
+          aria-pressed={active}
+          onClick={() => onBot(bot.id)}
+        />
+      )}
       <div className="flex h-10 shrink-0 items-center gap-2 pe-1.5">
-        <Popover>
-          <PopoverTrigger
+        {onBot ? (
+          <button
+            type="button"
             data-desk={bot.id}
             className="wb-name truncate rounded-md px-1.5 py-1 font-semibold"
-            openOnHover
-            delay={500}
-            closeDelay={120}
+            onClick={() => onBot(bot.id)}
           >
             {bot.name}
-          </PopoverTrigger>
-          <PopoverContent
-            aria-label={bot.name}
-            side="top"
-            align="start"
-            // Clear the avatar above the name and the task list if the popup flips below.
-            sideOffset={({ side }) => (side === "top" ? 76 : deskHeight - 20)}
-            className="rk-scroll max-h-48 w-64 overflow-y-auto rounded-2xl border-2 p-3 motion-reduce:animate-none"
-          >
-            <Contacts botId={bot.id} data={data} events={replay ? events : data.exchanges} />
-          </PopoverContent>
-        </Popover>
-        {!replay && <span className="ms-auto text-xs opacity-80">{cards.length}</span>}
+          </button>
+        ) : (
+          <Popover>
+            <PopoverTrigger
+              data-desk={bot.id}
+              className="wb-name truncate rounded-md px-1.5 py-1 font-semibold"
+              openOnHover
+              delay={500}
+              closeDelay={120}
+            >
+              {bot.name}
+            </PopoverTrigger>
+            <PopoverContent
+              aria-label={bot.name}
+              side="top"
+              align="start"
+              // Clear the avatar above the name and the task list if the popup flips below.
+              sideOffset={({ side }) => (side === "top" ? 76 : deskHeight - 20)}
+              className="rk-scroll max-h-48 w-64 overflow-y-auto rounded-2xl border-2 p-3 motion-reduce:animate-none"
+            >
+              <Contacts botId={bot.id} data={data} events={replay ? events : data.exchanges} />
+            </PopoverContent>
+          </Popover>
+        )}
+        {!replay && <span className="ms-auto text-xs opacity-80">{activity ?? cards.length}</span>}
       </div>
       <div key={asks[0]?.messageId ?? "items"} className="rk-scroll flex-1 overflow-auto">
         {replay
@@ -159,7 +186,7 @@ export function Bench({
                 onClick={() => select(card.id)}
                 aria-current={selected === card.id ? "true" : undefined}
                 className={cn(
-                  "wb-card mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
+                  "wb-card relative mb-1.5 flex h-8 w-full items-center gap-1.5 rounded-lg border bg-card px-2.5 text-start text-[13px] shadow-sm hover:border-foreground",
                   card.waiting && "wb-waiting font-semibold",
                 )}
               >

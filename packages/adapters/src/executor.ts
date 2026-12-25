@@ -154,7 +154,11 @@ import {
   websiteCredentialNotice,
   withToolStepOutcomes,
 } from "@rakazo/core";
-import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
+import {
+  isAuthorizedGithubCompanionReadUrl,
+  normalizedHttpUrl,
+  urlSite,
+} from "@rakazo/core/egress";
 import {
   approvalEffectKey,
   stableJsonValue,
@@ -6145,10 +6149,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           const rules = await loadApprovalRules();
+          const authorizedGithubCompanion = Boolean(
+            name === "web_fetch" &&
+              outboundUrl &&
+              isAuthorizedGithubCompanionReadUrl(
+                outboundUrl,
+                await trust.loadAuthorizedGithubRepos(),
+              ),
+          );
           const siteTrusted = Boolean(
             outboundUrl &&
               outboundSite &&
-              ((name === "web_fetch" && searchResultUrls.has(outboundUrl)) ||
+              (authorizedGithubCompanion ||
+                (name === "web_fetch" && searchResultUrls.has(outboundUrl)) ||
                 (await trust.loadTrustedSites()).has(outboundSite) ||
                 (name === "web_fetch" &&
                   (await trust.loadInheritedOwnerWebsiteSites()).has(outboundSite))),
@@ -6242,8 +6255,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : { ...args };
           }
           const genericBatch = batch !== undefined && !managedBatch;
+          const sameThreadToolResultRead =
+            !viaConnector &&
+            name === "read_history" &&
+            typeof args.toolResultId === "string" &&
+            args.toolResultId.trim().length > 0 &&
+            (args.threadId === undefined || args.threadId === run.threadId);
           const requiresUnattendedApproval =
             !dedicatedCloudT3Read &&
+            !sameThreadToolResultRead &&
             ((genericBatch &&
               unattendedTriggerToolRequiresApproval(
                 run.trigger,
@@ -8990,6 +9010,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "web_fetch") {
             const trustedSites = await trust.loadTrustedSites();
             const ownerSites = await trust.loadInheritedOwnerWebsiteSites();
+            const authorizedGithubRepos = await trust.loadAuthorizedGithubRepos();
             const websiteAccessUrls = new Set<string>();
             if (usesWebsiteAccess && outboundUrl && !claimedApproval)
               websiteAccessUrls.add(outboundUrl);
@@ -9031,7 +9052,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   site !== undefined &&
                   outboundSiteGate({
                     site,
-                    trusted: trustedSites.has(site) || ownerSites.has(site),
+                    trusted:
+                      trustedSites.has(site) ||
+                      ownerSites.has(site) ||
+                      isAuthorizedGithubCompanionReadUrl(url, authorizedGithubRepos),
                     rules,
                   }) === "allow";
                 // An exact search hit grants its URL. Site authority is separate.

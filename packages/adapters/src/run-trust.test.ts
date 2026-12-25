@@ -80,11 +80,26 @@ describe("website trust across Bot assignments", () => {
   }
 
   it("only inherits the original authenticated message on a multi-hop assignment", async () => {
+    const rootWithGithub = {
+      ...owner(),
+      sourceMessage: {
+        ...owner().sourceMessage,
+        blocks: [
+          {
+            kind: "text",
+            text: "Read https://canvas.example.com/contour and review https://github.com/acme-org/security-playbooks/pull/38 plus https://github.com/Vendor-Org/pdf-audit-mcp",
+          },
+        ],
+      },
+    };
     const { trust } = fixture(assignment("tester", "developer"), [
       assignment("developer", "root"),
-      owner(),
+      rootWithGithub,
     ]);
-    expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com"]));
+    expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com", "github.com"]));
+    expect(await trust.loadAuthorizedGithubRepos()).toEqual(
+      new Set(["acme-org/security-playbooks", "vendor-org/pdf-audit-mcp"]),
+    );
     expect(await trust.loadOwnerWords()).toBe("");
     expect(await trust.mayUseSpaceWebsiteAccess()).toBe(true);
   });

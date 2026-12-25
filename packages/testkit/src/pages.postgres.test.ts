@@ -33,6 +33,7 @@ import {
   removePage,
   renamePage,
 } from "../../../apps/api/src/pages.js";
+import { createReplyPage } from "../../../apps/api/src/reply-page.js";
 import { TeamChatBridge } from "../../../apps/api/src/team-chat-bridge.js";
 import { prepareSharedPageUpdate } from "../../adapters/src/page-share-update.js";
 import type { PageToolContext } from "../../adapters/src/page-tools.js";
@@ -356,16 +357,30 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
     }
   }, 45_000);
 
-  it.each(["allow", "deny", "rotated", "marker-only denial", "TeamChat", "Routine"] as const)(
+  it.each([
+    "allow",
+    "data",
+    "deny",
+    "rotated",
+    "marker-only denial",
+    "TeamChat",
+    "Routine",
+  ] as const)(
     "binds a real Pi public update to its reviewed change and one outcome (%s)",
     async (outcome) => {
       const pageId = randomUUID();
-      const args = { pageId, edits: [{ find: "Original value", replace: "Reviewed value" }] };
+      const refreshing = outcome === "data";
+      const original = refreshing
+        ? `/* page-sources\n{"sales":{"snapshot":"Original value"}}\n*/\n${source("Sales")}`
+        : source("Original value");
+      const args = refreshing
+        ? { pageId, data: { sales: { updated: "Reviewed value", id: 2 } } }
+        : { pageId, edits: [{ find: "Original value", replace: "Reviewed value" }] };
       const markerOnly = outcome === "marker-only denial";
       const denied = outcome === "deny" || markerOnly;
       const teamChat = outcome === "TeamChat";
       const routine = outcome === "Routine";
-      const allowed = outcome === "allow" || routine;
+      const allowed = outcome === "allow" || routine || refreshing;
       const prompt = routine
         ? `Update the shared inventory page with pageId ${pageId}. Stay silent after saving.`
         : "Update the shared inventory page.";
@@ -496,7 +511,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
               create: {
                 version: 1,
                 title: "Inventory",
-                source: source("Original value"),
+                source: original,
                 code: "fixture current render",
               },
             },
@@ -553,7 +568,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
             handle: eventId,
             threadId: "slack:fixture-channel:1",
             conversationKey: "fixture-channel",
-            workspaceId: "fixture-workspace",
+            workspaceId: `fixture-workspace-${eventId}`,
             isDirect: true,
             from: "fixture-sender",
             fromLabel: "Fixture sender",
@@ -749,8 +764,18 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
             select: { source: true },
           }),
         ).toEqual([
-          { source: source("Original value") },
-          ...(allowed ? [{ source: source("Reviewed value") }] : []),
+          { source: original },
+          ...(refreshing
+            ? [
+                {
+                  source: expect.stringMatching(
+                    /"snapshot":\{"id":2,"updated":"Reviewed value"\},"asOf":"/,
+                  ),
+                },
+              ]
+            : allowed
+              ? [{ source: source("Reviewed value") }]
+              : []),
         ]);
       } finally {
         try {
@@ -1042,11 +1067,19 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       });
       const savePrompt = (args: Record<string, unknown>) =>
         `call save_page with ${JSON.stringify(args)}\nthen say NO_RESPONSE`;
+      const inventory = (
+        text: string,
+        sales: { snapshot: number[]; asOf?: string } = { snapshot: [9] },
+      ) =>
+        "/* page-sources\n" +
+        JSON.stringify({ sales, stock: { snapshot: 18 } }) +
+        "\n*/\n" +
+        source(text);
       const clock = new Date();
       const { id: routineId } = await rpc<{ id: string }>("routines/create", {
         botId,
         name: "Refresh inventory",
-        prompt: savePrompt({ title: "Inventory", source: source("Original value") }),
+        prompt: savePrompt({ title: "Inventory", source: inventory("Original value") }),
         crons: [`${clock.getUTCMinutes()} ${(clock.getUTCHours() + 6) % 24} * * *`],
         timezone: "UTC",
         active: true,
@@ -1102,8 +1135,8 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       await update({ edits: [{ find: "Original value", replace: "Current value" }] });
       expect(await messages(await fire())).toEqual([]);
       const expectedVersions = [
-        { version: 1, source: source("Original value") },
-        { version: 2, source: source("Current value") },
+        { version: 1, source: inventory("Original value") },
+        { version: 2, source: inventory("Current value") },
       ];
       const versions = () =>
         db.pageVersion.findMany({
@@ -1111,6 +1144,25 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
           orderBy: { version: "asc" },
           select: { version: true, source: true },
         });
+      expect(await versions()).toEqual(expectedVersions);
+
+      await update({ data: { sales: [11, 14] } });
+      const refreshed = await fire();
+      expect(await messages(refreshed)).toEqual([]);
+      const { createdAt } = await db.run.findUniqueOrThrow({ where: { id: refreshed } });
+      expectedVersions.push({
+        version: 3,
+        source: inventory("Current value", { snapshot: [11, 14], asOf: createdAt.toISOString() }),
+      });
+      expect(await versions()).toEqual(expectedVersions);
+
+      await update({ data: { sales: [0], missing: 1 } });
+      const invalid = await fire();
+      await expectSaveError(
+        invalid,
+        "Use only source ids declared in this page's page-sources comment.",
+      );
+      expect(await messages(invalid)).toEqual([]);
       expect(await versions()).toEqual(expectedVersions);
 
       await update({ source: "this is invalid JSX" });
@@ -1130,7 +1182,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       expect(await db.run.count({ where: { routineId } })).toBe(observedRunIds.length);
       expect(await versions()).toEqual(expectedVersions);
       expect(await db.page.findMany({ where: { botId } })).toMatchObject([
-        { id: pageId, currentVersion: 2 },
+        { id: pageId, currentVersion: 3 },
       ]);
 
       await expect(rpc("pages/remove", { pageId })).resolves.toEqual({ ok: true });
@@ -1250,6 +1302,123 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
       cardWhere,
     };
   }
+
+  it.each([false, true])(
+    "creates a private snapshot from one visible reply (group=%s)",
+    async (group) => {
+      const f = await setup("user", group);
+      const other = await setup();
+      const db = admin();
+      if (f.group) {
+        const peer = await db.bot.create({
+          data: {
+            spaceId: f.actor.spaceId,
+            userId: f.actor.userId,
+            name: "Second member",
+            color: f.bot.color,
+          },
+        });
+        await db.chatGroupMember.createMany({
+          data: [
+            { groupId: f.group.id, botId: f.bot.id },
+            { groupId: f.group.id, botId: peer.id },
+          ],
+        });
+      }
+      const message = async (seq: number, role: string, blocks: MessageBlock[]) =>
+        db.message.create({
+          data: { threadId: f.thread.id, runId: f.run.id, botId: f.bot.id, seq, role, blocks },
+        });
+      const user = await message(1, "user", [{ kind: "text", text: "Private question" }]);
+      const reply = await message(2, "bot", [
+        { kind: "text", text: "# Weekly sales\n\nSales rose." },
+        { kind: "chart", name: "Trend", spec: { marks: [{ type: "dot" }] }, data: [{ total: 7 }] },
+        {
+          kind: "file",
+          name: "draft.pdf",
+          mimeType: "application/pdf",
+          size: 5,
+          artifactId: "draft",
+        },
+        { kind: "text", text: "End of report" },
+      ]);
+      const target = f.group ? { groupId: f.group.id } : { botId: f.bot.id };
+      const input = {
+        ...target,
+        messageId: reply.id,
+        includeCharts: true,
+        clientNonce: randomUUID(),
+      };
+      const copy = (patch = {}) =>
+        f.tenant(() => createReplyPage(client(), f.actor, { ...input, ...patch }));
+      await expect(copy({ messageId: user.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(copy({ includeCharts: false })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(
+        other.tenant(() => createReplyPage(client(), other.actor, input)),
+      ).rejects.toThrow();
+      await expect(
+        other.tenant(() =>
+          createReplyPage(client(), other.actor, {
+            botId: other.bot.id,
+            messageId: reply.id,
+            includeCharts: true,
+            clientNonce: input.clientNonce,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      const where = { spaceId: f.actor.spaceId };
+      expect(await db.page.count({ where })).toBe(0);
+      const [{ id }, retry] = await Promise.all([copy(), copy()]);
+      expect(retry.id).toBe(id);
+      expect(await copy()).toEqual({ id });
+      expect(await db.page.count({ where })).toBe(1);
+      const saved = await db.page.findUniqueOrThrow({ where: { id }, include: { versions: true } });
+      expect(saved).toMatchObject({
+        userId: f.actor.userId,
+        ...where,
+        visibility: "private",
+        currentVersion: 1,
+        shareSecretId: null,
+        shareTokenHash: null,
+        title: "Weekly sales",
+        ...target,
+      });
+      expect(saved.versions).toHaveLength(1);
+      expect(saved.versions[0]!.source).toContain("plot={");
+      expect(saved.versions[0]!.source).toContain("End of report");
+      expect(saved.versions[0]!.source).not.toMatch(/draft|Private question/);
+      await db.page.update({ where: { id }, data: { title: "Edited" } });
+      await expect(copy()).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await copy({ clientNonce: randomUUID() })).id).not.toBe(id);
+      expect(await db.message.count({ where: { threadId: f.thread.id } })).toBe(2);
+      expect(await db.run.count({ where })).toBe(1);
+    },
+  );
+
+  it("cannot copy hidden background work into a Page", async () => {
+    const f = await setup("work_pool");
+    const row = await admin().message.create({
+      data: {
+        threadId: f.thread.id,
+        runId: f.run.id,
+        botId: f.bot.id,
+        seq: 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Background work" }],
+      },
+    });
+    await expect(
+      f.tenant(() =>
+        createReplyPage(client(), f.actor, {
+          botId: f.bot.id,
+          messageId: row.id,
+          includeCharts: false,
+          clientNonce: randomUUID(),
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await admin().page.count({ where: { userId: f.actor.userId } })).toBe(0);
+  });
 
   it("keeps an unapproved private write private across a concurrent share", async () => {
     const f = await setup();

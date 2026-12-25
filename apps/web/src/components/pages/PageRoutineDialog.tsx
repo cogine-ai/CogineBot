@@ -31,6 +31,8 @@ export function PageRoutineDialog({
   const lifetime = useRef<AbortController | null>(null);
   const sending = useRef(false);
 
+  useLayoutEffect(() => store.deferPageSaves(pageId), [store, pageId]);
+
   useLayoutEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;

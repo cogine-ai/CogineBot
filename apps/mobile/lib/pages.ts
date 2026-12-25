@@ -1,6 +1,6 @@
 import type { PageDetail, PageRoutineRef, PageRoutineRun } from "@rakazo/contracts";
 import { PageRoutinePreviewSchema } from "@rakazo/contracts";
-import { isServerUnreachable } from "@rakazo/core";
+import { isPageSaveEvent, isServerUnreachable } from "@rakazo/core";
 import {
   captureApiRequestContext,
   currentApiBase,
@@ -220,6 +220,20 @@ async function pageRpc<T>(proc: string, body: unknown, isCurrent?: () => boolean
   return result;
 }
 
+export function createReplyPage(
+  input: {
+    botId?: string;
+    groupId?: string;
+    memberGrant?: string;
+    messageId: string;
+    includeCharts: boolean;
+    clientNonce: string;
+  },
+  current: () => boolean,
+) {
+  return pageRpc<{ id: string }>("pages/fromReply", input, current);
+}
+
 export async function previewPageRoutine(input: PageRoutineRef, current: () => boolean) {
   const preview = await pageRpc("routines/previewPageRun", input, current);
   return PageRoutinePreviewSchema.parse(preview);
@@ -227,6 +241,19 @@ export async function previewPageRoutine(input: PageRoutineRef, current: () => b
 
 export function runPageRoutine(input: PageRoutineRun, current: () => boolean) {
   return pageRpc<{ runId: string }>("routines/runFromPage", input, current);
+}
+
+const pageSaveListeners = new Set<(botId: string) => void>();
+
+export function subscribePageSaves(listener: (botId: string) => void) {
+  pageSaveListeners.add(listener);
+  return () => {
+    pageSaveListeners.delete(listener);
+  };
+}
+
+export function notifyPageSave(botId: string, event: Parameters<typeof isPageSaveEvent>[0]) {
+  if (isPageSaveEvent(event)) for (const listener of pageSaveListeners) listener(botId);
 }
 
 // Module-level beside the read cache it governs: cards in any thread and the page screen share it.

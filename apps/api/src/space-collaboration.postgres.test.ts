@@ -671,6 +671,25 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const rejoined = await open(memberCookie);
     expect(rejoined.threadId).toBe(b.threadId);
     expect(rejoined.memberGrant).not.toBe(b.memberGrant);
+    const reply = rejoined.messages.find(
+      (message) => message.role === "bot" && message.blocks.some((block) => block.kind === "text"),
+    )!;
+    const copyReply = (memberGrant?: string) =>
+      request(
+        "pages/fromReply",
+        {
+          botId,
+          messageId: reply.id,
+          includeCharts: false,
+          memberGrant,
+          clientNonce: randomUUID(),
+        },
+        memberCookie,
+        spaceId,
+      );
+    expect((await copyReply(b.memberGrant)).status).toBe(403);
+    expect((await copyReply()).status).toBe(403);
+    expect((await copyReply(rejoined.memberGrant)).status).toBe(200);
     const react = (messageId: string, memberGrant?: string) =>
       request(
         "threads/react",

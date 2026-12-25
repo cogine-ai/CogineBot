@@ -206,7 +206,12 @@ import {
   IntegrationProviderConfigSchema,
   IntegrationSetupStateSchema,
 } from "./integration-settings.js";
-import { PluginServerConnectionInputSchema } from "./mcp.js";
+import { McpOAuthBeginResultSchema, PluginServerConnectionInputSchema } from "./mcp.js";
+import {
+  MessagingInstallAttemptSchema,
+  MessagingInstallationsSchema,
+  MessagingInstallStartSchema,
+} from "./messaging-installations.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import {
   GithubRepositoriesSchema,
@@ -1411,18 +1416,15 @@ export const appContract = {
         .output(z.array(BotMcpServerSchema)),
     },
     oauth: {
-      begin: oc.input(z.object({ serverId: Id, redirectUri: z.string().url() })).output(
-        z.discriminatedUnion("status", [
-          z.object({
-            status: z.literal("authorization_required"),
-            sessionId: Id,
-            authorizationUrl: z.string().url(),
-          }),
-          z.object({
-            status: z.enum(["already_connected", "authorization_not_requested"]),
-          }),
-        ]),
-      ),
+      begin: oc
+        .input(
+          z.union([
+            z.object({ serverId: Id, redirectUri: z.string().url() }),
+            z.strictObject({ serverId: Id, mobile: z.literal(true) }),
+          ]),
+        )
+        .output(McpOAuthBeginResultSchema),
+      cancel: oc.input(z.object({ sessionId: Id })).output(z.object({ ok: z.literal(true) })),
       complete: oc
         .input(z.object({ sessionId: Id, code: z.string().min(1), state: z.string().min(1) }))
         .output(z.object({ ok: z.literal(true) })),
@@ -1546,22 +1548,7 @@ export const appContract = {
       remove: oc.output(LarkMessagingConfigSummarySchema),
     },
     installations: {
-      list: oc.output(
-        z.object({
-          available: z.boolean(),
-          managementUrl: z.url().optional(),
-          workspaces: z.array(
-            z.object({
-              id: Id,
-              botId: Id,
-              workspaceName: z.string(),
-              installerName: z.string().nullable(),
-              status: z.enum(["active", "paused", "revoked", "unavailable"]),
-              revision: z.number().int().positive(),
-            }),
-          ),
-        }),
-      ),
+      list: oc.output(MessagingInstallationsSchema),
       start: oc
         .input(
           z.object({
@@ -1571,12 +1558,10 @@ export const appContract = {
               .optional(),
           }),
         )
-        .output(z.object({ url: z.url(), attemptId: Id, expiresAt: IsoDate })),
+        .output(MessagingInstallStartSchema),
       attempt: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
-        .output(
-          z.object({ status: z.enum(["pending", "connected", "cancelled", "failed", "expired"]) }),
-        ),
+        .output(MessagingInstallAttemptSchema),
       cancel: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
         .output(z.object({ ok: z.literal(true) })),
@@ -1716,6 +1701,18 @@ export const appContract = {
   },
   /** Pages bots built for the caller in this Space. */
   pages: {
+    fromReply: oc
+      .input(
+        threadTarget
+          .safeExtend({
+            messageId: Id,
+            includeCharts: z.boolean(),
+            clientNonce: z.string().min(1).max(200),
+            memberGrant: Id.optional(),
+          })
+          .strict(),
+      )
+      .output(z.strictObject({ id: Id })),
     /** Pinned first, then most recently updated. */
     list: oc
       .input(
@@ -1853,3 +1850,11 @@ export const appContract = {
 };
 
 export type AppContract = typeof appContract;
+
+/** Public snapshots only contain projected text. Private question blocks never cross this boundary. */
+export type LiveSnapshot = {
+  floor: BotWorkbench;
+  messages: { id: string; botId: string; owner: boolean; at: string; text: string }[];
+  active: string[];
+  waiting: { botId: string; itemId?: string }[];
+};

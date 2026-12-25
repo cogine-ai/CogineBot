@@ -104,6 +104,27 @@ integration("Slack workspace installation lifecycle", () => {
     return { ...result, state: new URL(result.url).searchParams.get("state")! };
   }
 
+  it("only launches an outstanding browser request for the original owner", async () => {
+    const a = await start();
+    expect(a.browserPath).toBe(`/api/v1/messaging/install/slack/start?state=${a.state}`);
+    await expect(service.browserDestination(other.userId, a.state)).rejects.toThrow();
+    await expect(service.browserDestination(owner.userId, a.state)).resolves.toBe(a.url);
+    expect(await service.attempt(owner, a.attemptId)).toBe("pending");
+    await service.cancel(owner, a.attemptId);
+    await expect(service.browserDestination(owner.userId, a.state)).rejects.toThrow();
+
+    const expired = await start();
+    await db.prisma.messagingInstallSession.update({
+      where: { id: expired.attemptId },
+      data: { expiresAt: new Date(0) },
+    });
+    await expect(service.browserDestination(owner.userId, expired.state)).rejects.toThrow();
+
+    const consumed = await start();
+    await service.complete(owner.userId, consumed.state, undefined);
+    await expect(service.browserDestination(owner.userId, consumed.state)).rejects.toThrow();
+  });
+
   it("binds the state to its initiator, Space and bot, and consumes it once", async () => {
     await expect(start(owner, otherBotId)).rejects.toThrow("Bot or Space is unavailable");
     const attempt = await start();

@@ -103,7 +103,7 @@ const scheduleCreateProperties = {
   prompt: {
     type: "string",
     description:
-      "Concrete steps for when the schedule fires: name the connected plugin tools to call (e.g. GITHUB_LIST_RELEASES for owner/repo), what to extract, and how to report. Prefer plugin tools over computer browser or web search for app data. Each run starts without earlier chat messages. To refresh an existing Page, include its exact pageId and the save_page update steps. If the Page is gone, report the failure and end that run.",
+      "Concrete steps for when the schedule fires: name the connected plugin tools to call (e.g. GITHUB_LIST_RELEASES for owner/repo), what to extract, and how to report. Prefer plugin tools over computer browser or web search for app data. Each run starts without earlier chat messages. To refresh an existing Page, include its exact pageId and the save_page update steps. For declared sources, specify the ids and send only new snapshots in data. If the Page is gone, report the failure and end that run.",
   },
   timezone: { type: "string", description: "IANA timezone (defaults to the user's saved zone)." },
 };
@@ -600,7 +600,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "save_page",
     description:
-      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide, or {"list": true} to list existing pages and find a pageId before updating so you do not create duplicates. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
+      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide, or {"list": true} to list existing pages and find a pageId before updating so you do not create duplicates. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with exactly one of data (refresh declared snapshots without changing layout), edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
     inputSchema: {
       type: "object",
       properties: {
@@ -613,6 +613,12 @@ export const builtinAgentTools: ConnectorTool[] = [
         pageId: { type: "string", description: "The page to read or update." },
         title: { type: "string", description: "Page title; required for a new page." },
         source: { type: "string", description: "The whole page as JSX." },
+        data: {
+          type: "object",
+          additionalProperties: true,
+          description:
+            'New JSON values keyed by existing page-sources ids, e.g. {"sales":[10,12]}. Omit unchanged sources. Requires pageId.',
+        },
         edits: {
           type: "array",
           description: "Changes to the current source; each find must occur exactly once.",

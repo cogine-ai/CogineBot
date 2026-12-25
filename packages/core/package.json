@@ -13,6 +13,10 @@
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
     },
+    "./markdown": {
+      "types": "./src/markdown.ts",
+      "default": "./src/markdown.ts"
+    },
     "./markdown-links": {
       "types": "./src/markdown-links.ts",
       "default": "./src/markdown-links.ts"

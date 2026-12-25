@@ -36,6 +36,15 @@ function serverFixture(overrides: Partial<McpServer> = {}): McpServer {
   };
 }
 
+test("offers a mobile return without a separate browser login", async ({ page }, testInfo) => {
+  await page.goto(
+    "/mcp/oauth/callback?state=mobile-a8e4121d-52e9-4e73-8565-19c165aba24a&error=access_denied",
+  );
+  await expect(page.getByRole("button", { name: "Return to CogineBot" })).toBeVisible();
+  await expect(page).toHaveURL(/\/mcp\/oauth\/callback$/);
+  await captureScreenshot(page, testInfo, "mcp-mobile-return");
+});
+
 test("connects an MCP server through the OAuth popup callback", async ({ page }, testInfo) => {
   const stamp = Date.now();
   await signup(page, `mcp-oauth-${stamp}@example.test`, "password12", "MCP OAuth");

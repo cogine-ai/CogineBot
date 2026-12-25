@@ -24,7 +24,14 @@ import { persistMessageInTransaction } from "./run-messages.js";
 
 export interface PageToolContext {
   deps: { prisma: PrismaClient };
-  run: { id: string; spaceId: string; userId: string; threadId: string; trigger: string };
+  run: {
+    id: string;
+    spaceId: string;
+    userId: string;
+    threadId: string;
+    trigger: string;
+    createdAt: Date;
+  };
   bot: { id: string };
   thread: { groupId: string | null };
   state: { tainted: boolean };
@@ -163,7 +170,8 @@ export async function savePageFromTool(ctx: PageToolContext, args: Record<string
   const { pageId, source: providedSource, edits, title } = input;
   // Recover writes before reading the page or applying edits: a later change or deletion
   // must not turn this execution into another save.
-  const reading = pageId && providedSource === undefined && edits === undefined && !title;
+  const reading =
+    pageId && providedSource === undefined && edits === undefined && !input.data && !title;
   const execution = reading ? undefined : await readPageExecution(ctx, args, deps.prisma);
   if (execution?.receipt) return savedPageResult(ctx, execution.receipt);
   const bound = execution?.bound;
@@ -203,6 +211,7 @@ export async function savePageFromTool(ctx: PageToolContext, args: Record<string
   const candidate = compilePageCandidate(input, current, {
     secrets: ctx.secrets,
     shared: Boolean(bound),
+    run,
   });
   if ("result" in candidate) return candidate.result;
   const { source, code, warnings } = candidate;
