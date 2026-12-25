@@ -38,6 +38,7 @@ import {
   createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
+  createUsageCheckReconciler,
   createWebProvider,
   createWorkPoolTools,
   DynamicMessagingSurface,
@@ -448,6 +449,7 @@ async function main() {
     reconcileSignalPools: async () => {
       await reconcilePendingSignals({ prisma, jobs });
     },
+    reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,

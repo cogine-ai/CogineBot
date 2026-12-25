@@ -41,6 +41,7 @@ import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
+import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
   status: ReturnType<typeof peerReceiptStatus>,
@@ -90,6 +91,19 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           .filter((block) => block.kind === "first_run_action")
           .map((block) => block.action)
       : [];
+  const [report] = message.blocks;
+  if (
+    message.role === "bot" &&
+    message.blocks.length === 1 &&
+    report?.kind === "text" &&
+    report.usageCheck
+  ) {
+    return (
+      <Pressable {...props.actionProps}>
+        <UsageCheckCard check={report.usageCheck} />
+      </Pressable>
+    );
+  }
   if (actions.length === 0) return <MessageBubbleContent {...props} />;
 
   const welcome = actions.includes("chief_welcome");

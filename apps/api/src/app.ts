@@ -53,6 +53,7 @@ import {
   createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
+  createUsageCheckReconciler,
   createWebProvider,
   createWorkPoolTools,
   DynamicMessagingSurface,
@@ -767,6 +768,7 @@ async function buildApp(
         events,
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
+        reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
         reconcileSignalPools: async () => {
           await reconcilePendingSignals({ prisma, jobs });
         },

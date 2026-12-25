@@ -41,6 +41,7 @@ export const BUILTIN_TOOL_NAMES = [
   "cloud_agent_cancel",
   "search_history",
   "read_history",
+  "inspect_usage",
   "save_memory",
   "recall_memory",
   "forget_memory",

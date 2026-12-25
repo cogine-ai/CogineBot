@@ -9982,3 +9982,56 @@ msgstr "钉钉"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "企业微信"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "用量与效率"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "近 7 天"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "已记录的 Token"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "运行次数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "这个对话近 7 天没有运行或用量记录。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "首次回复时间中位数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "排队时间中位数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "最长运行时间"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "定时任务用量"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "{count} 条记录缺少 Token 总数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "过去 24 小时，我运行了 {total} 次，其中 {failed} 次失败。建议先查看最近一次失败的原因再重试。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
+msgstr "过去 24 小时我用了 {actual} 个 Token，之前每个活跃日平均用 {usual} 个。"

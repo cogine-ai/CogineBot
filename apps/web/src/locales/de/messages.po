@@ -8615,3 +8615,56 @@ msgstr "DingTalk"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "WeCom"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "Nutzung und Leistung"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "Letzte 7 Tage"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "Erfasste Token"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "Ausführungen"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "In diesem Chat wurden in den letzten 7 Tagen keine Ausführungen oder Nutzungsdaten erfasst."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "Zeit bis zur ersten Antwort (Median)"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "Wartezeit (Median)"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "Längste Ausführung"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "Token für Routinen"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "Fehlende Token-Summen ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "In den letzten 24 Stunden sind {failed} von {total} Ausführungen fehlgeschlagen. Prüfe vor einem neuen Versuch den letzten Fehler."
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "In den letzten 24 Stunden dauerten {slow} von {total} ersten Antworten mindestens 30 Sekunden. Prüfe die Wartezeit."
+
+#: src/components/UsageCheckCard.tsx
+msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
+msgstr "In den letzten 24 Stunden habe ich {actual} Token verbraucht. Zuvor waren es im Schnitt {usual} pro aktivem Tag."

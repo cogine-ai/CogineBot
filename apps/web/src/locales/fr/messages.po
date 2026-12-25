@@ -8559,3 +8559,56 @@ msgstr "DingTalk"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "WeCom"
 msgstr "WeCom"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "Utilisation et performances"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "7 derniers jours"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "Jetons enregistrés"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "Exécutions"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "Aucune exécution ni consommation enregistrée dans cette discussion sur les 7 derniers jours."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "Délai médian de première réponse"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "Attente médiane en file"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "Exécution la plus longue"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "Jetons des routines"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "Totaux de jetons manquants ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "Au cours des dernières 24 heures, {failed} exécutions sur {total} ont échoué. Vérifiez le dernier échec avant de réessayer."
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "Au cours des dernières 24 heures, {slow} premières réponses sur {total} ont pris au moins 30 secondes. Vérifiez le temps en file."
+
+#: src/components/UsageCheckCard.tsx
+msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
+msgstr "Sur les dernières 24 heures, j’ai utilisé {actual} jetons contre {usual} en moyenne par jour actif."

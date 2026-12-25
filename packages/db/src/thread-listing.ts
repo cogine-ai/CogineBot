@@ -6,6 +6,7 @@ import {
   isApprovalAskBlock,
   isBackgroundRunTrigger,
   plainTextFromMarkdown,
+  USAGE_COMMAND,
   userVisibleMessages,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
@@ -222,6 +223,8 @@ export function previewFromBlocks(blocks: unknown): string {
       "text" in block &&
       typeof (block as { text?: unknown }).text === "string"
     ) {
+      // Keep the numeric, English compatibility fallback out of localized chat lists.
+      if (block.usageCheck) return USAGE_COMMAND;
       return plainTextFromMarkdown((block as { text: string }).text);
     }
   }

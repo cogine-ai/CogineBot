@@ -9012,3 +9012,56 @@ msgstr "Feishu"
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Feishu / Lark"
 msgstr "Feishu / Lark"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "Usage and performance"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "Last 7 days"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "Recorded tokens"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "Runs"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "No runs or usage recorded in this chat in the last 7 days."
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "Median first reply"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "Median queue time"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "Longest run"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "Routine tokens"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "Missing token totals ({count})"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+
+#: src/components/UsageCheckCard.tsx
+msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
+msgstr "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
