@@ -376,3 +376,182 @@ it("emits deduped github_pr signals when an open holding's PR fails or passes CI
     dedupeKey: holdingPullRequestSignalDedupeKey("holding-cli-1", 42, sha2, "checks_passed"),
   });
 });
+
+it("paginates open holdings across passes beyond the 50-row batch limit and wraps back to the start", async () => {
+  let now = 2_000_000;
+  const sha1 = "a".repeat(40);
+  const sha2 = "b".repeat(40);
+  const headsByPr = new Map<number, string>();
+  const allHoldings = Array.from({ length: 55 }, (_, index) => {
+    const number = index + 1;
+    headsByPr.set(number, sha1);
+    const id = `holding-${String(number).padStart(3, "0")}`;
+    return {
+      id,
+      spaceId: space,
+      userId: "owner-1",
+      botId: "bot-chief",
+      title: `Tracked PR ${number}`,
+      pullRequestUrl: `https://github.com/acme-org/code-metrics/pull/${number}`,
+    };
+  });
+
+  const seenSignals = new Set<string>();
+  const signaledHoldings = new Set<string>();
+  const prisma = {
+    scratchpadItem: {
+      findMany: vi.fn(async (query?: { where?: { id?: { gt?: string } }; take?: number }) => {
+        const afterId = query?.where?.id?.gt;
+        const limit = query?.take ?? 50;
+        return allHoldings
+          .filter((row) => (afterId ? row.id > afterId : true))
+          .sort((left, right) => left.id.localeCompare(right.id))
+          .slice(0, limit);
+      }),
+    },
+    bot: { findFirst: vi.fn(async () => ({ id: "bot-chief" })) },
+    botSignal: {
+      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+        let count = 0;
+        for (const row of data) {
+          const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+          if (!seenSignals.has(key)) {
+            seenSignals.add(key);
+            signaledHoldings.add(String((row.metadata as { holdingId?: string })?.holdingId ?? ""));
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
+  };
+  const jobs = { enqueue: vi.fn(async () => undefined) };
+
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const pathname = new URL(String(input)).pathname;
+    const prMatch = /\/pulls\/(\d+)$/.exec(pathname);
+    if (prMatch) {
+      const prNumber = Number(prMatch[1]);
+      return pull(prNumber, { headSha: headsByPr.get(prNumber) ?? sha1 });
+    }
+    if (pathname.endsWith("/check-runs")) {
+      return Response.json({
+        total_count: 1,
+        check_runs: [{ name: "CI", status: "completed", conclusion: "success" }],
+      });
+    }
+    return Response.json({ total_count: 0, state: "pending" });
+  });
+
+  const reconcile = createHoldingPullRequestSignalReconciler({
+    prisma: prisma as never,
+    jobs,
+    fetchImpl,
+    now: () => now,
+  });
+
+  // 55 distinct PRs at 4 probes per pass takes ceil(55 / 4) = 14 passes to cover every holding,
+  // including holding-051..holding-055 past the 50-row batch limit.
+  let totalEmitted = 0;
+  for (let pass = 0; pass < 14; pass += 1) {
+    now += 1_000;
+    totalEmitted += await reconcile();
+  }
+  expect(totalEmitted).toBe(55);
+  expect(signaledHoldings.has("holding-001")).toBe(true);
+  expect(signaledHoldings.has("holding-050")).toBe(true);
+  expect(signaledHoldings.has("holding-055")).toBe(true);
+
+  // Advance past the 3-minute cache TTL and push a new commit to PR #1: the wrapped cursor
+  // reaches holding-001 again on the very next pass.
+  headsByPr.set(1, sha2);
+  now += 4 * 60_000;
+  expect(await reconcile()).toBe(1);
+});
+
+it("backs off failed initial PR probes (such as 404 private repos) so they do not starve healthy PRs", async () => {
+  let now = 3_000_000;
+  const sha = "c".repeat(40);
+  const holdings = [1, 2, 3, 4, 5].map((number) => ({
+    id: `holding-${number}`,
+    spaceId: space,
+    userId: "owner-1",
+    botId: "bot-chief",
+    title: `Holding ${number}`,
+    pullRequestUrl: `https://github.com/acme-org/repo-${number}/pull/${number}`,
+  }));
+
+  const seenSignals = new Set<string>();
+  const enqueuedSignals: Array<Record<string, unknown>> = [];
+  const prisma = {
+    scratchpadItem: {
+      findMany: vi.fn(async (query?: { where?: { id?: { gt?: string } }; take?: number }) => {
+        const afterId = query?.where?.id?.gt;
+        const limit = query?.take ?? 50;
+        return holdings.filter((row) => (afterId ? row.id > afterId : true)).slice(0, limit);
+      }),
+    },
+    bot: { findFirst: vi.fn(async () => ({ id: "bot-chief" })) },
+    botSignal: {
+      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+        let count = 0;
+        for (const row of data) {
+          const key = `${row.botId}:${row.source}:${row.dedupeKey}`;
+          if (!seenSignals.has(key)) {
+            seenSignals.add(key);
+            enqueuedSignals.push(row);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
+  };
+  const jobs = { enqueue: vi.fn(async () => undefined) };
+
+  const prProbeCounts = new Map<number, number>();
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const pathname = new URL(String(input)).pathname;
+    const prMatch = /\/pulls\/(\d+)$/.exec(pathname);
+    if (prMatch) {
+      const prNumber = Number(prMatch[1]);
+      prProbeCounts.set(prNumber, (prProbeCounts.get(prNumber) ?? 0) + 1);
+      if (prNumber <= 4) {
+        return new Response("Not Found", { status: 404 });
+      }
+      return pull(prNumber, { headSha: sha });
+    }
+    if (pathname.endsWith("/check-runs")) {
+      return Response.json({
+        total_count: 1,
+        check_runs: [{ name: "lint", status: "completed", conclusion: "failure" }],
+      });
+    }
+    return Response.json({ total_count: 0, state: "pending" });
+  });
+
+  const reconcile = createHoldingPullRequestSignalReconciler({
+    prisma: prisma as never,
+    jobs,
+    fetchImpl,
+    now: () => now,
+  });
+
+  // Pass 1 attempts the first 4 private/404 PR URLs, records failure backoff, and hits the 4-probe cap.
+  expect(await reconcile()).toBe(0);
+  expect([1, 2, 3, 4].map((n) => prProbeCounts.get(n))).toEqual([1, 1, 1, 1]);
+  expect(prProbeCounts.get(5)).toBeUndefined();
+
+  // Pass 2 (10s later, well within the 3m backoff) probes PR #5 without re-fetching PRs 1..4,
+  // and Pass 3 (another 10s later, after wrapping back to the start) still skips PRs 1..4 during backoff.
+  now += 10_000;
+  expect(await reconcile()).toBe(1);
+  now += 10_000;
+  expect(await reconcile()).toBe(0);
+  expect([1, 2, 3, 4].map((n) => prProbeCounts.get(n))).toEqual([1, 1, 1, 1]);
+  expect(prProbeCounts.get(5)).toBe(1);
+  expect(enqueuedSignals).toHaveLength(1);
+  expect(enqueuedSignals[0]).toMatchObject({
+    dedupeKey: holdingPullRequestSignalDedupeKey("holding-5", 5, sha, "checks_failed"),
+  });
+});

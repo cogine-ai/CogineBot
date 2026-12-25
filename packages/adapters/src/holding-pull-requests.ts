@@ -294,6 +294,14 @@ export function holdingPullRequestSignalDedupeKey(
   return `${prefix}:${holdingId}:${pullRequestNumber}:${headSha.toLowerCase()}`;
 }
 
+function setBoundedCacheEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!map.has(key) && map.size >= MAX_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 /**
  * Background zero-model reconciler that watches open holdings with a `pullRequestUrl` and
  * emits at most one deduped `source: "github_pr"` signal per `(holdingId, headSha, verdict)`
@@ -305,16 +313,22 @@ export function createHoldingPullRequestSignalReconciler({
   fetchImpl = fetch,
   now = Date.now,
   refreshIntervalMs = REFRESH_MS,
+  batchLimit = RECONCILE_PR_HOLDING_LIMIT,
+  maxProbesPerPass = MAX_PR_SIGNAL_PROBES_PER_PASS,
 }: {
   prisma: Pick<PrismaClient, "scratchpadItem" | "bot" | "botSignal">;
   jobs: Pick<JobPublisher, "enqueue">;
   fetchImpl?: typeof fetch;
   now?: () => number;
   refreshIntervalMs?: number;
+  batchLimit?: number;
+  maxProbesPerPass?: number;
 }): () => Promise<number> {
   const cache = new Map<string, ObservedPullRequestChecks>();
+  const failedRetryAt = new Map<string, number>();
   let quotaResetsAt = 0;
   let backoffUntil = 0;
+  let scanCursorId: string | null = null;
 
   async function getJson(path: string, signal: AbortSignal): Promise<unknown> {
     const start = now();
@@ -415,18 +429,16 @@ export function createHoldingPullRequestSignalReconciler({
     };
   }
 
-  return async () => {
-    const at = now();
-    if (at < Math.max(quotaResetsAt, backoffUntil)) return 0;
-
-    const rows = await prisma.scratchpadItem.findMany({
+  async function loadOpenHoldingBatch(afterId: string | null) {
+    return prisma.scratchpadItem.findMany({
       where: {
         status: "open",
         pullRequestUrl: { not: null },
         bot: { archivedAt: null },
+        ...(afterId !== null ? { id: { gt: afterId } } : {}),
       },
-      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-      take: RECONCILE_PR_HOLDING_LIMIT,
+      orderBy: { id: "asc" },
+      take: batchLimit,
       select: {
         id: true,
         spaceId: true,
@@ -436,52 +448,65 @@ export function createHoldingPullRequestSignalReconciler({
         pullRequestUrl: true,
       },
     });
-    if (rows.length === 0) return 0;
+  }
 
-    const byUrl = new Map<
-      string,
-      {
-        target: Target;
-        holdings: Array<(typeof rows)[number]>;
-      }
-    >();
-    for (const row of rows) {
-      if (!row.pullRequestUrl) continue;
-      const target = publicPullRequest(row.pullRequestUrl);
-      if (!target) continue;
-      const existing = byUrl.get(target.url);
-      if (existing) existing.holdings.push(row);
-      else byUrl.set(target.url, { target, holdings: [row] });
+  return async () => {
+    const at = now();
+    if (at < Math.max(quotaResetsAt, backoffUntil)) return 0;
+
+    let rows = await loadOpenHoldingBatch(scanCursorId);
+    if (rows.length === 0 && scanCursorId !== null) {
+      scanCursorId = null;
+      rows = await loadOpenHoldingBatch(null);
     }
+    if (rows.length === 0) return 0;
 
     let probesUsed = 0;
     let enqueuedCount = 0;
+    let cursorFrozen = false;
+    let lastCompletedId: string | null = scanCursorId;
 
-    for (const [url, group] of byUrl) {
+    for (const holding of rows) {
+      const target = holding.pullRequestUrl ? publicPullRequest(holding.pullRequestUrl) : undefined;
+      if (!target) {
+        if (!cursorFrozen) lastCompletedId = holding.id;
+        continue;
+      }
+
+      const { url } = target;
       const currentAt = now();
+      const retryUntil = failedRetryAt.get(url);
+      if (retryUntil !== undefined && currentAt < retryUntil) {
+        if (!cursorFrozen) lastCompletedId = holding.id;
+        continue;
+      }
+
       let observed = cache.get(url);
       if (!observed || currentAt >= observed.refreshAt) {
-        if (
-          probesUsed >= MAX_PR_SIGNAL_PROBES_PER_PASS ||
-          currentAt < Math.max(quotaResetsAt, backoffUntil)
-        ) {
+        if (probesUsed >= maxProbesPerPass || currentAt < Math.max(quotaResetsAt, backoffUntil)) {
+          cursorFrozen = true;
           continue;
         }
         probesUsed += 1;
         try {
-          observed = await probeTarget(group.target);
-          if (!cache.has(url) && cache.size >= MAX_ENTRIES) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey) cache.delete(oldestKey);
-          }
-          cache.set(url, observed);
+          observed = await probeTarget(target);
+          failedRetryAt.delete(url);
+          setBoundedCacheEntry(cache, url, observed);
         } catch {
-          if (observed) {
-            observed.refreshAt = now() + refreshIntervalMs;
+          const failedAt = now();
+          if (failedAt < Math.max(quotaResetsAt, backoffUntil)) {
+            cursorFrozen = true;
+            continue;
           }
+          const nextRetryAt = failedAt + refreshIntervalMs;
+          setBoundedCacheEntry(failedRetryAt, url, nextRetryAt);
+          if (observed) observed.refreshAt = nextRetryAt;
+          if (!cursorFrozen) lastCompletedId = holding.id;
           continue;
         }
       }
+
+      if (!cursorFrozen) lastCompletedId = holding.id;
 
       if (
         observed.state !== "open" ||
@@ -498,52 +523,53 @@ export function createHoldingPullRequestSignalReconciler({
           ? ` (failing checks: ${observed.failedChecks.join(", ")})`
           : "";
 
-      for (const holding of group.holdings) {
-        const cleanTitle = redactSecretText(holding.title)
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 100);
-        const dedupeKey = holdingPullRequestSignalDedupeKey(
-          holding.id,
-          group.target.number,
-          observed.headSha,
-          verdict,
-        );
-        const title =
-          verdict === "checks_failed"
-            ? `PR #${group.target.number} checks failed: ${cleanTitle}`
-            : `PR #${group.target.number} checks passed: ${cleanTitle}`;
-        const summary =
-          verdict === "checks_failed"
-            ? `GitHub checks failed on ${group.target.url} at head ${shortSha}${failedClause} for open holding "${cleanTitle}" (id ${holding.id}). Inspect the failed checks and dispatch T3 to fix them or report blockers.`
-            : `GitHub checks passed on ${group.target.url} at head ${shortSha} for open holding "${cleanTitle}" (id ${holding.id}). Verify whether the task is ready for review, merge, or owner closeout.`;
+      const cleanTitle = redactSecretText(holding.title).replace(/\s+/g, " ").trim().slice(0, 100);
+      const dedupeKey = holdingPullRequestSignalDedupeKey(
+        holding.id,
+        target.number,
+        observed.headSha,
+        verdict,
+      );
+      const title =
+        verdict === "checks_failed"
+          ? `PR #${target.number} checks failed: ${cleanTitle}`
+          : `PR #${target.number} checks passed: ${cleanTitle}`;
+      const summary =
+        verdict === "checks_failed"
+          ? `GitHub checks failed on ${target.url} at head ${shortSha}${failedClause} for open holding "${cleanTitle}" (id ${holding.id}). Inspect the failed checks and dispatch T3 to fix them or report blockers.`
+          : `GitHub checks passed on ${target.url} at head ${shortSha} for open holding "${cleanTitle}" (id ${holding.id}). Verify whether the task is ready for review, merge, or owner closeout.`;
 
-        const result = await enqueueBotSignal(
-          { prisma, jobs },
-          {
-            spaceId: holding.spaceId,
-            userId: holding.userId,
-            botId: holding.botId,
-            source: "github_pr",
-            trusted: false,
-            dedupeKey,
-            title,
-            summary,
-            url: group.target.url,
-            metadata: {
-              holdingId: holding.id,
-              pullRequestUrl: group.target.url,
-              pullRequestNumber: group.target.number,
-              repository: group.target.repository,
-              headSha: observed.headSha,
-              checkStatus: verdict,
-              ...(observed.failedChecks.length > 0 ? { failedChecks: observed.failedChecks } : {}),
-            },
-            now: new Date(now()),
+      const result = await enqueueBotSignal(
+        { prisma, jobs },
+        {
+          spaceId: holding.spaceId,
+          userId: holding.userId,
+          botId: holding.botId,
+          source: "github_pr",
+          trusted: false,
+          dedupeKey,
+          title,
+          summary,
+          url: target.url,
+          metadata: {
+            holdingId: holding.id,
+            pullRequestUrl: target.url,
+            pullRequestNumber: target.number,
+            repository: target.repository,
+            headSha: observed.headSha,
+            checkStatus: verdict,
+            ...(observed.failedChecks.length > 0 ? { failedChecks: observed.failedChecks } : {}),
           },
-        );
-        if (result.enqueued) enqueuedCount += 1;
-      }
+          now: new Date(now()),
+        },
+      );
+      if (result.enqueued) enqueuedCount += 1;
+    }
+
+    if (cursorFrozen) {
+      scanCursorId = lastCompletedId;
+    } else {
+      scanCursorId = rows.length < batchLimit ? null : (rows.at(-1)?.id ?? null);
     }
 
     return enqueuedCount;
