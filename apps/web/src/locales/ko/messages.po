@@ -1833,6 +1833,10 @@ msgid "Could not delete routine"
 msgstr "자동 실행을 삭제하지 못했습니다."
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "스킬이 변경되었습니다. 다시 열기 전에 수정한 내용을 복사하세요."
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "스킬을 삭제하지 못했습니다"
 

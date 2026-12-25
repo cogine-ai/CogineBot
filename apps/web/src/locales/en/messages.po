@@ -1910,6 +1910,10 @@ msgid "Could not delete routine"
 msgstr "Could not delete routine"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "This skill changed. Copy your edits before reopening it."
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "Could not delete skill"
 

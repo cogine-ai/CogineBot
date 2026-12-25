@@ -1910,6 +1910,10 @@ msgid "Could not delete routine"
 msgstr "无法删除例行任务"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "技能已更新。请先复制修改内容，再重新打开。"
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "无法删除技能"
 

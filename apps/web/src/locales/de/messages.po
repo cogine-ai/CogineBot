@@ -1833,6 +1833,10 @@ msgid "Could not delete routine"
 msgstr "Routine konnte nicht gelöscht werden"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "Der Skill wurde geändert. Kopiere deine Änderungen, bevor du ihn erneut öffnest."
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "Skill konnte nicht gelöscht werden"
 

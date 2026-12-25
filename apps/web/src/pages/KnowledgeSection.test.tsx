@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ORPCError } from "@orpc/client";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
@@ -40,7 +41,6 @@ it("disables skill rows while a completed save is refreshing the catalog", async
     name: "greeting",
     description: "Greet politely",
     content: "Hello",
-    updatedAt: "2026-10-21T00:00:00.000Z",
   };
   let finishRefresh!: (value: (typeof skill)[]) => void;
   const refresh = new Promise<(typeof skill)[]>((resolve) => {
@@ -73,28 +73,7 @@ it("disables skill rows while a completed save is refreshing the catalog", async
     await act(async () => finishRefresh([skill]));
     expect(button("greeting").disabled).toBe(false);
     await act(async () => button("greeting").click());
-    const field = container.querySelector("textarea")!;
-    expect(field.value).toBe("Hello");
-    const update = vi.fn().mockRejectedValue(new Error("Changed"));
-    const remove = vi.fn().mockRejectedValue(new Error("Changed"));
-    Object.assign(api, { update, remove });
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        field,
-        "Edited",
-      );
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => button("Save").click());
-    expect(update).toHaveBeenCalledWith({
-      skillId: skill.id,
-      content: "Edited",
-      expectedUpdatedAt: skill.updatedAt,
-    });
-    expect(container.querySelector("textarea")?.value).toBe("Edited");
-    await act(async () => button("Delete").click());
-    await act(async () => button("Confirm delete").click());
-    expect(remove).toHaveBeenCalledWith({ skillId: skill.id, expectedUpdatedAt: skill.updatedAt });
+    expect(container.querySelector("textarea")?.value).toBe("Hello");
   } finally {
     await act(async () => {
       finishRefresh([skill]);
@@ -168,3 +147,73 @@ it("labels the skills tab as shared and badges built-in and plugin skills", asyn
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["update", "remove"])(
+  "retains a skill draft after a stale %s and refreshes on exit",
+  async (operation) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const skill = {
+      id: "one",
+      source: "user",
+      readOnly: false,
+      name: "digest",
+      description: "Summary",
+      content: "Initial",
+      updatedAt: "2026-10-21T00:00:00.000Z",
+    };
+    const newest = {
+      ...skill,
+      name: "summary",
+      content: "Newer",
+      updatedAt: "2026-10-21T00:02:00.000Z",
+    };
+    const write = vi.fn().mockRejectedValue(new ORPCError("PRECONDITION_FAILED"));
+    Object.assign(api, { [operation]: write });
+    api.list.mockReset().mockResolvedValueOnce([skill]).mockResolvedValueOnce([newest]);
+    api.get.mockReset().mockResolvedValueOnce(skill).mockResolvedValueOnce(newest);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const button = (text: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
+    const click = async (text: string) => act(async () => button(text).click());
+    try {
+      await act(async () =>
+        root.render(<KnowledgeSection botId="bot-fixture" onSkillsChange={() => undefined} />),
+      );
+      await click("digest");
+      const field = container.querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          field,
+          "Edited",
+        );
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      if (operation === "update") await click("Save");
+      else {
+        await click("Delete");
+        await click("Confirm delete");
+      }
+      expect(write).toHaveBeenCalledWith({
+        skillId: skill.id,
+        expectedUpdatedAt: skill.updatedAt,
+        ...(operation === "update" && { content: "Edited" }),
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "This skill changed",
+      );
+      expect(field.value).toBe("Edited");
+      expect(button("Save").disabled).toBe(true);
+      expect(button("Delete").disabled).toBe(true);
+      await click("Cancel");
+      await click("summary");
+      expect(container.querySelector("textarea")?.value).toBe("Newer");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);
