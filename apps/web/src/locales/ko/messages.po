@@ -8644,3 +8644,7 @@ msgstr "루틴이 대기열에 추가됨"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "루틴이 변경되었거나 더 이상 사용할 수 없습니다."
+
+#: src/pages/shell/RoutineOfferCard.tsx:78
+msgid "Set up routine"
+msgstr "루틴 설정"

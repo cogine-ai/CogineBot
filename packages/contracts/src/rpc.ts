@@ -267,6 +267,7 @@ import {
   PluginUninstallInputSchema,
 } from "./plugins.js";
 import { MessageReactionSchema } from "./reactions.js";
+import { RoutineOfferDraft } from "./routine-offer.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
 import {
@@ -1081,6 +1082,10 @@ export const appContract = {
   },
   routines: {
     list: oc.input(botId).output(z.array(RoutineSchema)),
+    offer: oc.input(z.strictObject({ botId: Id, messageId: Id })).output(RoutineOfferDraft),
+    dismissOffer: oc
+      .input(z.strictObject({ botId: Id, messageId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
     previewPageRun: oc.input(PageRoutineRefSchema).output(PageRoutinePreviewSchema),
     runFromPage: oc.input(PageRoutineRunSchema).output(z.strictObject({ runId: Id })),
     history: oc

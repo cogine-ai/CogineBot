@@ -416,6 +416,53 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
+test("a suggested routine opens a private editable draft without saving on click", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const draft = {
+    name: "Weekly sales",
+    prompt: "Compare last week's sales with the week before.",
+    frequency: "weekly" as const,
+    time: "09:00",
+  };
+  const message: ThreadMessage = {
+    id: "report",
+    role: "bot",
+    botId: "chief",
+    threadId: "thread-chief",
+    seq: 1,
+    createdAt: stamp,
+    blocks: [
+      { kind: "text", text: "142 orders, up 12.", routineOffer: { status: "pending", draft } },
+    ],
+  };
+  await page.route("**/rpc/models/{credentials,list}", (route) => json(route, []));
+  await page.route("**/rpc/messaging/installations/list", (route) =>
+    json(route, { available: false, workspaces: [] }),
+  );
+  const withReport = (thread: ThreadSnapshot) => ({ ...thread, messages: [message] });
+  state.thread = (route, data) => json(route, withReport(data));
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withReport(data.thread!) });
+  await ready(page);
+  const offer = page.getByTestId("routine-offer");
+  await expect(offer).toContainText("Every Monday 09:00");
+  await captureScreenshot(page, testInfo, "routine-offer");
+  await offer.getByRole("button", { name: "Set up routine" }).click();
+  const panel = page.getByTestId("side-panel");
+  await expect(panel.getByPlaceholder("Name this routine")).toHaveValue(draft.name);
+  await expect(panel.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Test run", exact: true })).toHaveCount(0);
+  const instruction = panel.getByPlaceholder("What should this routine do each time it runs?");
+  await expect(instruction).toHaveValue(draft.prompt);
+  await instruction.fill("Use only paid orders.");
+  await captureScreenshot(page, testInfo, "routine-offer-draft");
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(offer).toBeVisible();
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("a reply carries only the last selected live subtask as its target", async ({
   page,
 }, testInfo) => {

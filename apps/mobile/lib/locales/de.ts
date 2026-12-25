@@ -1,4 +1,5 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Set up routine": "Routine einrichten",
   "Run once": "Einmal ausführen",
   "Routine queued": "Routine eingereiht",
   "This routine changed or is no longer available.":

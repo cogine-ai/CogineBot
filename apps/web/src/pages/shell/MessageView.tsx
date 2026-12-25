@@ -24,6 +24,7 @@ import {
   modelConnectionPrompt,
   peerReceiptId,
   peerReceiptStatus,
+  pendingRoutineOffer,
   plainTextFromMarkdown,
   replyAttachment,
   replyableSubagent,
@@ -86,6 +87,8 @@ import {
   HistorySourcesCard,
   McpApprovalCard,
 } from "./message-cards";
+import type { AddRoutine } from "./RoutineOfferCard";
+import { RoutineOfferCard } from "./RoutineOfferCard";
 import { singleBotCardClass } from "./single-bot-message-layout";
 
 /** Identity colour for bots the roster no longer knows about. */
@@ -387,7 +390,7 @@ export const MessageView = memo(function MessageView({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
-  onAddRoutine: (name: string, prompt: string) => void;
+  onAddRoutine: AddRoutine;
   voiceReady: boolean;
   speaking: boolean;
   onSpeak: () => void;
@@ -496,6 +499,10 @@ export const MessageView = memo(function MessageView({
       className={alignedBot ? "" : undefined}
     />
   );
+  const offer =
+    !readOnly && currentBot && singleBot?.chatAccess?.kind !== "member" && alignedBot
+      ? pendingRoutineOffer(message.blocks)
+      : undefined;
   function withContext(content: ReactNode) {
     return (
       <ChatLinkOpenerProvider value={message.role === "bot" ? onOpenLink : undefined}>
@@ -505,6 +512,16 @@ export const MessageView = memo(function MessageView({
             {!header && notice}
             {reply}
             {content}
+            {offer && speakerId && (
+              <RoutineOfferCard
+                key={message.id}
+                botId={speakerId}
+                messageId={message.id}
+                offer={offer}
+                onAddRoutine={onAddRoutine}
+                onRefresh={onRefresh}
+              />
+            )}
           </div>
         ) : (
           <>

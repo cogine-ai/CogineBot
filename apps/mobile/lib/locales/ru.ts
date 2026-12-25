@@ -1,4 +1,5 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Set up routine": "Настроить расписание",
   "Run once": "Запустить один раз",
   "Routine queued": "Задача в очереди",
   "This routine changed or is no longer available.": "Задача изменилась или больше недоступна.",

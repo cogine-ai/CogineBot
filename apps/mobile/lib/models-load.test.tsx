@@ -1387,18 +1387,25 @@ function routineRequests(name: string) {
   return state.rpc.mock.calls.filter(([procedure]) => procedure === name);
 }
 
-async function openRoutineEditor(editing = false, bot: Record<string, unknown> = {}) {
+async function openRoutineEditor(
+  editing = false,
+  bot: Record<string, unknown> = {},
+  offerMessageId?: string,
+) {
   const normal = state.rpc.getMockImplementation()!;
   state.params = {
     botId: "bot-1",
     spaceId: "space-1",
     ...(editing ? { routineId: "routine-1" } : {}),
+    ...(offerMessageId ? { offerMessageId } : {}),
   };
   state.headers = true;
   state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
     if (procedure === "bots/get")
       return { id: "bot-1", name: "Chief", spaceId: "space-1", webhookConfigured: false, ...bot };
     if (procedure === "me") return { spaceId: "space-1", timezone: "Asia/Taipei" };
+    if (procedure === "routines/offer")
+      return { name: "Orders", prompt: "Read paid orders.", frequency: "weekly", time: "14:30" };
     if (procedure === "routines/list")
       return [
         {
@@ -1434,6 +1441,25 @@ async function selectRoutineOption(label: string, key: string) {
     picker.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+it("loads only the referenced suggestion and waits for an explicit edited save", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/offer")[0]?.[1]).toEqual({
+    botId: "bot-1",
+    messageId: "report",
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  await setRoutineField("Instructions", "Use the last complete week.");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Use the last complete week.",
+    timezone: "Asia/Taipei",
+    crons: ["30 14 * * 1"],
+  });
+});
 
 it("creates one routine in the verified Space and keeps Save locked until the sheet closes", async () => {
   await openRoutineEditor();

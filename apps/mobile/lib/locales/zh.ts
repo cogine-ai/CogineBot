@@ -1,4 +1,5 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Set up routine": "设置例行任务",
   "Run once": "运行一次",
   "Routine queued": "已加入运行队列",
   "This routine changed or is no longer available.": "任务已变更或不可用。",

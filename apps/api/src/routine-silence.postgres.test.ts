@@ -7,6 +7,7 @@ import { routineRetryJob, routineWakeupJob, runContinueJob } from "@rakazo/adapt
 import { createJobReconciler } from "@rakazo/adapters";
 import type { Actor, Bot, Routine, RoutineHistory, ThreadMessage } from "@rakazo/contracts";
 import { RoutineHistorySchema } from "@rakazo/contracts";
+import { pendingRoutineOffer } from "@rakazo/core";
 import { createDb } from "@rakazo/db";
 import type { MockInstance } from "vitest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -22,10 +23,24 @@ const describePostgres =
     : describe.skip;
 const origin = "http://127.0.0.1:5173";
 const MINUTE = 60_000;
+const offer = {
+  name: "Orders",
+  prompt: "Summarize last week's paid orders here.",
+  frequency: "weekly",
+  time: "09:00",
+};
 
 /** The provider seam emits completions; the actual worker owns every persisted run and message. */
 class RoutineCompletionRuntime implements AgentRuntime {
-  mode: "empty" | "sentinel" | "result" | "failure" | "transient" | "tool-then-transient" = "empty";
+  mode:
+    | "empty"
+    | "sentinel"
+    | "result"
+    | "failure"
+    | "transient"
+    | "tool-then-transient"
+    | "offer"
+    | "offer-and-schedule" = "empty";
   readonly calls: string[] = [];
 
   describe() {
@@ -41,6 +56,25 @@ class RoutineCompletionRuntime implements AgentRuntime {
 
   async *run(request: AgentRunRequest): AsyncIterable<AgentRuntimeEvent> {
     this.calls.push(request.runId);
+    if (this.mode === "offer" || this.mode === "offer-and-schedule") {
+      yield {
+        type: "tool",
+        name: "suggest_routine",
+        args: offer,
+        executionId: `offer:${request.runId}`,
+      };
+      if (this.mode === "offer-and-schedule") {
+        yield {
+          type: "tool",
+          name: "schedule_create",
+          args: { name: offer.name, prompt: offer.prompt, timing: { cron: "0 9 * * 1" } },
+          executionId: `write:${request.runId}`,
+        };
+      }
+      yield { type: "text", text: "142 paid orders." };
+      yield { type: "done" };
+      return;
+    }
     if (this.mode === "failure") throw new Error("Offline synthetic provider failure");
     if (this.mode === "tool-then-transient") {
       yield {
@@ -111,7 +145,7 @@ describePostgres("scheduled routine completion acceptance", () => {
     return discardBotIntroFromCreate(handles, cookie, procedure, result);
   }
 
-  async function fixture(crons = ["0 9 * * *"]) {
+  async function privateChat() {
     runtime.mode = "empty";
     const response = await handles.app.request("/api/auth/sign-up/email", {
       method: "POST",
@@ -130,6 +164,11 @@ describePostgres("scheduled routine completion acceptance", () => {
       notifyOnFinish: true,
     });
     await handles.awaitIdle!();
+    return { cookie, actor, bot };
+  }
+
+  async function fixture(crons = ["0 9 * * *"]) {
+    const { cookie, actor, bot } = await privateChat();
     const routine = await rpc<Routine>(cookie, "routines/create", {
       botId: bot.id,
       name: "Observe scheduled work",
@@ -139,6 +178,107 @@ describePostgres("scheduled routine completion acceptance", () => {
     });
     return { cookie, actor, bot, routine };
   }
+
+  async function report(owner: { cookie: string; bot: Bot }, attemptWrite = false) {
+    runtime.mode = attemptWrite ? "offer-and-schedule" : "offer";
+    const { runId } = await rpc<{ runId: string }>(owner.cookie, "threads/send", {
+      botId: owner.bot.id,
+      text: "Summarize this week's paid orders.",
+    });
+    await handles.awaitIdle!();
+    const run = await database.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+    expect(run.status).toBe("completed");
+    const { messages } = await rpc<{ messages: ThreadMessage[] }>(owner.cookie, "threads/get", {
+      botId: owner.bot.id,
+    });
+    const message = messages.find(
+      (item) =>
+        item.role === "bot" &&
+        item.runId === runId &&
+        item.blocks.some((block) => block.kind === "text" && block.text === "142 paid orders."),
+    );
+    expect(message).toBeDefined();
+    return {
+      messageId: message!.id,
+      botId: owner.bot.id,
+      draft: pendingRoutineOffer(message!.blocks),
+    };
+  }
+
+  it("delivers a non-blocking suggestion only once and cannot schedule it on the owner's behalf", async () => {
+    const owner = await privateChat();
+    const { messageId, botId, draft } = await report(owner, true);
+    expect(draft).toEqual(offer);
+    expect(await rpc(owner.cookie, "routines/list", { botId })).toEqual([]);
+    const ref = { messageId, botId };
+    expect(await rpc(owner.cookie, "routines/offer", ref)).toEqual(offer);
+    const other = await privateChat();
+    await expect(rpc(other.cookie, "routines/offer", ref)).rejects.toThrow();
+    await expect(rpc(other.cookie, "routines/dismissOffer", ref)).rejects.toThrow();
+    expect((await report(owner)).draft).toBeUndefined();
+    await rpc(owner.cookie, "routines/dismissOffer", ref);
+    await expect(rpc(owner.cookie, "routines/offer", ref)).rejects.toThrow(/409/);
+    expect((await report(owner)).draft).toBeUndefined();
+    expect(await rpc(owner.cookie, "routines/list", { botId })).toEqual([]);
+  });
+
+  it("consumes an offer with one reviewed save, including a changed time and instructions", async () => {
+    const { cookie, bot } = await privateChat();
+    const { messageId, botId, draft } = await report({ cookie, bot });
+    expect(draft).toEqual(offer);
+    const edit = {
+      offerMessageId: messageId,
+      botId,
+      name: "Edited orders",
+      prompt: "Check only paid orders.",
+      crons: ["15 10 * * 1"],
+      timezone: "Asia/Shanghai",
+      active: true,
+    };
+    const saves = await Promise.allSettled([
+      rpc(cookie, "routines/create", edit),
+      rpc(cookie, "routines/create", { ...edit, name: "Other device" }),
+    ]);
+    expect(saves.filter((s) => s.status === "fulfilled")).toHaveLength(1);
+    const rows = await rpc<Routine[]>(cookie, "routines/list", { botId });
+    expect(rows).toMatchObject([
+      { prompt: edit.prompt, crons: edit.crons, timezone: edit.timezone, active: true },
+    ]);
+    const { messages } = await rpc<{ messages: ThreadMessage[] }>(cookie, "threads/get", { botId });
+    const saved = messages.find((item) => item.id === messageId);
+    expect(saved?.blocks).toContainEqual(
+      expect.objectContaining({
+        kind: "text",
+        text: "142 paid orders.",
+        routineOffer: { status: "created" },
+      }),
+    );
+    expect((await report({ cookie, bot })).draft).toBeUndefined();
+  });
+
+  it("does not offer for scheduled bots and rechecks tool access at save time", async () => {
+    const existing = await fixture();
+    expect((await report(existing)).draft).toBeUndefined();
+    const owner = await privateChat();
+    const { messageId, botId, draft } = await report(owner);
+    expect(draft).toEqual(offer);
+    await database.prisma.bot.update({
+      where: { id: botId },
+      data: { disabledBuiltinTools: ["schedule_create"] },
+    });
+    await expect(
+      rpc(owner.cookie, "routines/create", {
+        botId,
+        offerMessageId: messageId,
+        name: offer.name,
+        prompt: offer.prompt,
+        crons: ["0 9 * * 1"],
+        active: true,
+      }),
+    ).rejects.toThrow(/404/);
+    await rpc(owner.cookie, "routines/dismissOffer", { botId, messageId });
+    expect(await rpc(owner.cookie, "routines/list", { botId })).toEqual([]);
+  });
 
   async function history(owner: Awaited<ReturnType<typeof fixture>>) {
     return RoutineHistorySchema.parse(

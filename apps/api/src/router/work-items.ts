@@ -46,6 +46,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { validateModelBinding } from "../model-bindings.js";
 import { rethrowNativeRoutineError } from "../native-routine-errors.js";
+import { readRoutineOffer, resolveRoutineOffer } from "../routine-offer.js";
 import { listRoutineRuns } from "../routine-runs.js";
 import { withSerializableRetry } from "../serializable-retry.js";
 import type { RouterBindings } from "./context.js";
@@ -245,6 +246,27 @@ export function createRoutineRoutes({
     history: authed.routines.history.handler(async ({ context, input }) =>
       listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before),
     ),
+    offer: authed.routines.offer.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const { draft } = await readRoutineOffer(deps.prisma, {
+        ...input,
+        actor: context.actor,
+        threadId: bot.thread?.id,
+      });
+      return draft;
+    }),
+    dismissOffer: authed.routines.dismissOffer.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const event = await deps.prisma.$transaction((tx) =>
+        resolveRoutineOffer(
+          tx,
+          { ...input, actor: context.actor, threadId: bot.thread?.id },
+          "dismissed",
+        ),
+      );
+      await deps.events.notify(event.threadId, event.seq);
+      return { ok: true as const };
+    }),
     list: authed.routines.list.handler(async ({ context, input }) => {
       await repos.getBot(context.actor, input.botId, { includeArchived: true });
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });
@@ -295,7 +317,7 @@ export function createRoutineRoutes({
         codexCatalog,
         (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
       );
-      const { row, nativeTriggers } = await withSerializableRetry(() =>
+      const { row, nativeTriggers, offerEvent } = await withSerializableRetry(() =>
         deps.prisma.$transaction(
           async (tx) => {
             const checked = await validateModelBinding(
@@ -317,6 +339,18 @@ export function createRoutineRoutes({
               });
               if (error) throw new ORPCError("CONFLICT", { message: error });
             }
+            const offerEvent = input.offerMessageId
+              ? await resolveRoutineOffer(
+                  tx,
+                  {
+                    actor: context.actor,
+                    botId: bot.id,
+                    threadId: bot.thread?.id,
+                    messageId: input.offerMessageId,
+                  },
+                  "created",
+                )
+              : undefined;
             const row = await tx.routine.create({
               data: {
                 spaceId: context.actor.spaceId,
@@ -348,11 +382,13 @@ export function createRoutineRoutes({
               row.id,
               preparedNative ?? [],
             );
-            return { row, nativeTriggers };
+            return { row, nativeTriggers, offerEvent };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         ),
       ).catch(rethrowNativeRoutineError);
+      if (offerEvent)
+        await deps.events.notify(offerEvent.threadId, offerEvent.seq).catch(() => undefined);
       if (bot.thread) {
         await deps.events
           .append({

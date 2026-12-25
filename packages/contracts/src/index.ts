@@ -43,6 +43,7 @@ export * from "./pages.js";
 export * from "./plugins.js";
 export * from "./reactions.js";
 export * from "./read-aloud.js";
+export * from "./routine-offer.js";
 export * from "./rpc.js";
 export * from "./run-activity.js";
 export * from "./run-quota-wait.js";

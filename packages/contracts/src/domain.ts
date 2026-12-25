@@ -609,6 +609,8 @@ export type Routine = z.infer<typeof RoutineSchema>;
 export const CreateRoutineInput = z
   .object({
     botId: Id,
+    /** Present only when the owner saves an edited suggestion. */
+    offerMessageId: Id.optional(),
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),
     prompt: z.string().min(1),

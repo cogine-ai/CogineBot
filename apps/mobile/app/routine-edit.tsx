@@ -1,5 +1,11 @@
-import type { Bot, ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
-import { AiConsentBlocked, isOneShotRoutineCrons } from "@rakazo/core";
+import type {
+  Bot,
+  ModelCatalogEntry,
+  ModelCredential,
+  Routine,
+  RoutineOfferDraft,
+} from "@rakazo/contracts";
+import { AiConsentBlocked, isOneShotRoutineCrons, routineOfferPreset } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -38,11 +44,23 @@ import { hasRoutineTrigger, newRoutineDraft, routineChanges } from "../lib/routi
 import { spaceRequestContext } from "../lib/space-request-context";
 import { errorText } from "../lib/user-error";
 
-type Source = { bot: Bot; routine?: Routine; timezone: string; requestContext: ApiRequestContext };
-type Destination = { botId?: string; spaceId?: string; routineId?: string };
+type Source = {
+  bot: Bot;
+  routine?: Routine;
+  timezone: string;
+  requestContext: ApiRequestContext;
+  offer?: RoutineOfferDraft;
+  offerMessageId?: string;
+};
+type Destination = {
+  botId?: string;
+  spaceId?: string;
+  routineId?: string;
+  offerMessageId?: string;
+};
 
 export default function RoutineEditor() {
-  const { botId, spaceId, routineId } = useLocalSearchParams<Destination>();
+  const { botId, spaceId, routineId, offerMessageId } = useLocalSearchParams<Destination>();
   const router = useRouter();
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -59,7 +77,8 @@ export default function RoutineEditor() {
     setSource(undefined);
     setError("");
     void (async () => {
-      if (!botId || !spaceId) throw new Error(t("Routine link is incomplete"));
+      if (!botId || !spaceId || (routineId && offerMessageId))
+        throw new Error(t("Routine link is incomplete"));
       const context = await spaceRequestContext(owner, isCurrent, spaceId);
       const requestContext = { ...context, isCurrent };
       const options = { requestContext, signal };
@@ -83,20 +102,31 @@ export default function RoutineEditor() {
         const me = await rpc<{ timezone?: string | null }>("me", {}, options);
         timezone = me.timezone || deviceTimeZone() || "UTC";
       }
-      if (isCurrent()) setSource({ bot, routine, timezone, requestContext });
+      if (!isCurrent()) return;
+      const offer = offerMessageId
+        ? await rpc<RoutineOfferDraft>(
+            "routines/offer",
+            { botId, messageId: offerMessageId },
+            options,
+          )
+        : undefined;
+      if (isCurrent()) setSource({ bot, routine, timezone, requestContext, offer, offerMessageId });
     })().catch((cause) => {
       if (isCurrent()) setError(errorText(cause, t("Could not load routine")));
     });
     return () => controller.abort();
-  }, [owner, botId, spaceId, routineId, attempt, t]);
+  }, [owner, botId, spaceId, routineId, offerMessageId, attempt, t]);
   if (
     valid &&
     source &&
     source.bot.id === botId &&
     source.bot.spaceId === spaceId &&
-    source.routine?.id === routineId
+    source.routine?.id === routineId &&
+    source.offerMessageId === offerMessageId
   ) {
-    return <Editor source={source} />;
+    return (
+      <Editor key={JSON.stringify([botId, spaceId, routineId, offerMessageId])} source={source} />
+    );
   }
   return (
     <View
@@ -126,7 +156,13 @@ function Editor({ source }: { source: Source }) {
   const router = useRouter();
   const tokens = useMobileTokens();
   const { bot, routine, timezone, requestContext } = source;
-  const [initial] = useState(() => newRoutineDraft(routine));
+  const [initial] = useState(() => {
+    const draft = newRoutineDraft(routine);
+    const { offer } = source;
+    return offer
+      ? { ...draft, name: offer.name, prompt: offer.prompt, schedules: [routineOfferPreset(offer)] }
+      : draft;
+  });
   const [draft, setDraft] = useState(initial);
   const [model, setModel] = useState(() => routineModelChoice(routine));
   const [models, setModels] = useState<{
@@ -243,7 +279,12 @@ function Editor({ source }: { source: Source }) {
     try {
       const changes = routineChanges(draft, timezone, routine);
       const modelChanges = modelChanged ? routineModelPatch(model) : {};
-      const target = routine ? { routineId: routine.id } : { botId: bot.id };
+      const target = routine
+        ? { routineId: routine.id }
+        : {
+            botId: bot.id,
+            ...(source.offerMessageId && { offerMessageId: source.offerMessageId }),
+          };
       creating = !routine;
       const saved = await rpc<Routine>(
         routine ? "routines/update" : "routines/create",

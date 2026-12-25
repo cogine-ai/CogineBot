@@ -47,6 +47,7 @@ import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import type { AddRoutine } from "./RoutineOfferCard";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
@@ -163,7 +164,7 @@ export const Transcript = memo(function Transcript({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
-  onAddRoutine: (name: string, prompt: string) => void;
+  onAddRoutine: AddRoutine;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;
   onSpeak: (message: ThreadMessage) => void;

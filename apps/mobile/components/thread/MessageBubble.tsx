@@ -7,13 +7,14 @@ import {
   isApprovalAskBlock,
   modelConnectionPrompt,
   peerReceiptStatus,
+  pendingRoutineOffer,
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
-import { messagingProviderLabel, rpc } from "../../lib/api";
+import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
@@ -41,6 +42,7 @@ import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
+import { RoutineOfferCard } from "./RoutineOfferCard";
 import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
@@ -105,7 +107,29 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
       </Pressable>
     );
   }
-  if (actions.length === 0) return <MessageBubbleContent {...props} />;
+  if (actions.length === 0) {
+    const offer =
+      !readOnly && !groupId && message.role === "bot" && message.botId === botId
+        ? pendingRoutineOffer(message.blocks)
+        : undefined;
+    const spaceId = offer
+      ? (props.bots.find((bot) => bot.id === botId)?.spaceId ?? selectedSpaceId())
+      : undefined;
+    if (offer && spaceId && botId)
+      return (
+        <View style={{ gap: 10, width: "100%" }}>
+          <MessageBubbleContent {...props} />
+          <RoutineOfferCard
+            key={message.id}
+            botId={botId}
+            spaceId={spaceId}
+            messageId={message.id}
+            offer={offer}
+          />
+        </View>
+      );
+    return <MessageBubbleContent {...props} />;
+  }
 
   const welcome = actions.includes("chief_welcome");
   const t3 = welcome || actions.includes("connect_t3");

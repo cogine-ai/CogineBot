@@ -321,6 +321,7 @@ import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-pro
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
+import type { AddRoutine } from "./shell/RoutineOfferCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -5136,9 +5137,15 @@ export function ShellPage() {
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
   }, []);
-  const addSkillRoutine = useCallback(
-    (name: string, prompt: string) => {
-      resetRoutineEditor(null, { ...emptyRoutineDraft(), name, prompt });
+  const addChatRoutine = useCallback<AddRoutine>(
+    (name, prompt, offer) => {
+      if (routineSavePending.current) return;
+      resetRoutineEditor(null, {
+        ...emptyRoutineDraft(),
+        name,
+        prompt,
+        ...(offer && { schedules: [offer.schedule], offerMessageId: offer.messageId }),
+      });
       setPanel("routine");
     },
     [resetRoutineEditor, setPanel],
@@ -7621,7 +7628,7 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
-              onAddRoutine={addSkillRoutine}
+              onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
               onSpeak={speakMessage}
@@ -8407,6 +8414,7 @@ export function ShellPage() {
                     } else {
                       saved = await rpc.routines.create({
                         botId: targetBotId,
+                        offerMessageId: routineDraft.offerMessageId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
                         name: routineDraft.name || t`Routine`,
@@ -8474,11 +8482,7 @@ export function ShellPage() {
                   }
                 }}
                 onDelete={() => {
-                  if (editingRoutine) {
-                    setDeleteRoutineTarget(editingRoutine);
-                    return;
-                  }
-                  setPanel("computer");
+                  if (editingRoutine) setDeleteRoutineTarget(editingRoutine);
                 }}
               />
             ) : null}

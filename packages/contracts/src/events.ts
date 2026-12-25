@@ -7,6 +7,7 @@ import { ImageEditsSchema } from "./image-edits.js";
 import { McpTransportSchema } from "./mcp.js";
 import { OutgoingDraft } from "./outgoing-draft.js";
 import { PAGE_TITLE_MAX_LENGTH, PageTextContextSchema, PageVersionSchema } from "./pages.js";
+import { RoutineOffer } from "./routine-offer.js";
 import { UsageCheck } from "./usage-check.js";
 
 export const ProductEventType = z.enum([
@@ -158,6 +159,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     attachmentContext: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     usageCheck: UsageCheck.optional(),
+    routineOffer: RoutineOffer.optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
     /** Server-resolved routing for a reply to a live helper, whose card has no message row yet. */
