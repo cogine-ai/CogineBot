@@ -1480,8 +1480,11 @@ model WorkPoolVerificationRound {
   transitionTargetOwner          String?
   transitionCommentKey           String?
   transitionCommentBody          String?
+  transitionExpectedStage        String?
   transitionExpectedStageVersion String?
+  transitionExpectedOwner        String?
   transitionExpectedOwnerVersion String?
+  transitionLeaseExpiresAt       DateTime?
   transitionError                String?
   createdAt                      DateTime                             @default(now())
   updatedAt                      DateTime                             @default(now()) @updatedAt

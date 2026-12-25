@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { JobPublisher } from "@rakazo/adapter-kit";
+import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { routineJobKey, routineWakeupJob, runContinueJob } from "@rakazo/adapter-kit";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import { isOneShotRoutineCrons } from "@rakazo/core";
@@ -23,6 +23,7 @@ import { patchRoutineTiming } from "./routine-timing.js";
 import type { WakeDeliveryTarget } from "./wake-outbox.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
+import { reconcilePendingVerificationTransitions } from "./work-pool-merge-gate.js";
 import {
   isPrivilegedWorkPoolRole,
   parseWorkPoolOwners,
@@ -43,6 +44,7 @@ type AssignmentWakeDeps = {
   prisma: PrismaClient;
   jobs: Pick<JobPublisher, "enqueue"> & Partial<Pick<JobPublisher, "cancel">>;
   events?: Pick<ThreadEvents, "notify">;
+  notifications?: NotificationProvider;
   leadership?: ReconciliationLeadership;
   commentReconcileCursor?: CommentReconcileCursor;
 };
@@ -66,7 +68,8 @@ type FailureStage =
   | "publish_wake"
   | "verify_comment"
   | "reconcile_comment_writes"
-  | "reconcile_item_states";
+  | "reconcile_item_states"
+  | "reconcile_verification_transitions";
 
 class AssignmentScanError extends Error {
   constructor(
@@ -707,33 +710,48 @@ export async function reconcileWorkPoolItemStates(
 }
 
 export async function reconcileWorkPoolAssignments(
-  { config, provider, prisma, jobs, events, commentReconcileCursor }: AssignmentWakeDeps,
+  {
+    config,
+    provider,
+    prisma,
+    jobs,
+    events,
+    notifications,
+    commentReconcileCursor,
+  }: AssignmentWakeDeps,
   signal: AbortSignal,
 ) {
   const poolId = workPoolId(config);
   const logger = getLogger();
 
   // When assignment wakes are not enabled, avoid scanning GitHub unless there is
-  // actually a pending comment write or a work-pool-bound routine/holding to reconcile.
+  // actually a pending comment write, bound follow-up, or verification transition to reconcile.
   if (!config.assignmentWakesEnabled) {
-    if (typeof prisma.workPoolCommentWrite?.findFirst !== "function") return;
+    const canCheckComments = typeof prisma.workPoolCommentWrite?.findFirst === "function";
+    const canCheckRoutines = typeof prisma.routine?.findFirst === "function";
+    const canCheckHoldings = typeof prisma.scratchpadItem?.findFirst === "function";
+    const canCheckRounds = typeof prisma.workPoolVerificationRound?.findFirst === "function";
+    if (!canCheckComments && !canCheckRoutines && !canCheckHoldings && !canCheckRounds) return;
     let workNeeded: {
       hasPending: boolean;
       hasDriftCandidate: boolean;
       hasBoundFollowUps: boolean;
+      hasPendingTransitions: boolean;
     };
     try {
       workNeeded = await runAsSystem("check pending work pool maintenance work", async () => {
-        const anyPending = await prisma.workPoolCommentWrite.findFirst({
-          where: {
-            state: "pending",
-            spaceId: config.spaceId,
-            OR: [{ poolId }, { poolId: null }],
-          },
-          select: { id: true },
-        });
+        const anyPending = canCheckComments
+          ? await prisma.workPoolCommentWrite.findFirst({
+              where: {
+                state: "pending",
+                spaceId: config.spaceId,
+                OR: [{ poolId }, { poolId: null }],
+              },
+              select: { id: true },
+            })
+          : null;
         let hasDriftCandidate = false;
-        if (anyPending && provider.verifyComment) {
+        if (anyPending && canCheckComments && provider.verifyComment) {
           const graceCutoff = new Date(Date.now() - COMMENT_INVALIDATION_GRACE_MS);
           const driftCandidate = await prisma.workPoolCommentWrite.findFirst({
             where: {
@@ -748,20 +766,19 @@ export async function reconcileWorkPoolAssignments(
           });
           hasDriftCandidate = Boolean(driftCandidate);
         }
-        const boundRoutine =
-          typeof prisma.routine?.findFirst === "function"
-            ? await prisma.routine.findFirst({
-                where: {
-                  spaceId: config.spaceId,
-                  workPoolPoolId: poolId,
-                  workPoolItemId: { not: null },
-                  OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
-                },
-                select: { id: true },
-              })
-            : null;
+        const boundRoutine = canCheckRoutines
+          ? await prisma.routine.findFirst({
+              where: {
+                spaceId: config.spaceId,
+                workPoolPoolId: poolId,
+                workPoolItemId: { not: null },
+                OR: [{ active: true }, { workPoolAutoPausedAt: { not: null } }],
+              },
+              select: { id: true },
+            })
+          : null;
         const boundHolding =
-          !boundRoutine && typeof prisma.scratchpadItem?.findFirst === "function"
+          !boundRoutine && canCheckHoldings
             ? await prisma.scratchpadItem.findFirst({
                 where: {
                   spaceId: config.spaceId,
@@ -772,10 +789,21 @@ export async function reconcileWorkPoolAssignments(
                 select: { id: true },
               })
             : null;
+        const pendingTransition = canCheckRounds
+          ? await prisma.workPoolVerificationRound.findFirst({
+              where: {
+                spaceId: config.spaceId,
+                poolId,
+                transitionStatus: { in: ["pending", "comment_posted", "stage_updated"] },
+              },
+              select: { id: true },
+            })
+          : null;
         return {
           hasPending: Boolean(anyPending),
           hasDriftCandidate,
           hasBoundFollowUps: Boolean(boundRoutine || boundHolding),
+          hasPendingTransitions: Boolean(pendingTransition),
         };
       });
     } catch (error) {
@@ -787,7 +815,13 @@ export async function reconcileWorkPoolAssignments(
       }
       return;
     }
-    if (!workNeeded.hasPending && !workNeeded.hasBoundFollowUps) return;
+    if (
+      !workNeeded.hasPending &&
+      !workNeeded.hasBoundFollowUps &&
+      !workNeeded.hasPendingTransitions
+    ) {
+      return;
+    }
     let assignments: WorkPoolAssignmentCard[] | undefined;
     let itemStates: WorkPoolBoardItemState[] | undefined;
     if (workNeeded.hasDriftCandidate || workNeeded.hasBoundFollowUps) {
@@ -829,6 +863,21 @@ export async function reconcileWorkPoolAssignments(
           logger.warn(
             "Work pool stale comment reconciliation failed; will retry",
             assignmentFailureFields("reconcile_comment_writes", error),
+          );
+        }
+      }
+    }
+    if (workNeeded.hasPendingTransitions) {
+      try {
+        await reconcilePendingVerificationTransitions(
+          { config, provider, prisma, events, notifications },
+          signal,
+        );
+      } catch (error) {
+        if (!signal.aborted) {
+          logger.warn(
+            "Work pool verification transition reconciliation failed; will retry",
+            assignmentFailureFields("reconcile_verification_transitions", error),
           );
         }
       }
@@ -1172,6 +1221,20 @@ export async function reconcileWorkPoolAssignments(
         }
       }
     });
+  }
+
+  try {
+    await reconcilePendingVerificationTransitions(
+      { config, provider, prisma, jobs, events, notifications, projectId, assignments },
+      signal,
+    );
+  } catch (error) {
+    if (!signal.aborted) {
+      logger.warn(
+        "Work pool verification transition reconciliation failed; will retry",
+        assignmentFailureFields("reconcile_verification_transitions", error),
+      );
+    }
   }
 
   try {
