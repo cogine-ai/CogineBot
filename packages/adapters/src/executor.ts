@@ -12495,7 +12495,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       ? { scriptedState: scriptedStateJson(lastScriptedState) }
                       : {}),
                     blocks,
-                    workPoolQuestion: Boolean(workPoolRoot && run.workPoolScope),
                     // Keep unredacted labels on the run for resume; message blocks stay redacted.
                     offeredActions: questions.flatMap(({ actions }) => actions ?? []),
                   },

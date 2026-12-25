@@ -1185,5 +1185,125 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       expect(target.state).toBe("invalidated");
       expect(cursor.lastId).toBeUndefined();
     });
+
+    it("injects recorded owner decisions into subsequent Bot assignment wakes and work_pool_read", async () => {
+      const { prisma } = db;
+      const fixture = workPoolCommentHandoffFixture(config, "denied");
+      const provider = new GitHubWorkPool(config, "fixture-token", fixture.fetch);
+      const signal = new AbortController().signal;
+
+      // 1. Coding wakes on the card (run gets server-owned workPoolPoolId & workPoolItemId).
+      await reconcileWorkPoolAssignments({ config, prisma, provider, jobs }, signal);
+      const [codingWake] = await runs();
+      expect(codingWake).toBeTruthy();
+
+      // 2. Coding pauses with an ordinary ask_user card; Owner answers it.
+      const events = createThreadEvents(prisma);
+      await runAsSystem("pause coding wake for owner question", async () => {
+        await prisma.run.update({
+          where: { id: codingWake!.id },
+          data: {
+            status: "running",
+            leaseOwner: "fixture-worker",
+            leaseFence: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        const attempt = await prisma.attempt.create({
+          data: {
+            runId: codingWake!.id,
+            fence: 1,
+            status: "running",
+          },
+        });
+        await events.pauseRunForInput({
+          spaceId,
+          threadId: codingWake!.threadId,
+          botId: botA,
+          runId: codingWake!.id,
+          attemptId: attempt.id,
+          leaseOwner: "fixture-worker",
+          leaseFence: 1,
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Should we keep backward compatibility with v1 clients?",
+            },
+          ],
+        });
+      });
+
+      const askMessage = await runAsSystem("find coding ask message", () =>
+        prisma.message.findFirstOrThrow({
+          where: { threadId: codingWake!.threadId, runId: codingWake!.id },
+          orderBy: { seq: "desc" },
+          select: { id: true },
+        }),
+      );
+
+      await runAsSystem("owner answers coding question", () =>
+        events.answerRunInput({
+          spaceId,
+          threadId: codingWake!.threadId,
+          runId: codingWake!.id,
+          messageId: askMessage.id,
+          answeredByUserId: userId,
+          answer: "Yes, keep v1 compatibility until Q2",
+        }),
+      );
+
+      // 3. Hand off card to Review -> Review's wake prompt includes <work_pool_decisions>.
+      const current = await provider.read(fixture.itemId, signal);
+      await provider.setOwner(
+        fixture.itemId,
+        "Review",
+        { expected: current!, check: async () => {} },
+        signal,
+      );
+      await reconcileWorkPoolAssignments({ config, prisma, provider, jobs }, signal);
+      const reviewWake = (await runs()).find((wake) => wake.botId === botB);
+      expect(reviewWake).toBeTruthy();
+      expect(reviewWake!.task.prompt).toContain("<work_pool_decisions");
+      expect(reviewWake!.task.prompt).toContain("Yes, keep v1 compatibility until Q2");
+
+      // 4. Review calls work_pool_read -> receives structured decisions array.
+      await runAsSystem("lease review wake for work_pool_read", () =>
+        prisma.run.update({
+          where: { id: reviewWake!.id },
+          data: {
+            status: "running",
+            leaseOwner: "fixture-worker",
+            leaseFence: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        }),
+      );
+      const tools = createWorkPoolTools({ config, provider, prisma, events });
+      const readResult = await tools.tool(
+        {
+          id: reviewWake!.id,
+          spaceId,
+          botId: botB,
+          userId,
+          threadId: reviewWake!.threadId,
+          trigger: WORK_POOL_ASSIGNMENT_TRIGGER,
+          workerId: "fixture-worker",
+          fence: 1,
+        },
+        "work_pool_read",
+        { itemId: fixture.itemId },
+      );
+      expect(readResult).toMatchObject({
+        itemId: fixture.itemId,
+        decisions: [
+          {
+            version: 1,
+            question: "Should we keep backward compatibility with v1 clients?",
+            answer: "Yes, keep v1 compatibility until Q2",
+          },
+        ],
+      });
+    });
   },
 );

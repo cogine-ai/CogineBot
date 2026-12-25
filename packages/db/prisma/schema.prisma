@@ -284,6 +284,7 @@ model Space {
   tickets                     Ticket[]
   ticketComments              TicketComment[]
   workPoolAssignmentWakes     WorkPoolAssignmentWake[]
+  workPoolDecisions           WorkPoolDecision[]
 
   pages Page[]
 
@@ -1352,6 +1353,36 @@ model WorkPoolCommentWrite {
   @@index([state, createdAt])
   @@index([spaceId, poolId, state, updatedAt])
   @@map("work_pool_comment_writes")
+  @@schema("public")
+}
+
+enum WorkPoolDecisionStatus {
+  active
+  superseded
+
+  @@schema("public")
+}
+
+model WorkPoolDecision {
+  id               String                 @id @default(cuid())
+  spaceId          String
+  space            Space                  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId           String
+  itemId           String
+  decisionKey      String
+  version          Int                    @default(1)
+  status           WorkPoolDecisionStatus @default(active)
+  question         String
+  answer           String
+  sourceMessageId  String?
+  sourceEventSeq   Int?
+  sourceRunId      String?
+  answeredByUserId String
+  createdAt        DateTime               @default(now())
+
+  @@unique([spaceId, poolId, itemId, decisionKey, version])
+  @@index([spaceId, poolId, itemId, status, createdAt])
+  @@map("work_pool_decisions")
   @@schema("public")
 }
 

@@ -601,6 +601,12 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         scope: "explicit-system",
       },
       {
+        model: "WorkPoolDecision",
+        table: "work_pool_decisions",
+        scope: "tenant",
+        tenantPredicate: local(),
+      },
+      {
         model: "NativeSlackEventInbox",
         table: "native_slack_event_inbox",
         scope: "explicit-system",
