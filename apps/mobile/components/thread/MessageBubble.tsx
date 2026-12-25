@@ -266,9 +266,10 @@ function MessageBubbleContent({
       </View>
     );
   }
-  const hasAttachments = message.blocks.some(
-    (block) => block.kind === "file" || block.kind === "image",
+  const attachments = message.blocks.filter(
+    (block) => block.kind === "image" || block.kind === "file",
   );
+  const hasAttachments = attachments.length > 0;
   let collaborationReceipt: ReactNode = null;
   const handoff = message.blocks.find((block) => block.kind === "handoff");
   if (handoff) {
@@ -349,7 +350,7 @@ function MessageBubbleContent({
     (block): block is Extract<MessageBlock, { kind: "channel_message" }> =>
       block.kind === "channel_message",
   );
-  if (channelMessage) {
+  if (channelMessage && !hasAttachments) {
     return (
       <Pressable
         {...actionProps}
@@ -636,20 +637,55 @@ function MessageBubbleContent({
   const historyCards = message.blocks.flatMap((block, index) =>
     block.kind === "history_sources" ? [<HistorySourcesCard key={index} block={block} />] : [],
   );
-  const attachments = message.blocks.filter(
-    (block) => block.kind === "image" || block.kind === "file",
-  );
-  const caption = message.blocks
-    .flatMap((block) => {
-      if (block.kind === "channel_message" && block.text) {
-        return [
-          `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`,
-        ];
+  const content = messagePresentationSegments(message.blocks, Boolean(cardBotId)).map(
+    (segment, index) => {
+      if (segment.kind === "chart") {
+        return (
+          <ChartCard
+            key={`${message.id}-chart-${index}`}
+            block={segment.block}
+            actionProps={actionProps}
+          />
+        );
       }
-      return block.kind === "text" && block.text ? [block.text] : [];
-    })
-    .join("\n");
-  if (attachments.length > 0) {
+      const key = `${message.id}-content-${index}`;
+      if (!hasAttachments) {
+        return (
+          <MessageTextCard
+            key={key}
+            message={{ ...message, blocks: segment.blocks }}
+            actionProps={actionProps}
+          />
+        );
+      }
+      const caption = segment.blocks
+        .flatMap((block) => {
+          if (block.kind === "channel_message" && block.text) {
+            return [
+              `${messagingProviderLabel(block.provider, block.transport)} · ${block.fromLabel}: ${block.text}`,
+            ];
+          }
+          return block.kind === "text" && block.text ? [block.text] : [];
+        })
+        .join("\n");
+      return caption ? (
+        <MessageCaption
+          key={key}
+          role={message.role}
+          text={caption}
+          pageContext={
+            segment.blocks.flatMap((block) =>
+              block.kind === "text" && block.pageContext ? [block.pageContext] : [],
+            )[0]
+          }
+          tokens={tokens}
+          colorScheme={colorScheme}
+          streaming={message.id.startsWith("progress:")}
+        />
+      ) : null;
+    },
+  );
+  if (hasAttachments) {
     return (
       <View
         style={{
@@ -664,33 +700,11 @@ function MessageBubbleContent({
         }}
       >
         {collaborationReceipt}
-        {caption ? (
-          <MessageCaption
-            role={message.role}
-            text={caption}
-            pageContext={
-              message.blocks.flatMap((block) =>
-                block.kind === "text" && block.pageContext ? [block.pageContext] : [],
-              )[0]
-            }
-            tokens={tokens}
-            colorScheme={colorScheme}
-            streaming={message.id.startsWith("progress:")}
-          />
-        ) : null}
+        {content}
         {pageBlocks.map((block) => (
           <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
         ))}
         {historyCards}
-        {message.blocks.map((block, index) =>
-          block.kind === "chart" ? (
-            <ChartCard
-              key={`${message.id}-chart-${index}`}
-              block={block}
-              actionProps={actionProps}
-            />
-          ) : null,
-        )}
         {attachments.map((attachment, index) =>
           attachment.kind === "image" ? (
             attachment.artifactId && isInlineImageMimeType(attachment.mimeType) ? (
@@ -817,7 +831,6 @@ function MessageBubbleContent({
       </View>
     );
   }
-  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
   const choiceBlocks = message.blocks.filter(
@@ -828,21 +841,7 @@ function MessageBubbleContent({
   );
   return (
     <View style={{ gap: 8, width: "100%" }}>
-      {segments.map((segment, index) =>
-        segment.kind === "chart" ? (
-          <ChartCard
-            key={`${message.id}-chart-${index}`}
-            block={segment.block}
-            actionProps={actionProps}
-          />
-        ) : (
-          <MessageTextCard
-            key={`${message.id}-content-${index}`}
-            message={{ ...message, blocks: segment.blocks }}
-            actionProps={actionProps}
-          />
-        ),
-      )}
+      {content}
       {pageBlocks.map((block) => (
         <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
       ))}

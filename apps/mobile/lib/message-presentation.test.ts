@@ -33,6 +33,22 @@ describe("mobile message presentation", () => {
     ]);
   });
 
+  it.each([
+    { kind: "file", artifactId: "doc", name: "orders.csv", mimeType: "text/csv", size: 15 },
+    { kind: "image", artifactId: "image", name: "orders.png", mimeType: "image/png" },
+  ] satisfies MessageBlock[])("keeps captions with each chart when a $kind is attached", (file) => {
+    const first = { kind: "text", text: "Orders by day" } satisfies MessageBlock;
+    const second = { kind: "text", text: "Orders by city" } satisfies MessageBlock;
+    const a = { kind: "chart", name: "Daily", spec: {}, data: [] } satisfies MessageBlock;
+    const b = { ...a, name: "City" };
+    expect(messagePresentationSegments([first, a, second, b, file])).toEqual([
+      { kind: "content", blocks: [first] },
+      { kind: "chart", block: a },
+      { kind: "content", blocks: [second] },
+      { kind: "chart", block: b },
+    ]);
+  });
+
   it("centers handoffs, inter-agent messages, and channel mirrors", () => {
     const blocks = [
       { kind: "handoff", fromBotId: "a", toBotId: "b", text: "Go" },

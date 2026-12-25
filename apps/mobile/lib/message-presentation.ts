@@ -32,9 +32,17 @@ export function messagePresentationSegments(
   blocks: readonly MessageBlock[],
   canRenderChoice = true,
 ): MessagePresentationSegment[] {
-  const content = messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
-    (block) => !isCardBlock(block) && !isToolActivityBlock(block),
-  );
+  // Attachment captions share the same chart boundaries, but render no question cards.
+  const content = blocks.some((block) => block.kind === "image" || block.kind === "file")
+    ? blocks.filter(
+        (block) =>
+          block.kind === "chart" ||
+          block.kind === "text" ||
+          (block.kind === "channel_message" && block.text),
+      )
+    : messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
+        (block) => !isCardBlock(block) && !isToolActivityBlock(block),
+      );
   const segments: MessagePresentationSegment[] = [];
   for (const block of content) {
     const last = segments.at(-1);
