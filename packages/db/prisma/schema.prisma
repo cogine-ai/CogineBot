@@ -1038,6 +1038,10 @@ model Run {
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
+  /// Server-owned work pool identifier for assignment wakes and inherited work-pool runs.
+  workPoolPoolId       String?
+  /// Server-owned work pool item identifier for assignment wakes and inherited work-pool runs.
+  workPoolItemId       String?
   /// Current assignment that authorized a direct Bot request to report on one item.
   workPoolMessageRootId String?
   workPoolReportStatus String?
@@ -1304,13 +1308,15 @@ model WorkPoolDispatch {
 }
 
 model WorkPoolAssignmentWake {
-  spaceId   String
-  space     Space  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  projectId String
-  itemId    String
-  botId     String
+  spaceId           String
+  space             Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  projectId         String
+  itemId            String
+  botId             String
+  assignmentVersion String   @default("legacy")
+  createdAt         DateTime @default(now())
 
-  @@id([spaceId, projectId, itemId, botId])
+  @@id([spaceId, projectId, itemId, botId, assignmentVersion])
   @@map("work_pool_assignment_wakes")
   @@schema("public")
 }
@@ -1319,20 +1325,32 @@ enum WorkPoolCommentWriteState {
   reserved
   pending
   confirmed
+  invalidated
 
   @@schema("public")
 }
 
 model WorkPoolCommentWrite {
-  id        String @id
-  runId     String
-  run       Run @relation(fields: [runId], references: [id], onDelete: Cascade)
-  subjectId String
-  repository String?
-  marker    String
-  state     WorkPoolCommentWriteState @default(reserved)
+  id              String                    @id
+  runId           String
+  run             Run                       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  spaceId         String?
+  poolId          String?
+  itemId          String?
+  subjectId       String
+  repository      String?
+  marker          String
+  stageVersion    String?
+  ownerVersion    String?
+  state           WorkPoolCommentWriteState @default(reserved)
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @default(now()) @updatedAt
+  staleNotifiedAt DateTime?
+  invalidatedAt   DateTime?
 
   @@index([runId])
+  @@index([state, createdAt])
+  @@index([spaceId, poolId, state, updatedAt])
   @@map("work_pool_comment_writes")
   @@schema("public")
 }

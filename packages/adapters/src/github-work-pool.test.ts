@@ -115,15 +115,95 @@ describe("GitHub work pool assignment reads", () => {
     await expect(board.listAssignments(AbortSignal.timeout(5_000))).resolves.toEqual({
       projectId: project.id,
       assignments: [
-        { itemId: "open", owner: "Code", url: "https://github.com/fixture/repo/issues/1" },
+        {
+          itemId: "open",
+          owner: "Code",
+          url: "https://github.com/fixture/repo/issues/1",
+          stage: config.stages.testing,
+        },
         {
           itemId: "draft",
           owner: "Code",
           url: "https://github.com/orgs/fixture/projects/1?pane=issue&itemId=42",
+          stage: config.stages.testing,
         },
       ],
     });
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces normalized stageVersion and ownerVersion without ':undefined' when updatedAt is absent", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: {
+          organization: {
+            projectV2: {
+              ...project,
+              items: {
+                nodes: [
+                  {
+                    id: "versioned",
+                    isArchived: false,
+                    project,
+                    stage: {
+                      id: "stage-field",
+                      name: config.stages.development,
+                      updatedAt: "2026-12-25T10:00:00Z",
+                    },
+                    owner: {
+                      id: "owner-field",
+                      text: "Code",
+                      updatedAt: "2026-12-25T10:05:00Z",
+                    },
+                    content: {
+                      __typename: "Issue",
+                      closed: false,
+                      url: "https://github.com/fixture/repo/issues/10",
+                    },
+                  },
+                  {
+                    id: "no-updated-at",
+                    isArchived: false,
+                    project,
+                    stage: { id: "stage-field-2", name: config.stages.review },
+                    owner: { id: "owner-field-2", text: "Review" },
+                    content: {
+                      __typename: "Issue",
+                      closed: false,
+                      url: "https://github.com/fixture/repo/issues/11",
+                    },
+                  },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      }),
+    );
+    const board = new GitHubWorkPool(config, "fixture-token", fetcher);
+
+    await expect(board.listAssignments(AbortSignal.timeout(5_000))).resolves.toEqual({
+      projectId: project.id,
+      assignments: [
+        {
+          itemId: "versioned",
+          owner: "Code",
+          url: "https://github.com/fixture/repo/issues/10",
+          stage: config.stages.development,
+          stageVersion: "stage-field:2026-12-25T10:00:00Z",
+          ownerVersion: "owner-field:2026-12-25T10:05:00Z",
+        },
+        {
+          itemId: "no-updated-at",
+          owner: "Review",
+          url: "https://github.com/fixture/repo/issues/11",
+          stage: config.stages.review,
+          stageVersion: "stage-field-2",
+          ownerVersion: "owner-field-2",
+        },
+      ],
+    });
   });
 });
 

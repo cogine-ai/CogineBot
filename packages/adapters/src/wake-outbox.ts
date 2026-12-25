@@ -78,6 +78,8 @@ export async function createOutboxWakeRun(
     peerRequestRunId?: string | null;
     ownerMessageIds?: string[];
     workPoolScope?: string | null;
+    workPoolPoolId?: string | null;
+    workPoolItemId?: string | null;
   },
 ): Promise<string | undefined> {
   const existing = await tx.run.findUnique({
@@ -110,6 +112,8 @@ export async function createOutboxWakeRun(
       ...(input.ownerMessageIds?.length ? { ownerMessageIds: input.ownerMessageIds } : {}),
       ...(input.workPoolSourceRunId ? { workPoolSourceRunId: input.workPoolSourceRunId } : {}),
       ...(input.workPoolScope ? { workPoolScope: input.workPoolScope } : {}),
+      ...(input.workPoolPoolId ? { workPoolPoolId: input.workPoolPoolId } : {}),
+      ...(input.workPoolItemId ? { workPoolItemId: input.workPoolItemId } : {}),
       clientNonce: input.clientNonce,
       t3WakeServerRevision: input.t3WakeServerRevision,
     },

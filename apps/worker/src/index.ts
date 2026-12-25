@@ -543,6 +543,7 @@ async function main() {
       provider: workPoolProvider,
       prisma,
       jobs,
+      events,
       leadership: createPostgresReconciliationLeadership(pool, { lockId: 2 }),
     });
   }
