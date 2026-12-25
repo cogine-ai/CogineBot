@@ -62,6 +62,69 @@ describe("external messaging", () => {
     expect(snapshot.availableBots.map((b) => b.id)).toEqual(["bot-4"]);
   });
 
+  it("keeps archived chats and memberships manageable without offering the archived Bot", () => {
+    const archived = { ...own, spaceId: "space" };
+    const page = messagingForSpace(
+      "space",
+      { id: "space", bots: [], externalConversations: [] },
+      {
+        enabled: true,
+        openSignup: false,
+        providers: ["chat"],
+        identities: [archived, { ...other, spaceId: "another" }],
+      },
+      [
+        {
+          id: "m",
+          channelId: "c",
+          provider: "chat",
+          identityId: own.id,
+          name: null,
+          status: "approved",
+          memberCount: 2,
+        },
+      ],
+      [request],
+    );
+    expect(page.identities).toEqual([archived]);
+    expect(page.channels.map((row) => row.id)).toEqual(["m"]);
+    expect(page.connections).toEqual([request]);
+    expect(page.availableBots).toEqual([]);
+  });
+
+  it("shows the correct side when both ends of a connection belong to this account", () => {
+    const statuses = {
+      enabled: true,
+      openSignup: false,
+      providers: ["chat"],
+      identities: [
+        { ...own, spaceId: "target" },
+        { ...other, spaceId: "origin", botName: "Writer" },
+      ],
+    };
+    const both = { ...request, ownedRequesterBotId: other.botId };
+    const connections = (id: string) =>
+      messagingForSpace(
+        id,
+        { id, bots: [], externalConversations: [] },
+        statuses,
+        [],
+        [both, { ...both, id: "ready", status: "approved" }],
+      ).connections;
+    const incoming = connections("target");
+    expect(availableConnectionActions(incoming[0]!)).toEqual(["accept", "decline"]);
+    const outgoing = connections("origin");
+    expect(outgoing[0]).toMatchObject({ incoming: false, botId: other.botId });
+    expect(availableConnectionActions(outgoing[0]!)).toEqual([]);
+    expect(outgoing[1]).toMatchObject({
+      incoming: false,
+      botId: other.botId,
+      peerBotName: "Planner",
+    });
+    expect(availableConnectionActions(outgoing[1]!)).toEqual(["revoke"]);
+    expect(connections("unrelated")).toEqual([]);
+  });
+
   it("rejects a stale navigation response and never offers an outdated request action", () => {
     expect(() =>
       messagingForSpace(

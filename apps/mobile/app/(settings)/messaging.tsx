@@ -257,13 +257,13 @@ function Messaging({ spaceId, conversationId }: { spaceId: string; conversationI
           </SettingsGroup>
           <SettingsGroup label={t("Bot connections")}>
             {page.connections.map((row) => {
-              const bot = page.bots.find((item) => item.id === row.botId);
+              const bot = page.identities.find((item) => item.botId === row.botId);
               const title =
                 !row.incoming && row.status !== "approved"
                   ? t("Outgoing request")
                   : row.peerBotName;
               const detail = [
-                bot?.name,
+                bot?.botName,
                 (row.incoming || row.status === "approved") && row.peerOwnerLabel !== "owner"
                   ? row.peerOwnerLabel
                   : null,

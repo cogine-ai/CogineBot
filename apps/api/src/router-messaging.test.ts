@@ -340,6 +340,7 @@ describe("messaging.status", () => {
             provider: "sendblue",
             address: "+15551111111",
             botId: "bot-1",
+            spaceId: "ws-1",
             botName: "Assistant",
           },
         ],
@@ -394,6 +395,7 @@ describe("messaging.identities", () => {
         provider: "sendblue",
         address: "+15551111111",
         botId: "bot-2",
+        spaceId: actor.spaceId,
         botName: "Assistant",
       },
     });
@@ -575,6 +577,17 @@ describe("messaging.connections", () => {
           incoming: true,
         },
       ],
+    });
+  });
+
+  it("identifies both endpoints only for connections between the caller's own Bots", async () => {
+    const { handler, actor } = messagingDeps({
+      identities: [identity, { ...identity, id: "mi-2", spaceId: "ws-2", botId: "bot-2" }],
+      connection: { id: "ac-5", requesterBotId: "bot-2", targetBotId: "bot-1", status: "approved" },
+    });
+    const response = await call(handler, actor, "messaging/connections/list");
+    await expect(response.json()).resolves.toMatchObject({
+      json: [{ botId: "bot-1", ownedRequesterBotId: "bot-2", incoming: true }],
     });
   });
 

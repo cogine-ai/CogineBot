@@ -30,13 +30,24 @@ export function messagingForSpace(
     (bot) => bot.spaceId === spaceId && bot.chatAccess?.kind !== "member",
   );
   const owned = new Set(bots.map((bot) => bot.id));
-  const identities = status.identities.filter((link) => owned.has(link.botId));
+  const identities = status.identities.filter((link) =>
+    link.spaceId ? link.spaceId === spaceId : owned.has(link.botId),
+  );
   const linked = new Set(identities.map((link) => link.botId));
   const links = new Set(identities.map((link) => link.id));
   const availableBots = bots.filter((bot) => !bot.archivedAt && !linked.has(bot.id));
   const channels = memberships.filter((channel) => links.has(channel.identityId));
   // Older servers omit the local Bot. Never infer ownership from a peer's display name.
-  const connections = requests.filter((entry) => entry.botId && linked.has(entry.botId));
+  const connections = requests.flatMap((entry): MessagingAgentConnection[] => {
+    if (!entry.botId) return [];
+    if (linked.has(entry.botId)) return [entry];
+    const requester = entry.ownedRequesterBotId;
+    if (!requester || !linked.has(requester)) return [];
+    // Both ends belong to this account. Only the target's Space may answer.
+    const target = status.identities.find((link) => link.botId === entry.botId);
+    if (!target) return [];
+    return [{ ...entry, incoming: false, botId: requester, peerBotName: target.botName }];
+  });
   const conversations = current.externalConversations.filter(
     (row) => row.spaceId === spaceId && owned.has(row.botId),
   );
