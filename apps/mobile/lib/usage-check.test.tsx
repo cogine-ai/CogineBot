@@ -18,7 +18,7 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
-vi.mock("./native", () => ({ useMobileTokens: () => ({}) }));
+vi.mock("./native", () => ({ native: {}, useMobileTokens: () => ({}) }));
 vi.mock("./i18n", () => ({
   useI18n: () => ({
     locale: "en",

@@ -1,9 +1,10 @@
 import { usageCheckView } from "@rakazo/chat-ui/usage-check";
 import type { UsageCheck } from "@rakazo/contracts";
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useI18n } from "../../lib/i18n";
 import { useMobileTokens } from "../../lib/native";
+import { NativeDisclosure } from "../native-disclosure";
 import { NativeSymbol } from "../native-symbol";
 
 const rowIcons = {
@@ -16,7 +17,7 @@ const rowIcons = {
 export function UsageCheckCard({ check }: { check: UsageCheck }) {
   const { t, locale } = useI18n();
   const tokens = useMobileTokens();
-  const [expanded, setExpanded] = useState(!check.automatic);
+  const [expanded, setExpanded] = useState(false);
   const view = usageCheckView(check, locale, {
     title: t("Usage and performance"),
     period: t("Last 7 days"),
@@ -102,6 +103,61 @@ export function UsageCheckCard({ check }: { check: UsageCheck }) {
   ) : null;
   const automatic = check.automatic && Boolean(insight);
 
+  const details = (
+    <>
+      <View>
+        {automatic && (
+          <View style={[styles.line, { marginBottom: 8 }]}>
+            <Text style={[muted, { fontSize: 12, fontWeight: "500" }]}>{view.period}</Text>
+            <View
+              style={{
+                flex: 1,
+                height: StyleSheet.hairlineWidth,
+                backgroundColor: tokens.border,
+              }}
+            />
+          </View>
+        )}
+        <View style={styles.stats}>
+          {view.stats.map(({ key, label, value }) => (
+            <View key={key} style={{ gap: 4, flex: key === "tokens" ? 1.85 : 1 }}>
+              <Text
+                adjustsFontSizeToFit
+                numberOfLines={1}
+                style={[
+                  styles.number,
+                  {
+                    fontSize:
+                      key === "tokens" && (check.tokens === null || value.length > 9) ? 17 : 24,
+                    color:
+                      key === "failed" && check.failed > 0 ? tokens.destructive : tokens.foreground,
+                  },
+                ]}
+              >
+                {value}
+              </Text>
+              <Text style={[muted, { fontSize: 12 }]}>{label}</Text>
+            </View>
+          ))}
+        </View>
+        {view.missing && (
+          <Text style={[muted, { fontSize: 12, marginTop: 8 }]}>{view.missing}</Text>
+        )}
+      </View>
+      {view.rows.length > 0 && (
+        <View style={[styles.divider, { gap: 12, borderColor: tokens.border }]}>
+          {view.rows.map(({ key, label, value }) => (
+            <View key={key} style={styles.line}>
+              <NativeSymbol {...rowIcons[key]} size={15} color={tokens.mutedForeground} />
+              <Text style={[muted, { flex: 1 }]}>{label}</Text>
+              <Text style={[styles.value, { color: tokens.foreground }]}>{value}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+    </>
+  );
+
   return (
     <View style={[styles.card, { backgroundColor: tokens.card, borderColor: tokens.border }]}>
       <View style={{ padding: 16, gap: 16 }}>
@@ -113,84 +169,21 @@ export function UsageCheckCard({ check }: { check: UsageCheck }) {
             color={tokens.foreground}
           />
           <Text style={{ ...text, fontWeight: "600", flex: 1 }}>{view.title}</Text>
-          {automatic ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded }}
-              style={styles.line}
-              hitSlop={10}
-              onPress={() => setExpanded((previous) => !previous)}
-            >
-              <Text style={muted}>{expanded ? t("Show less") : t("Details")}</Text>
-              <NativeSymbol
-                ios={expanded ? "chevron.up" : "chevron.down"}
-                android={expanded ? "chevron-up" : "chevron-down"}
-                size={12}
-                color={tokens.mutedForeground}
-              />
-            </Pressable>
-          ) : (
-            <Text style={muted}>{view.period}</Text>
-          )}
+          {!automatic && <Text style={muted}>{view.period}</Text>}
         </View>
-        {automatic && insight}
-        {(!automatic || expanded) && (
+        {automatic ? (
           <>
-            <View>
-              {automatic && (
-                <View style={[styles.line, { marginBottom: 8 }]}>
-                  <Text style={[muted, { fontSize: 12, fontWeight: "500" }]}>{view.period}</Text>
-                  <View
-                    style={{
-                      flex: 1,
-                      height: StyleSheet.hairlineWidth,
-                      backgroundColor: tokens.border,
-                    }}
-                  />
-                </View>
-              )}
-              <View style={styles.stats}>
-                {view.stats.map(({ key, label, value }) => (
-                  <View key={key} style={{ gap: 4, flex: key === "tokens" ? 1.85 : 1 }}>
-                    <Text
-                      adjustsFontSizeToFit
-                      numberOfLines={1}
-                      style={[
-                        styles.number,
-                        {
-                          fontSize:
-                            key === "tokens" && (check.tokens === null || value.length > 9)
-                              ? 17
-                              : 24,
-                          color:
-                            key === "failed" && check.failed > 0
-                              ? tokens.destructive
-                              : tokens.foreground,
-                        },
-                      ]}
-                    >
-                      {value}
-                    </Text>
-                    <Text style={[muted, { fontSize: 12 }]}>{label}</Text>
-                  </View>
-                ))}
-              </View>
-              {view.missing && (
-                <Text style={[muted, { fontSize: 12, marginTop: 8 }]}>{view.missing}</Text>
-              )}
-            </View>
-            {view.rows.length > 0 && (
-              <View style={[styles.divider, { gap: 12, borderColor: tokens.border }]}>
-                {view.rows.map(({ key, label, value }) => (
-                  <View key={key} style={styles.line}>
-                    <NativeSymbol {...rowIcons[key]} size={15} color={tokens.mutedForeground} />
-                    <Text style={[muted, { flex: 1 }]}>{label}</Text>
-                    <Text style={[styles.value, { color: tokens.foreground }]}>{value}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
+            {insight}
+            <NativeDisclosure
+              label={expanded ? t("Show less") : t("Details")}
+              expanded={expanded}
+              onExpandedChange={setExpanded}
+            >
+              {details}
+            </NativeDisclosure>
           </>
+        ) : (
+          details
         )}
       </View>
       {!automatic && insight && (
