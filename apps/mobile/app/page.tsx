@@ -1,4 +1,4 @@
-import type { PageDetail } from "@rakazo/contracts";
+import type { PageDetail, PageHistory } from "@rakazo/contracts";
 import { canOfferPageRoutine } from "@rakazo/contracts";
 import { tokensForAppearance } from "@rakazo/ui-tokens";
 import { uuid } from "expo-modules-core";
@@ -18,17 +18,21 @@ import { PageFrame } from "../components/pages/page-frame";
 import { PageLoadFailure } from "../components/pages/page-load-failure";
 import { currentApiBase } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { presentMessageActionSheet } from "../lib/message-action-sheet";
 import { useMobileTokens, useResolvedAppearance } from "../lib/native";
 import { HEADER_CONTROL_SIZE } from "../lib/native-controls";
 import { pageDocument } from "../lib/page-runtime";
 import {
   getLatestPage,
+  getPageHistory,
   getPageReplyChat,
+  getPageVersion,
   offerPageReply,
   offerPageShareView,
   pageReadFailure,
   pageScopeKey,
   previewPageRoutine,
+  restorePageVersion,
   runPageRoutine,
   subscribePageSaves,
   subscribePageScope,
@@ -61,7 +65,15 @@ export default function PageScreen() {
   const [attempt, setAttempt] = useState(0);
   const [revision, setRevision] = useState(0);
   const pendingSave = useRef(false);
-  const documentKey = JSON.stringify([scope, pageId, theme, locale, attempt]);
+  const [selection, setSelection] = useState<{
+    scope: string;
+    pageId: string;
+    version: number;
+    head: PageHistory["head"];
+  }>();
+  const preview = selection?.scope === scope && selection.pageId === pageId ? selection : undefined;
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const documentKey = JSON.stringify([scope, pageId, theme, locale, attempt, preview?.version]);
   const [state, setLoaded] = useState<Loaded>({ status: "loading", scope: documentKey });
   const loaded: Loaded =
     state.scope === documentKey ? state : { status: "loading", scope: documentKey };
@@ -88,6 +100,7 @@ export default function PageScreen() {
   );
   useEffect(() => {
     if (
+      preview ||
       share !== "1" ||
       autoShared.current === pageId ||
       loaded.status !== "ready" ||
@@ -105,7 +118,7 @@ export default function PageScreen() {
       stopFocus();
       state.remove();
     };
-  }, [share, loaded, drawn, pageId, navigation, openSharing]);
+  }, [share, loaded, drawn, pageId, navigation, openSharing, preview]);
   useLayoutEffect(() => {
     currentPage.current = loaded;
     return () => {
@@ -129,7 +142,9 @@ export default function PageScreen() {
       return;
     }
     const apiBase = currentApiBase();
-    void getLatestPage(pageId, { refresh: true })
+    void (
+      preview ? getPageVersion(pageId, preview.version) : getLatestPage(pageId, { refresh: true })
+    )
       .then(async (page) => {
         if (!active || scope !== pageScopeKey()) return;
         if (
@@ -140,7 +155,7 @@ export default function PageScreen() {
           previous.page.title === page.title
         )
           return;
-        const chatRead = getPageReplyChat(page).catch(() => null);
+        const chatRead = preview ? null : getPageReplyChat(page).catch(() => null);
         const document = await pageDocument(
           apiBase,
           page.code,
@@ -187,7 +202,7 @@ export default function PageScreen() {
     return () => {
       active = false;
     };
-  }, [pageId, theme, locale, t, attempt, scope, documentKey, revision]);
+  }, [pageId, theme, locale, t, attempt, scope, documentKey, revision, preview]);
 
   useEffect(
     () =>
@@ -205,6 +220,75 @@ export default function PageScreen() {
       }),
     [scope],
   );
+
+  const currentView = () =>
+    loaded.status === "ready" &&
+    currentPage.current === loaded &&
+    drawnPage.current === loaded.drawKey &&
+    scope === pageScopeKey() &&
+    navigation.isFocused() &&
+    AppState.currentState === "active";
+
+  async function history(before?: number) {
+    if (!currentView() || preview) return;
+    setHistoryBusy(true);
+    try {
+      const { items, head, nextCursor } = await getPageHistory(pageId, before, currentView);
+      const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+      const actions = items.map((item) => ({
+        text: `v${item.version} · ${date.format(new Date(item.createdAt))} · ${item.title}`,
+        onPress: () => setSelection({ scope, pageId, version: item.version, head }),
+      }));
+      if (nextCursor) actions.push({ text: t("More"), onPress: () => void history(nextCursor) });
+      presentMessageActionSheet({
+        title: t("Version history"),
+        actions,
+        cancel: t("Cancel"),
+        more: t("More"),
+        colorScheme: theme,
+        isCurrent: currentView,
+      });
+    } catch {
+      if (currentView()) Alert.alert(t("Could not load version history."));
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  function confirmRestore() {
+    if (!preview || !currentView()) return;
+    Alert.alert(
+      t("Restore this version?"),
+      preview.head.sharedByLink
+        ? t("Anyone with the link will see this version.")
+        : t("The current version will stay in history."),
+      [
+        { text: t("Cancel"), style: "cancel" },
+        {
+          text: t("Restore"),
+          onPress: async () => {
+            if (!currentView()) return;
+            setHistoryBusy(true);
+            try {
+              await restorePageVersion(
+                { pageId, version: preview.version, expected: preview.head },
+                currentView,
+              );
+              if (currentView()) setSelection(undefined);
+            } catch (error) {
+              if (!currentView()) return;
+              if ((error as { code?: string })?.code === "CONFLICT") {
+                setSelection(undefined);
+                Alert.alert(t("The page changed. Reopen version history."));
+              } else Alert.alert(t("Could not restore this version. Try again."));
+            } finally {
+              setHistoryBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  }
 
   function offerReply(text: string) {
     if (scope !== pageScopeKey() || loaded.status !== "ready" || !loaded.chat) return;
@@ -355,20 +439,51 @@ export default function PageScreen() {
       )}
       <View pointerEvents="box-none" style={[styles.controls, { top: insets.top + 6 }]}>
         <NativeActionButton
-          accessibilityLabel={t("Close")}
-          icon={{ ios: "xmark", android: "close", size: 20 }}
+          accessibilityLabel={preview ? t("Back") : t("Close")}
+          icon={{
+            ios: preview ? "chevron.left" : "xmark",
+            android: preview ? "arrow-back" : "close",
+            size: 20,
+          }}
           prominence="secondary"
           style={round}
-          onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+          onPress={() =>
+            preview
+              ? setSelection(undefined)
+              : router.canGoBack()
+                ? router.back()
+                : router.replace("/")
+          }
         />
         {loaded.status === "ready" && drawn === loaded.drawKey ? (
-          <NativeActionButton
-            accessibilityLabel={t("Share")}
-            icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
-            prominence="secondary"
-            style={round}
-            onPress={() => openSharing(loaded)}
-          />
+          preview ? (
+            <NativeActionButton
+              label={t("Restore")}
+              fill={false}
+              busy={historyBusy}
+              onPress={confirmRestore}
+            />
+          ) : (
+            <View style={styles.actions}>
+              {loaded.page.currentVersion > 1 && (
+                <NativeActionButton
+                  accessibilityLabel={t("Version history")}
+                  icon={{ ios: "clock.arrow.circlepath", android: "time-outline", size: 20 }}
+                  prominence="secondary"
+                  busy={historyBusy}
+                  style={round}
+                  onPress={() => void history()}
+                />
+              )}
+              <NativeActionButton
+                accessibilityLabel={t("Share")}
+                icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
+                prominence="secondary"
+                style={round}
+                onPress={() => openSharing(loaded)}
+              />
+            </View>
+          )
         ) : null}
       </View>
     </View>
@@ -377,6 +492,7 @@ export default function PageScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  actions: { flexDirection: "row", gap: 8 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   controls: {
     position: "absolute",

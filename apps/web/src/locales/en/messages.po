@@ -9125,3 +9125,27 @@ msgstr "This routine changed or is no longer available."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Set up routine"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Version history"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Restore this version?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Anyone with the link will see this version."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "The current version will stay in history."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "The page changed. Reopen version history."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Could not restore this version. Try again."

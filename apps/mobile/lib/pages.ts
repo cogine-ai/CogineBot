@@ -1,4 +1,10 @@
-import type { PageDetail, PageRoutineRef, PageRoutineRun } from "@rakazo/contracts";
+import type {
+  PageDetail,
+  PageHistory,
+  PageRestoreInput,
+  PageRoutineRef,
+  PageRoutineRun,
+} from "@rakazo/contracts";
 import { PageRoutinePreviewSchema } from "@rakazo/contracts";
 import { isPageSaveEvent, isServerUnreachable } from "@rakazo/core";
 import {
@@ -313,6 +319,17 @@ function refreshLatestPage(pageId: string, previous: PageRead): Promise<PageDeta
 /** Saved card previews share immutable version reads without replacing the live Page. */
 export function getPageVersion(pageId: string, version: number): Promise<PageDetail> {
   return pageReads.get(pageReadKey(pageId, version))?.read ?? readPage(pageId, version);
+}
+
+export function getPageHistory(pageId: string, before: number | undefined, current: () => boolean) {
+  return pageRpc<PageHistory>("pages/versions", { pageId, before }, current);
+}
+
+export function restorePageVersion(input: PageRestoreInput, current: () => boolean) {
+  const scope = pageScopeKey();
+  return pageRpc("pages/restoreVersion", input, current).finally(() =>
+    clearPageReads(scope, input.pageId),
+  );
 }
 
 function readPage(pageId: string, version?: number): Promise<PageDetail> {

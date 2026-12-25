@@ -117,10 +117,12 @@ import { getPageShare, setPageShare } from "./page-shares.js";
 import {
   getPage,
   listPages,
+  listPageVersions,
   PageListCursorError,
   pinPage,
   removePage,
   renamePage,
+  restorePageVersion,
 } from "./pages.js";
 import { createReplyPage } from "./reply-page.js";
 import { createApprovalRoutes } from "./router/approvals.js";
@@ -1951,6 +1953,12 @@ export function createRouter(deps: RouterDeps) {
       }),
       get: authed.pages.get.handler(({ context, input }) =>
         getPage(deps.prisma, context.actor, input),
+      ),
+      versions: authed.pages.versions.handler(({ context, input }) =>
+        listPageVersions(deps.prisma, context.actor, input),
+      ),
+      restoreVersion: authed.pages.restoreVersion.handler(({ context, input }) =>
+        restorePageVersion(deps.prisma, context.actor, input),
       ),
       getShare: authed.pages.getShare.handler(({ context, input, signal }) =>
         getPageShare(deps, context.actor, input.pageId, signal),

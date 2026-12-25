@@ -1,4 +1,11 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "Version history": "版本历史",
+  "Restore this version?": "恢复此版本？",
+  "Anyone with the link will see this version.": "有链接的人都将看到这个版本。",
+  "The current version will stay in history.": "当前版本会保留在历史记录中。",
+  "The page changed. Reopen version history.": "页面已变更，请重新打开版本历史。",
+  "Could not restore this version. Try again.": "无法恢复此版本，请重试。",
+  "Could not load version history.": "无法加载版本历史。",
   "Set up routine": "设置例行任务",
   "Could not check teaching status": "无法确认示教状态",
   "Input not confirmed. Check the screen.": "输入尚未确认，请检查电脑画面。",

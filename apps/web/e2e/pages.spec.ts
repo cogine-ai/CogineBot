@@ -135,6 +135,49 @@ async function seedPage(
   }
 }
 
+test("the owner previews and restores a previous Page without replacing its history", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `history-${Date.now()}@example.test`, "password12", "Page Owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly report";
+  const pageId = await seedPage(
+    page,
+    { botId },
+    { title, source: dashboard("2.1%"), reply: "First edition." },
+  );
+  await seedPage(
+    page,
+    { botId },
+    { pageId, title, source: dashboard("3.4%"), reply: "Updated report." },
+  );
+  await page
+    .getByTestId("page-card")
+    .last()
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const reader = page.getByTestId("page-view");
+  await expect(pageFrame(page, title).getByText("3.4%", { exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Version history" }).click();
+  const first = page.getByRole("button", { name: /v1.*Weekly report/i });
+  await expect(first).toBeVisible();
+  await captureScreenshot(page, testInfo, "page-version-history");
+  await first.click();
+  await expect(pageFrame(page, `v1 · ${title}`).getByText("2.1%", { exact: true })).toBeVisible();
+  await expect(reader.getByRole("combobox")).toHaveCount(0);
+  await expect(reader.getByRole("button", { name: "Share" })).toHaveCount(0);
+  await reader.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(pageFrame(page, title).getByText("2.1%", { exact: true })).toBeVisible();
+  await expect(reader.getByRole("button", { name: "Share" })).toBeVisible();
+  await expect(rpc(page, "pages/get", { pageId })).resolves.toMatchObject({ version: 3 });
+  await expect(rpc(page, "pages/versions", { pageId })).resolves.toMatchObject({
+    items: [{ version: 2 }, { version: 1 }],
+  });
+  await captureScreenshot(page, testInfo, "page-restored");
+});
+
 test("a private Page asks once before running the saved routine in its chat", async ({
   page,
 }, testInfo) => {
