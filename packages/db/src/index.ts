@@ -120,6 +120,7 @@ export * from "./scripted-state-failure.js";
 export * from "./sessions.js";
 export * from "./space-members.js";
 export * from "./spaces.js";
+export * from "./subagent-replies.js";
 export * from "./t3-control.js";
 export * from "./team-memory.js";
 export * from "./thinking-defaults.js";

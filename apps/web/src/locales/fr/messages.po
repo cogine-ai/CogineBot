@@ -8541,6 +8541,14 @@ msgstr "Sélectionnez une zone plus petite."
 msgid "Wait for the current reply to finish."
 msgstr "Attendez la fin de la réponse en cours."
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Répondez à la sous-tâche en texte brut uniquement."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "Cette sous-tâche n’accepte plus de réponses."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

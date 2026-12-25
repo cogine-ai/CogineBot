@@ -75,6 +75,7 @@ import {
   peerReceiptReplyTimes,
   reconcileWebsiteLoginAnswer,
   reorderBotTo,
+  replyableSubagent,
   resolveComposerSendPlan,
   routineCronPresets,
   runThreadSubscription,
@@ -82,6 +83,7 @@ import {
   selectRunStatus,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
+  subagentReplyIssue,
   threadClearCancelledRunIds,
   userVisibleMessages,
   withLiveStreamingProgress,
@@ -3776,8 +3778,9 @@ export function ShellPage() {
   const activeReplyTarget = replyTarget;
   const activeReplyQuote = replyTarget ? replyQuote : null;
   const clearReply = useCallback(() => {
+    if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
     updateComposerDraft({ replyTarget: null, replyQuote: null });
-  }, [updateComposerDraft]);
+  }, [replyTarget, updateComposerDraft]);
   const currentRuns = activeThreadRuns(activeSnapshot);
   const answerableAskMessageId = latestAnswerableAskMessageId(activeSnapshot);
   const answerableApprovalMessageIds = useMemo(
@@ -4336,11 +4339,13 @@ export function ShellPage() {
     (botId: string | undefined) => memberName(transcriptMembers, botId),
     [transcriptMembers],
   );
-  const replyTargetName = activeReplyTarget
-    ? activeReplyTarget.role === "user"
-      ? (activeReplyTarget.teammate ?? t`You`)
-      : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
-    : undefined;
+  const replyTargetName =
+    replyableSubagent(activeReplyTarget)?.name ??
+    (activeReplyTarget
+      ? activeReplyTarget.role === "user"
+        ? (activeReplyTarget.teammate ?? t`You`)
+        : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
+      : undefined);
   const composerMentionTargets = useMemo(
     () =>
       buildComposerMentionOptions({
@@ -4704,6 +4709,19 @@ export function ShellPage() {
       const submitted = readComposerDraft(originThreadKey);
       if (submitted.version !== submittedVersion) return false;
       const attachments = submitted.attachments;
+      const replyIssue = subagentReplyIssue(submitted.replyTarget, {
+        attachments: attachments.length,
+        mentions: mentions.length,
+        skill: Boolean(submitted.selectedSkill),
+      });
+      if (replyIssue) {
+        setSendError(
+          replyIssue === "subagent_text_only"
+            ? t`Reply to a subtask with plain text only.`
+            : t`This subtask is no longer accepting replies.`,
+        );
+        return false;
+      }
       const plan = resolveComposerSendPlan({
         text,
         mentions,
@@ -4969,9 +4987,12 @@ export function ShellPage() {
       } catch (error) {
         if (isCurrentAttempt() && stillHere())
           setSendError(
-            isServerUnreachable(error)
-              ? t`Send not confirmed. Your draft is kept.`
-              : errorText(error, t`Failed to send message`),
+            (error as { data?: { reason?: unknown } } | null)?.data?.reason ===
+              "subagent_unavailable"
+              ? t`This subtask is no longer accepting replies.`
+              : isServerUnreachable(error)
+                ? t`Send not confirmed. Your draft is kept.`
+                : errorText(error, t`Failed to send message`),
           );
         return false;
       } finally {
@@ -7546,6 +7567,7 @@ export function ShellPage() {
               delegatedApprovals={delegatedApprovals}
               onAnswerDelegated={answerDelegated}
               onReply={(message) => {
+                if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
                 setReplyTarget(message);
                 setReplyQuote(null);
               }}

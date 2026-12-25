@@ -8541,6 +8541,14 @@ msgstr "Daha küçük bir alan seçin."
 msgid "Wait for the current reply to finish."
 msgstr "Mevcut yanıtın tamamlanmasını bekleyin."
 
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Alt göreve yalnızca düz metinle yanıt verin."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "Bu alt görev artık yanıt kabul etmiyor."
+
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"
 msgstr "Feishu"

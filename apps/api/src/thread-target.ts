@@ -38,6 +38,7 @@ import {
   callIdFromClientNonce,
   imageEditInstructions,
   isActive,
+  isCallClientNonce,
   isConversationalRun,
   isMessagingChannelRun,
   messageBypassesQuotaWait,
@@ -80,6 +81,7 @@ import {
   revokePendingRoutineRetries,
   runAsSystem,
   runAsSystemInTransaction,
+  sendSubagentReply,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
   writeWorkPoolConclusionInTransaction,
@@ -1282,6 +1284,48 @@ export async function sendThreadMessage(
   },
 ) {
   const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
+  // Live helper IDs are projections, never foreign keys. A stale reply must not
+  // enter the missing-parent fallback, ordinary steering, or routine dispatch.
+  if (input.replyToMessageId?.startsWith("subagent:")) {
+    if (target.kind !== "bot" || target.memberGrant || target.sharedChat)
+      throw new ORPCError("FORBIDDEN");
+    const text = input.text?.trim();
+    if (
+      !text ||
+      input.artifactIds?.length ||
+      input.imageEdit ||
+      input.screenSelection ||
+      input.mentions?.length ||
+      input.replyQuote ||
+      input.fromPage ||
+      input.pageContext ||
+      deps.prepareRoutines ||
+      isCallClientNonce(input.clientNonce)
+    ) {
+      throw new ORPCError("BAD_REQUEST", { data: { reason: "subagent_text_only" } });
+    }
+    const receipt = await sendSubagentReply(
+      deps.prisma,
+      {
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        threadId: target.threadId,
+        botId: target.botId,
+      },
+      {
+        agentId: input.replyToMessageId.slice("subagent:".length),
+        text,
+        clientNonce: input.clientNonce,
+      },
+    );
+    if (!receipt) throw new ORPCError("CONFLICT", { data: { reason: "subagent_unavailable" } });
+    if (receipt.eventSeq !== undefined) {
+      await deps.events
+        .notify(target.threadId, receipt.eventSeq)
+        .catch((error) => getLogger().error("subagent reply notification", error));
+    }
+    return { ...receipt, runIds: [receipt.runId] };
+  }
   const selection = input.screenSelection;
   if (
     selection &&

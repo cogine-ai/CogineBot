@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import type { ThreadMessage } from "@rakazo/contracts";
+import { replyableSubagent } from "@rakazo/core";
 import type { EffectCallback } from "react";
 import {
   act,
@@ -70,7 +72,11 @@ type MenuBinding = {
   current: { current: object | null };
   active: { current: boolean };
 };
-function row(canSpeak: boolean, binding?: MenuBinding) {
+function row(
+  canSpeak: boolean,
+  binding?: MenuBinding,
+  helper?: Pick<ThreadMessage, "id" | "role" | "blocks">,
+) {
   const version = binding?.version ?? {},
     current = binding?.current ?? { current: version },
     active = binding?.active ?? { current: true };
@@ -87,7 +93,8 @@ function row(canSpeak: boolean, binding?: MenuBinding) {
     currentMenuVersion: current,
     menuActive: active,
     AppState: { currentState: "active" },
-    message: { id: "message", role: "bot", blocks: [{ kind: "text", text: "Original" }] },
+    message: helper ?? { id: "message", role: "bot", blocks: [{ kind: "text", text: "Original" }] },
+    replyableSubagent,
     readOnly: false,
     onCall: false,
     canSpeak,
@@ -192,6 +199,31 @@ function useFixtureFocusEffect(effect: EffectCallback) {
 }
 
 describe("actual MessageRow callback lifetime", () => {
+  it("targets the selected live helper and does not offer replies after it closes", () => {
+    const block = {
+      kind: "subagent",
+      agentId: "east",
+      name: "East",
+      task: "Count",
+      status: "running",
+    } as const;
+    const message = {
+      id: "subagent:east",
+      role: "bot" as const,
+      blocks: [{ ...block, acceptsReplies: true as const }],
+    };
+    const live = row(false, undefined, message);
+    expect(names(live.menu.menu)).toContain("reply");
+    expect(names(live.menu.menu)).not.toContain("quote");
+    live.menu.onMenuAction("reply");
+    expect(live.actions.reply).toHaveBeenCalledWith(message);
+    const closed = row(false, undefined, { ...message, blocks: [block] });
+    expect(names(closed.menu.menu)).not.toContain("reply");
+    expect(closed.menu.actionProps.accessibilityActions.map(({ name }) => name)).not.toContain(
+      "reply",
+    );
+  });
+
   it("keeps the committed native callback current across an abandoned suspended render", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const versionStart = source.indexOf(

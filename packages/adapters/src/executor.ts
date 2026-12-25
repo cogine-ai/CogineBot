@@ -197,6 +197,7 @@ import {
   RunHistoryWriteError,
   readHistory,
   readRunTimingFields,
+  readSubagentReplies,
   recheckDelegatedApprovalDispatch,
   recheckDelegatedApprovalDispatchInTransaction,
   recordAutomaticApprovalAudit,
@@ -2985,6 +2986,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
+        const allowSubagentReplies =
+          directOwnedChat &&
+          !scripted &&
+          !scopedTask &&
+          !run.memberGrant &&
+          !run.parentRunId &&
+          run.origin === "human" &&
+          bot.userId === run.userId &&
+          !(bot.teamAccessKey && bot.sharedChat) &&
+          !thread.memberBotId &&
+          !thread.teamBotId;
         const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
           const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
           const currentRules = await loadApprovalRules(tx);
@@ -12249,6 +12261,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       runSecrets,
                     )
                   : Promise.resolve(undefined),
+              readSubagentReplies: allowSubagentReplies
+                ? (agentId, afterSeq, closeIfEmpty) =>
+                    readSubagentReplies(
+                      deps.prisma,
+                      {
+                        spaceId: run.spaceId,
+                        userId: run.userId,
+                        threadId: thread.id,
+                        botId: bot.id,
+                        runId,
+                        lease: { owner: workerId, fence },
+                      },
+                      agentId,
+                      afterSeq,
+                      closeIfEmpty,
+                    )
+                : undefined,
               claimSteering: async (seenIds, options) => {
                 const steering = await deps.events.claimSteering({
                   threadId: thread.id,
@@ -12667,8 +12696,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 botId: bot.id,
                 type: "thread.subagent",
                 runId,
+                lease: { owner: workerId, fence },
                 payload: {
                   agentId: event.agentId,
+                  ...(allowSubagentReplies &&
+                    event.status === "running" && { replyAttempt: fence }),
                   name: event.name,
                   task: safeTask,
                   status: event.status,
