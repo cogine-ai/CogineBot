@@ -1,6 +1,30 @@
 import { expect, test } from "@playwright/test";
 import { captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
+test("a private chat can check usage from the picker or a typed command", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `usage-check-${Date.now()}@example.test`, "password12", "Usage Check");
+  await completeOnboarding(page);
+  const composer = page.getByRole("combobox", { name: /^Message/ });
+  await composer.fill("/us");
+  const picker = page.getByTestId("slash-picker");
+  const action = picker.getByRole("button", { name: "/usage Usage and performance", exact: true });
+  await expect(action).toBeVisible();
+  await captureScreenshot(page, testInfo, "usage-check-picker");
+  await action.click();
+  const report = page.getByTestId("usage-check-empty").or(page.getByTestId("usage-check-card"));
+  await expect(report).toHaveCount(1);
+  await expect(composer).toHaveValue("");
+  await captureScreenshot(page, testInfo, "usage-check-report");
+
+  await composer.fill("/usage");
+  await composer.press("Enter");
+  await expect(report).toHaveCount(2);
+  await page.reload();
+  await expect(report).toHaveCount(2);
+});
+
 test("composer / picker lists skills above actions", async ({ page }, testInfo) => {
   const stamp = Date.now();
   await signup(page, `slash-skills-${stamp}@rakazo.test`, "password12", "Slash Skills");

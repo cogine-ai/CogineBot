@@ -1,7 +1,7 @@
 import { MenuView } from "@expo/ui/community/menu";
 import type { RemovedBotSection, RunActivityRow, SpaceBot, SpaceGroup } from "@rakazo/contracts";
 import type { LoadFailureKind } from "@rakazo/core";
-import { ACTIVE_RUN_STATUSES, loadFailureKind } from "@rakazo/core";
+import { ACTIVE_RUN_STATUSES, loadFailureKind, USAGE_COMMAND } from "@rakazo/core";
 import { botColors } from "@rakazo/ui-tokens";
 import { Redirect, useFocusEffect, useNavigation, useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -1849,7 +1849,9 @@ const BotRow = memo(function BotRow({
   const waitingForQuota = bot.status === "waiting_limit";
   const preview = waitingForQuota
     ? t("Waiting to resume")
-    : previewSnippet(bot.preview, 40) || bot.title || t("No messages yet");
+    : bot.preview === USAGE_COMMAND
+      ? t("Usage and performance")
+      : previewSnippet(bot.preview, 40) || bot.title || t("No messages yet");
   const time = bot.updatedAt ? formatThreadTime(bot.updatedAt, new Date(day)) : "";
   const tag = botTag(bot.title, bot.name);
   const working = !waitingForQuota && ACTIVE_RUN_STATUSES.some((status) => status === bot.status);

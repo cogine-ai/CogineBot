@@ -198,6 +198,7 @@ import {
   readHistory,
   readRunTimingFields,
   readSubagentReplies,
+  readUsageCheck,
   recheckDelegatedApprovalDispatch,
   recheckDelegatedApprovalDispatchInTransaction,
   recordAutomaticApprovalAudit,
@@ -921,6 +922,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "recall_memory",
   "schedule_list",
   "holding_list",
+  "inspect_usage",
   "scratchpad_list",
   "board_tickets",
   "ticket_get",
@@ -947,6 +949,7 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "request_takeover",
   "schedule_list",
   "holding_list",
+  "inspect_usage",
   "scratchpad_list",
   "search_history",
   "skill_read",
@@ -2986,17 +2989,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
-        const allowSubagentReplies =
+        const privateOwnerChat =
           directOwnedChat &&
-          !scripted &&
-          !scopedTask &&
-          !run.memberGrant &&
-          !run.parentRunId &&
-          run.origin === "human" &&
           bot.userId === run.userId &&
           !(bot.teamAccessKey && bot.sharedChat) &&
+          !run.parentRunId &&
+          run.origin === "human" &&
+          !run.memberGrant &&
           !thread.memberBotId &&
           !thread.teamBotId;
+        const usageCheckEnabled = privateOwnerChat && !scopedTask;
+        const allowSubagentReplies = privateOwnerChat && !scopedTask && !scripted;
         const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
           const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
           const currentRules = await loadApprovalRules(tx);
@@ -4012,6 +4015,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             voiceCall,
             appConnectionsEnabled,
             t3ConnectionEnabled: directOwnedChat && !run.clientNonce?.startsWith("t3-connect:"),
+            usageCheckEnabled,
             t3ProjectInspectEnabled: Boolean(
               dedicatedT3 && directOwnedChat && !cloudWake && desktop,
             ),
@@ -7578,18 +7582,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       }
                     : undefined,
                 reviewReason: detailReason,
-                draftRequest:
-                  directOwnedChat &&
-                  bot.userId === run.userId &&
-                  !(bot.teamAccessKey && bot.sharedChat) &&
-                  !scripted &&
-                  !run.parentRunId &&
-                  run.origin === "human" &&
-                  !run.memberGrant &&
-                  !thread.memberBotId &&
-                  !thread.teamBotId
-                    ? request
-                    : undefined,
+                draftRequest: privateOwnerChat && !scripted ? request : undefined,
                 routineSiteDetail,
                 batch:
                   batch && persistedArgs
@@ -9298,6 +9291,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
               sourceMessageId: run.sourceMessageId,
             });
             return finish(result);
+          }
+          if (name === "inspect_usage") {
+            if (!usageCheckEnabled || Object.keys(args).length > 0) {
+              return finish({
+                error: "Usage is only available for this private chat and takes no arguments.",
+              });
+            }
+            return finish(
+              await readUsageCheck(deps.prisma, {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                threadId: thread.id,
+                botId: bot.id,
+              }),
+            );
           }
           if (name === "holding_list") {
             return finish(

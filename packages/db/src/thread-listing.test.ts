@@ -235,6 +235,12 @@ describe("loadThreadAttention", () => {
 });
 
 describe("previewFromBlocks", () => {
+  it("keeps the report's numbers out of the chat list preview", () => {
+    expect(
+      previewFromBlocks([{ kind: "text", text: "50000 tokens", usageCheck: { tokens: 50000 } }]),
+    ).toBe("/usage");
+  });
+
   it("preserves literal URL paths in autolinks", () => {
     expect(previewFromBlocks([{ kind: "text", text: "Open <https://example.test/_draft_>" }])).toBe(
       "Open https://example.test/_draft_",

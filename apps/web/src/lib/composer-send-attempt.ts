@@ -36,6 +36,7 @@ export function composerAttachmentUploadKey(attachment: PendingComposerAttachmen
 /** Owner-controlled intent; Page-derived fields stay with the attempt across reader changes. */
 export function composerSendSignature(input: {
   text: string;
+  fromSkill?: true;
   imageHandling?: ImageHandling;
   target: { botId?: string; groupId?: string };
   mentions?: readonly unknown[];
@@ -46,6 +47,7 @@ export function composerSendSignature(input: {
 }): string {
   return JSON.stringify({
     text: input.text,
+    fromSkill: input.fromSkill,
     imageHandling: input.imageHandling ?? "confirm",
     target: input.target,
     mentions: input.mentions ?? [],

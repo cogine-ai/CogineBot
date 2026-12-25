@@ -85,6 +85,7 @@ import {
   speechFromBlocks,
   subagentReplyIssue,
   threadClearCancelledRunIds,
+  USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
   withoutPeerReceipts,
@@ -4750,10 +4751,13 @@ export function ShellPage() {
           ? pages.session.send(plan.trimmed, targetMessages, submitted.replyTarget?.id)
           : { text: plan.trimmed };
       const replyQuote = reroutedToGroup ? undefined : submitted.replyQuote;
+      const fromSkill =
+        submitted.selectedSkill && plan.trimmed === USAGE_COMMAND ? (true as const) : undefined;
       const attempt = composerSendAttempts.acquire(
         originThreadKey,
         composerSendSignature({
           text: plan.trimmed,
+          fromSkill,
           imageHandling: submitted.imageHandling,
           target:
             newChat && newChat.botIds.length > 1 && !reroutedToGroup
@@ -4783,6 +4787,7 @@ export function ShellPage() {
         activeBotId.current === initialBotTarget;
       if (
         plan.shouldSend &&
+        (plan.trimmed !== USAGE_COMMAND || fromSkill || attachments.length || replyToMessageId) &&
         (groupTarget || botsRef.current.find((bot) => bot.id === botTarget)?.notifyOnFinish)
       ) {
         const permissionRequest = requestBrowserNotificationPermission();
@@ -4875,6 +4880,7 @@ export function ShellPage() {
             ...target,
             clientNonce: attempt.clientNonce,
             text: plan.trimmed || undefined,
+            fromSkill,
             mentions: plan.mentionPayload.length ? plan.mentionPayload : undefined,
             artifactIds: artifactIds.length ? artifactIds : undefined,
             imageHandling: submitted.imageHandling ?? "confirm",
@@ -4916,6 +4922,7 @@ export function ShellPage() {
             !Number.isSafeInteger(sent.seq) ||
             sent.seq < 0 ||
             (!("modelRequired" in sent && sent.modelRequired === true) &&
+              !("usageChecked" in sent && sent.usageChecked === true) &&
               !("runId" in sent && sent.runId && sent.taskId))
           ) {
             throw new Error(t`Send not confirmed. Your draft is kept.`);
@@ -6626,7 +6633,11 @@ export function ShellPage() {
                               : null;
                           const memberChat =
                             item.kind === "bot" && item.chat.chatAccess?.kind === "member";
-                          const rosterLine = holdingLine ?? item.chat.preview ?? "";
+                          const rosterLine =
+                            holdingLine ??
+                            (item.kind === "bot" && item.chat.preview === USAGE_COMMAND
+                              ? t`Usage and performance`
+                              : (item.chat.preview ?? ""));
                           const summary =
                             item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
                           return (
@@ -7655,7 +7666,7 @@ export function ShellPage() {
               }
               running={composerRunning}
               disconnected={threadDisconnected}
-              screenQuestionTarget={
+              privateChatTarget={
                 !inNewChat &&
                 !inGroup &&
                 !peerFullPage &&

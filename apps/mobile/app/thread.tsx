@@ -53,6 +53,7 @@ import {
   threadClearCancelledRunIds,
   threadWindowMessages,
   timeSeparatorIds,
+  USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
   withoutLegacyPageCardFallbacks,
@@ -2636,6 +2637,7 @@ function Thread({
       attempt = feedback.sendAttempt({
         ...(!groupTarget && botTarget === botId && grant && { memberGrant: grant }),
         originThreadKey: originThreadKey!,
+        fromSkill: submitted.skill && plan.trimmed === USAGE_COMMAND ? true : undefined,
         displayText: fromPage.text === plan.trimmed ? submitted.promptText : fromPage.text,
         replyPreview: pageCard
           ? previewMessageText(pageCard)
@@ -3937,6 +3939,14 @@ function Thread({
           key={threadKey}
           ref={composerRef}
           agentSkills={snap?.memberGrant ? [] : agentSkills}
+          allowUsageCheck={Boolean(
+            botId &&
+              !groupId &&
+              snap?.botId === botId &&
+              !snap.memberGrant &&
+              !snap.sharedChat &&
+              !readOnly,
+          )}
           composerMentionTargets={snap?.memberGrant ? [] : composerMentionTargets}
           composerPrompt={composerPrompt}
           replyTargetId={replyTarget?.id}

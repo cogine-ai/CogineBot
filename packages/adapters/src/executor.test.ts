@@ -45,6 +45,26 @@ describe("bot tool permissions", () => {
     expect(parseUpdateBotPatch({ disabledBuiltinTools: [] }, "Scout")).toHaveProperty("error");
   });
 
+  it("only offers usage inspection to eligible private runs and respects disabled tools", () => {
+    const options = {
+      historyRetrievalEnabled: false,
+      graphicalToolsAllowed: false,
+      groupId: null,
+      trigger: "user",
+      semanticMemoryEnabled: false,
+      messagingChannelRun: false,
+    };
+    const selected = (extra: Partial<Parameters<typeof selectBuiltinToolsForRun>[0]>) =>
+      selectBuiltinToolsForRun({ ...options, ...extra }).find(
+        (tool) => tool.name === "inspect_usage",
+      );
+    expect(selected({})).toBeUndefined();
+    expect(selected({ usageCheckEnabled: true })).toMatchObject({ readOnly: true });
+    expect(
+      selected({ usageCheckEnabled: true, disabledBuiltinTools: ["inspect_usage"] }),
+    ).toBeUndefined();
+  });
+
   it("filters history tools without widening the capability-gated selection", () => {
     const options = {
       historyRetrievalEnabled: true,

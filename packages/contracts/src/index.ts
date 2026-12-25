@@ -54,4 +54,5 @@ export * from "./terminal.js";
 export * from "./thinking-defaults.js";
 export * from "./timezone.js";
 export * from "./update-revocations.js";
+export * from "./usage-check.js";
 export * from "./voice-defaults.js";

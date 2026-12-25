@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { readFileSync } from "node:fs";
+import { USAGE_COMMAND } from "@rakazo/core";
 import type { ComponentType, ReactElement } from "react";
 import * as React from "react";
 import { act, memo, useCallback, useEffect, useState } from "react";
@@ -93,6 +94,7 @@ function measure(before: boolean) {
     formatThreadTime: () => "",
     botTag: () => "",
     ACTIVE_RUN_STATUSES: ["running"],
+    USAGE_COMMAND,
     mobileBotAvatarPresentation: () => {
       renders++;
       return { kind: "color", color: "gray" };
@@ -246,6 +248,7 @@ it.each(["midnight", "focus", "foreground"])(
       formatThreadTime,
       botTag: () => "",
       ACTIVE_RUN_STATUSES: ["running"],
+      USAGE_COMMAND,
       mobileBotAvatarPresentation: () => ({ kind: "color", color: "gray" }),
       FALLBACK_COLOR: "gray",
       ConversationRow: ({ time }: { time: string }) => <span>{time}</span>,
@@ -361,6 +364,7 @@ it("renders saved bot rows without a title or notification setting", () => {
     formatThreadTime,
     botTag,
     ACTIVE_RUN_STATUSES: ["running"],
+    USAGE_COMMAND,
     mobileBotAvatarPresentation: () => ({ kind: "color", color: "gray" }),
     FALLBACK_COLOR: "gray",
     ConversationRow: ({
@@ -395,6 +399,7 @@ it("renders saved bot rows without a title or notification setting", () => {
     { id: "bot-a", name: "Alpha", title: "Research", preview: "", notifyOnFinish: true },
     { id: "bot-b", name: "Beta", preview: "" },
     { id: "bot-c", name: "Gamma", title: "", preview: "", notifyOnFinish: false },
+    { id: "bot-d", name: "Delta", preview: USAGE_COMMAND },
   ];
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -408,6 +413,7 @@ it("renders saved bot rows without a title or notification setting", () => {
       "Research|Research|Alpha, Research, Research",
       "|No messages yet|Beta, No messages yet",
       "|No messages yet|Gamma, notifications silenced, No messages yet muted",
+      "|Usage and performance|Delta, Usage and performance",
     ]);
   } finally {
     act(() => root.unmount());

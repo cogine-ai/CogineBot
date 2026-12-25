@@ -126,6 +126,24 @@ describe("thread composer isolation", () => {
     vi.unstubAllGlobals();
   });
 
+  it("sends a usage check from the private chat picker without opening settings", () => {
+    render({ allowUsageCheck: true });
+    type("/us");
+    press("/usage Usage and performance");
+    expect(props.send).toHaveBeenCalledOnce();
+    expect(composer.current!.snapshot().promptText).toBe("/usage");
+    expect(props.onSlashAction).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="slash-picker"]')).toBeNull();
+  });
+
+  it("keeps private usage checks out of shared and attachment drafts", () => {
+    type("/usage");
+    expect(container.textContent).not.toContain("Usage and performance");
+    render({ allowUsageCheck: true, attachmentIds: ["image"] });
+    expect(container.textContent).not.toContain("Usage and performance");
+    expect(container.textContent).toContain("Settings: Usage");
+  });
+
   it("types 20 characters without rendering the parent and sends the latest ref snapshot", () => {
     const mounted = threadRenders;
     const text = "abcdefghijklmnopqrst";
