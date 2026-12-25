@@ -15,21 +15,7 @@ import { rpc } from "../../lib/rpc";
 import { useT3SessionLabels } from "../../lib/use-t3-session-labels";
 import type { Item, Question } from "./flow";
 
-export function useKindLabel() {
-  const { t } = useLingui();
-  const labels = {
-    request: t`Requested help`,
-    question: t`Asked`,
-    status: t`Progress`,
-    result: t`Result`,
-    stopped: t`Automatic collaboration stopped`,
-    fyi: t`Update`,
-    dispatch: t`Sent task`,
-    handoff: t`Handed over`,
-  };
-  return (event: BotExchange) =>
-    event.initiator === "owner" ? t`Reassigned by owner` : labels[event.kind];
-}
+import { useKindLabel } from "./use-kind-label";
 
 function Answer({ question, refresh }: { question: Question; refresh: () => Promise<void> }) {
   const { botId, messageId, runId, blocks } = question;
