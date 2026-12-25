@@ -3,6 +3,7 @@ import type {
   Connection,
   ConnectionCatalogItem,
   GithubRepositories,
+  MessagingInstallations,
   NativeAppId,
   NativeBeginInput,
   OpenApiImportConfirmation,
@@ -48,6 +49,7 @@ import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
 import { OpenApiImportReview } from "../../components/openapi-import-review";
 import { Chevron } from "../../components/row-accessories";
+import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import type { ApiRequestContext } from "../../lib/api";
 import { captureApiRequestContext, rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
@@ -115,11 +117,11 @@ export default function Integrations() {
   const [query, setQuery] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<"all" | "connected">("all");
   const [notice, setNotice] = useState<string | null>(null);
-  const [messagingLink, setMessagingLink] = useState<{
-    url: string;
+  const [slackTarget, setSlackTarget] = useState<{
+    spaceId: string;
     scope: ReturnType<typeof captureMobileScope>;
   } | null>(null);
-  const [messagingLinkError, setMessagingLinkError] = useState(false);
+  const [slackError, setSlackError] = useState(false);
   const messagingRequest = useRef<AbortController | null>(null);
   const [unconfirmedRemovalId, setUnconfirmedRemovalId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(CONNECTION_CATALOG_PAGE_SIZE);
@@ -180,8 +182,8 @@ export default function Integrations() {
       subscribeMobileScope(() => {
         invalidateSourceReview();
         messagingRequest.current?.abort();
-        setMessagingLink(null);
-        setMessagingLinkError(false);
+        setSlackTarget(null);
+        setSlackError(false);
         setCredential("");
         setSourceKind(null);
         setSourceError(null);
@@ -306,22 +308,20 @@ export default function Integrations() {
       !controller.signal.aborted &&
       isMobileScopeCurrent(scope) &&
       isIntegrationsScopeCurrent(owner);
-    setMessagingLinkError(false);
+    setSlackError(false);
     try {
-      const { available, managementUrl, workspaces } = await rpc<{
-        available: boolean;
-        managementUrl?: string;
-        workspaces: unknown[];
-      }>("messaging/installations/list", {}, { signal: controller.signal });
+      const { available, workspaces } = await rpc<MessagingInstallations>(
+        "messaging/installations/list",
+        {},
+        { signal: controller.signal },
+      );
       if (current()) {
-        setMessagingLink(
-          managementUrl && (available || workspaces?.length) ? { url: managementUrl, scope } : null,
-        );
+        setSlackTarget(available || workspaces?.length ? { spaceId: owner.spaceId, scope } : null);
       }
     } catch {
       if (current()) {
-        setMessagingLink(null);
-        setMessagingLinkError(true);
+        setSlackTarget(null);
+        setSlackError(true);
       }
     }
   }
@@ -1358,18 +1358,28 @@ export default function Integrations() {
           />
         ) : null}
 
-        {!detailItem && messagingLink && isMobileScopeCurrent(messagingLink.scope) ? (
-          <NativeActionButton
-            label={t("Manage Slack messaging in browser")}
-            fill={false}
-            prominence="secondary"
-            onPress={() => {
-              if (isMobileScopeCurrent(messagingLink.scope))
-                void Linking.openURL(messagingLink.url);
-            }}
-          />
+        {!detailItem && slackTarget && isMobileScopeCurrent(slackTarget.scope) ? (
+          <SettingsGroup>
+            <SettingsRow
+              title={t("Slack workspaces")}
+              accessibilityRole="button"
+              accessibilityLabel={t("Slack workspaces")}
+              chevron="right"
+              onPress={() => {
+                if (
+                  isMobileScopeCurrent(slackTarget.scope) &&
+                  cacheScope.current?.spaceId === slackTarget.spaceId
+                ) {
+                  router.push({
+                    pathname: "/slack-workspaces",
+                    params: { spaceId: slackTarget.spaceId },
+                  });
+                }
+              }}
+            />
+          </SettingsGroup>
         ) : null}
-        {!detailItem && messagingLinkError ? (
+        {!detailItem && slackError ? (
           <View style={styles.catalogStack}>
             <Text style={styles.error}>{t("Couldn't load messaging settings")}</Text>
             <NativeActionButton

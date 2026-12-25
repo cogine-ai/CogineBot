@@ -507,7 +507,17 @@ export const DE_MESSAGES: Record<string, string> = {
   "Copy diagnostics": "Diagnose kopieren",
   "Could not check the connection.": "Die Verbindung konnte nicht geprüft werden.",
   "Couldn't load messaging settings": "Die Nachrichteneinstellungen konnten nicht geladen werden",
-  "Manage Slack messaging in browser": "Slack-Nachrichten im Browser verwalten",
+  "Slack workspaces": "Slack-Workspaces",
+  "Bot unavailable": "Bot nicht verfügbar",
+  "Reconnect required": "Neu verbinden",
+  "Update not confirmed. Check the current status.":
+    "Änderung nicht bestätigt. Prüfe den aktuellen Status.",
+  "Waiting for Slack authorization": "Warten auf Slack-Autorisierung",
+  "Connect Slack": "Slack verbinden",
+  "Slack authorization failed.": "Slack-Autorisierung fehlgeschlagen.",
+  "The bot will stop sending and receiving messages in this workspace. Conversation history will be kept.":
+    "Der Bot sendet und empfängt in diesem Workspace keine Nachrichten mehr. Der Gesprächsverlauf bleibt erhalten.",
+  "Slack not enabled": "Slack nicht aktiviert",
   "Could not load chats": "Chats konnten nicht geladen werden",
   "Could not load run history": "Ausführungsverlauf konnte nicht geladen werden",
   Details: "Details",

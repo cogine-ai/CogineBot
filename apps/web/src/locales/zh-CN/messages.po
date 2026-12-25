@@ -7777,6 +7777,9 @@ msgstr "Slack 授权已过期，请重试。"
 msgid "Reconnect required"
 msgstr "需要重新连接"
 
+msgid "Resume"
+msgstr "恢复"
+
 msgid "Bot unavailable"
 msgstr "Bot 不可用"
 

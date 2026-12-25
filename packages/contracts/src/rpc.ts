@@ -207,6 +207,11 @@ import {
   IntegrationSetupStateSchema,
 } from "./integration-settings.js";
 import { PluginServerConnectionInputSchema } from "./mcp.js";
+import {
+  MessagingInstallAttemptSchema,
+  MessagingInstallationsSchema,
+  MessagingInstallStartSchema,
+} from "./messaging-installations.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import {
   GithubRepositoriesSchema,
@@ -1541,22 +1546,7 @@ export const appContract = {
       remove: oc.output(LarkMessagingConfigSummarySchema),
     },
     installations: {
-      list: oc.output(
-        z.object({
-          available: z.boolean(),
-          managementUrl: z.url().optional(),
-          workspaces: z.array(
-            z.object({
-              id: Id,
-              botId: Id,
-              workspaceName: z.string(),
-              installerName: z.string().nullable(),
-              status: z.enum(["active", "paused", "revoked", "unavailable"]),
-              revision: z.number().int().positive(),
-            }),
-          ),
-        }),
-      ),
+      list: oc.output(MessagingInstallationsSchema),
       start: oc
         .input(
           z.object({
@@ -1566,12 +1556,10 @@ export const appContract = {
               .optional(),
           }),
         )
-        .output(z.object({ url: z.url(), attemptId: Id, expiresAt: IsoDate })),
+        .output(MessagingInstallStartSchema),
       attempt: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
-        .output(
-          z.object({ status: z.enum(["pending", "connected", "cancelled", "failed", "expired"]) }),
-        ),
+        .output(MessagingInstallAttemptSchema),
       cancel: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
         .output(z.object({ ok: z.literal(true) })),
