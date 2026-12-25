@@ -173,7 +173,7 @@ type ProjectListItem = Omit<ProjectItem, "content"> & {
 };
 
 function fieldVersion(field: { id?: string; updatedAt?: string } | null | undefined) {
-  return field?.id ? `${field.id}:${field.updatedAt}` : null;
+  return field?.id ? (field.updatedAt ? `${field.id}:${field.updatedAt}` : field.id) : null;
 }
 
 function placement(node: Pick<ProjectItem, "stage" | "owner">) {
@@ -506,7 +506,20 @@ export class GitHubWorkPool implements WorkPoolProvider, WorkPoolAssignmentReade
           !/\s/.test(url) &&
           !url.includes(this.#token)
         ) {
-          assignments.push({ itemId: item.id, owner, url });
+          const stage =
+            item.stage?.name && !item.stage.name.includes(this.#token)
+              ? item.stage.name
+              : undefined;
+          const stageVersion = item.stage === null ? "" : (fieldVersion(item.stage) ?? undefined);
+          const ownerVersion = fieldVersion(item.owner) ?? undefined;
+          assignments.push({
+            itemId: item.id,
+            owner,
+            url,
+            ...(stage ? { stage } : {}),
+            ...(stageVersion !== undefined ? { stageVersion } : {}),
+            ...(ownerVersion ? { ownerVersion } : {}),
+          });
         }
       }
       const { endCursor, hasNextPage } = project.items.pageInfo;

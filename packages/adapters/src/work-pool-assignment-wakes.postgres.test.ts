@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, createThreadEvents, runAsSystem } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubWorkPool } from "./github-work-pool.js";
 import { createJobReconciler } from "./job-reconciler.js";
@@ -368,6 +369,821 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       expect(await wakes()).toBe(350);
       expect(await runs()).toHaveLength(350);
       expect(jobs.enqueue).toHaveBeenCalledTimes(350);
+    });
+
+    it("re-wakes on versioned bounce-back A(v1) -> B(v2) -> A(v3) without double-waking on stage-only edits", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      assignments = [
+        {
+          ...card("Coding"),
+          stage: config.stages.development,
+          stageVersion: "stage:t1",
+          ownerVersion: "owner:t1",
+        },
+      ];
+      await scan();
+      expect(await runs()).toMatchObject([
+        {
+          botId: botA,
+          workPoolPoolId: poolId,
+          workPoolItemId: "card-1",
+        },
+      ]);
+      expect(jobs.enqueue).toHaveBeenCalledTimes(1);
+
+      // Moving stage while ownerVersion is unchanged must NOT double-wake Coding.
+      assignments = [
+        {
+          ...card("Coding"),
+          stage: config.stages.review,
+          stageVersion: "stage:t2",
+          ownerVersion: "owner:t1",
+        },
+      ];
+      await scan();
+      expect(await runs()).toHaveLength(1);
+      expect(jobs.enqueue).toHaveBeenCalledTimes(1);
+
+      // Hand off to Review at v2.
+      assignments = [
+        {
+          ...card("Review"),
+          stage: config.stages.review,
+          stageVersion: "stage:t2",
+          ownerVersion: "owner:t2",
+        },
+      ];
+      await scan();
+      expect(await runs()).toHaveLength(2);
+      expect(jobs.enqueue).toHaveBeenCalledTimes(2);
+
+      // Bounce back to Coding at v3 -> must create a fresh wake run with a new clientNonce.
+      assignments = [
+        {
+          ...card("Coding"),
+          stage: config.stages.development,
+          stageVersion: "stage:t3",
+          ownerVersion: "owner:t3",
+        },
+      ];
+      await scan();
+      await scan();
+      const allRuns = await runs();
+      expect(allRuns).toHaveLength(3);
+      expect(allRuns.filter((run) => run.botId === botA)).toHaveLength(2);
+      expect(new Set(allRuns.map((run) => run.clientNonce)).size).toBe(3);
+      expect(await wakes()).toBe(3);
+      expect(jobs.enqueue).toHaveBeenCalledTimes(3);
+    });
+
+    it("adopts pre-upgrade legacy wakes without a deploy wake storm while still waking later bounce-backs", async () => {
+      await runAsSystem("seed pre-upgrade legacy wakes", () =>
+        db.prisma.workPoolAssignmentWake.createMany({
+          data: [
+            { spaceId, projectId, itemId: "card-1", botId: botA, assignmentVersion: "legacy" },
+            { spaceId, projectId, itemId: "card-2", botId: botA, assignmentVersion: "legacy" },
+            { spaceId, projectId, itemId: "card-2", botId: botB, assignmentVersion: "legacy" },
+          ],
+        }),
+      );
+
+      assignments = [
+        {
+          ...card("Coding", 1),
+          stage: config.stages.development,
+          stageVersion: "stage:s1",
+          ownerVersion: "owner:v1",
+        },
+        {
+          ...card("Review", 2),
+          stage: config.stages.review,
+          stageVersion: "stage:s2",
+          ownerVersion: "owner:v2",
+        },
+      ];
+      await scan();
+      expect(await runs()).toEqual([]);
+      expect(jobs.enqueue).not.toHaveBeenCalled();
+
+      // Now card-2 bounces back to Coding at v3: card-2 already has a non-legacy row (Review v2),
+      // so Coding's pre-upgrade legacy row is NOT adopted and Coding receives a fresh wake.
+      assignments = [
+        {
+          ...card("Coding", 1),
+          stage: config.stages.development,
+          stageVersion: "stage:s1",
+          ownerVersion: "owner:v1",
+        },
+        {
+          ...card("Coding", 2),
+          stage: config.stages.development,
+          stageVersion: "stage:s3",
+          ownerVersion: "owner:v3",
+        },
+      ];
+      await scan();
+      expect(await runs()).toMatchObject([{ botId: botA, workPoolItemId: "card-2" }]);
+      expect(jobs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it("verifies drifted pending comment writes before invalidating and fires >1h stale alerts once across restarts", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const warn = vi.spyOn(getLogger(), "warn");
+      const notify = vi.fn(async () => {});
+      const verifyComment =
+        vi.fn<
+          (
+            subjectId: string,
+            marker: string,
+            signal: AbortSignal,
+          ) => Promise<{ url?: string } | undefined>
+        >();
+
+      try {
+        const seededRun = await runAsSystem("seed pending comment writes", async () => {
+          const bot = await db.prisma.bot.findUniqueOrThrow({
+            where: { id: botA },
+            include: { thread: { select: { id: true } } },
+          });
+          const target = { spaceId, userId, botId: botA, threadId: bot.thread!.id };
+          const task = await db.prisma.task.create({
+            data: { ...target, status: "running", prompt: "Comment fixture" },
+          });
+          const savedRun = await db.prisma.run.create({
+            data: {
+              ...target,
+              taskId: task.id,
+              status: "running",
+              trigger: "user",
+              origin: "human",
+              workPoolItemUrl: "https://github.com/fixture/repo/issues/1",
+              leaseOwner: "fixture-worker",
+              leaseFence: 1,
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+            },
+          });
+          const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000);
+          const seventyMinutesAgo = new Date(Date.now() - 70 * 60_000);
+          const thirtySecondsAgo = new Date(Date.now() - 30_000);
+
+          await db.prisma.workPoolCommentWrite.createMany({
+            data: [
+              // 1. Drifted & landed on GitHub -> must become confirmed, NEVER invalidated
+              {
+                id: "write-landed",
+                runId: savedRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-1",
+                subjectId: "subj-1",
+                marker: "marker-landed",
+                state: "pending",
+                stageVersion: "stage:old",
+                ownerVersion: "owner:old",
+                createdAt: fiveMinutesAgo,
+                updatedAt: fiveMinutesAgo,
+              },
+              // 2. Drifted & verified absent -> must become invalidated
+              {
+                id: "write-absent",
+                runId: savedRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-1",
+                subjectId: "subj-1",
+                marker: "marker-absent",
+                state: "pending",
+                stageVersion: "stage:old",
+                ownerVersion: "owner:old",
+                createdAt: fiveMinutesAgo,
+                updatedAt: fiveMinutesAgo,
+              },
+              // 3. Drifted & verify throws -> must stay pending
+              {
+                id: "write-error",
+                runId: savedRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-1",
+                subjectId: "subj-1",
+                marker: "marker-error",
+                state: "pending",
+                stageVersion: "stage:old",
+                ownerVersion: "owner:old",
+                createdAt: fiveMinutesAgo,
+                updatedAt: fiveMinutesAgo,
+              },
+              // 4. Inside 2-minute grace window -> must not even call verifyComment
+              {
+                id: "write-recent",
+                runId: savedRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-1",
+                subjectId: "subj-1",
+                marker: "marker-recent",
+                state: "pending",
+                stageVersion: "stage:old",
+                ownerVersion: "owner:old",
+                createdAt: thirtySecondsAgo,
+                updatedAt: thirtySecondsAgo,
+              },
+              // 5. Undrifted & > 1h old -> must trigger single stale alert + thread notice
+              {
+                id: "write-stale",
+                runId: savedRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-1",
+                subjectId: "subj-1",
+                marker: "marker-stale",
+                state: "pending",
+                stageVersion: "stage:new",
+                ownerVersion: "owner:new",
+                createdAt: seventyMinutesAgo,
+                updatedAt: seventyMinutesAgo,
+              },
+            ],
+          });
+          return savedRun;
+        });
+
+        verifyComment.mockImplementation(async (_subjectId, marker) => {
+          if (marker === "marker-landed")
+            return { url: "https://github.com/fixture/repo/issues/1#c1" };
+          if (marker === "marker-absent") return undefined;
+          if (marker === "marker-error") throw new Error("temporary github outage");
+          throw new Error(`unexpected verifyComment call for ${marker}`);
+        });
+
+        assignments = [
+          {
+            ...card("Review", 1),
+            stage: config.stages.review,
+            stageVersion: "stage:new",
+            ownerVersion: "owner:new",
+          },
+        ];
+
+        const runScan = (prisma = db.prisma) =>
+          reconcileWorkPoolAssignments(
+            {
+              prisma,
+              config,
+              provider: { listAssignments, verifyComment },
+              jobs,
+              events: { notify },
+            },
+            new AbortController().signal,
+          );
+
+        await runScan();
+
+        const states = await runAsSystem("read comment write states", async () => {
+          const rows = await db.prisma.workPoolCommentWrite.findMany({
+            where: { runId: seededRun.id },
+            orderBy: { id: "asc" },
+          });
+          return Object.fromEntries(rows.map((row) => [row.id, row]));
+        });
+
+        expect(states["write-landed"]?.state).toBe("confirmed");
+        expect(states["write-absent"]?.state).toBe("invalidated");
+        expect(states["write-absent"]?.invalidatedAt).not.toBeNull();
+        expect(states["write-error"]?.state).toBe("pending");
+        expect(states["write-recent"]?.state).toBe("pending");
+        expect(states["write-stale"]?.state).toBe("pending");
+        expect(states["write-stale"]?.staleNotifiedAt).not.toBeNull();
+        expect(verifyComment.mock.calls.map(([, marker]) => marker)).toEqual([
+          "marker-absent",
+          "marker-error",
+          "marker-landed",
+        ]);
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+          "work_pool.comment_write_stale",
+          expect.objectContaining({ commentWriteId: "write-stale", itemId: "card-1" }),
+        );
+
+        // Verify persisted owner-visible Message, Event (thread.message.created), seq, and unread flag.
+        const [notifiedThreadId, notifiedSeq] = (notify.mock.calls[0] ?? []) as unknown as [
+          string,
+          number,
+        ];
+        const persistedNotice = await runAsSystem("read stale notice event & thread", async () => {
+          const thread = await db.prisma.thread.findUniqueOrThrow({
+            where: { id: seededRun.threadId },
+            select: { unread: true },
+          });
+          const events = await db.prisma.event.findMany({
+            where: { threadId: seededRun.threadId, type: "thread.message.created" },
+          });
+          const messages = await db.prisma.message.findMany({
+            where: { threadId: seededRun.threadId, role: "system" },
+          });
+          return { thread, events, messages };
+        });
+        expect(notifiedThreadId).toBe(seededRun.threadId);
+        expect(persistedNotice.thread.unread).toBe(true);
+        expect(persistedNotice.messages).toHaveLength(1);
+        expect(persistedNotice.events).toHaveLength(1);
+        expect(persistedNotice.events[0]?.seq).toBe(notifiedSeq);
+
+        // Simulate concurrent scans & restart: >1h stale alert must NOT repeat.
+        const restarted = createDb(databaseUrl!);
+        try {
+          await Promise.all([runScan(), runScan(restarted.prisma)]);
+          expect(notify).toHaveBeenCalledTimes(1);
+          const staleLogs = warn.mock.calls.filter(
+            ([message]) => message === "work_pool.comment_write_stale",
+          );
+          expect(staleLogs).toHaveLength(1);
+        } finally {
+          await restarted.prisma.$disconnect();
+          await restarted.pool.end();
+        }
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("enforces cross-space isolation, concurrent stale-claim atomicity, and missing-card drift rules", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const notify = vi.fn(async () => {});
+      const verifyComment = vi.fn(async () => undefined);
+      const seventyMinutesAgo = new Date(Date.now() - 70 * 60_000);
+      const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000);
+
+      const { outsideWriteId, preMigrationWriteId } = await runAsSystem(
+        "seed cross-space and missing-card writes",
+        async () => {
+          const ownBot = await db.prisma.bot.findUniqueOrThrow({
+            where: { id: botA },
+            include: { thread: { select: { id: true } } },
+          });
+          const outsideBot = await db.prisma.bot.findFirstOrThrow({
+            where: { spaceId: outsideSpaceId, name: "Coding" },
+            include: { thread: { select: { id: true } } },
+          });
+
+          const ownTask = await db.prisma.task.create({
+            data: {
+              spaceId,
+              userId,
+              botId: ownBot.id,
+              threadId: ownBot.thread!.id,
+              status: "running",
+              prompt: "Own space write",
+            },
+          });
+          const ownRun = await db.prisma.run.create({
+            data: {
+              spaceId,
+              userId,
+              botId: ownBot.id,
+              threadId: ownBot.thread!.id,
+              taskId: ownTask.id,
+              status: "running",
+              trigger: "user",
+              origin: "human",
+            },
+          });
+
+          const outsideTask = await db.prisma.task.create({
+            data: {
+              spaceId: outsideSpaceId,
+              userId,
+              botId: outsideBot.id,
+              threadId: outsideBot.thread!.id,
+              status: "running",
+              prompt: "Outside space write",
+            },
+          });
+          const outsideRun = await db.prisma.run.create({
+            data: {
+              spaceId: outsideSpaceId,
+              userId,
+              botId: outsideBot.id,
+              threadId: outsideBot.thread!.id,
+              taskId: outsideTask.id,
+              status: "running",
+              trigger: "user",
+              origin: "human",
+            },
+          });
+
+          await db.prisma.workPoolCommentWrite.createMany({
+            data: [
+              // Same poolId in another space -> Space A must NEVER stamp or alert it.
+              {
+                id: "write-outside-space",
+                runId: outsideRun.id,
+                spaceId: outsideSpaceId,
+                poolId,
+                itemId: "card-outside",
+                subjectId: "subj-outside",
+                marker: "marker-outside",
+                state: "pending",
+                stageVersion: "stage:s1",
+                ownerVersion: "owner:o1",
+                createdAt: seventyMinutesAgo,
+                updatedAt: seventyMinutesAgo,
+              },
+              // Pre-migration row in Space A (poolId: null, backfilled spaceId) -> must alert once under concurrency.
+              {
+                id: "write-pre-migration",
+                runId: ownRun.id,
+                spaceId,
+                poolId: null,
+                itemId: null,
+                subjectId: "subj-legacy",
+                marker: "marker-legacy",
+                state: "pending",
+                createdAt: seventyMinutesAgo,
+                updatedAt: seventyMinutesAgo,
+              },
+              // Disappeared card that HAD an owner -> must verify & invalidate.
+              {
+                id: "write-disappeared-owned",
+                runId: ownRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-gone-owned",
+                subjectId: "subj-gone",
+                marker: "marker-gone-owned",
+                state: "pending",
+                stageVersion: "stage:s1",
+                ownerVersion: "owner:o1",
+                createdAt: fiveMinutesAgo,
+                updatedAt: fiveMinutesAgo,
+              },
+              // Card absent from assignments because it had NO owner -> must remain pending without verify.
+              {
+                id: "write-unassigned",
+                runId: ownRun.id,
+                spaceId,
+                poolId,
+                itemId: "card-unassigned",
+                subjectId: "subj-unassigned",
+                marker: "marker-unassigned",
+                state: "pending",
+                stageVersion: "stage:s1",
+                ownerVersion: null,
+                createdAt: fiveMinutesAgo,
+                updatedAt: fiveMinutesAgo,
+              },
+            ],
+          });
+          return {
+            outsideWriteId: "write-outside-space",
+            preMigrationWriteId: "write-pre-migration",
+          };
+        },
+      );
+
+      assignments = [];
+      const second = createDb(databaseUrl!);
+      try {
+        await Promise.all([
+          reconcileWorkPoolAssignments(
+            {
+              prisma: db.prisma,
+              config,
+              provider: { listAssignments, verifyComment },
+              jobs,
+              events: { notify },
+            },
+            new AbortController().signal,
+          ),
+          reconcileWorkPoolAssignments(
+            {
+              prisma: second.prisma,
+              config,
+              provider: { listAssignments, verifyComment },
+              jobs,
+              events: { notify },
+            },
+            new AbortController().signal,
+          ),
+        ]);
+      } finally {
+        await second.prisma.$disconnect();
+        await second.pool.end();
+      }
+
+      const rows = await runAsSystem("inspect isolated writes", () =>
+        db.prisma.workPoolCommentWrite.findMany({
+          where: {
+            id: {
+              in: [
+                outsideWriteId,
+                preMigrationWriteId,
+                "write-disappeared-owned",
+                "write-unassigned",
+              ],
+            },
+          },
+        }),
+      );
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(byId[outsideWriteId]?.staleNotifiedAt).toBeNull();
+      expect(byId[preMigrationWriteId]?.staleNotifiedAt).not.toBeNull();
+      expect(byId["write-disappeared-owned"]?.state).toBe("invalidated");
+      expect(byId["write-unassigned"]?.state).toBe("pending");
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses to resend an invalidated comment write when work_pool_comment is replayed", async () => {
+      const { prisma } = db;
+      const fixture = workPoolCommentHandoffFixture(config, "unconfirmed");
+      const provider = new GitHubWorkPool(config, "fixture-token", fixture.fetch);
+      const signal = new AbortController().signal;
+
+      const run = await runAsSystem("seed active comment replay run", async () => {
+        const bot = await prisma.bot.findUniqueOrThrow({
+          where: { id: botA },
+          include: { thread: { select: { id: true } } },
+        });
+        const target = { spaceId, userId, botId: botA, threadId: bot.thread!.id };
+        const task = await prisma.task.create({
+          data: { ...target, status: "running", prompt: "Leave a handoff comment" },
+        });
+        const saved = await prisma.run.create({
+          data: {
+            ...target,
+            taskId: task.id,
+            status: "running",
+            trigger: "user",
+            origin: "human",
+            leaseOwner: "fixture-worker",
+            leaseFence: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return {
+          ...target,
+          id: saved.id,
+          taskId: task.id,
+          trigger: "user",
+          workerId: "fixture-worker",
+          fence: 1,
+        };
+      });
+
+      const tools = createWorkPoolTools({
+        config,
+        provider,
+        prisma,
+        events: createThreadEvents(prisma),
+      });
+      const comment = () =>
+        tools.tool(run, "work_pool_comment", {
+          itemId: fixture.itemId,
+          body: "Ready for review after fix.",
+        });
+
+      expect(await comment()).toMatchObject({ status: "needs_verification" });
+      expect(fixture.commentRequests).toHaveLength(1);
+
+      // Move stage on board and age the pending write past the 2-minute grace window.
+      const beforeMove = await provider.read(fixture.itemId, signal);
+      await provider.setStage(
+        fixture.itemId,
+        config.stages.review,
+        { expected: beforeMove!, check: async () => {} },
+        signal,
+      );
+      await runAsSystem("age pending comment write", () =>
+        prisma.workPoolCommentWrite.updateMany({
+          where: { runId: run.id },
+          data: { updatedAt: new Date(Date.now() - 5 * 60_000) },
+        }),
+      );
+
+      // Receipt is NOT visible -> reconciler verifies absence and marks it invalidated.
+      await reconcileWorkPoolAssignments({ config, prisma, provider, jobs }, signal);
+      const writes = await runAsSystem("read invalidated write", () =>
+        prisma.workPoolCommentWrite.findMany({ where: { runId: run.id } }),
+      );
+      expect(writes).toMatchObject([{ state: "invalidated" }]);
+      expect(writes[0]?.invalidatedAt).not.toBeNull();
+
+      // Replaying the same work_pool_comment returns not_sent and NEVER issues a 2nd GitHub mutation.
+      expect(await comment()).toMatchObject({ status: "not_sent" });
+      expect(fixture.commentRequests).toHaveLength(1);
+    });
+
+    it("reconciles pending comment writes and >1h alerts even when assignmentWakesEnabled is false", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const disabled = parseWorkPoolConfig({
+        organization: "fixture",
+        projectNumber: 1,
+        spaceId,
+      });
+      const notify = vi.fn(async () => {});
+      const verifyComment = vi.fn(async () => undefined);
+
+      // No pending writes -> must NOT scan GitHub.
+      assignments = [
+        {
+          ...card("Coding", 1),
+          stage: config.stages.review,
+          stageVersion: "stage:new",
+          ownerVersion: "owner:new",
+        },
+      ];
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config: disabled,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          events: { notify },
+        },
+        new AbortController().signal,
+      );
+      expect(listAssignments).not.toHaveBeenCalled();
+
+      // Seed one drifted pending write and one >1h stale pending write.
+      await runAsSystem("seed pending writes with wakes disabled", async () => {
+        const bot = await db.prisma.bot.findUniqueOrThrow({
+          where: { id: botA },
+          include: { thread: { select: { id: true } } },
+        });
+        const task = await db.prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            status: "running",
+            prompt: "Disabled wakes fixture",
+          },
+        });
+        const run = await db.prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            taskId: task.id,
+            status: "running",
+            trigger: "user",
+            origin: "human",
+          },
+        });
+        const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+        const seventyMinAgo = new Date(Date.now() - 70 * 60_000);
+        await db.prisma.workPoolCommentWrite.createMany({
+          data: [
+            {
+              id: "disabled-drifted",
+              runId: run.id,
+              spaceId,
+              poolId,
+              itemId: "card-1",
+              subjectId: "subj-1",
+              marker: "marker-disabled-drifted",
+              state: "pending",
+              stageVersion: "stage:old",
+              ownerVersion: "owner:old",
+              createdAt: fiveMinAgo,
+              updatedAt: fiveMinAgo,
+            },
+            {
+              id: "disabled-stale",
+              runId: run.id,
+              spaceId,
+              poolId,
+              itemId: "card-1",
+              subjectId: "subj-1",
+              marker: "marker-disabled-stale",
+              state: "pending",
+              stageVersion: "stage:new",
+              ownerVersion: "owner:new",
+              createdAt: seventyMinAgo,
+              updatedAt: seventyMinAgo,
+            },
+          ],
+        });
+      });
+
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config: disabled,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          events: { notify },
+        },
+        new AbortController().signal,
+      );
+
+      // Must NOT queue assignment wakes, MUST invalidate drifted write and notify stale write.
+      expect(await runs()).toEqual([]);
+      expect(await wakes()).toBe(0);
+      const rows = await runAsSystem("read disabled-mode comment writes", () =>
+        db.prisma.workPoolCommentWrite.findMany({
+          where: { id: { in: ["disabled-drifted", "disabled-stale"] } },
+        }),
+      );
+      const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+      expect(byId["disabled-drifted"]?.state).toBe("invalidated");
+      expect(byId["disabled-stale"]?.staleNotifiedAt).not.toBeNull();
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves comment reconciliation cursor across passes so failing older writes never starve newer ones", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+      await runAsSystem("seed 11 drifted pending writes", async () => {
+        const bot = await db.prisma.bot.findUniqueOrThrow({
+          where: { id: botA },
+          include: { thread: { select: { id: true } } },
+        });
+        const task = await db.prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            status: "running",
+            prompt: "Cursor fixture",
+          },
+        });
+        const run = await db.prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            taskId: task.id,
+            status: "running",
+            trigger: "user",
+            origin: "human",
+          },
+        });
+        await db.prisma.workPoolCommentWrite.createMany({
+          data: Array.from({ length: 11 }, (_, idx) => ({
+            id: `cursor-write-${String(idx).padStart(2, "0")}`,
+            runId: run.id,
+            spaceId,
+            poolId,
+            itemId: "card-1",
+            subjectId: "subj-1",
+            marker: idx < 10 ? `fail-${idx}` : "ok-absent",
+            state: "pending" as const,
+            stageVersion: "stage:old",
+            ownerVersion: "owner:old",
+            createdAt: fiveMinAgo,
+            updatedAt: fiveMinAgo,
+          })),
+        });
+      });
+
+      const verifyComment = vi.fn(async (_subjectId: string, marker: string) => {
+        if (marker.startsWith("fail-")) throw new Error("persistent error");
+        return undefined;
+      });
+      assignments = [
+        {
+          ...card("Review", 1),
+          stage: config.stages.review,
+          stageVersion: "stage:new",
+          ownerVersion: "owner:new",
+        },
+      ];
+      const cursor: { lastId?: string } = {};
+
+      // Pass 1 consumes the 10-call verification budget on fail-0..fail-9 and records cursor.
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          commentReconcileCursor: cursor,
+        },
+        new AbortController().signal,
+      );
+      expect(cursor.lastId).toBe("cursor-write-09");
+
+      // Pass 2 resumes after cursor-write-09 and reaches cursor-write-10 ("ok-absent").
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          commentReconcileCursor: cursor,
+        },
+        new AbortController().signal,
+      );
+      const target = await runAsSystem("read 11th write", () =>
+        db.prisma.workPoolCommentWrite.findUniqueOrThrow({ where: { id: "cursor-write-10" } }),
+      );
+      expect(target.state).toBe("invalidated");
+      expect(cursor.lastId).toBeUndefined();
     });
   },
 );

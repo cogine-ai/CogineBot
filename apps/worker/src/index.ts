@@ -111,7 +111,7 @@ async function main() {
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
   // Three queue listeners and reconciliation leadership hold connections. Leave
   // room for job queries and transactions instead of starting a stalled worker.
-  const minimumPoolSize = workPoolConfig?.config.assignmentWakesEnabled ? 7 : 6;
+  const minimumPoolSize = workPoolConfig ? 7 : 6;
   if (process.env.WAKEUP_DRIVER !== "memory" && poolMax < minimumPoolSize)
     throw new Error(`DB_POOL_MAX must be at least ${minimumPoolSize} for the Graphile worker`);
   // Prisma, queue publishing, the three queue listeners and reconciliation
@@ -545,6 +545,7 @@ async function main() {
       provider: workPoolProvider,
       prisma,
       jobs,
+      events,
       leadership: createPostgresReconciliationLeadership(pool, { lockId: 2 }),
     });
   }

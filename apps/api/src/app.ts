@@ -784,9 +784,13 @@ async function buildApp(
     inMemoryJobs && workPoolConfig && workPoolProvider?.listAssignments
       ? startWorkPoolAssignmentPolling({
           config: workPoolConfig.config,
-          provider: { listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider) },
+          provider: {
+            listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider),
+            verifyComment: workPoolProvider.verifyComment.bind(workPoolProvider),
+          },
           prisma,
           jobs,
+          events,
         })
       : undefined;
 

@@ -543,7 +543,10 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         ]);
         const where = { id };
         const settle = async (store: Prisma.TransactionClient, url?: string) => {
-          await store.workPoolCommentWrite.update({ where, data: { state: "confirmed" } });
+          await store.workPoolCommentWrite.update({
+            where,
+            data: { state: "confirmed", invalidatedAt: null, updatedAt: new Date() },
+          });
           if (!report && entry?.itemId === itemId && entry.runId)
             await store.run.updateMany({
               where: { id: entry.runId, workPoolResult: null },
@@ -572,6 +575,12 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
             status: "not_sent",
           };
         if (saved?.state === "confirmed") return { commented: true };
+        if (saved?.state === "invalidated")
+          return {
+            error:
+              "This comment write was superseded after the work pool item changed stage or assignee. Read the item before deciding whether to post a new comment.",
+            status: "not_sent",
+          };
         if (saved?.state === "pending") return await reconcile(tx, signal, saved);
 
         const item = await provider.read(itemId, signal);
@@ -597,10 +606,34 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
           ((await provider.hasComment(itemId, legacyKey, signal, pullRequest))
             ? legacyKey
             : stableKey);
-        if (!saved)
+        if (!saved) {
           await tx.workPoolCommentWrite.create({
-            data: { id, runId, subjectId, repository, marker },
+            data: {
+              id,
+              runId,
+              spaceId: run.spaceId,
+              poolId,
+              itemId,
+              subjectId,
+              repository,
+              marker,
+              stageVersion: item.stageVersion,
+              ownerVersion: item.ownerVersion,
+            },
           });
+        } else {
+          await tx.workPoolCommentWrite.update({
+            where,
+            data: {
+              spaceId: run.spaceId,
+              poolId,
+              itemId,
+              stageVersion: item.stageVersion,
+              ownerVersion: item.ownerVersion,
+              updatedAt: new Date(),
+            },
+          });
+        }
 
         return {
           sendComment: async () => {
@@ -612,7 +645,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
               signal.throwIfAborted();
               const result = await store.workPoolCommentWrite.updateMany({
                 where: { id, state: "reserved" },
-                data: { state: "pending" },
+                data: { state: "pending", updatedAt: new Date() },
               });
               return result.count === 1;
             }).catch((error: unknown) => {
@@ -628,6 +661,12 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
                 const current = await store.workPoolCommentWrite.findUnique({ where });
                 if (!current || current.state === "reserved") return busy;
                 if (current.state === "confirmed") return { commented: true };
+                if (current.state === "invalidated")
+                  return {
+                    error:
+                      "This comment write was superseded after the work pool item changed stage or assignee. Read the item before deciding whether to post a new comment.",
+                    status: "not_sent",
+                  };
                 return await reconcile(store, signal, current);
               });
 
@@ -635,7 +674,7 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
               runAsSystem("release an unsent work pool comment", () =>
                 prisma.workPoolCommentWrite.updateMany({
                   where: { id, state: "pending" },
-                  data: { state: "reserved" },
+                  data: { state: "reserved", updatedAt: new Date() },
                 }),
               );
             let safeToRelease = true;
