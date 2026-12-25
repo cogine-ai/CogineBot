@@ -20,6 +20,8 @@ import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolAssignmentCard, WorkPoolAssignmentReader } from "./work-pool-provider.js";
 import { WorkPoolRequestError } from "./work-pool-provider.js";
 
+export type CommentReconcileCursor = { lastId?: string };
+
 type AssignmentWakeDeps = {
   config: WorkPoolConfig;
   provider: WorkPoolAssignmentReader;
@@ -27,6 +29,7 @@ type AssignmentWakeDeps = {
   jobs: Pick<JobPublisher, "enqueue">;
   events?: Pick<ThreadEvents, "notify">;
   leadership?: ReconciliationLeadership;
+  commentReconcileCursor?: CommentReconcileCursor;
 };
 
 const SCAN_FAILURE = "Work pool assignment scan failed; will retry";
@@ -118,8 +121,10 @@ export async function reconcileStaleWorkPoolCommentWrites(
     prisma,
     events,
     assignments,
+    cursorRef,
   }: Pick<AssignmentWakeDeps, "config" | "provider" | "prisma" | "events"> & {
-    assignments: WorkPoolAssignmentCard[];
+    assignments?: WorkPoolAssignmentCard[];
+    cursorRef?: CommentReconcileCursor;
   },
   signal: AbortSignal,
 ) {
@@ -133,16 +138,20 @@ export async function reconcileStaleWorkPoolCommentWrites(
   const logger = getLogger();
   const poolId = workPoolId(config);
   const now = Date.now();
-  const cardByItemId = new Map(assignments.map((card) => [card.itemId, card]));
+  const cardByItemId = assignments
+    ? new Map(assignments.map((card) => [card.itemId, card]))
+    : undefined;
 
   await runAsSystem("reconcile stale work pool comment writes", async () => {
     // 1. Verify-before-invalidate pending writes whose card stage or owner moved on.
-    // Paginate past undrifted rows and cap external verifyComment calls per scan.
-    if (provider.verifyComment) {
+    // Advance a persistent cursor by immutable id (`id > lastId`) so undrifted or
+    // repeatedly failing older rows can never starve newer pending writes across passes.
+    if (provider.verifyComment && cardByItemId) {
       const graceCutoff = new Date(now - COMMENT_INVALIDATION_GRACE_MS);
-      let cursorId: string | undefined;
+      let cursorId = cursorRef?.lastId;
       let scanned = 0;
       let verifiedCalls = 0;
+      let exhausted = false;
 
       while (
         scanned < COMMENT_RECONCILE_MAX_SCANNED &&
@@ -157,6 +166,7 @@ export async function reconcileStaleWorkPoolCommentWrites(
             itemId: { not: null },
             stageVersion: { not: null },
             updatedAt: { lte: graceCutoff },
+            ...(cursorId ? { id: { gt: cursorId } } : {}),
           },
           select: {
             id: true,
@@ -168,17 +178,26 @@ export async function reconcileStaleWorkPoolCommentWrites(
             ownerVersion: true,
             updatedAt: true,
           },
-          orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
-          ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          orderBy: { id: "asc" },
           take: COMMENT_RECONCILE_PAGE_SIZE,
         });
-        if (!candidates.length) break;
+        if (!candidates.length) {
+          exhausted = true;
+          break;
+        }
 
+        let stoppedMidPage = false;
         for (const row of candidates) {
+          if (
+            scanned >= COMMENT_RECONCILE_MAX_SCANNED ||
+            verifiedCalls >= COMMENT_VERIFY_BUDGET_PER_SCAN
+          ) {
+            stoppedMidPage = true;
+            break;
+          }
+          signal.throwIfAborted();
           scanned += 1;
           cursorId = row.id;
-          if (verifiedCalls >= COMMENT_VERIFY_BUDGET_PER_SCAN) break;
-          signal.throwIfAborted();
           if (!row.itemId) continue;
 
           const card = cardByItemId.get(row.itemId);
@@ -239,7 +258,14 @@ export async function reconcileStaleWorkPoolCommentWrites(
           }
         }
 
-        if (candidates.length < COMMENT_RECONCILE_PAGE_SIZE) break;
+        if (!stoppedMidPage && candidates.length < COMMENT_RECONCILE_PAGE_SIZE) {
+          exhausted = true;
+          break;
+        }
+      }
+
+      if (cursorRef) {
+        cursorRef.lastId = exhausted ? undefined : cursorId;
       }
     }
 
@@ -340,17 +366,89 @@ export async function reconcileStaleWorkPoolCommentWrites(
 }
 
 export async function reconcileWorkPoolAssignments(
-  { config, provider, prisma, jobs, events }: AssignmentWakeDeps,
+  { config, provider, prisma, jobs, events, commentReconcileCursor }: AssignmentWakeDeps,
   signal: AbortSignal,
 ) {
-  if (!config.assignmentWakesEnabled) return;
+  const poolId = workPoolId(config);
+  const logger = getLogger();
+
+  // When assignment wakes are not enabled, avoid scanning GitHub unless there is
+  // actually a pending comment write that needs drift verification or >1h alerting.
+  if (!config.assignmentWakesEnabled) {
+    if (typeof prisma.workPoolCommentWrite?.findFirst !== "function") return;
+    let pendingState: { hasPending: boolean; hasDriftCandidate: boolean };
+    try {
+      pendingState = await runAsSystem("check pending work pool comment writes", async () => {
+        const anyPending = await prisma.workPoolCommentWrite.findFirst({
+          where: {
+            state: "pending",
+            spaceId: config.spaceId,
+            OR: [{ poolId }, { poolId: null }],
+          },
+          select: { id: true },
+        });
+        if (!anyPending) return { hasPending: false, hasDriftCandidate: false };
+        if (!provider.verifyComment) return { hasPending: true, hasDriftCandidate: false };
+        const graceCutoff = new Date(Date.now() - COMMENT_INVALIDATION_GRACE_MS);
+        const driftCandidate = await prisma.workPoolCommentWrite.findFirst({
+          where: {
+            state: "pending",
+            poolId,
+            spaceId: config.spaceId,
+            itemId: { not: null },
+            stageVersion: { not: null },
+            updatedAt: { lte: graceCutoff },
+          },
+          select: { id: true },
+        });
+        return { hasPending: true, hasDriftCandidate: Boolean(driftCandidate) };
+      });
+    } catch (error) {
+      if (!signal.aborted) {
+        logger.warn(
+          "Work pool stale comment reconciliation failed; will retry",
+          assignmentFailureFields("reconcile_comment_writes", error),
+        );
+      }
+      return;
+    }
+    if (!pendingState.hasPending) return;
+    let assignments: WorkPoolAssignmentCard[] | undefined;
+    if (pendingState.hasDriftCandidate) {
+      try {
+        const snapshot = await provider.listAssignments(
+          AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+        );
+        assignments = snapshot.assignments;
+      } catch (error) {
+        if (signal.aborted) return;
+        logger.warn(
+          "Could not scan board assignments for pending comment drift; continuing stale alerts",
+          assignmentFailureFields("list_assignments", error),
+        );
+      }
+    }
+    signal.throwIfAborted();
+    try {
+      await reconcileStaleWorkPoolCommentWrites(
+        { config, provider, prisma, events, assignments, cursorRef: commentReconcileCursor },
+        signal,
+      );
+    } catch (error) {
+      if (!signal.aborted) {
+        logger.warn(
+          "Work pool stale comment reconciliation failed; will retry",
+          assignmentFailureFields("reconcile_comment_writes", error),
+        );
+      }
+    }
+    return;
+  }
+
   const { projectId, assignments } = await scanStep("list_assignments", () =>
     provider.listAssignments(AbortSignal.any([signal, AbortSignal.timeout(120_000)])),
   );
   signal.throwIfAborted();
-
-  const poolId = workPoolId(config);
-  const logger = getLogger();
 
   if (assignments.length) {
     await runAsSystem("queue work pool assignment wakes in the configured space", async () => {
@@ -546,7 +644,7 @@ export async function reconcileWorkPoolAssignments(
 
   try {
     await reconcileStaleWorkPoolCommentWrites(
-      { config, provider, prisma, events, assignments },
+      { config, provider, prisma, events, assignments, cursorRef: commentReconcileCursor },
       signal,
     );
   } catch (error) {
@@ -560,8 +658,8 @@ export async function reconcileWorkPoolAssignments(
 }
 
 export function startWorkPoolAssignmentPolling(deps: AssignmentWakeDeps) {
-  if (!deps.config.assignmentWakesEnabled) return;
   const stopping = new AbortController();
+  const commentReconcileCursor: CommentReconcileCursor = deps.commentReconcileCursor ?? {};
   let inFlight: Promise<void> | undefined;
   let skippedTicks = 0;
   const intervalMs = (deps.config.intervalSeconds ?? 300) * 1000;
@@ -575,7 +673,7 @@ export function startWorkPoolAssignmentPolling(deps: AssignmentWakeDeps) {
     inFlight = (async () => {
       const leadership = deps.leadership;
       if (leadership && !(await scanStep("leadership", () => leadership.tryAcquire()))) return;
-      await reconcileWorkPoolAssignments(deps, stopping.signal);
+      await reconcileWorkPoolAssignments({ ...deps, commentReconcileCursor }, stopping.signal);
     })()
       .catch((error: unknown) => {
         if (stopping.signal.aborted) return;

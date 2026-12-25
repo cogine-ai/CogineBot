@@ -972,5 +972,218 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       expect(await comment()).toMatchObject({ status: "not_sent" });
       expect(fixture.commentRequests).toHaveLength(1);
     });
+
+    it("reconciles pending comment writes and >1h alerts even when assignmentWakesEnabled is false", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const disabled = parseWorkPoolConfig({
+        organization: "fixture",
+        projectNumber: 1,
+        spaceId,
+      });
+      const notify = vi.fn(async () => {});
+      const verifyComment = vi.fn(async () => undefined);
+
+      // No pending writes -> must NOT scan GitHub.
+      assignments = [
+        {
+          ...card("Coding", 1),
+          stage: config.stages.review,
+          stageVersion: "stage:new",
+          ownerVersion: "owner:new",
+        },
+      ];
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config: disabled,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          events: { notify },
+        },
+        new AbortController().signal,
+      );
+      expect(listAssignments).not.toHaveBeenCalled();
+
+      // Seed one drifted pending write and one >1h stale pending write.
+      await runAsSystem("seed pending writes with wakes disabled", async () => {
+        const bot = await db.prisma.bot.findUniqueOrThrow({
+          where: { id: botA },
+          include: { thread: { select: { id: true } } },
+        });
+        const task = await db.prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            status: "running",
+            prompt: "Disabled wakes fixture",
+          },
+        });
+        const run = await db.prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            taskId: task.id,
+            status: "running",
+            trigger: "user",
+            origin: "human",
+          },
+        });
+        const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+        const seventyMinAgo = new Date(Date.now() - 70 * 60_000);
+        await db.prisma.workPoolCommentWrite.createMany({
+          data: [
+            {
+              id: "disabled-drifted",
+              runId: run.id,
+              spaceId,
+              poolId,
+              itemId: "card-1",
+              subjectId: "subj-1",
+              marker: "marker-disabled-drifted",
+              state: "pending",
+              stageVersion: "stage:old",
+              ownerVersion: "owner:old",
+              createdAt: fiveMinAgo,
+              updatedAt: fiveMinAgo,
+            },
+            {
+              id: "disabled-stale",
+              runId: run.id,
+              spaceId,
+              poolId,
+              itemId: "card-1",
+              subjectId: "subj-1",
+              marker: "marker-disabled-stale",
+              state: "pending",
+              stageVersion: "stage:new",
+              ownerVersion: "owner:new",
+              createdAt: seventyMinAgo,
+              updatedAt: seventyMinAgo,
+            },
+          ],
+        });
+      });
+
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config: disabled,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          events: { notify },
+        },
+        new AbortController().signal,
+      );
+
+      // Must NOT queue assignment wakes, MUST invalidate drifted write and notify stale write.
+      expect(await runs()).toEqual([]);
+      expect(await wakes()).toBe(0);
+      const rows = await runAsSystem("read disabled-mode comment writes", () =>
+        db.prisma.workPoolCommentWrite.findMany({
+          where: { id: { in: ["disabled-drifted", "disabled-stale"] } },
+        }),
+      );
+      const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+      expect(byId["disabled-drifted"]?.state).toBe("invalidated");
+      expect(byId["disabled-stale"]?.staleNotifiedAt).not.toBeNull();
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves comment reconciliation cursor across passes so failing older writes never starve newer ones", async () => {
+      const poolId = `${config.organization.toLowerCase()}/${config.projectNumber}`;
+      const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+      await runAsSystem("seed 11 drifted pending writes", async () => {
+        const bot = await db.prisma.bot.findUniqueOrThrow({
+          where: { id: botA },
+          include: { thread: { select: { id: true } } },
+        });
+        const task = await db.prisma.task.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            status: "running",
+            prompt: "Cursor fixture",
+          },
+        });
+        const run = await db.prisma.run.create({
+          data: {
+            spaceId,
+            userId,
+            botId: bot.id,
+            threadId: bot.thread!.id,
+            taskId: task.id,
+            status: "running",
+            trigger: "user",
+            origin: "human",
+          },
+        });
+        await db.prisma.workPoolCommentWrite.createMany({
+          data: Array.from({ length: 11 }, (_, idx) => ({
+            id: `cursor-write-${String(idx).padStart(2, "0")}`,
+            runId: run.id,
+            spaceId,
+            poolId,
+            itemId: "card-1",
+            subjectId: "subj-1",
+            marker: idx < 10 ? `fail-${idx}` : "ok-absent",
+            state: "pending" as const,
+            stageVersion: "stage:old",
+            ownerVersion: "owner:old",
+            createdAt: fiveMinAgo,
+            updatedAt: fiveMinAgo,
+          })),
+        });
+      });
+
+      const verifyComment = vi.fn(async (_subjectId: string, marker: string) => {
+        if (marker.startsWith("fail-")) throw new Error("persistent error");
+        return undefined;
+      });
+      assignments = [
+        {
+          ...card("Review", 1),
+          stage: config.stages.review,
+          stageVersion: "stage:new",
+          ownerVersion: "owner:new",
+        },
+      ];
+      const cursor: { lastId?: string } = {};
+
+      // Pass 1 consumes the 10-call verification budget on fail-0..fail-9 and records cursor.
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          commentReconcileCursor: cursor,
+        },
+        new AbortController().signal,
+      );
+      expect(cursor.lastId).toBe("cursor-write-09");
+
+      // Pass 2 resumes after cursor-write-09 and reaches cursor-write-10 ("ok-absent").
+      await reconcileWorkPoolAssignments(
+        {
+          prisma: db.prisma,
+          config,
+          provider: { listAssignments, verifyComment },
+          jobs,
+          commentReconcileCursor: cursor,
+        },
+        new AbortController().signal,
+      );
+      const target = await runAsSystem("read 11th write", () =>
+        db.prisma.workPoolCommentWrite.findUniqueOrThrow({ where: { id: "cursor-write-10" } }),
+      );
+      expect(target.state).toBe("invalidated");
+      expect(cursor.lastId).toBeUndefined();
+    });
   },
 );
