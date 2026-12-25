@@ -19,7 +19,13 @@ import {
   imageInputRouteKey,
   isOwnThreadMessage,
 } from "@rakazo/contracts";
-import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
+import type {
+  AnnouncementEvent,
+  ComposerMention,
+  SlashActionId,
+  SubagentSelection,
+  ThreadItem,
+} from "@rakazo/core";
 import {
   abortableDelay,
   answerableAskMessageIds,
@@ -28,6 +34,7 @@ import {
   attachmentLabels,
   attachmentsForThread,
   buildComposerMentionOptions,
+  findSubagent,
   formatMessageTime,
   forwardProbeAfterPage,
   groupVoiceChats,
@@ -975,6 +982,11 @@ function Thread({
     [dismissedChoiceQuestions, userMessages],
   );
   const visibleMessages = reactionView.visibleMessages;
+  const [selectedHelper, setSelectedHelper] = useState<SubagentSelection | null>(null);
+  const activeHelper = selectedHelper ? findSubagent(visibleMessages, selectedHelper) : undefined;
+  useEffect(() => {
+    if (selectedHelper && !activeHelper) setSelectedHelper(null);
+  }, [selectedHelper, activeHelper]);
   const readDelegatedApprovals = useCallback(
     (dispatchMessageIds: string[], signal: AbortSignal) =>
       rpc<DelegatedApproval[]>(
@@ -3422,6 +3434,8 @@ function Thread({
       return (
         <MessageRow
           pageCards={pageCards}
+          helperExpanded={!!activeHelper && message.blocks.includes(activeHelper)}
+          onSelectHelper={setSelectedHelper}
           key={message.id}
           message={message}
           artifactDescriptions={storedArtifactDescriptions}
@@ -3460,6 +3474,7 @@ function Thread({
     },
     [
       pageCards,
+      activeHelper,
       messagesById,
       snap?.members,
       snap?.activeRuns,

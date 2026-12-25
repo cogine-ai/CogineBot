@@ -47,6 +47,7 @@ import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
 import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import type { SubagentDetails } from "./SubagentCard";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
@@ -87,6 +88,7 @@ export const Transcript = memo(function Transcript({
   onReact,
   onJumpToMessage,
   onOpenPeerMessages,
+  subagentDetails,
   selectedPeerReceiptId,
   memberName,
   peerBot,
@@ -152,6 +154,7 @@ export const Transcript = memo(function Transcript({
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
+  subagentDetails?: SubagentDetails;
   selectedPeerReceiptId?: string;
   memberName?: (botId: string | undefined) => string | undefined;
   peerBot: (botId: string) => { name?: string; color: string; status?: string } | undefined;
@@ -709,6 +712,7 @@ export const Transcript = memo(function Transcript({
                         onOpenBot={onOpenBot}
                         onOpenLink={onOpenLink}
                         onOpenPeerMessages={onOpenPeerMessages}
+                        subagentDetails={subagentDetails}
                         selectedPeerReceiptId={selectedPeerReceiptId}
                         peerReplyTimes={peerReplyTimes}
                         receiptPlacement={item.receiptPlacement}

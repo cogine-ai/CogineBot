@@ -1,5 +1,6 @@
 import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import type { SubagentSelection } from "@rakazo/core";
 import { isPeerReceiptBlocks, replyableSubagent } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { useFocusEffect } from "expo-router";
@@ -56,6 +57,8 @@ export type MessageRowActions = {
 };
 
 type MessageRowProps = {
+  helperExpanded: boolean;
+  onSelectHelper: (helper: SubagentSelection | null) => void;
   pageCards: ReadonlyMap<string, string>;
   artifactDescriptions: ReadonlyMap<string, string>;
   message: MobileMessage;
@@ -88,6 +91,8 @@ type MessageRowProps = {
 };
 
 export const MessageRow = memo(function MessageRow({
+  helperExpanded,
+  onSelectHelper,
   pageCards,
   artifactDescriptions,
   message,
@@ -469,6 +474,8 @@ export const MessageRow = memo(function MessageRow({
               <NewestPageCards.Provider value={pageCards}>
                 <PagePreviewRowBounds.Provider value={previewBounds}>
                   <MessageBubble
+                    helperExpanded={helperExpanded}
+                    onSelectHelper={onSelectHelper}
                     artifactDescriptions={artifactDescriptions}
                     onReplySubagent={
                       !readOnly && replyableSubagent(message)
