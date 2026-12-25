@@ -1833,6 +1833,10 @@ msgid "Could not delete routine"
 msgstr "No se pudo eliminar la rutina"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "Esta habilidad ha cambiado. Copia tus cambios antes de volver a abrirla."
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "No se pudo eliminar la habilidad"
 
@@ -8540,6 +8544,14 @@ msgstr "Selecciona una zona más pequeña."
 #: src/pages/shell/PointAndAsk.tsx
 msgid "Wait for the current reply to finish."
 msgstr "Espera a que termine la respuesta actual."
+
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "Responde a la subtarea solo con texto sin formato."
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "Esta subtarea ya no acepta respuestas."
 
 #: src/components/integrations/NativeApplicationSetup.tsx
 msgid "Feishu"

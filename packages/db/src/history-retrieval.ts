@@ -296,6 +296,7 @@ function visible(scope: HistoryScope, myChats = false, threadId?: string): Prism
   const channel = scope.channelId;
   return Prisma.sql`
     ${myChats ? visibleOwnedChat(scope, threadId) : visibleThread(scope)}
+    AND NOT (m.blocks @> '[{"subagentReply": {}}]'::jsonb)
     AND NOT (
       (
         jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "text" && exists(@.pageContext))')

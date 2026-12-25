@@ -177,6 +177,33 @@ afterEach(() => {
 });
 
 describe("outbox startup storage recovery", () => {
+  it("retains an expired subtask reply without retrying it as a regular message", async () => {
+    const attempt = storedAttempt();
+    attempt.artifactIds.clear();
+    attempt.payload = {
+      ...attempt.payload,
+      replyTargetId: "subagent:east",
+      attachments: [],
+      pageContext: undefined,
+      plan: resolveComposerSendPlan({ text: "Owner words", mentions: [], hasAttachments: false }),
+    };
+    seed(attempt);
+    host.rpc.mockRejectedValue({ status: 409, data: { reason: "subagent_unavailable" } });
+    stop = startUnsentSends();
+    await flush();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(host.rpc).toHaveBeenCalledTimes(1);
+    expect(host.rpc.mock.calls[0]?.[1]).toMatchObject({
+      replyToMessageId: "subagent:east",
+      text: "Owner words",
+    });
+    expect(JSON.parse(host.files.get("cache/outbox/sends-v4.json")!)[0]).toMatchObject({
+      state: "refused",
+      error: "This subtask is no longer accepting replies.",
+      payload: { replyTargetId: "subagent:east" },
+    });
+  });
+
   it("restores and delivers the saved intent after storage recovers without any external event", async () => {
     const attempt = seed();
     attempt.payload.plan.shouldRunRoutines = true;

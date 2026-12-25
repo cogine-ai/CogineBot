@@ -1,5 +1,6 @@
 import { MenuView } from "@expo/ui/community/menu";
 import type { ReactNode } from "react";
+import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { native, useResolvedAppearance, useThemedStyles } from "../lib/native";
 import { NativeSymbol } from "./native-symbol";
@@ -50,6 +51,7 @@ export function MenuPicker({
   divider = false,
   displayValue,
   disabled = false,
+  fullWidth = false,
 }: {
   label: string;
   choices: readonly MenuPickerChoice[];
@@ -58,8 +60,10 @@ export function MenuPicker({
   divider?: boolean;
   displayValue?: string;
   disabled?: boolean;
+  fullWidth?: boolean;
 }) {
   const styles = useThemedStyles(createStyles);
+  const [width, setWidth] = useState(0);
   const current =
     displayValue ??
     choices.find((choice) => choice.key === value)?.label ??
@@ -72,7 +76,7 @@ export function MenuPicker({
       accessibilityState={{ disabled }}
       accessibilityValue={{ text: current }}
       accessible
-      style={[styles.row, divider && styles.divider]}
+      style={[styles.row, divider && styles.divider, fullWidth && width > 0 && { width }]}
     >
       <Text style={styles.label}>{label}</Text>
       <Text numberOfLines={displayValue === undefined ? 1 : 2} style={styles.value}>
@@ -87,10 +91,16 @@ export function MenuPicker({
     </View>
   );
   if (disabled) return row;
-  return (
+  const menu = (
     <MenuPickerMenu choices={choices} label={label} onChange={onChange} value={value}>
       {row}
     </MenuPickerMenu>
+  );
+  // The native menu measures its React Native trigger without a width constraint.
+  return fullWidth ? (
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>{menu}</View>
+  ) : (
+    menu
   );
 }
 

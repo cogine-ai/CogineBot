@@ -14,7 +14,7 @@ const settingsScreens = new Set([
   "approvals",
   "plugins",
   "space-credentials",
-
+  "shared-skills",
   "space-settings",
   "mcp",
   "voice",

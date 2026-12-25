@@ -26,6 +26,7 @@ import {
   peerReceiptStatus,
   plainTextFromMarkdown,
   replyAttachment,
+  replyableSubagent,
   TAKEOVER_COMPUTER_PENDING_STATE,
   TAKEOVER_REMINDER_TEXT,
   withoutLegacyPageCardFallbacks,
@@ -91,6 +92,8 @@ import { singleBotCardClass } from "./single-bot-message-layout";
 export const FALLBACK_BOT_COLOR = "#85858A";
 
 export function previewMessageText(message: ThreadMessage): string {
+  const helper = replyableSubagent(message);
+  if (helper) return helper.task || helper.name;
   const blocks = withoutLegacyPageCardFallbacks(message.blocks);
   const text = blocks
     .map((block) => {
@@ -132,7 +135,7 @@ export function MessageHoverActions({
   const [reactionsOpen, setReactionsOpen] = useState(false);
 
   // Streaming progress bubbles keep hover free for selection / stop clicks.
-  if (message.id.startsWith("progress:")) return null;
+  if (message.id.startsWith("progress:") || message.id.startsWith("subagent:")) return null;
 
   function copyMessage(event: MouseEvent<HTMLElement>) {
     const item = event.currentTarget;
@@ -314,6 +317,7 @@ export const MessageView = memo(function MessageView({
   hasBotThreadAccent,
   userContinues,
   onAnswer,
+  onReply,
   onOpenBot,
   onOpenPeerMessages,
   selectedPeerReceiptId,
@@ -361,6 +365,7 @@ export const MessageView = memo(function MessageView({
     login?: WebsiteLoginAnswer,
   ) => Promise<void>;
   onOpenBot: (botId: string) => void;
+  onReply?: (message: ThreadMessage) => void;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
   selectedPeerReceiptId?: string;
   peerReplyTimes?: ReadonlyMap<string, string>;
@@ -775,37 +780,61 @@ export const MessageView = memo(function MessageView({
           if (block.kind === "subagent") {
             const running = block.status === "running";
             const failed = block.status === "failed";
+            const status = running ? t`Running` : failed ? t`Failed` : t`Completed`;
+            const canReply = !readOnly && onReply && replyableSubagent(message) === block;
             return (
               <div
                 key={i}
                 className={cn(
-                  "w-[min(420px,100%)] rounded-[18px] border border-border bg-muted px-[18px] py-4",
-                  !singleChat && "w-[min(420px,90%)]",
+                  "w-[360px] max-w-full rounded-[18px] border border-border bg-muted px-4 py-3",
+                  !singleChat && "max-w-[90%]",
                   cardClass,
                 )}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[15px] font-medium text-foreground" dir="auto">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      running
+                        ? "bg-warning motion-safe:animate-pulse"
+                        : failed
+                          ? "bg-destructive"
+                          : "bg-success",
+                    )}
+                  />
+                  <span
+                    className="min-w-0 truncate text-[15px] font-medium"
+                    dir="auto"
+                    title={block.name}
+                  >
                     {block.name}
                   </span>
-                  <span
-                    className={`rounded-full px-[11px] py-1 text-[13px] ${
-                      failed
-                        ? "bg-destructive/15 text-destructive"
-                        : running
-                          ? "bg-warning/15 text-warning"
-                          : "bg-success/15 text-success"
-                    }`}
-                    style={{
-                      animation: running ? "rkPulse 1.2s ease-in-out infinite" : undefined,
-                    }}
-                  >
-                    {running ? <Trans>subagent</Trans> : block.status}
-                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{status}</span>
+                  {canReply && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="ms-auto shrink-0 rounded-full shadow-none [@media(hover:none)]:h-11"
+                      aria-label={`${t`Reply`} · ${block.name}`}
+                      onClick={() => onReply(message)}
+                    >
+                      <Reply aria-hidden="true" />
+                      <Trans>Reply</Trans>
+                    </Button>
+                  )}
                 </div>
-                <div className="mt-2 text-[13.5px] text-muted-foreground">{block.task}</div>
+                {block.task && (
+                  <div
+                    className="mt-1.5 text-sm text-muted-foreground [overflow-wrap:anywhere]"
+                    dir="auto"
+                  >
+                    {block.task}
+                  </div>
+                )}
                 {block.progress || block.result ? (
-                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
+                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground">
                     <ChatMarkdown onOpenPage={openPage} streaming={running}>
                       {block.result || block.progress || ""}
                     </ChatMarkdown>

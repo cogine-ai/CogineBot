@@ -4,7 +4,12 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
 import { isMessagingChannelRun } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import { Prisma, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
+import {
+  listActiveWorkPoolDecisions,
+  Prisma,
+  runAsSystem,
+  runAsSystemInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { t3WakeBindingId, t3WakeNonce } from "./t3-thread-wake.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
@@ -491,7 +496,14 @@ export function createWorkPoolTools({ config, provider, prisma }: WorkPoolToolsD
         if (!itemId) return { error: "Provide itemId from work_pool_list" };
         if (name === "work_pool_read") {
           const item = await provider.read(itemId, signal);
-          return item ? facts(item) : { error: "This work pool item is unavailable" };
+          if (!item) return { error: "This work pool item is unavailable" };
+          const decisions = await listActiveWorkPoolDecisions(tx, {
+            spaceId: run.spaceId,
+            poolId,
+            itemId: item.id,
+            limit: 20,
+          });
+          return { ...facts(item), decisions };
         }
         const entry = assigned?.itemId === itemId ? assigned : undefined;
         const check = async (store: Prisma.TransactionClient) => {

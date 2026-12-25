@@ -1271,7 +1271,9 @@ export const appContract = {
       .output(AgentSkillSchema),
     create: oc.input(CreateAgentSkillInput).output(AgentSkillSchema),
     update: oc.input(UpdateAgentSkillInput).output(AgentSkillSchema),
-    remove: oc.input(z.object({ skillId: Id })).output(z.object({ ok: z.literal(true) })),
+    remove: oc
+      .input(z.object({ skillId: Id, expectedUpdatedAt: z.iso.datetime().optional() }))
+      .output(z.object({ ok: z.literal(true) })),
   },
   plugins: {
     search: oc.input(PluginSearchInputSchema).output(PluginSearchResultSchema),

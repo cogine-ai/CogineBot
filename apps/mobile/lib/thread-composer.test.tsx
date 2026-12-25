@@ -264,6 +264,19 @@ describe("thread composer isolation", () => {
     expect(container.querySelector('[data-testid="mention-picker"]')).toBeNull();
   });
 
+  it("reconciles a renamed or removed skill by ID without losing the typed message", () => {
+    type("/Wri");
+    press("Skill {name}");
+    type("A work in progress");
+    const renamed = { ...skill, name: "Editing" };
+    render({ agentSkills: [renamed] });
+    expect(composer.current!.snapshot().skill).toEqual(renamed);
+    expect(composer.current!.snapshot().promptText).toContain("Editing");
+    render({ agentSkills: [{ ...skill, id: "different", name: "Editing" }] });
+    expect(composer.current!.snapshot().skill).toBeNull();
+    expect(composer.current!.snapshot().promptText).toBe("A work in progress");
+  });
+
   it("selects mention and skill popovers and removes chips with backspace", () => {
     type("Hello @He");
     press("@{name}");

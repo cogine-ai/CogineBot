@@ -1,6 +1,6 @@
 import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
-import { isPeerReceiptBlocks } from "@rakazo/core";
+import { isPeerReceiptBlocks, replyableSubagent } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -177,8 +177,11 @@ export const MessageRow = memo(function MessageRow({
       AppState.currentState === "active" &&
       isMobileScopeCurrent(menuOwner);
     const messageText = selectableMobileMessageText(message);
+    const includeReply =
+      !readOnly && (!message.id.startsWith("subagent:") || Boolean(replyableSubagent(message)));
     const includeQuote =
       !readOnly &&
+      !message.id.startsWith("subagent:") &&
       !message.id.startsWith("progress:") &&
       quotableMessageSegments(message.role, message.blocks).length > 0;
     const includeReact = !readOnly && canReactToThreadMessage(message);
@@ -205,7 +208,7 @@ export const MessageRow = memo(function MessageRow({
       if (menuIsCurrent()) actions.react(message, reaction);
     };
     const menuActions = [
-      ...(!readOnly ? [{ name: "reply", text: t("Reply"), onPress: reply }] : []),
+      ...(includeReply ? [{ name: "reply", text: t("Reply"), onPress: reply }] : []),
       ...(includeQuote ? [{ name: "quote", text: t("Quote"), onPress: quote }] : []),
       ...(includeReact
         ? [
@@ -242,7 +245,7 @@ export const MessageRow = memo(function MessageRow({
       },
       reactions: MESSAGE_REACTIONS,
       include: {
-        reply: !readOnly,
+        reply: includeReply,
         quote: includeQuote,
         react: includeReact,
         speak: includeSpeak,
@@ -266,7 +269,7 @@ export const MessageRow = memo(function MessageRow({
           : [],
         groups: [
           [
-            ...(!readOnly
+            ...(includeReply
               ? [
                   {
                     name: "reply",
@@ -342,6 +345,9 @@ export const MessageRow = memo(function MessageRow({
     };
   }, [message, actions, readOnly, onCall, canSpeak, colorScheme, t, locale, menuVersion]);
   const ownMessage = isOwnThreadMessage(message);
+  const firstBlock = message.blocks[0];
+  const helperReply =
+    message.role === "user" && firstBlock?.kind === "text" && firstBlock.subagentReply;
   const delivery = message.messagingDelivery;
   const deliveryLabel =
     delivery &&
@@ -427,7 +433,14 @@ export const MessageRow = memo(function MessageRow({
               {botName}
             </Text>
           ) : null}
-          {isPeerReceiptBlocks(message.blocks) ? null : (
+          {helperReply ? (
+            <Text
+              numberOfLines={1}
+              style={{ fontSize: 12, color: tokens.mutedForeground, marginBottom: 4 }}
+            >
+              ↪ {helperReply.name}
+            </Text>
+          ) : isPeerReceiptBlocks(message.blocks) ? null : (
             <ReplyLine
               threadTarget={artifactTarget}
               targetId={message.replyToMessageId}
@@ -457,6 +470,11 @@ export const MessageRow = memo(function MessageRow({
                 <PagePreviewRowBounds.Provider value={previewBounds}>
                   <MessageBubble
                     artifactDescriptions={artifactDescriptions}
+                    onReplySubagent={
+                      !readOnly && replyableSubagent(message)
+                        ? () => actions.reply(message)
+                        : undefined
+                    }
                     botId={bubbleBotId}
                     groupId={groupId}
                     message={message}

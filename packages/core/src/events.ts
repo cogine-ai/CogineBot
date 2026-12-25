@@ -482,6 +482,8 @@ export function subagentBlockFromPayload(
   return {
     kind: "subagent",
     agentId: String(payload.agentId ?? ""),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.replyAttempt) && { acceptsReplies: true as const }),
     name: String(payload.name ?? "subagent"),
     task: String(payload.task ?? ""),
     status: status === "completed" || status === "failed" ? status : "running",

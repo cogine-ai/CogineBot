@@ -79,7 +79,12 @@ configureUnsentSends({
   serverReachable: isServerReachable,
   scope,
   disk: outboxDisk,
-  errorText: (error) => errorText(error, t("Failed to send message")),
+  errorText: (error) => {
+    const reason = (error as { data?: { reason?: unknown } } | null)?.data?.reason;
+    if (reason === "subagent_unavailable") return t("This subtask is no longer accepting replies.");
+    if (reason === "subagent_text_only") return t("Reply to a subtask with plain text only.");
+    return errorText(error, t("Failed to send message"));
+  },
   notDelivered: (attempt) => {
     // The scoped thread keeps the refused payload and offers Models without replaying it.
     if (attempt.error === "platform_model_forbidden") return;
