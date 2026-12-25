@@ -176,6 +176,12 @@ export type NotifyOwnerDeps = {
     text: string,
     meta: { pushed: boolean; dedupeScope: string },
   ) => Promise<void>;
+  /** Optional cross-bot work-pool conclusion deduplication gate. Suppresses BOTH chat and push on dedup. */
+  claimWorkPoolNotification?: (kind: NotifyOwnerKind) => Promise<{
+    claimed: boolean;
+    settlePush?: (pushed: boolean) => Promise<void>;
+    release?: () => Promise<void>;
+  }>;
 };
 
 export type NotifyOwnerInput = {
@@ -209,6 +215,15 @@ export async function notifyOwnerFromTool(
     }
   }
 
+  // Claim the cross-bot work-pool conclusion slot FIRST so same-bot or cross-bot duplicates
+  // suppress BOTH chat and push instead of falling through local push-dedupe to publishChatLine.
+  const wpClaim = deps.claimWorkPoolNotification
+    ? await deps.claimWorkPoolNotification(kind)
+    : undefined;
+  if (wpClaim && !wpClaim.claimed) {
+    return { ok: true, notified: false, deduplicated: true, kind };
+  }
+
   const dedupeScope = notifyOwnerDedupeScope({
     kind,
     text,
@@ -221,10 +236,18 @@ export async function notifyOwnerFromTool(
     nowMs,
   );
   if (!lease) {
-    await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+    try {
+      await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+    } catch (error) {
+      await wpClaim?.release?.().catch(() => undefined);
+      throw error;
+    }
+    await wpClaim?.settlePush?.(false).catch(() => undefined);
     return { ok: true, notified: false, deduplicated: true, kind };
   }
 
+  let pushed = false;
+  let chatPublished = false;
   try {
     if (deps.hasRecentPush) {
       const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
@@ -232,6 +255,8 @@ export async function notifyOwnerFromTool(
       if (recentlyPushed) {
         lease.release();
         await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+        chatPublished = true;
+        await wpClaim?.settlePush?.(false).catch(() => undefined);
         return { ok: true, notified: false, deduplicated: true, kind };
       }
     }
@@ -243,15 +268,18 @@ export async function notifyOwnerFromTool(
     if (release === null) {
       lease.release();
       await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+      chatPublished = true;
+      await wpClaim?.settlePush?.(false).catch(() => undefined);
       return { ok: true, notified: false, deduplicated: true, kind };
     }
-    let pushed = false;
     try {
       pushed = await deps.sendNotification(mapNotifyOwnerKind(kind), text);
     } finally {
       if (!pushed) await release?.();
     }
     await deps.publishChatLine(kind, text, { pushed, dedupeScope });
+    chatPublished = true;
+    await wpClaim?.settlePush?.(pushed).catch(() => undefined);
     if (pushed) {
       lease.commit();
     } else {
@@ -260,6 +288,14 @@ export async function notifyOwnerFromTool(
     return { ok: true, notified: pushed, kind };
   } catch (error) {
     lease.release();
+    if (!chatPublished) {
+      if (pushed) {
+        // Owner already received a push; settle rather than releasing to avoid double push.
+        await wpClaim?.settlePush?.(true).catch(() => undefined);
+      } else {
+        await wpClaim?.release?.().catch(() => undefined);
+      }
+    }
     throw error;
   }
 }
