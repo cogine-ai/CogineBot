@@ -586,6 +586,7 @@ describe("compactHistory", () => {
         { seq: 2, role: "bot", blocks: [{ kind: "text", text: "Next batch" }] },
       ],
     });
+    replyWithFullSummary(harness);
     await compactHistory(harness.deps, "thread-1");
     expect(harness.thread.historyCompactedUpToSeq).toBe(1);
     await compactHistory(harness.deps, "thread-1");
@@ -1219,6 +1220,15 @@ describe("compactHistory", () => {
     expect(harness.saveMemory).not.toHaveBeenCalled();
   });
 
+  function replyWithFullSummary(harness: ReturnType<typeof compactionHarness>) {
+    harness.runtime.run.mockImplementationOnce(async function* () {
+      yield {
+        type: "done",
+        text: "The user provided a sequence of labeled records to review. Keep the original order and report any gaps before publishing.",
+      };
+    });
+  }
+
   it("caps an oversized transcript without advancing past unsummarized messages", async () => {
     const filler = "x".repeat(2_000);
     const harness = compactionHarness({
@@ -1229,6 +1239,7 @@ describe("compactHistory", () => {
         blocks: [{ kind: "text", text: `marker-${i} ${filler}` }],
       })),
     });
+    replyWithFullSummary(harness);
 
     await compactHistory(harness.deps, "thread-1");
 
@@ -1450,6 +1461,41 @@ describe("compactHistory", () => {
     expect(harness.prisma.thread.updateMany).not.toHaveBeenCalled();
   });
 
+  it.each(["Acknowledged.", "好的，已了解。"])(
+    "retries a long batch after %s without losing prior context",
+    async (acknowledgment) => {
+      const harness = compactionHarness({
+        deploymentModelKey: "openrouter-key",
+        historyCompactedUpToSeq: 0,
+        historyCompactionSummary: "Keep the original report private.",
+        messages: [
+          { seq: 0, role: "user", blocks: [{ kind: "text", text: "old" }] },
+          { seq: 1, role: "user", blocks: [{ kind: "text", text: "data ".repeat(1_000) }] },
+        ],
+      });
+      const replacement =
+        "报告仅供内部使用。用户补充了本周销售数据，尚未核对最终数字，待确认后再更新周报。";
+      harness.runtime.run
+        .mockImplementationOnce(async function* () {
+          yield { type: "done", text: `  ${acknowledgment}  ` };
+        })
+        .mockImplementationOnce(async function* () {
+          yield { type: "done", text: replacement };
+        });
+
+      await expect(compactHistory(harness.deps, "thread-1")).rejects.toThrow("too short");
+      expect(harness.thread.historyCompactedUpToSeq).toBe(0);
+      expect(harness.thread.historyCompactionSummary).toBe("Keep the original report private.");
+      expect(harness.prisma.thread.updateMany).not.toHaveBeenCalled();
+      expect(harness.saveMemory).not.toHaveBeenCalled();
+
+      await compactHistory(harness.deps, "thread-1");
+      expect(harness.thread.historyCompactedUpToSeq).toBe(1);
+      expect(harness.thread.historyCompactionSummary).toBe(replacement);
+      expect(harness.saveMemory).toHaveBeenCalledOnce();
+    },
+  );
+
   it("retries without persisting when the runtime reports a failure as text", async () => {
     const harness = compactionHarness({ deploymentModelKey: "openrouter-key" });
     harness.runtime.run.mockImplementation(async function* () {
@@ -1516,6 +1562,7 @@ describe("compactHistory", () => {
         blocks: [{ kind: "text", text: `marker-${i} ${filler}` }],
       })),
     });
+    replyWithFullSummary(harness);
 
     try {
       await compactHistory(harness.deps, "thread-1");
