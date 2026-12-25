@@ -336,9 +336,9 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
       window.print = () => document.documentElement.setAttribute("data-printed", "true");
     });
     const publicRead = outside.waitForResponse((response) => isPublicRead(response.url()));
-    const document = await outside.goto(shareUrl);
+    const documentResponse = await outside.goto(shareUrl);
     const data = await publicRead;
-    for (const response of [document!, data]) {
+    for (const response of [documentResponse!, data]) {
       expect(response.headers()).toMatchObject({
         "cache-control": "no-store",
         "referrer-policy": "no-referrer",
