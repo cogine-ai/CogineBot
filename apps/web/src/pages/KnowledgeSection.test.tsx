@@ -7,10 +7,11 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), get: vi.fn() }));
+const memory = vi.hoisted(() => ({ list: vi.fn().mockResolvedValue([]), download: vi.fn() }));
 vi.mock("../lib/rpc", () => ({
-  rpc: { agentSkills: api, memory: { list: async () => [] } },
+  rpc: { agentSkills: api, memory: { list: memory.list } },
 }));
-vi.mock("../lib/artifact-open", () => ({ downloadArtifactBytes: vi.fn() }));
+vi.mock("../lib/artifact-open", () => ({ downloadArtifactBytes: memory.download }));
 vi.mock("@lingui/react/macro", () => {
   const t = (parts: TemplateStringsArray) => parts.join("");
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
@@ -31,7 +32,36 @@ vi.mock("@rakazo/ui-web", () => {
   };
 });
 
-import { KnowledgeSection } from "./KnowledgeSection";
+import { KnowledgeSection, PersonalMemory } from "./KnowledgeSection";
+
+it("exports the latest Bot documents in the shared Markdown format", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const original = { id: "one", path: "MEMORY.md", content: "Old", revision: 1 };
+  memory.list.mockResolvedValueOnce([original]).mockResolvedValueOnce([
+    { ...original, content: "Latest", revision: 2 },
+    { id: "two", path: "notes.md", content: "中文", revision: 1 },
+  ]);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<PersonalMemory botId="bot-fixture" />));
+    const download = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Download as markdown",
+    );
+    expect(download).toBeDefined();
+    await act(async () => download!.click());
+    expect(memory.list).toHaveBeenCalledTimes(2);
+    expect(memory.list).toHaveBeenLastCalledWith({ botId: "bot-fixture", scope: "bot" });
+    expect(memory.download).toHaveBeenCalledWith(
+      "memory.md",
+      "text/markdown",
+      new TextEncoder().encode("# MEMORY.md\n\nLatest\n\n# notes.md\n\n中文"),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it("disables skill rows while a completed save is refreshing the catalog", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

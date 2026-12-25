@@ -35,7 +35,7 @@ import {
   IDENTITY_CONFIRMATION_REQUIRED,
   UsagePricingSnapshotSchema,
 } from "@rakazo/contracts";
-import { AttachmentValidationError, containsSecret } from "@rakazo/core";
+import { AttachmentValidationError, containsSecret, formatMemoryMarkdown } from "@rakazo/core";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   CannotChangeCollaborationError,
@@ -757,7 +757,7 @@ export function createRouter(deps: RouterDeps) {
             ...(input.botId ? { botId: input.botId } : {}),
           },
         });
-        return docs.map((d) => `# ${d.path}\n\n${d.content}`).join("\n\n");
+        return formatMemoryMarkdown(docs);
       }),
       providerConfig: authed.memory.providerConfig.handler(async ({ context }) => {
         const config = await findSpaceMemoryConfig(deps.prisma, context.actor.spaceId);

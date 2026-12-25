@@ -103,6 +103,13 @@ export const RU_MESSAGES: Record<string, string> = {
   "New members can see bot memory and shared history, including files, when shared chat is active.":
     "Новым участникам доступна память бота. Когда включён общий чат, они также видят его историю и файлы.",
   "New members can see bot memory.": "Новым участникам доступна память бота.",
+  "Export Markdown": "Экспортировать в Markdown",
+  "Could not export memory": "Не удалось экспортировать память",
+  "Could not load memory": "Не удалось загрузить память",
+  "Discard changes?": "Отменить изменения?",
+  Discard: "Отменить изменения",
+  "Memory changed elsewhere. Copy your draft before reloading.":
+    "Память изменилась в другом месте. Скопируйте черновик перед перезагрузкой.",
   "No notes yet": "Пока нет заметок",
   "Private chats": "Личные чаты",
   "Resume the shared chat?": "Продолжить общий чат?",

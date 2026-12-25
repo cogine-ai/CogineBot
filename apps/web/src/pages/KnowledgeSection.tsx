@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import type { AgentSkill, AgentSkillCatalogEntry, MemoryDocument } from "@rakazo/contracts";
+import { formatMemoryMarkdown } from "@rakazo/core";
 import { Badge, Button, Skeleton, Textarea } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -195,7 +196,7 @@ function MemoryDocumentList({
       if (!scopeCurrent() || current !== generation.current) return;
       generation.current += 1;
       setDocs(fresh);
-      const markdown = fresh.map((doc) => `# ${doc.path}\n\n${doc.content}`).join("\n\n");
+      const markdown = formatMemoryMarkdown(fresh);
       downloadArtifactBytes(exportFilename, "text/markdown", new TextEncoder().encode(markdown));
     } catch {
       if (!scopeCurrent()) return;

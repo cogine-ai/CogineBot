@@ -10,6 +10,7 @@ import { resetI18nForTests } from "./i18n";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  exportMarkdown: vi.fn(),
   alert: vi.fn(),
   params: { spaceId: "space-b", name: "Research" },
   selectedSpace: "space-a",
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
 }));
 
+vi.mock("./memory-export", () => ({ exportMemoryMarkdown: state.exportMarkdown }));
 vi.mock("./api", () => ({
   rpc: state.rpc,
   captureApiRequestContext: async () => ({
@@ -41,6 +43,7 @@ vi.mock("./session", () => ({
 }));
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
+  useIsFocused: () => true,
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
@@ -50,6 +53,16 @@ vi.mock("react-native", () => {
   return {
     Alert: { alert: state.alert },
     View: view,
+    Modal: view,
+    KeyboardAvoidingView: view,
+    Platform: { OS: "ios" },
+    TextInput: ({
+      value,
+      onChangeText,
+    }: {
+      value: string;
+      onChangeText: (text: string) => void;
+    }) => <textarea value={value} onInput={(event) => onChangeText(event.currentTarget.value)} />,
     ScrollView: view,
     Text: view,
     ActivityIndicator: () => createElement("span", { role: "progressbar" }),
@@ -123,6 +136,7 @@ const ownerPolicy = {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
+  state.exportMarkdown.mockReset();
   state.params = { spaceId: "space-b", name: "Research" };
   state.selectedSpace = "space-a";
   state.sessionGeneration = 0;
@@ -187,6 +201,52 @@ it("loads people, invitations and memory for the Space opened in native settings
   await act(async () => button("Invite").click());
   expect(container.textContent).toContain("Copy invite link");
   expect(container.textContent).not.toContain("Invite by email");
+});
+
+it("keeps private document reads, revisions and Markdown bound to the opened Space", async () => {
+  const original = state.rpc.getMockImplementation()!;
+  let note = {
+    id: "space-note",
+    scope: "user",
+    botId: null,
+    path: "USER.md",
+    content: "Personal",
+    revision: 2,
+    updatedAt: "2026-10-21T00:00:00Z",
+  };
+  state.rpc.mockImplementation(async (name, input) => {
+    if (name === "memory/list")
+      return [note, { ...note, id: "other", path: "notes.md", content: "中文" }];
+    if (name === "memory/update") {
+      note = { ...note, content: input.content, revision: 3 };
+      return note;
+    }
+    return original(name);
+  });
+  await render();
+  expect(state.rpc.mock.calls.some(([name]) => name === "memory/list")).toBe(false);
+  await act(async () => button("Your private memory").click());
+  await act(async () => button("USER.md").click());
+  const editor = container.querySelector("textarea")!;
+  await act(async () => {
+    editor.value = "Saved on mobile";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("Save").click());
+  await act(async () => button("Export Markdown").click());
+  const requests = state.rpc.mock.calls.filter(([name]) => name.startsWith("memory/"));
+  expect(requests.map(([name, input]) => [name, input])).toEqual([
+    ["memory/list", { scope: "user" }],
+    ["memory/update", { documentId: note.id, content: "Saved on mobile", expectedRevision: 2 }],
+    ["memory/list", { scope: "user" }],
+  ]);
+  for (const request of requests)
+    expect(request[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-b");
+  expect(state.exportMarkdown).toHaveBeenCalledWith(
+    "space-memory.md",
+    "# notes.md\n\n中文\n\n# USER.md\n\nSaved on mobile",
+    expect.any(Function),
+  );
 });
 
 it("archives and restores a managed bot in the selected settings Space", async () => {
