@@ -65,6 +65,13 @@ describe("render_plot", () => {
     expect(render(false).querySelector('[aria-label="tip"]')).toBeNull();
   });
 
+  it("uses the viewer's popover surface for tips without changing standalone exports", () => {
+    const spec = { marks: [{ type: "dot", options: { x: "length", y: "depth" } }] };
+    const interactive = buildPlotParts(spec, penguinish, dom(), { interactive: true });
+    expect(interactive.svg.getAttribute("style") ?? "").toContain("var(--popover, Canvas)");
+    expect(renderPlotSpecToSvg(spec, penguinish, dom())).not.toContain("var(--popover");
+  });
+
   it("does not mutate caller-owned scale options", () => {
     const color = Object.freeze({ legend: true });
     const spec: PlotSpec = {

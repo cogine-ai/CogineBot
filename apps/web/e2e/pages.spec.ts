@@ -204,6 +204,7 @@ test("a private Page asks once before running the saved routine in its chat", as
 test("a reply with a chart becomes a private Page only after confirmation", async ({
   page,
 }, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   await signup(page, `reply-page-${Date.now()}@example.test`, "password12", "Page reader");
   await completeOnboarding(page);
   const botId = activeBotId(page);

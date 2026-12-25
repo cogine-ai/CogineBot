@@ -358,6 +358,10 @@ export function buildPlotParts(
   sanitizePlotLinks(plotted);
   const svg = plotted.tagName === "svg" ? plotted : plotted.querySelector("svg");
   if (!svg) throw new Error("Plot did not produce an SVG element");
+  // Plot defaults to a white tip even when its text inherits a dark theme's light foreground.
+  if (overrides.interactive && !svg.style.getPropertyValue("--plot-background")) {
+    svg.style.setProperty("--plot-background", "var(--popover, Canvas)");
+  }
   const width = Number(svg.getAttribute("width") ?? overrides.width ?? spec.width ?? 640);
   const height = Number(svg.getAttribute("height") ?? overrides.height ?? spec.height ?? 400);
   const colorScale = (
