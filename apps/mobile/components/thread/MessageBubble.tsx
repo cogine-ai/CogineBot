@@ -11,7 +11,7 @@ import {
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
+import { Alert, Button, Linking, Pressable, Text, useWindowDimensions, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
@@ -20,7 +20,7 @@ import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
-import { messagePresentationSegments } from "../../lib/message-presentation";
+import { messagePresentationSegments, threadCardWidth } from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
@@ -839,6 +839,24 @@ function MessageBubbleContent({
           onAccessibilityAction={actionProps.onAccessibilityAction}
         />
       ))}
+      {message.blocks.map((block) =>
+        block.kind === "skill_draft" ? (
+          <TaughtSkillCard
+            key={block.skillId}
+            block={block}
+            actionProps={actionProps}
+            onOpen={
+              !readOnly && computerBotId
+                ? () =>
+                    router.push({
+                      pathname: "/taught-skill",
+                      params: { botId: computerBotId, skillId: block.skillId },
+                    })
+                : undefined
+            }
+          />
+        ) : null,
+      )}
       {computerBlocks.map((block, index) => (
         <ComputerCard
           key={`computer-${index}`}
@@ -861,6 +879,63 @@ function MessageBubbleContent({
         />
       ))}
     </View>
+  );
+}
+
+function TaughtSkillCard({
+  block,
+  actionProps,
+  onOpen,
+}: {
+  block: Extract<MessageBlock, { kind: "skill_draft" }>;
+  actionProps: MessageActionProps;
+  onOpen?: () => void;
+}) {
+  const { width } = useWindowDimensions();
+  const tokens = mobileTokens();
+  const { t } = useI18n();
+  return (
+    <Pressable
+      {...actionProps}
+      accessibilityRole="button"
+      disabled={!onOpen}
+      onPress={onOpen}
+      style={{
+        width: threadCardWidth(width),
+        maxWidth: "100%",
+        padding: 14,
+        borderRadius: 16,
+        backgroundColor: tokens.card,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        gap: 6,
+      }}
+    >
+      <Text style={{ fontSize: 13, color: tokens.mutedForeground }}>
+        {block.status === "saved" ? t("Taught skill") : t("Draft skill")}
+      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text
+          numberOfLines={2}
+          style={{ flex: 1, fontSize: 17, fontWeight: "600", color: tokens.foreground }}
+        >
+          {block.name || block.goal}
+        </Text>
+        {onOpen ? (
+          <NativeSymbol
+            ios="chevron.right"
+            android="chevron-forward"
+            size={16}
+            color={tokens.mutedForeground}
+          />
+        ) : null}
+      </View>
+      {block.name && block.name !== block.goal ? (
+        <Text numberOfLines={2} style={{ fontSize: 14, color: tokens.mutedForeground }}>
+          {block.goal}
+        </Text>
+      ) : null}
+    </Pressable>
   );
 }
 

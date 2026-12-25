@@ -1,4 +1,10 @@
-import type { Bot, ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
+import type {
+  Bot,
+  ModelCatalogEntry,
+  ModelCredential,
+  Routine,
+  TaughtSkill,
+} from "@rakazo/contracts";
 import { AiConsentBlocked, isOneShotRoutineCrons } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -36,13 +42,20 @@ import { deviceTimeZone } from "../lib/routine";
 import type { RoutineDraft } from "../lib/routine-draft";
 import { hasRoutineTrigger, newRoutineDraft, routineChanges } from "../lib/routine-draft";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { routineFromSkill } from "../lib/teaching";
 import { errorText } from "../lib/user-error";
 
-type Source = { bot: Bot; routine?: Routine; timezone: string; requestContext: ApiRequestContext };
-type Destination = { botId?: string; spaceId?: string; routineId?: string };
+type Source = {
+  skill?: { skillId: string; name: string; prompt: string };
+  bot: Bot;
+  routine?: Routine;
+  timezone: string;
+  requestContext: ApiRequestContext;
+};
+type Destination = { botId?: string; spaceId?: string; routineId?: string; skillId?: string };
 
 export default function RoutineEditor() {
-  const { botId, spaceId, routineId } = useLocalSearchParams<Destination>();
+  const { botId, spaceId, routineId, skillId } = useLocalSearchParams<Destination>();
   const router = useRouter();
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -83,20 +96,30 @@ export default function RoutineEditor() {
         const me = await rpc<{ timezone?: string | null }>("me", {}, options);
         timezone = me.timezone || deviceTimeZone() || "UTC";
       }
-      if (isCurrent()) setSource({ bot, routine, timezone, requestContext });
+      let skill: Source["skill"];
+      if (skillId) {
+        if (routineId) throw new Error(t("This page isn't available"));
+        // Resolve the saved playbook in the original Space, never from route text.
+        const row = await rpc<TaughtSkill>("skills/get", { skillId }, options);
+        const seed = routineFromSkill(row, botId, skillId);
+        if (!seed) throw new Error(t("This page isn't available"));
+        skill = { skillId, ...seed };
+      }
+      if (isCurrent()) setSource({ bot, routine, timezone, requestContext, skill });
     })().catch((cause) => {
       if (isCurrent()) setError(errorText(cause, t("Could not load routine")));
     });
     return () => controller.abort();
-  }, [owner, botId, spaceId, routineId, attempt, t]);
+  }, [owner, botId, spaceId, routineId, skillId, attempt, t]);
   if (
     valid &&
     source &&
     source.bot.id === botId &&
     source.bot.spaceId === spaceId &&
+    source.skill?.skillId === skillId &&
     source.routine?.id === routineId
   ) {
-    return <Editor source={source} />;
+    return <Editor key={skillId} source={source} />;
   }
   return (
     <View
@@ -127,7 +150,9 @@ function Editor({ source }: { source: Source }) {
   const tokens = useMobileTokens();
   const { bot, routine, timezone, requestContext } = source;
   const [initial] = useState(() => newRoutineDraft(routine));
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(() =>
+    source.skill ? { ...initial, name: source.skill.name, prompt: source.skill.prompt } : initial,
+  );
   const [model, setModel] = useState(() => routineModelChoice(routine));
   const [models, setModels] = useState<{
     credentials: ModelCredential[];

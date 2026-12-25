@@ -10,6 +10,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Computer from "../app/computer";
 
 const rpc = vi.hoisted(() => vi.fn());
+const push = vi.hoisted(() => vi.fn());
+vi.mock("../components/settings-group", () => ({
+  SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SettingsRow: ({ title, onPress }: { title: string; onPress: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {title}
+    </button>
+  ),
+}));
+vi.mock("./space-request-context", () => ({
+  spaceRequestContext: async () => ({ headers: { "x-rakazo-space-id": "workspace" } }),
+}));
 
 const nativeFiles = vi.hoisted(() => ({
   createDirectory: vi.fn(),
@@ -69,6 +81,16 @@ vi.mock("react-native", () => {
       currentState: "active",
       addEventListener: () => ({ remove: () => undefined }),
     },
+    TextInput: (props: {
+      value: string;
+      onChangeText: (text: string) => void;
+      accessibilityLabel: string;
+    }) =>
+      createElement("textarea", {
+        value: props.value,
+        "aria-label": props.accessibilityLabel,
+        onChange: (e: { target: { value: string } }) => props.onChangeText(e.target.value),
+      }),
     Modal: MockModal,
     Pressable: MockPressable,
     ScrollView: MockView,
@@ -90,11 +112,13 @@ vi.mock("react-native-webview", () => {
     WebView: (props: {
       accessibilityElementsHidden?: boolean;
       importantForAccessibility?: string;
+      injectedJavaScriptBeforeContentLoaded?: string;
     }) =>
       createElement("iframe", {
         title: "screen",
         "data-elements-hidden": String(Boolean(props.accessibilityElementsHidden)),
         "data-important": props.importantForAccessibility ?? "auto",
+        "data-native-keys": String(!!props.injectedJavaScriptBeforeContentLoaded),
       }),
   };
 });
@@ -110,6 +134,7 @@ vi.mock("react-native-safe-area-context", () => {
 });
 
 vi.mock("expo-router", () => ({
+  router: { push },
   useIsFocused: () => true,
   useLocalSearchParams: () => ({ botId: "bot-1", name: "Basil" }),
   useNavigation: () => ({ setOptions: () => undefined }),
@@ -168,6 +193,7 @@ vi.mock("./i18n", () => {
 });
 
 vi.mock("./native", () => ({
+  native: {},
   useMobileTokens: () => ({
     background: "background",
     border: "border",
@@ -201,6 +227,7 @@ const botWorking: ComputerStatus = {
 
 function respond(status: ComputerStatus) {
   rpc.mockImplementation(async (method: string) => {
+    if (method === "skills/list") return [];
     if (method === "computer/status") return status;
     if (method === "computer/screenUrl") return { url: "https://screen.example.test/embed" };
     return {};
@@ -259,6 +286,119 @@ describe("computer screen", () => {
       (button) => button.textContent === "Take control",
     );
   }
+
+  it("recovers an existing lesson without offering to start a second recording", async () => {
+    const lesson = {
+      id: "lesson",
+      name: "",
+      goal: "Sort notes",
+      botId: "bot-1",
+      status: "recording",
+      expiresAt: null,
+    };
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "skills/list") return [lesson];
+      if (method === "skills/stop") return { ...lesson, status: "draft" };
+      if (method === "computer/status")
+        return { ...botWorking, controlHolder: "user", controlBotId: "bot-1" };
+      if (method === "computer/screenUrl") return { url: "https://screen.example.test/embed" };
+      return {};
+    });
+    const view = await render();
+    expect(view.textContent).toContain("Sort notes");
+    expect(view.textContent).not.toContain("Teach a task");
+    await act(async () => preview(view).click());
+    const viewer = view.querySelector("section iframe");
+    expect(viewer?.getAttribute("data-elements-hidden")).toBe("true");
+    expect(viewer?.getAttribute("data-native-keys")).toBe("true");
+    expect(view.querySelectorAll("section [data-keyboard-bar]")).toHaveLength(1);
+    const stop = Array.from(view.querySelectorAll("section button")).find(
+      (button) => button.textContent === "Stop teaching",
+    ) as HTMLButtonElement;
+    await act(async () => {
+      stop.click();
+      stop.click();
+    });
+    expect(calls("skills/start")).toHaveLength(0);
+    expect(calls("skills/stop")).toHaveLength(1);
+    expect(calls("skills/stop")[0]?.[1]).toEqual({ skillId: "lesson" });
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/taught-skill",
+      params: { botId: "bot-1", skillId: "lesson" },
+    });
+  });
+
+  it("recovers lost start and stop responses without replaying either write", async () => {
+    const lesson = { id: "lesson", botId: "bot-1", name: "", goal: "Sort notes", expiresAt: null };
+    let status: "recording" | "draft" | undefined;
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "computer/status") return botWorking;
+      if (method === "skills/list") return status ? [{ ...lesson, status }] : [];
+      if (method === "skills/start" || method === "skills/stop") {
+        status = method === "skills/start" ? "recording" : "draft";
+        throw new Error("Response lost");
+      }
+      return {};
+    });
+    const view = await render();
+    async function press(label: string) {
+      const button = Array.from(view.querySelectorAll("button")).find(
+        (item) => item.textContent === label,
+      );
+      if (!button) throw new Error(`Missing ${label}`);
+      await act(async () => button.click());
+    }
+    await press("Teach a task");
+    const goal = view.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        goal,
+        "Sort notes",
+      );
+      goal.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Start recording");
+    expect(calls("skills/start")[0]?.[1]).toEqual({ botId: "bot-1", goal: "Sort notes" });
+    await press("Retry");
+    expect(view.textContent).not.toContain("Teach a task");
+    await press("Stop teaching");
+    await press("Retry");
+    expect(view.textContent).not.toContain("Stop teaching");
+    await press("Sort notes");
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/taught-skill",
+      params: { botId: "bot-1", skillId: "lesson" },
+    });
+    expect(calls("skills/start")).toHaveLength(1);
+    expect(calls("skills/stop")).toHaveLength(1);
+  });
+
+  it("keeps teaching unavailable until a failed status check is retried", async () => {
+    let ready = false;
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "computer/status") return botWorking;
+      if (method === "skills/list") {
+        if (!ready) throw new Error("offline");
+        return [];
+      }
+      return {};
+    });
+    const view = await render();
+    expect(view.textContent).not.toContain("Teach a task");
+    ready = true;
+    const retry = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry",
+    )!;
+    await act(async () => retry.click());
+    expect(view.textContent).toContain("Teach a task");
+  });
+
+  it("keeps desktop hosts outside the recording flow", async () => {
+    respond({ ...botWorking, kind: "desktop" });
+    const view = await render();
+    expect(view.textContent).not.toContain("Teach a task");
+    expect(calls("skills/list")).toHaveLength(0);
+  });
 
   it("opens the full window from the preview without taking control from the bot", async () => {
     respond(botWorking);
