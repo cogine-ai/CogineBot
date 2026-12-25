@@ -13,6 +13,7 @@ import type {
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
+  AgentSkillCatalogEntrySchema,
   DelegatedApprovalAction,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
@@ -905,7 +906,12 @@ function Thread({
     commitSnap(snapRef.current);
   }, [streamResponses]);
   const activeThreadId = useRef<string | undefined>(undefined);
-  const [agentSkills, setAgentSkills] = useState<AgentSkillCatalogEntry[]>([]);
+  const skillScope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [skillCatalog, setSkillCatalog] = useState<{
+    scope: string;
+    entries: AgentSkillCatalogEntry[];
+  }>();
+  const agentSkills = skillCatalog?.scope === skillScope ? skillCatalog.entries : [];
   const [mentionBots, setMentionBots] = useState<MobileBot[]>([]);
   const [mentionConnectionsRevision, setMentionConnectionsRevision] = useState(0);
   // The call outlives renders, so its switch check reads the newest bot list from here.
@@ -1364,11 +1370,22 @@ function Thread({
 
   useEffect(() => speakFinishedReply(), [speakFinishedReply]);
 
+  // Profile edits and package activation can change slash commands while this thread stays mounted.
   useEffect(() => {
-    void rpc<AgentSkillCatalogEntry[]>("agentSkills/list")
-      .then(setAgentSkills)
-      .catch(() => setAgentSkills([]));
-  }, []);
+    if (!focused || readOnly || memberChat) return;
+    const controller = new AbortController();
+    void rpc("agentSkills/list", {}, { signal: controller.signal })
+      .then((value) => {
+        if (controller.signal.aborted || skillScope !== mobileScopeKey()) return;
+        setSkillCatalog({
+          scope: skillScope,
+          entries: AgentSkillCatalogEntrySchema.array().parse(value),
+        });
+      })
+      // A failed refresh is not evidence that the selected command was removed.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [focused, readOnly, skillScope, memberChat]);
 
   useEffect(() => {
     publishThreadScrollState(scrollBehavior.current.state());
@@ -3938,7 +3955,7 @@ function Thread({
           onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
-          agentSkills={snap?.memberGrant ? [] : agentSkills}
+          agentSkills={memberChat ? [] : agentSkills}
           allowUsageCheck={Boolean(
             botId &&
               !groupId &&

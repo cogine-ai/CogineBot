@@ -504,6 +504,7 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   );
   await render();
   expect(container.textContent).toContain("Collect useful references");
+  expect(container.textContent).not.toContain("Shared skills");
   expect(container.textContent).not.toContain("Chat settings");
   expect(container.textContent).not.toContain("Computer");
   expect(container.textContent).not.toContain("Memory");
@@ -526,6 +527,15 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   });
   expect(state.rpc.mock.calls.some(([p]) => p === "bots/get" || p === "bots/update")).toBe(false);
   expect(state.register).not.toHaveBeenCalled();
+});
+
+it("opens shared skills for the bot's Space", async () => {
+  await render();
+  await act(async () => button("Shared skills").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/shared-skills",
+    params: { spaceId: bot.spaceId },
+  });
 });
 
 it("keeps successful preference enabled on OS denial and exposes an explicit settings action", async () => {
@@ -1029,6 +1039,7 @@ it.each([true, false])(
     );
     await render();
     expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
+    expect(container.textContent).not.toContain("Shared skills");
     expect(container.textContent).not.toContain("Chat settings");
     expect(container.textContent).not.toContain("Computer");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);

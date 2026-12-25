@@ -1833,6 +1833,10 @@ msgid "Could not delete routine"
 msgstr "Rutin silinemedi"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "Bu beceri değişti. Yeniden açmadan önce düzenlemelerinizi kopyalayın."
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "Beceri silinemedi"
 

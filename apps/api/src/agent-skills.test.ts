@@ -71,11 +71,11 @@ function setup(rows: ReturnType<typeof savedSkill>[] = []) {
         return row;
       },
     ),
-    updateMany: vi.fn(async ({ where, data }: { where: Where; data: object }) => {
+    updateManyAndReturn: vi.fn(async ({ where, data }: { where: Where; data: object }) => {
       const row = rows.find((row) => matches(row, where));
-      if (!row) return { count: 0 };
+      if (!row) return [];
       Object.assign(row, data);
-      return { count: 1 };
+      return [row];
     }),
     deleteMany: vi.fn(async ({ where }: { where: Where }) => {
       const index = rows.findIndex((row) => matches(row, where));
@@ -131,7 +131,7 @@ describe("built-in skill precedence in the API", () => {
       "read-only",
     );
     await expect(service.remove(actor, "saved-1")).rejects.toThrow("read-only");
-    expect(agentSkill.updateMany).not.toHaveBeenCalled();
+    expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
     expect(agentSkill.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -147,6 +147,52 @@ describe("built-in skill precedence in the API", () => {
         expect.objectContaining({ id: "builtin:Interrogate" }),
       ]);
       await expect(service.get(actor, { skillId: "saved-1" })).rejects.toThrow();
+    },
+  );
+});
+
+describe("skill write preconditions", () => {
+  it("rejects stale edits and removal without changing a newer version", async () => {
+    const row = savedSkill("digest");
+    const { service } = setup([row]);
+    const expectedUpdatedAt = row.updatedAt.toISOString();
+    const next = await service.update(actor, { skillId: row.id, expectedUpdatedAt, body: "Newer" });
+    expect(next.updatedAt).not.toBe(expectedUpdatedAt);
+    await expect(
+      service.update(actor, { skillId: row.id, expectedUpdatedAt, body: "Stale" }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(service.remove(actor, row.id, expectedUpdatedAt)).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+    });
+    expect((await service.get(actor, { skillId: row.id })).content).toContain("Newer");
+    await expect(service.remove(actor, row.id, next.updatedAt)).resolves.toEqual({ ok: true });
+  });
+
+  it.each(["update", "remove"])(
+    "checks the row version in the %s predicate after reading",
+    async (operation) => {
+      const row = savedSkill("digest");
+      const { service, agentSkill } = setup([row]);
+      const expectedUpdatedAt = row.updatedAt.toISOString();
+      const write = operation === "remove" ? agentSkill.deleteMany : agentSkill.updateManyAndReturn;
+      if (operation === "remove") agentSkill.deleteMany.mockResolvedValueOnce({ count: 0 });
+      else agentSkill.updateManyAndReturn.mockResolvedValueOnce([]);
+      const attempt =
+        operation === "remove"
+          ? service.remove(actor, row.id, expectedUpdatedAt)
+          : service.update(actor, { skillId: row.id, expectedUpdatedAt, body: "Stale" });
+      await expect(attempt).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: row.id,
+            userId: actor.userId,
+            spaceId: actor.spaceId,
+            source: "user",
+            updatedAt: row.updatedAt,
+          }),
+        }),
+      );
     },
   );
 });
@@ -329,7 +375,7 @@ describe("skill save preservation", () => {
         service.update(actor, { skillId: row.id, body: "Changed" }),
       ).rejects.toBeInstanceOf(IsolationError);
       await expect(service.remove(actor, row.id)).rejects.toBeInstanceOf(IsolationError);
-      expect(agentSkill.updateMany).not.toHaveBeenCalled();
+      expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
       expect(agentSkill.deleteMany).not.toHaveBeenCalled();
       expect(row.content).toBe(originalContent);
     },
@@ -349,7 +395,7 @@ describe("skill save preservation", () => {
       service.update(actor, { skillId: row.id, body: "x".repeat(100_000) }),
     ).rejects.toThrow("at most 100000 characters");
     expect(agentSkill.create).not.toHaveBeenCalled();
-    expect(agentSkill.updateMany).not.toHaveBeenCalled();
+    expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("preserves builtin row read-only enforcement", async () => {
@@ -358,7 +404,7 @@ describe("skill save preservation", () => {
       "read-only",
     );
     await expect(service.remove(actor, "saved-1")).rejects.toThrow("read-only");
-    expect(agentSkill.updateMany).not.toHaveBeenCalled();
+    expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
     expect(agentSkill.deleteMany).not.toHaveBeenCalled();
   });
 });
