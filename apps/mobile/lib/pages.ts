@@ -227,6 +227,7 @@ export function createReplyPage(
     memberGrant?: string;
     messageId: string;
     includeCharts: boolean;
+    clientNonce: string;
   },
   current: () => boolean,
 ) {

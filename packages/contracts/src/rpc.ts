@@ -1717,6 +1717,7 @@ export const appContract = {
           .safeExtend({
             messageId: Id,
             includeCharts: z.boolean(),
+            clientNonce: z.string().min(1).max(200),
             memberGrant: Id.optional(),
           })
           .strict(),

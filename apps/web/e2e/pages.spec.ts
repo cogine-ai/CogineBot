@@ -219,7 +219,7 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
       title: "Previous report",
       source: 'export default function App() { return <Page title="Previous report" />; }',
       reply:
-        '# Weekly sales\n\nMonday was our busiest day.\n\n```js\nconst label = "*sales*";\n```',
+        '# Weekly sales\n\nMonday was our busiest day.\n\n> ```js\n> const label = "*sales*";\n> ```',
       extra: [
         {
           kind: "chart",
@@ -252,7 +252,21 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
   expect((await list()).items).toHaveLength(1);
   await offer();
   await captureScreenshot(page, testInfo, "reply-page-confirmation");
-  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  const create = page.getByRole("button", { name: "Create page", exact: true });
+  // Lose the response after the server commits, then retry from the same dialog.
+  await page.route(
+    "**/rpc/pages/fromReply",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("internetdisconnected");
+    },
+    { times: 1 },
+  );
+  await create.click();
+  await expect(page.getByText("Could not create page", { exact: true })).toBeVisible();
+  expect((await list()).items).toHaveLength(2);
+  await create.click();
   await expect(page.getByText("Share “Weekly sales”", { exact: true })).toBeVisible();
   const frame = pageFrame(page, title);
   await expect(frame.getByText("Monday was our busiest day.")).toBeVisible();

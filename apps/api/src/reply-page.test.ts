@@ -34,8 +34,8 @@ describe("private reply snapshots", () => {
     expect(title).toBe("Sales report");
     expect(source).not.toMatch(/private\.pdf|attachment|internal progress/);
     expect(source).toContain("extra column");
-    expect(source.indexOf("Top")).toBeLessThan(source.indexOf("<Plot"));
-    expect(source.indexOf("<Plot")).toBeLessThan(source.indexOf("Next steps"));
+    expect(source.indexOf("Top")).toBeLessThan(source.indexOf("plot={"));
+    expect(source.indexOf("plot={")).toBeLessThan(source.indexOf("Next steps"));
     expect(checkPageSource(source)).toMatchObject({ ok: true });
     expect(buildReplyPage([chart]).title).toBe("Units");
   });
@@ -56,14 +56,38 @@ describe("private reply snapshots", () => {
     }
   });
 
-  it("keeps a copy readable in a viewer without the new Plot component", () => {
-    const { code } = buildReplyPage(
+  it.each([
+    ["> ~~~js", "> ", "> ~~~"],
+    ["- ~~~js", "  ", "  ~~~"],
+    ["> 1. ~~~js", ">    ", ">    ~~~"],
+  ])("copies a nested code block starting with %s literally", (open, prefix, close) => {
+    const code = 'const marker = "*value*";';
+    const { source, title } = buildReplyPage(
+      visible({
+        kind: "text",
+        text: [open, prefix + code, close, "", "**Ready**"].join("\n"),
+      }),
+    );
+    expect(title).toBe("Reply");
+    expect(source).toContain(`<code>{${JSON.stringify(code)}}</code>`);
+    expect(source).not.toContain("~~~");
+    expect(source).toContain("**Ready**");
+  });
+
+  it("uses only existing kit names so older importers and viewers can read the copy", () => {
+    const { source, code } = buildReplyPage(
       visible({ kind: "text", text: "# Results\n\nWeekly totals" }, chart),
     );
+    expect(source).not.toMatch(/\bPlot\b/);
     const exports: { default?: () => unknown } = {};
     const react = {
-      createElement: (type: string, _props: unknown, ...children: unknown[]) => ({
+      createElement: (
+        type: string,
+        props: { heading?: string } | null,
+        ...children: unknown[]
+      ) => ({
         type,
+        heading: props?.heading,
         children,
       }),
     };

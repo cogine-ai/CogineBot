@@ -9,6 +9,7 @@ import { Alert, AppState, Linking, Platform, Text, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { blockText, copyableMobileMessageText, selectableMobileMessageText } from "../../lib/api";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
+import { newClientNonce } from "../../lib/client-nonce";
 import { useI18n } from "../../lib/i18n";
 import { presentMessageActionSheet } from "../../lib/message-action-sheet";
 import { buildMessageContextMenu, messageMenuReaction } from "../../lib/message-context-menu";
@@ -137,6 +138,7 @@ export const MessageRow = memo(function MessageRow({
   }, [menuVersion]);
   const menuActive = useRef(true);
   const creatingPage = useRef(false);
+  const replyPageNonce = useRef<string | null>(null);
   const closeMenu = useRef<(() => void) | null>(null);
   useEffect(() => {
     closeMenu.current?.();
@@ -229,15 +231,26 @@ export const MessageRow = memo(function MessageRow({
             onPress: guardAction(() => {
               if (creatingPage.current) return;
               creatingPage.current = true;
+              const clientNonce = replyPageNonce.current ?? newClientNonce();
+              replyPageNonce.current = clientNonce;
               void createReplyPage(
-                { ...artifactTarget, memberGrant, messageId: message.id, includeCharts },
+                {
+                  ...artifactTarget,
+                  memberGrant,
+                  messageId: message.id,
+                  includeCharts,
+                  clientNonce,
+                },
                 menuIsCurrent,
               )
                 .then(({ id }) => {
-                  if (menuIsCurrent())
-                    router.push({ pathname: "/page", params: { pageId: id, share: "1" } });
+                  if (!menuIsCurrent()) return;
+                  router.push({ pathname: "/page", params: { pageId: id, share: "1" } });
+                  replyPageNonce.current = null;
                 })
-                .catch(() => {
+                .catch((error) => {
+                  if (error instanceof Error && "status" in error && error.status === 409)
+                    replyPageNonce.current = null;
                   if (menuIsCurrent()) Alert.alert(t("Could not create page"));
                 })
                 .finally(() => {

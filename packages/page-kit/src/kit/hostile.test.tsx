@@ -12,18 +12,17 @@ import * as dataviz from "./dataviz.js";
 import * as diagram from "./diagram.js";
 import * as layout from "./layout.js";
 import * as media from "./media.js";
-import { Plot } from "./plot.js";
 import * as text from "./text.js";
 
 const modules = { ...calendar, ...charts, ...controls, ...data, ...dataviz, ...diagram, ...layout };
-const kit = { ...modules, ...media, ...text, Plot };
+const kit = { ...modules, ...media, ...text };
 type Props<K extends PageKitComponentName> = ComponentProps<(typeof kit)[K]>;
 
 // Every list or object prop of the kit, with the fields its items carry. A page's code is
 // written by a model, so any of them can arrive as null, a bare value or half-filled items.
 const SHAPED: { [K in PageKitComponentName]?: { [P in keyof Props<K>]?: readonly string[] } } = {
   Page: { palette: [], sources: [] },
-  Plot: { spec: ["marks", "title", "data"], data: [] },
+  Section: { plot: ["spec", "data"] },
   Metrics: { metrics: ["value", "label", "tone", "detail", "delta", "better", "trend"] },
   Properties: { items: ["label", "value"] },
   Rows: { rows: ["title", "lead", "detail", "meta", "status"] },
@@ -90,7 +89,6 @@ const SHAPED: { [K in PageKitComponentName]?: { [P in keyof Props<K>]?: readonly
 
 // Components whose props are all text, numbers, flags, callbacks or children.
 const PLAIN = new Set<PageKitComponentName>([
-  "Section",
   "Grid",
   "Text",
   "Callout",

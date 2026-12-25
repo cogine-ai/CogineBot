@@ -99,6 +99,8 @@ function row(
     artifactTarget: { botId: "bot" },
     memberGrant: "displayed-grant",
     creatingPage: { current: false },
+    replyPageNonce: { current: null },
+    newClientNonce: vi.fn(() => "copy-intent"),
     createReplyPage: vi.fn(async () => ({ id: "page-1" })),
     router: { push: vi.fn() },
     Alert: { alert: vi.fn() },
@@ -206,6 +208,26 @@ function useFixtureFocusEffect(effect: EffectCallback) {
 }
 
 describe("actual MessageRow callback lifetime", () => {
+  it("reuses the copy request on a retry and rotates it after success", async () => {
+    const { menu, env } = row(false);
+    env.createReplyPage.mockRejectedValueOnce(new Error("Response lost"));
+    const submit = async () => {
+      menu.onMenuAction("page");
+      env.Alert.alert.mock.calls.at(-1)![2][1].onPress();
+      await vi.waitFor(() => expect(env.creatingPage.current).toBe(false));
+    };
+    await submit();
+    expect(env.router.push).not.toHaveBeenCalled();
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(1);
+    expect(env.router.push).toHaveBeenCalledTimes(1);
+    env.createReplyPage.mockRejectedValueOnce(Object.assign(new Error("Changed"), { status: 409 }));
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(2);
+    await submit();
+    expect(env.newClientNonce).toHaveBeenCalledTimes(3);
+  });
+
   it("creates one private Page after confirmation and ignores a stale alert", async () => {
     const value = row(false);
     expect(names(value.menu.menu)).toContain("page");
@@ -217,7 +239,13 @@ describe("actual MessageRow callback lifetime", () => {
     await Promise.resolve();
     expect(value.env.createReplyPage).toHaveBeenCalledTimes(1);
     expect(value.env.createReplyPage).toHaveBeenCalledWith(
-      { botId: "bot", memberGrant: "displayed-grant", messageId: "message", includeCharts: false },
+      {
+        botId: "bot",
+        memberGrant: "displayed-grant",
+        messageId: "message",
+        includeCharts: false,
+        clientNonce: "copy-intent",
+      },
       expect.any(Function),
     );
     expect(value.env.router.push).toHaveBeenCalledWith({

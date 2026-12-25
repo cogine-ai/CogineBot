@@ -677,7 +677,13 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const copyReply = (memberGrant?: string) =>
       request(
         "pages/fromReply",
-        { botId, messageId: reply.id, includeCharts: false, memberGrant },
+        {
+          botId,
+          messageId: reply.id,
+          includeCharts: false,
+          memberGrant,
+          clientNonce: randomUUID(),
+        },
         memberCookie,
         spaceId,
       );

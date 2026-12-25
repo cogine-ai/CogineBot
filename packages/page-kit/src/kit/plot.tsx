@@ -3,8 +3,10 @@ import { buildPlotParts } from "@rakazo/core/plot";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useWords } from "./labels.js";
 
+export type PlotProps = { spec: PlotSpec; data?: unknown[] };
+
 /** Keep the chart responsive inside narrow viewers without scaling down its labels. */
-export function Plot({ spec, data }: { spec: PlotSpec; data?: unknown[] }) {
+export function Plot({ spec, data }: PlotProps) {
   const host = useRef<HTMLDivElement>(null);
   const [legend, setLegend] = useState<PlotParts["swatches"] | null>([]);
   const words = useWords();
@@ -31,7 +33,6 @@ export function Plot({ spec, data }: { spec: PlotSpec; data?: unknown[] }) {
   }, [spec, data]);
   return (
     <div className="rk-plot">
-      {typeof spec?.title === "string" && <strong>{spec.title}</strong>}
       {legend?.length ? (
         <ul className="rk-legend-list">
           {legend.map(({ label, color }) => (

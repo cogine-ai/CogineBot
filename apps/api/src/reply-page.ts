@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import type { Actor } from "@rakazo/contracts";
 import { normalizePageTitle, PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
@@ -23,20 +24,25 @@ type CopyPart = ReplyPageBlock | { kind: "code"; text: string };
 
 // The Page text component applies inline Markdown. Keep code out of that second pass.
 function splitCode(block: ReplyPageBlock): CopyPart[] {
-  if (block.kind !== "text" || !/^(?: {0,3}(?:`{3,}|~{3,})| {4}|\t)/m.test(block.text))
-    return [block];
+  if (block.kind !== "text" || !/(?:`{3,}|~{3,}| {4}|\t)/.test(block.text)) return [block];
   const parts: CopyPart[] = [];
   let start = 0;
   const prose = (end: number) => {
     const text = block.text.slice(start, end).trim();
     if (text) parts.push({ kind: "text", text });
   };
-  for (const node of parseMarkdown(block.text).children) {
-    if (node.type !== "code") continue;
-    const from = node.position?.start.offset;
-    const to = node.position?.end.offset;
+  const pending = parseMarkdown(block.text).children.reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("children" in node) {
+      for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]!);
+    }
+    if (node.type !== "code" || !node.position) continue;
+    const from = node.position.start.offset;
+    const to = node.position.end.offset;
     if (from === undefined || to === undefined) continue;
-    prose(from);
+    // A nested fence starts after its quote or list marker. Drop that prefix too.
+    prose(from - node.position.start.column + 1);
     parts.push({ kind: "code", text: node.value });
     start = to;
   }
@@ -63,9 +69,9 @@ export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
     if (block.kind === "chart") {
       const payload = JSON.stringify({ spec: block.spec, data: block.data });
       const caption = typeof block.spec.title === "string" ? block.spec.title : block.name;
-      // Older viewers can still show the rest of the copy and identify this chart.
+      // Older importers understand Section and older viewers still render its heading.
       content.push(
-        `<Section>{typeof Plot === "function" ? <Plot {...JSON.parse(${literal(payload)})} /> : <strong>{${literal(caption)}}</strong>}</Section>`,
+        `<Section heading={${literal(caption)}} plot={JSON.parse(${literal(payload)})} />`,
       );
       continue;
     }
@@ -96,6 +102,7 @@ export async function createReplyPage(
     memberGrant?: string;
     messageId: string;
     includeCharts: boolean;
+    clientNonce: string;
   },
 ) {
   const target = await resolveChatAction(prisma, actor, input);
@@ -117,18 +124,45 @@ export async function createReplyPage(
     if (blocks.some((block) => block.kind === "chart") !== input.includeCharts)
       throw new ORPCError("CONFLICT", { message: "Confirm the current reply before copying." });
     const version = buildReplyPage(blocks);
-    return tx.page.create({
-      data: {
-        spaceId: actor.spaceId,
-        userId: actor.userId,
-        // A member's private copy must not be attached to another owner's bot.
-        botId: target.kind === "bot" && !target.memberGrant ? target.botId : null,
-        groupId: target.kind === "group" ? target.groupId : null,
-        title: version.title,
-        visibility: "private",
-        versions: { create: { version: 1, ...version } },
-      },
-      select: { id: true },
-    });
+    // The same confirmed operation may be delivered twice after a lost response.
+    // Scope its ID to this reader and reply, and repeat the access checks above on every retry.
+    const id = createHash("sha256")
+      .update(
+        JSON.stringify([
+          actor.spaceId,
+          actor.userId,
+          target.threadId,
+          input.messageId,
+          input.clientNonce,
+        ]),
+      )
+      .digest("hex");
+    const page = {
+      id,
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      // A member's private copy must not be attached to another owner's bot.
+      botId: target.kind === "bot" && !target.memberGrant ? target.botId : null,
+      groupId: target.kind === "group" ? target.groupId : null,
+      title: version.title,
+      visibility: "private",
+    };
+    const inserted = await tx.page.createMany({ data: [page], skipDuplicates: true });
+    if (inserted.count) {
+      await tx.pageVersion.create({ data: { pageId: id, version: 1, ...version } });
+    } else {
+      // Never reopen a changed or published page as a new private snapshot.
+      const sameCopy = await tx.page.findFirst({
+        where: {
+          ...page,
+          currentVersion: 1,
+          shareRevision: 0,
+          versions: { some: { version: 1, source: version.source } },
+        },
+        select: { id: true },
+      });
+      if (!sameCopy) throw new ORPCError("CONFLICT");
+    }
+    return { id };
   });
 }

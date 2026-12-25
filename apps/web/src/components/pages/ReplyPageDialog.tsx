@@ -11,6 +11,7 @@ import {
 import { LoaderCircle } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ArtifactTarget } from "../../lib/artifact-open";
+import { newClientId } from "../../lib/client-id";
 import { usePages } from "../../lib/pages";
 
 export function ReplyPageDialog({
@@ -27,6 +28,7 @@ export function ReplyPageDialog({
   const { t } = useLingui();
   const pages = usePages();
   const [status, setStatus] = useState<"ready" | "saving" | "failed">("ready");
+  const [clientNonce, setClientNonce] = useState(newClientId);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), []);
   const saving = status === "saving";
@@ -38,15 +40,18 @@ export function ReplyPageDialog({
     setStatus("saving");
     try {
       const page = await pages.store.client.pages.fromReply(
-        { ...target, messageId, includeCharts },
+        { ...target, messageId, includeCharts, clientNonce },
         { signal: controller.signal },
       );
       if (controller.signal.aborted || !pages.store.isCurrent()) return;
       pages.store.invalidate();
       onClose();
       pages.open(page.id, true);
-    } catch {
-      if (!controller.signal.aborted) setStatus("failed");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof Error && "code" in error && error.code === "CONFLICT")
+        setClientNonce(newClientId());
+      setStatus("failed");
     } finally {
       request.current = null;
     }

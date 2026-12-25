@@ -11,13 +11,15 @@ import {
 import { ErrorBoundary } from "./boundary.js";
 import { Inline, Link, webUrl } from "./inline.js";
 import { documentLanguage, PageLanguage, wordsFor } from "./labels.js";
+import type { PlotProps } from "./plot.js";
+import { Plot } from "./plot.js";
 import { PageHero, PageMeta, slugify } from "./text.js";
 
 /**
  * Blocks a Section caption describes: it sits under the first of them, like a figure caption,
  * and under the first block when the section has none. Filled in by the kit index.
  */
-export const FIGURES = new Set<unknown>();
+export const FIGURES = new Set<unknown>([Plot]);
 
 // A section or property list placed in a grid sits beside others, so it becomes a bordered card.
 export const InGrid = createContext(false);
@@ -124,6 +126,7 @@ export function Section({
   heading,
   id,
   caption,
+  plot,
   actions,
   collapsible = false,
   defaultOpen = false,
@@ -132,6 +135,7 @@ export function Section({
   heading?: string;
   id?: string;
   caption?: string;
+  plot?: PlotProps;
   actions?: ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
@@ -186,6 +190,7 @@ export function Section({
       </div>
     ) : null;
   const blocks = Children.toArray(children);
+  if (plot?.spec) blocks.unshift(<Plot key="rk-plot" spec={plot.spec} data={plot.data} />);
   if (caption) {
     // Under the first figure it describes; with none, under the first block.
     const figure = blocks.findIndex((child) => isValidElement(child) && FIGURES.has(child.type));

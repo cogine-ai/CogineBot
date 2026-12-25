@@ -1292,7 +1292,12 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
         { kind: "text", text: "End of report" },
       ]);
       const target = f.group ? { groupId: f.group.id } : { botId: f.bot.id };
-      const input = { ...target, messageId: reply.id, includeCharts: true };
+      const input = {
+        ...target,
+        messageId: reply.id,
+        includeCharts: true,
+        clientNonce: randomUUID(),
+      };
       const copy = (patch = {}) =>
         f.tenant(() => createReplyPage(client(), f.actor, { ...input, ...patch }));
       await expect(copy({ messageId: user.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -1306,12 +1311,16 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
             botId: other.bot.id,
             messageId: reply.id,
             includeCharts: true,
+            clientNonce: input.clientNonce,
           }),
         ),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       const where = { spaceId: f.actor.spaceId };
       expect(await db.page.count({ where })).toBe(0);
-      const { id } = await copy();
+      const [{ id }, retry] = await Promise.all([copy(), copy()]);
+      expect(retry.id).toBe(id);
+      expect(await copy()).toEqual({ id });
+      expect(await db.page.count({ where })).toBe(1);
       const saved = await db.page.findUniqueOrThrow({ where: { id }, include: { versions: true } });
       expect(saved).toMatchObject({
         userId: f.actor.userId,
@@ -1324,9 +1333,12 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
         ...target,
       });
       expect(saved.versions).toHaveLength(1);
-      expect(saved.versions[0]!.source).toContain("<Plot");
+      expect(saved.versions[0]!.source).toContain("plot={");
       expect(saved.versions[0]!.source).toContain("End of report");
       expect(saved.versions[0]!.source).not.toMatch(/draft|Private question/);
+      await db.page.update({ where: { id }, data: { title: "Edited" } });
+      await expect(copy()).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await copy({ clientNonce: randomUUID() })).id).not.toBe(id);
       expect(await db.message.count({ where: { threadId: f.thread.id } })).toBe(2);
       expect(await db.run.count({ where })).toBe(1);
     },
@@ -1350,6 +1362,7 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
           botId: f.bot.id,
           messageId: row.id,
           includeCharts: false,
+          clientNonce: randomUUID(),
         }),
       ),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
