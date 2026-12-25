@@ -19,6 +19,8 @@ import {
 import { ErrorBoundary, ErrorPanel, ErrorTitle } from "./kit/boundary.js";
 import { helpers, kit } from "./kit/index.js";
 import { PageLanguage } from "./kit/labels.js";
+import type { PlotProps } from "./kit/plot.js";
+import { Plot } from "./kit/plot.js";
 import { PAGE_STYLES } from "./kit/styles.js";
 import { isPageComponent, type PageComponent } from "./page-component.js";
 
@@ -29,7 +31,7 @@ type PageFactory = (exports: { default?: unknown }, ...globals: unknown[]) => vo
 
 declare global {
   interface Window {
-    RakazoPage?: { mount: (boot: PageBoot) => void };
+    RakazoPage?: { mount: typeof mount; mountChart: typeof mountChart };
     __coginePageReportDraw?: (drawn: boolean) => void;
     __rakazoPageFactory?: PageFactory;
   }
@@ -160,4 +162,16 @@ const style = document.createElement("style");
 style.textContent = PAGE_STYLES;
 document.head.append(style);
 
-window.RakazoPage = { mount };
+/** Chat carries only a declarative plot. Never send message content through the page compiler. */
+function mountChart({ spec, data, theme, lang, errorTitle }: PlotProps & Omit<PageBoot, "code">) {
+  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  const root = document.getElementById("root");
+  if (!root) return;
+  createRoot(root).render(
+    <PageLanguage.Provider value={lang}>
+      <Plot spec={spec} data={data} viewer={{ errorTitle }} />
+    </PageLanguage.Provider>,
+  );
+}
+
+window.RakazoPage = { mount, mountChart };

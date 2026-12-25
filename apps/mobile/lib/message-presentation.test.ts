@@ -14,6 +14,25 @@ import {
 } from "./message-presentation";
 
 describe("mobile message presentation", () => {
+  it("keeps live charts between their own text segments and out of the placeholder bubble", () => {
+    const chart = {
+      kind: "chart",
+      name: "Revenue",
+      spec: { marks: [{ type: "barY", options: { x: "month", y: "amount" } }] },
+      data: [{ month: "May", amount: 12 }],
+    } satisfies MessageBlock;
+    const before = { kind: "text", text: "Monthly results" } satisfies MessageBlock;
+    const after = { kind: "text", text: "Source: ledger" } satisfies MessageBlock;
+    expect(hasVisibleMessagePresentation([chart])).toBe(true);
+    expect(messagePresentationSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
+    expect(messagePresentationSegments([before, chart, after, chart])).toEqual([
+      { kind: "content", blocks: [before] },
+      { kind: "chart", block: chart },
+      { kind: "content", blocks: [after] },
+      { kind: "chart", block: chart },
+    ]);
+  });
+
   it("centers handoffs, inter-agent messages, and channel mirrors", () => {
     const blocks = [
       { kind: "handoff", fromBotId: "a", toBotId: "b", text: "Go" },

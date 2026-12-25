@@ -38,6 +38,7 @@ import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
+import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
@@ -681,6 +682,15 @@ function MessageBubbleContent({
           <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
         ))}
         {historyCards}
+        {message.blocks.map((block, index) =>
+          block.kind === "chart" ? (
+            <ChartCard
+              key={`${message.id}-chart-${index}`}
+              block={block}
+              actionProps={actionProps}
+            />
+          ) : null,
+        )}
         {attachments.map((attachment, index) =>
           attachment.kind === "image" ? (
             attachment.artifactId && isInlineImageMimeType(attachment.mimeType) ? (
@@ -818,13 +828,21 @@ function MessageBubbleContent({
   );
   return (
     <View style={{ gap: 8, width: "100%" }}>
-      {segments.map((segment, index) => (
-        <MessageTextCard
-          key={`${message.id}-content-${index}`}
-          message={{ ...message, blocks: segment.blocks }}
-          actionProps={actionProps}
-        />
-      ))}
+      {segments.map((segment, index) =>
+        segment.kind === "chart" ? (
+          <ChartCard
+            key={`${message.id}-chart-${index}`}
+            block={segment.block}
+            actionProps={actionProps}
+          />
+        ) : (
+          <MessageTextCard
+            key={`${message.id}-content-${index}`}
+            message={{ ...message, blocks: segment.blocks }}
+            actionProps={actionProps}
+          />
+        ),
+      )}
       {pageBlocks.map((block) => (
         <PageCard key={`${block.pageId}:${block.version}`} block={block} messageId={message.id} />
       ))}

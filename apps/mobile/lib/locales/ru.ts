@@ -1,4 +1,7 @@
 export const RU_MESSAGES: Record<string, string> = {
+  Chart: "Диаграмма",
+  "Expand chart {title}": "Развернуть диаграмму «{title}»",
+  "Could not display chart": "Не удалось отобразить диаграмму",
   "Could not check teaching status": "Не удалось проверить статус записи",
   "Input not confirmed. Check the screen.": "Ввод не подтверждён. Проверьте экран.",
   Recording: "Запись",

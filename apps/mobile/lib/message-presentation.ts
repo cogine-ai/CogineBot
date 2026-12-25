@@ -13,10 +13,9 @@ export function isCenteredAgentEvent(blocks: readonly MessageBlock[]): boolean {
   );
 }
 
-export type MessagePresentationSegment = {
-  kind: "content";
-  blocks: MessageBlock[];
-};
+export type MessagePresentationSegment =
+  | { kind: "content"; blocks: MessageBlock[] }
+  | { kind: "chart"; block: Extract<MessageBlock, { kind: "chart" }> };
 
 /** Blocks the thread draws as their own native card instead of inside the text bubble. */
 function isCardBlock(block: MessageBlock): boolean {
@@ -36,7 +35,14 @@ export function messagePresentationSegments(
   const content = messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
     (block) => !isCardBlock(block) && !isToolActivityBlock(block),
   );
-  return content.length > 0 ? [{ kind: "content", blocks: content }] : [];
+  const segments: MessagePresentationSegment[] = [];
+  for (const block of content) {
+    const last = segments.at(-1);
+    if (block.kind === "chart") segments.push({ kind: "chart", block });
+    else if (last?.kind === "content") last.blocks.push(block);
+    else segments.push({ kind: "content", blocks: [block] });
+  }
+  return segments;
 }
 
 export function hasVisibleMessagePresentation(blocks: readonly MessageBlock[]): boolean {

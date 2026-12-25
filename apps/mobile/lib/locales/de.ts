@@ -1,4 +1,7 @@
 export const DE_MESSAGES: Record<string, string> = {
+  Chart: "Diagramm",
+  "Expand chart {title}": "Diagramm „{title}“ vergrößern",
+  "Could not display chart": "Diagramm konnte nicht angezeigt werden",
   "Could not check teaching status": "Der Aufnahmestatus konnte nicht geprüft werden",
   "Input not confirmed. Check the screen.": "Eingabe unbestätigt. Bildschirm prüfen.",
   Recording: "Aufnahme",
