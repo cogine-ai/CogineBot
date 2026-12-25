@@ -1676,6 +1676,22 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Resume import": "继续导入",
   "Retry package settings": "重试包设置",
   "Review import": "查看导入",
+  "Shared skills": "共享技能",
+  "My skills": "我的技能",
+  "New skill": "新建技能",
+  "No skills yet": "暂无技能",
+  "Built-in": "内置",
+  Plugin: "插件",
+  "Could not load skill": "无法加载技能",
+  "Could not delete skill": "无法删除技能",
+  "A skill with this name already exists.": "已有同名技能。",
+  "This skill changed. Copy your edits before reopening it.":
+    "技能已更新。请先复制修改内容，再重新打开。",
+  "Discard skill changes?": "放弃对技能的更改？",
+  "Discard changes": "放弃更改",
+  "Delete skill": "删除技能",
+  "Your Bots in this Space will no longer be able to use this skill.":
+    "删除后，你在此空间中的 Bot 将无法再使用这项技能。",
   "Search shared skills": "搜索共享技能",
   "Selected skills: {count}": "已选技能：{count}",
   "Share cache is full. Try again after older exports expire.":

@@ -1737,6 +1737,22 @@ export const RU_MESSAGES: Record<string, string> = {
   "Resume import": "Продолжить импорт",
   "Retry package settings": "Повторить загрузку настроек пакета",
   "Review import": "Проверить импорт",
+  "Shared skills": "Общие навыки",
+  "My skills": "Мои навыки",
+  "New skill": "Новый навык",
+  "No skills yet": "Пока нет навыков",
+  "Built-in": "Встроенные",
+  Plugin: "Плагин",
+  "Could not load skill": "Не удалось загрузить навык",
+  "Could not delete skill": "Не удалось удалить навык",
+  "A skill with this name already exists.": "Навык с таким именем уже существует.",
+  "This skill changed. Copy your edits before reopening it.":
+    "Навык изменился. Скопируйте правки, прежде чем открыть его заново.",
+  "Discard skill changes?": "Отменить изменения навыка?",
+  "Discard changes": "Отменить изменения",
+  "Delete skill": "Удалить навык",
+  "Your Bots in this Space will no longer be able to use this skill.":
+    "Ваши боты в этом пространстве больше не смогут использовать этот навык.",
   "Search shared skills": "Поиск общих навыков",
   "Selected skills: {count}": "Выбрано навыков: {count}",
   "Share cache is full. Try again after older exports expire.":

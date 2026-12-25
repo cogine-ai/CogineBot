@@ -1751,6 +1751,22 @@ export const DE_MESSAGES: Record<string, string> = {
   "Resume import": "Import fortsetzen",
   "Retry package settings": "Paketeinstellungen erneut laden",
   "Review import": "Import prüfen",
+  "Shared skills": "Geteilte Skills",
+  "My skills": "Meine Skills",
+  "New skill": "Neuer Skill",
+  "No skills yet": "Noch keine Skills",
+  "Built-in": "Integriert",
+  Plugin: "Plugin",
+  "Could not load skill": "Skill konnte nicht geladen werden",
+  "Could not delete skill": "Skill konnte nicht gelöscht werden",
+  "A skill with this name already exists.": "Ein Skill mit diesem Namen ist bereits vorhanden.",
+  "This skill changed. Copy your edits before reopening it.":
+    "Der Skill wurde geändert. Kopiere deine Änderungen, bevor du ihn erneut öffnest.",
+  "Discard skill changes?": "Änderungen am Skill verwerfen?",
+  "Discard changes": "Änderungen verwerfen",
+  "Delete skill": "Skill löschen",
+  "Your Bots in this Space will no longer be able to use this skill.":
+    "Deine Bots in diesem Space können diesen Skill dann nicht mehr nutzen.",
   "Search shared skills": "Geteilte Skills suchen",
   "Selected skills: {count}": "Ausgewählte Skills: {count}",
   "Share cache is full. Try again after older exports expire.":

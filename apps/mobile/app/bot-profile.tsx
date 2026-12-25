@@ -378,6 +378,17 @@ function Profile({
               }}
             />
           ) : null}
+          {!readOnly && !member && bot.spaceId ? (
+            <SettingsRow
+              accessibilityRole="button"
+              title={t("Shared skills")}
+              chevron="right"
+              onPress={() => {
+                if (current())
+                  router.push({ pathname: "/shared-skills", params: { spaceId: bot.spaceId } });
+              }}
+            />
+          ) : null}
           {!readOnly && !member ? (
             <SettingsRow
               accessibilityRole="button"

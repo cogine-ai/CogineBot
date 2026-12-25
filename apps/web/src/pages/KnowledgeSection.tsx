@@ -407,7 +407,11 @@ function AgentSkills({
       if (creating) {
         await rpc.agentSkills.create({ content: draft });
       } else if (open) {
-        await rpc.agentSkills.update({ skillId: open.id, content: draft });
+        await rpc.agentSkills.update({
+          skillId: open.id,
+          content: draft,
+          expectedUpdatedAt: open.updatedAt,
+        });
       }
       if (!scopeCurrent()) return;
       setOpen(null);
@@ -436,7 +440,7 @@ function AgentSkills({
     setBusy(true);
     setError(null);
     try {
-      await rpc.agentSkills.remove({ skillId });
+      await rpc.agentSkills.remove({ skillId, expectedUpdatedAt: skill.updatedAt });
       if (!scopeCurrent()) return;
       if (open?.id === skillId) {
         setOpen(null);

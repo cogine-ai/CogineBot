@@ -11,6 +11,7 @@ import { resetI18nForTests } from "./i18n";
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   alert: vi.fn(),
+  push: vi.fn(),
   params: { spaceId: "space-b", name: "Research" },
   selectedSpace: "space-a",
   sessionGeneration: 0,
@@ -41,7 +42,7 @@ vi.mock("./session", () => ({
 }));
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: state.push }),
 }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/menu-picker", () => ({ MenuPicker: () => null }));
@@ -174,6 +175,15 @@ function button(label: string) {
   expect(control, `${label} action`).toBeDefined();
   return control!;
 }
+
+it("targets shared skills at the opened Space even while another Space is selected", async () => {
+  await render();
+  await act(async () => button("Shared skills").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/shared-skills",
+    params: { spaceId: "space-b" },
+  });
+});
 
 it("loads people, invitations and memory for the Space opened in native settings", async () => {
   await render();

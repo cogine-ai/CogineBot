@@ -40,6 +40,7 @@ it("disables skill rows while a completed save is refreshing the catalog", async
     name: "greeting",
     description: "Greet politely",
     content: "Hello",
+    updatedAt: "2026-10-21T00:00:00.000Z",
   };
   let finishRefresh!: (value: (typeof skill)[]) => void;
   const refresh = new Promise<(typeof skill)[]>((resolve) => {
@@ -72,7 +73,28 @@ it("disables skill rows while a completed save is refreshing the catalog", async
     await act(async () => finishRefresh([skill]));
     expect(button("greeting").disabled).toBe(false);
     await act(async () => button("greeting").click());
-    expect(container.querySelector("textarea")?.value).toBe("Hello");
+    const field = container.querySelector("textarea")!;
+    expect(field.value).toBe("Hello");
+    const update = vi.fn().mockRejectedValue(new Error("Changed"));
+    const remove = vi.fn().mockRejectedValue(new Error("Changed"));
+    Object.assign(api, { update, remove });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        "Edited",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Save").click());
+    expect(update).toHaveBeenCalledWith({
+      skillId: skill.id,
+      content: "Edited",
+      expectedUpdatedAt: skill.updatedAt,
+    });
+    expect(container.querySelector("textarea")?.value).toBe("Edited");
+    await act(async () => button("Delete").click());
+    await act(async () => button("Confirm delete").click());
+    expect(remove).toHaveBeenCalledWith({ skillId: skill.id, expectedUpdatedAt: skill.updatedAt });
   } finally {
     await act(async () => {
       finishRefresh([skill]);

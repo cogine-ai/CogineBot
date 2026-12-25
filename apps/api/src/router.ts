@@ -916,7 +916,7 @@ export function createRouter(deps: RouterDeps) {
         agentSkills.update(context.actor, input),
       ),
       remove: authed.agentSkills.remove.handler(async ({ context, input }) =>
-        agentSkills.remove(context.actor, input.skillId),
+        agentSkills.remove(context.actor, input.skillId, input.expectedUpdatedAt),
       ),
     },
     transfer: {

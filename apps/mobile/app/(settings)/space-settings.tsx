@@ -240,6 +240,15 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
               }}
             />
             <SettingsRow
+              title={t("Shared skills")}
+              chevron="right"
+              accessibilityRole="button"
+              onPress={() => {
+                if (settings.isCurrent())
+                  router.push({ pathname: "/shared-skills", params: { spaceId } });
+              }}
+            />
+            <SettingsRow
               title={t("Voice")}
               chevron="right"
               onPress={() => {

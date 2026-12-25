@@ -251,6 +251,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("opens shared skills for the bot's Space and hides management in archived profiles", async () => {
+  await render();
+  await act(async () => button("Shared skills").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/shared-skills",
+    params: { spaceId: bot.spaceId },
+  });
+  state.params.readOnly = "1";
+  await render();
+  expect(container.textContent).not.toContain("Shared skills");
+});
+
 it("shows identity and description, hides empty Routines and opens native destinations", async () => {
   await render();
   expect(container.textContent).toContain("Collect useful references");
