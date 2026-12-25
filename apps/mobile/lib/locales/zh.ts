@@ -15,8 +15,9 @@ export const ZH_MESSAGES: Record<string, string> = {
     "过去 24 小时，我运行了 {total} 次，其中 {failed} 次失败。建议先查看最近一次失败的原因再重试。",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。",
-  "I used {actual} tokens in the last 24 hours, up from {usual} per active day.":
-    "过去 24 小时我用了 {actual} 个 Token，之前每个活跃日平均用 {usual} 个。",
+  "Token usage": "Token 用量",
+  "Last 24 hours": "近 24 小时",
+  "Avg. per active day": "此前活跃日均",
   "This prompt is no longer awaiting an answer": "这个问题已无需回答",
   "Bot workbench": "Bot 工作台",
   "Waiting for you": "等你处理",

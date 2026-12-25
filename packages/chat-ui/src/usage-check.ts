@@ -15,7 +15,9 @@ type Labels = {
   missing: (count: string) => string;
   failures: (failed: string, total: string) => string;
   slow: (slow: string, total: string) => string;
-  spike: (actual: string, usual: string) => string;
+  spike: string;
+  recent: string;
+  baseline: string;
 };
 
 function duration(ms: number, locale: string) {
@@ -44,31 +46,54 @@ export function usageCheckView(check: UsageCheck, locale: string, labels: Labels
       ? labels.failures(number(check.recentFailed), number(check.recentRuns))
       : check.alert === "slow"
         ? labels.slow(number(check.recentSlow), number(check.recentReplies))
-        : check.alert === "tokens" && check.recentTokens !== null && check.typicalTokens !== null
-          ? labels.spike(number(check.recentTokens), number(check.typicalTokens))
-          : undefined;
-  const rows: { label: string; value: string }[] = [];
+        : undefined;
+  // Compare only the two measured periods. Missing totals cannot establish a trend.
+  const { recentTokens, typicalTokens } = check;
+  const comparison =
+    check.alert === "tokens" &&
+    !check.missingTokens &&
+    typicalTokens !== null &&
+    typicalTokens > 0 &&
+    recentTokens !== null &&
+    recentTokens > typicalTokens
+      ? {
+          title: labels.spike,
+          multiple: `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(recentTokens / typicalTokens)}×`,
+          bars: [
+            { label: labels.recent, value: number(recentTokens), fraction: 1 },
+            {
+              label: labels.baseline,
+              value: number(typicalTokens),
+              fraction: typicalTokens / recentTokens,
+            },
+          ],
+        }
+      : undefined;
+  const rows: { key: "routine" | "first" | "queue" | "longest"; label: string; value: string }[] =
+    [];
   if (check.routineTokens !== null)
-    rows.push({ label: labels.routine, value: number(check.routineTokens) });
-  for (const [label, ms] of [
-    [labels.first, check.firstReplyMs],
-    [labels.queue, check.queueMs],
-    [labels.longest, check.longestMs],
+    rows.push({ key: "routine", label: labels.routine, value: number(check.routineTokens) });
+  for (const [key, ms] of [
+    ["first", check.firstReplyMs],
+    ["queue", check.queueMs],
+    ["longest", check.longestMs],
   ] as const) {
-    if (ms !== null) rows.push({ label, value: duration(ms, locale) });
+    if (ms !== null) rows.push({ key, label: labels[key], value: duration(ms, locale) });
   }
   return {
     title: labels.title,
     period: labels.period,
     empty: !check.runs && check.tokens === null && !check.missingTokens ? labels.empty : undefined,
     notice,
+    comparison,
     stats: [
       {
+        key: "tokens",
         label: labels.tokens,
         value: check.tokens === null ? labels.unknown : number(check.tokens),
       },
-      { label: labels.runs, value: number(check.runs) },
-      { label: labels.failed, value: number(check.failed) },
+      { key: "runs", label: labels.runs, value: number(check.runs) },
+      { key: "failed", label: labels.failed, value: number(check.failed) },
     ],
     rows,
     missing: check.missingTokens ? labels.missing(number(check.missingTokens)) : undefined,

@@ -15,8 +15,9 @@ export const DE_MESSAGES: Record<string, string> = {
     "In den letzten 24 Stunden sind {failed} von {total} Ausführungen fehlgeschlagen. Prüfe vor einem neuen Versuch den letzten Fehler.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "In den letzten 24 Stunden dauerten {slow} von {total} ersten Antworten mindestens 30 Sekunden. Prüfe die Wartezeit.",
-  "I used {actual} tokens in the last 24 hours, up from {usual} per active day.":
-    "In den letzten 24 Stunden habe ich {actual} Token verbraucht. Zuvor waren es im Schnitt {usual} pro aktivem Tag.",
+  "Token usage": "Tokenverbrauch",
+  "Last 24 hours": "Letzte 24 Stunden",
+  "Avg. per active day": "Ø pro aktivem Tag",
   "This prompt is no longer awaiting an answer": "Diese Frage erfordert keine Antwort mehr",
   "Bot workbench": "Bot-Arbeitsbereich",
   "Waiting for you": "Wartet auf dich",

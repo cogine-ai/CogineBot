@@ -8610,5 +8610,13 @@ msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 se
 msgstr "Son 24 saatte {total} ilk yanıtın {slow} tanesi en az 30 saniye sürdü. Kuyrukta bekleme süresini kontrol edin."
 
 #: src/components/UsageCheckCard.tsx
-msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
-msgstr "Son 24 saatte {actual} token kullandım. Önceki aktif günlerin ortalaması {usual} idi."
+msgid "Token usage"
+msgstr "Token kullanımı"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "Son 24 saat"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "Aktif gün ortalaması"

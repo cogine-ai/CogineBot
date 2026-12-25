@@ -8666,5 +8666,13 @@ msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 se
 msgstr "In den letzten 24 Stunden dauerten {slow} von {total} ersten Antworten mindestens 30 Sekunden. Prüfe die Wartezeit."
 
 #: src/components/UsageCheckCard.tsx
-msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
-msgstr "In den letzten 24 Stunden habe ich {actual} Token verbraucht. Zuvor waren es im Schnitt {usual} pro aktivem Tag."
+msgid "Token usage"
+msgstr "Tokenverbrauch"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "Letzte 24 Stunden"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "Ø pro aktivem Tag"

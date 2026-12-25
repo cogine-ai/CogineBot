@@ -15,8 +15,9 @@ export const RU_MESSAGES: Record<string, string> = {
     "За 24 часа запусков с ошибкой — {failed} из {total}. Перед повтором проверьте последнюю ошибку.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "За 24 часа ожидание первого ответа заняло не менее 30 секунд в {slow} случаях из {total}. Проверьте время в очереди.",
-  "I used {actual} tokens in the last 24 hours, up from {usual} per active day.":
-    "За последние 24 часа я использовал {actual} токенов. В среднем за активный день раньше уходило {usual}.",
+  "Token usage": "Расход токенов",
+  "Last 24 hours": "За 24 часа",
+  "Avg. per active day": "В среднем за активный день",
   "This prompt is no longer awaiting an answer": "Ответ на этот вопрос больше не требуется",
   "Bot workbench": "Работа ботов",
   "Waiting for you": "Ждут вас",

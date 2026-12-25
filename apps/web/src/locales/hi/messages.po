@@ -8610,5 +8610,13 @@ msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 se
 msgstr "पिछले 24 घंटों में {total} में से {slow} पहले जवाबों में कम से कम 30 सेकंड लगे। कतार में प्रतीक्षा का समय जाँचें।"
 
 #: src/components/UsageCheckCard.tsx
-msgid "I used {actual} tokens in the last 24 hours, up from {usual} per active day."
-msgstr "पिछले 24 घंटों में मैंने {actual} टोकन इस्तेमाल किए। पहले हर सक्रिय दिन का औसत {usual} था।"
+msgid "Token usage"
+msgstr "टोकन उपयोग"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "पिछले 24 घंटे"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "प्रति सक्रिय दिन औसत"
