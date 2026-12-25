@@ -760,6 +760,112 @@ function fixture({
   };
 }
 
+describe("private routine suggestions", () => {
+  it.each(["eligible", "ineligible", "concurrent", "write-first", "steered", "original"] as const)(
+    "passes a turn-local draft tool without authorizing a schedule (%s)",
+    async (scenario) => {
+      const eligible = scenario !== "ineligible";
+      const prompt = "Summarize last week's paid orders.";
+      const f = fixture({
+        builtin: true,
+        name: "suggest_routine",
+        prompt,
+        steering: [
+          {
+            id: "steer-owner",
+            messageId: scenario === "original" ? "report" : "replacement",
+            text: "Change the request",
+            ownerInput: true,
+            blocks: [{ kind: "text", text: "Change the request" }],
+          },
+        ],
+      });
+      Object.assign(f.runRecord, {
+        origin: "human",
+        receivedOutsideMessage: false,
+        sourceMessageId: "report",
+      });
+      const ownedBot = { ...(await f.prisma.bot.findUniqueOrThrow()), userId: f.runRecord.userId };
+      f.prisma.bot.findUniqueOrThrow.mockResolvedValue(ownedBot);
+      Object.assign(f.prisma.thread, {
+        findFirst: vi.fn(async () => (eligible ? { id: f.runRecord.threadId } : null)),
+      });
+      f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+        id: f.runRecord.threadId,
+        groupId: null,
+        botId: f.runRecord.botId,
+        userId: f.runRecord.userId,
+      }));
+      f.prisma.message.findUnique.mockResolvedValue({
+        role: "user",
+        authorUserId: f.runRecord.userId,
+        blocks: [{ kind: "text", text: prompt }],
+        steeringMessages: [],
+      });
+      const args = { name: "Sales", prompt, frequency: "weekly", time: "09:00" };
+      f.setCalls(eligible ? [{ args, executionId: "suggestion" }] : []);
+      let simultaneousWrite: unknown;
+      if (scenario === "steered" || scenario === "original") {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          f.results.push(await request.executeTool!("suggest_routine", args, "draft"));
+          await request.claimSteering?.([]);
+          if (scenario === "steered") {
+            const later = await request.executeTool!("suggest_routine", args, "stale");
+            expect(later).toMatchObject({ error: expect.any(String) });
+          }
+          yield { type: "done", text: "Updated answer." };
+        });
+      }
+      const concurrent = scenario === "concurrent" || scenario === "write-first";
+      if (concurrent) {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          const suggest = () => request.executeTool!("suggest_routine", args, "draft");
+          const schedule = () =>
+            request.executeTool!(
+              "schedule_create",
+              { name: args.name, prompt: args.prompt, timing: { cron: "0 9 * * 1" } },
+              "write",
+            );
+          const writeFirst = scenario === "write-first";
+          const pair = await Promise.all(
+            writeFirst ? [schedule(), suggest()] : [suggest(), schedule()],
+          );
+          f.results.push(pair[writeFirst ? 1 : 0]);
+          simultaneousWrite = pair[writeFirst ? 0 : 1];
+          yield { type: "done", text: "142 orders." };
+        });
+      }
+      await f.run();
+      const request = f.runtimeRun.mock.calls[0]![0];
+      expect(request.tools.some((tool) => tool.name === "suggest_routine")).toBe(eligible);
+      expect(request.prompt.includes("suggest_routine")).toBe(eligible);
+      expect(request.instructions).not.toContain("suggest_routine");
+      if (concurrent)
+        expect(simultaneousWrite).toMatchObject({
+          error: expect.stringContaining("reviewed and saved"),
+        });
+      if (scenario === "steered") {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed" }),
+        );
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      } else if (eligible) {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed", routineOffer: args }),
+        );
+      } else
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("attaching T3 session files", () => {
   const t3ReadRoute = {
     connectorId: "mcp",
@@ -13187,6 +13293,159 @@ describe("browser_screenshot executor hardening", () => {
       expect(writeFile).toHaveBeenCalledOnce();
     } finally {
       checkpointSpy.mockRestore();
+    }
+  });
+});
+
+describe("GitHub companion read-only URLs and unattended same-thread toolResultId reads", () => {
+  it("allows direct and 302-redirected raw/patch-diff reads for an owner-named GitHub repository while gating other repositories", async () => {
+    const startPrDiff = "https://github.com/acme-org/code-metrics/pull/1.diff";
+    const redirectedDiff =
+      "https://patch-diff.githubusercontent.com/raw/acme-org/code-metrics/pull/1.diff";
+    const rawCiYaml =
+      "https://raw.githubusercontent.com/acme-org/code-metrics/main/.github/workflows/ci.yml";
+    const unrelatedRepoRaw =
+      "https://raw.githubusercontent.com/other-owner/other-repo/main/README.md";
+    const requested: string[] = [];
+
+    const f = fixture({
+      name: "web_fetch",
+      builtin: true,
+      prompt: "Diagnose CI failure on https://github.com/acme-org/code-metrics PR #1",
+      webProvider: new KeylessHttpWebProvider({
+        resolveHostname: async () => [{ address: "203.0.113.10", family: 4 }],
+        fetch: async (input) => {
+          const url = String(input);
+          requested.push(url);
+          if (url === startPrDiff) {
+            return new Response(null, { status: 302, headers: { location: redirectedDiff } });
+          }
+          return new Response(`content of ${url}`, {
+            headers: { "content-type": "text/plain" },
+          });
+        },
+      }),
+    });
+
+    const sourceMessage = {
+      threadId: f.runRecord.threadId,
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [
+        {
+          kind: "text",
+          text: "Diagnose CI failure on https://github.com/acme-org/code-metrics PR #1",
+        },
+      ],
+      steeringMessages: [],
+    };
+    Object.assign(f.runRecord, { origin: "human", sourceMessageId: "owner-gh-message" });
+    f.prisma.message.findUnique.mockResolvedValue(sourceMessage);
+    f.prisma.run.findFirst.mockResolvedValue({
+      id: f.runRecord.id,
+      bot: { notifyOnFinish: true },
+      thread: { groupId: null },
+      origin: "human",
+      trigger: "user",
+      sourceMessage,
+    } as never);
+
+    // 1. 302 redirect from github.com/<owner>/<repo>/pull/1.diff -> patch-diff.githubusercontent.com succeeds cleanly.
+    // 2. Direct fetch to raw.githubusercontent.com/<owner>/<repo>/... succeeds cleanly.
+    // 3. Fetch to a different owner/repo on raw.githubusercontent.com pauses for website approval.
+    f.setCalls([
+      { args: { url: startPrDiff }, executionId: "gh-diff" },
+      { args: { url: rawCiYaml }, executionId: "gh-raw" },
+      { args: { url: unrelatedRepoRaw }, executionId: "gh-other-repo" },
+    ]);
+    await f.run();
+    expect(requested).toEqual([startPrDiff, redirectedDiff, rawCiYaml]);
+    expect(f.results[0]).toMatchObject({
+      url: redirectedDiff,
+      text: expect.stringContaining(redirectedDiff),
+    });
+    expect(f.results[1]).toMatchObject({
+      url: rawCiYaml,
+      text: expect.stringContaining(rawCiYaml),
+    });
+    expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    expect(f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0]).toMatchObject({
+      kind: "ask",
+      approvalReason: "new_website",
+      site: "raw.githubusercontent.com",
+      detail: `url: ${unrelatedRepoRaw}`,
+    });
+  });
+
+  it("allows unattended signal_pool runs to page same-thread toolResultId outputs without pausing, while still gating message reads", async () => {
+    const readHistorySpy = vi.spyOn(DbModule, "readHistory").mockResolvedValue({
+      messages: [],
+      runs: [],
+      nextRead: null,
+      toolResult: {
+        name: "t3_thread_read",
+        executionId: "t3-call-1",
+        text: JSON.stringify({ status: "running", items: ["clippy check"] }),
+        viewHash: "0".repeat(64),
+        textOffset: 0,
+        totalLength: 45,
+        hasMore: false,
+        storageTruncated: false,
+      },
+    } as never);
+
+    try {
+      const f = fixture({
+        name: "read_history",
+        builtin: true,
+        trigger: "signal_pool",
+      });
+
+      // 1. Same-thread toolResultId read executes unattended without pausing.
+      // 2. Combining threadId with toolResultId is rejected by schema validation.
+      // 3. Message history reads (cross-thread or same-thread messageId) still pause in signal_pool.
+      f.setCalls([
+        { args: { toolResultId: "stored-t3-page-1" }, executionId: "same-thread-read" },
+        {
+          args: { threadId: "other-thread-99", toolResultId: "stored-t3-page-1" },
+          executionId: "invalid-cross-thread-tool-result",
+        },
+        {
+          args: { threadId: "other-thread-99", messageId: "other-msg-1" },
+          executionId: "cross-thread-message-read",
+        },
+      ]);
+      await f.run();
+      expect(readHistorySpy).toHaveBeenCalledOnce();
+      expect(f.results[0]).toMatchObject({
+        toolResult: expect.objectContaining({
+          name: "t3_thread_read",
+          executionId: "t3-call-1",
+        }),
+      });
+      expect(f.results[1]).toEqual({
+        error: expect.stringContaining("remove message fields"),
+      });
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0]).toMatchObject({
+        kind: "ask",
+        detail: expect.stringContaining(
+          "This action needs confirmation when run in the background.",
+        ),
+      });
+
+      // 4. Same-thread messageId read without toolResultId also still pauses in signal_pool.
+      const fMessageRead = fixture({
+        name: "read_history",
+        builtin: true,
+        trigger: "signal_pool",
+      });
+      fMessageRead.setCalls([{ args: { messageId: "same-msg-1" }, executionId: "same-msg-read" }]);
+      await fMessageRead.run();
+      expect(fMessageRead.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(readHistorySpy).toHaveBeenCalledOnce();
+    } finally {
+      readHistorySpy.mockRestore();
     }
   });
 });

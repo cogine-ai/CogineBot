@@ -22,6 +22,7 @@ type Props<K extends PageKitComponentName> = ComponentProps<(typeof kit)[K]>;
 // written by a model, so any of them can arrive as null, a bare value or half-filled items.
 const SHAPED: { [K in PageKitComponentName]?: { [P in keyof Props<K>]?: readonly string[] } } = {
   Page: { palette: [], sources: [] },
+  Section: { plot: ["spec", "data"] },
   Metrics: { metrics: ["value", "label", "tone", "detail", "delta", "better", "trend"] },
   Properties: { items: ["label", "value"] },
   Rows: { rows: ["title", "lead", "detail", "meta", "status"] },
@@ -88,7 +89,6 @@ const SHAPED: { [K in PageKitComponentName]?: { [P in keyof Props<K>]?: readonly
 
 // Components whose props are all text, numbers, flags, callbacks or children.
 const PLAIN = new Set<PageKitComponentName>([
-  "Section",
   "Grid",
   "Text",
   "Callout",

@@ -80,6 +80,7 @@ const COMING_SOON = [
 type RoutineDateTimeDraft = { value: string; timezone: string };
 
 export type RoutineDraftState = {
+  offerMessageId?: string;
   nativeTriggers: NativeRoutineTriggerDraft[];
   nativeTriggersDirty: boolean;
   name: string;
@@ -347,7 +348,7 @@ export function RoutineEditor({
     draft.githubEnabled ||
     Boolean(draft.messageProvider) ||
     draft.nativeTriggers.length > 0;
-  const canTest = Boolean(editing) && !saving && !running;
+
   const timing = liveTiming ?? editing;
   const active = draft.activeDirty ? draft.active : (timing?.active ?? draft.active);
   const needsOneShotArm =
@@ -447,14 +448,16 @@ export function RoutineEditor({
           </button>
           <Trans>Active</Trans>
         </label>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" disabled={saving || running} onClick={onDelete}>
-            <Trans>Delete</Trans>
-          </Button>
-          <Button variant="secondary" disabled={!canTest} onClick={onTestRun}>
-            {running ? t`Running…` : t`Test run`}
-          </Button>
-        </div>
+        {editing && (
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" disabled={saving || running} onClick={onDelete}>
+              <Trans>Delete</Trans>
+            </Button>
+            <Button variant="secondary" disabled={saving || running} onClick={onTestRun}>
+              {running ? t`Running…` : t`Test run`}
+            </Button>
+          </div>
+        )}
       </div>
 
       <label htmlFor={`${fieldId}-name`} className="block text-sm text-muted-foreground">

@@ -493,6 +493,9 @@ export default defineConfig(({ mode }) => {
   );
   const rpcProxy = createRpcProxy(api, resolveWebClientIp);
   return {
+    ...(mode === "live"
+      ? { publicDir: false, build: { outDir: "dist-live", rollupOptions: { input: "live.html" } } }
+      : {}),
     plugins: [
       {
         name: "rakazo-index-html-theme",

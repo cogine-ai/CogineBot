@@ -1,12 +1,14 @@
 import * as z from "zod";
 import { botSecretDestinationSchema, LoginFieldLabels } from "./bot-secrets.js";
 import { BotSettingsCardSchema } from "./bot-settings.js";
+import { MAX_CHART_DATA_ROWS } from "./chart-limits.js";
 import { HistorySourceReferencesSchema } from "./history.js";
 import { Id } from "./ids.js";
 import { ImageEditsSchema } from "./image-edits.js";
 import { McpTransportSchema } from "./mcp.js";
 import { OutgoingDraft } from "./outgoing-draft.js";
 import { PAGE_TITLE_MAX_LENGTH, PageTextContextSchema, PageVersionSchema } from "./pages.js";
+import { RoutineOffer } from "./routine-offer.js";
 import { UsageCheck } from "./usage-check.js";
 
 export const ProductEventType = z.enum([
@@ -73,7 +75,7 @@ export const BotCollaborationDeliveryStatus = z.enum([
   "policy_disabled",
 ]);
 
-export const MAX_CHART_DATA_ROWS = 5_000;
+export { MAX_CHART_DATA_ROWS };
 
 const ChartSpec = z.record(z.string(), z.any());
 
@@ -158,6 +160,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     attachmentContext: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     usageCheck: UsageCheck.optional(),
+    routineOffer: RoutineOffer.optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
     /** Server-resolved routing for a reply to a live helper, whose card has no message row yet. */

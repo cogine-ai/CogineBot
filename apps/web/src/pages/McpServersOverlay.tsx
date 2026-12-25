@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { McpServer, McpTransport } from "@rakazo/contracts";
-import { BUILTIN_FEISHU_MCP_COMMAND, deriveMcpSlug } from "@rakazo/core";
+import { BUILTIN_FEISHU_MCP_COMMAND, mcpServerConfig } from "@rakazo/core";
 import {
   Badge,
   Button,
@@ -135,34 +135,19 @@ export function McpServersOverlay({
     }
     setSaving(true);
     try {
-      const slug = deriveMcpSlug(name);
-      const headers =
-        (!view || authentication === "header") && headerValue.trim()
-          ? { [headerName.trim() || "Authorization"]: headerValue.trim() }
-          : {};
-      const accessToken = (!view || authentication === "bearer") && secret ? secret : undefined;
-      await (transport === "stdio"
-        ? rpc.mcp.servers.create({
-            slug,
-            name: name.trim(),
-            transport,
-            command: command.trim(),
-            args: args.split(/\s+/).filter(Boolean),
-            env: {},
-            secret: accessToken,
-            enabled: true,
-            verbatimResults,
-          })
-        : rpc.mcp.servers.create({
-            slug,
-            name: name.trim(),
-            transport,
-            endpoint: endpoint.trim(),
-            headers,
-            secret: accessToken,
-            enabled: true,
-            verbatimResults,
-          }));
+      await rpc.mcp.servers.create(
+        mcpServerConfig({
+          name,
+          transport,
+          endpoint,
+          command,
+          args,
+          verbatimResults,
+          secret: !view || authentication === "bearer" ? secret : undefined,
+          headerName,
+          headerValue: !view || authentication === "header" ? headerValue : undefined,
+        }),
+      );
       if (!mounted.current) return;
       if (onAdded) {
         onAdded();

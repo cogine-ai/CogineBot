@@ -24,6 +24,18 @@ export type T3ProgressPolicy = {
   minPeriodicFileChanges: number;
   minPeriodicCommands: number;
   debounceMs: number;
+  /**
+   * Whether mid-flight assistant commentary (`milestone_message` / "T3 mid-flight update")
+   * emits a `bot_signal` wake. Off by default so routine T3 narration during long builds
+   * does not exhaust the Bot's hourly wake budget.
+   */
+  emitCommentaryUpdates: boolean;
+  /**
+   * Whether periodic time-based checkpoints (`periodic_progress`) emit a `bot_signal` wake
+   * when no git commit has landed. Off by default so long compilations wait quietly for
+   * milestone commits, watchdog alerts, or terminal/blocked states.
+   */
+  emitPeriodicCheckpoints: boolean;
 };
 
 export const DEFAULT_T3_PROGRESS_POLICY: T3ProgressPolicy = {
@@ -32,6 +44,8 @@ export const DEFAULT_T3_PROGRESS_POLICY: T3ProgressPolicy = {
   minPeriodicFileChanges: DEFAULT_T3_PROGRESS_MIN_FILE_CHANGES,
   minPeriodicCommands: DEFAULT_T3_PROGRESS_MIN_COMMANDS,
   debounceMs: DEFAULT_T3_PROGRESS_DEBOUNCE_MS,
+  emitCommentaryUpdates: false,
+  emitPeriodicCheckpoints: false,
 };
 
 export type T3ProgressCommit = {
@@ -436,6 +450,10 @@ export function evaluateMidFlightT3Progress(
     1,
     policyOverrides.minPeriodicCommands ?? DEFAULT_T3_PROGRESS_POLICY.minPeriodicCommands,
   );
+  const emitCommentaryUpdates =
+    policyOverrides.emitCommentaryUpdates ?? DEFAULT_T3_PROGRESS_POLICY.emitCommentaryUpdates;
+  const emitPeriodicCheckpoints =
+    policyOverrides.emitPeriodicCheckpoints ?? DEFAULT_T3_PROGRESS_POLICY.emitPeriodicCheckpoints;
 
   const nowMs = snapshot.now.getTime();
   const sameRun = prev !== null && prev.runId === snapshot.runId;
@@ -623,10 +641,11 @@ export function evaluateMidFlightT3Progress(
     };
   }
 
-  // 2. Substantive completed mid-flight assistant_message
+  // 2. Substantive completed mid-flight assistant_message (opt-in only)
   const hasMeaningfulWork =
     pendingFileChanges > 0 || pendingCompletedCommands > 0 || elapsedMinutes >= 1;
   if (
+    emitCommentaryUpdates &&
     pendingMessages.length > 0 &&
     hasMeaningfulWork &&
     (lastReportedPos === null || elapsedSinceReportMs >= milestoneCooldownMs)
@@ -664,12 +683,16 @@ export function evaluateMidFlightT3Progress(
     };
   }
 
-  // 3. Periodic substantial progress checkpoint (no commits yet, but real active work)
+  // 3. Periodic substantial progress checkpoint (opt-in only)
   const substantialProgress =
     pendingFileChanges >= minPeriodicFileChanges ||
     pendingCompletedCommands >= minPeriodicCommands ||
     pendingTests.length > 0;
-  if (elapsedSinceReportMs >= periodicIntervalMs && substantialProgress) {
+  if (
+    emitPeriodicCheckpoints &&
+    elapsedSinceReportMs >= periodicIntervalMs &&
+    substantialProgress
+  ) {
     const anchorPos = nextLastPosition ?? Math.floor(nowMs / periodicIntervalMs);
     const parts = [
       `T3 run ${snapshot.runId} on thread ${snapshot.t3ThreadId} is actively making progress (${elapsedMinutes}m elapsed): ${pendingFileChanges} file edits and ${pendingCompletedCommands} completed commands since the last checkpoint.`,

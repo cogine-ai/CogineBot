@@ -1,321 +1,334 @@
-import type { IntegrationSetupState, McpServer } from "@rakazo/contracts";
-import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useRef, useState } from "react";
-import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { MenuPicker } from "../../components/menu-picker";
-import { NativeActionButton } from "../../components/native-action-button";
-import { NativeSwitch } from "../../components/native-switch";
-import { rpc } from "../../lib/api";
-import { mobileTokens } from "../../lib/appearance";
-import { useI18n } from "../../lib/i18n";
-import type { IntegrationsCacheScope } from "../../lib/integrations-cache";
-import { integrationsCacheScope, isIntegrationsScopeCurrent } from "../../lib/integrations-cache";
-import { native, useThemedStyles } from "../../lib/native";
-import { errorText } from "../../lib/user-error";
+import type { McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import { McpServerSchema, McpServerToolCatalogSchema } from "@rakazo/contracts";
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
+import { McpServerForm } from "../../components/mcp-server-form";
+import type { ToolSelection } from "../../components/mcp-tool-access";
+import { McpToolAccess } from "../../components/mcp-tool-access";
+import { SettingsGroup, SettingsRow } from "../../components/settings-group";
+import { selectedSpaceId } from "../../lib/api";
+import { t, useI18n } from "../../lib/i18n";
+import { integrationsCacheScope } from "../../lib/integrations-cache";
+import { connectMcp } from "../../lib/mcp-oauth";
+import { mobileScopeKey, subscribeMobileScope } from "../../lib/mobile-scope";
+import { native } from "../../lib/native";
+import { useSpaceSettings } from "../../lib/space-settings";
 
 export default function McpSettings() {
+  const { serverId, mode } = useLocalSearchParams<{ serverId?: string; mode?: string }>();
+  const focused = useIsFocused();
+  const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [origin] = useState(scope);
   const { t } = useI18n();
-  const { serverId } = useLocalSearchParams<{ serverId?: string }>();
-  const styles = useThemedStyles(createStyles);
-  const [servers, setServers] = useState<McpServer[]>([]);
-  const [selected, setSelected] = useState<McpServer | null>(null);
-  const [all, setAll] = useState(false);
-  const [names, setNames] = useState("");
-  const [verbatimResults, setVerbatimResults] = useState(false);
-  const [allowServerGuidance, setAllowServerGuidance] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const scope = useRef<IntegrationsCacheScope | null>(null);
-  const active = useRef(false);
-  function isCurrent() {
-    return active.current && !!scope.current && isIntegrationsScopeCurrent(scope.current);
-  }
-  const select = useCallback((server: McpServer) => {
-    setSelected(server);
-    setAll(server.allowAllTools);
-    setNames(server.allowedTools.join("\n"));
-    setVerbatimResults(server.verbatimResults ?? false);
-    setAllowServerGuidance(server.allowServerGuidance ?? false);
-    setSaved(false);
-    setError(null);
-  }, []);
-  useFocusEffect(
-    useCallback(() => {
-      active.current = true;
-      let cancelled = false;
-      setServers([]);
-      setSelected(null);
-      setError(null);
-      setBusy(false);
-      setSaved(false);
-      void (async () => {
-        try {
-          const current = await integrationsCacheScope();
-          if (cancelled || !isIntegrationsScopeCurrent(current)) return;
-          scope.current = current;
-          const rows = await rpc<McpServer[]>("mcp/servers/list");
-          if (!cancelled && isCurrent()) {
-            setServers(rows);
-            const server = rows.find(({ id }) => id === serverId);
-            if (server) select(server);
-          }
-        } catch (reason) {
-          if (!cancelled && active.current)
-            setError(errorText(reason, t("Could not load MCP servers")));
-        }
-      })();
-      return () => {
-        cancelled = true;
-        active.current = false;
-        scope.current = null;
-      };
-    }, [serverId, select]),
-  );
-  const changed =
-    !!selected &&
-    servers.find((server) => server.id === selected.id)?.revision !== selected.revision;
-  async function save() {
-    if (!selected || changed || !isCurrent()) return;
-    const requestScope = scope.current;
-    setBusy(true);
-    setError(null);
-    setSaved(false);
-    try {
-      const disablingGuidance = Boolean(selected.allowServerGuidance && !allowServerGuidance);
-      const next = await rpc<McpServer>("mcp/servers/setTools", {
-        id: selected.id,
-        revision: selected.revision,
-        allowAllTools: all,
-        verbatimResults,
-        ...(disablingGuidance ? { allowServerGuidance: false, approvedGuidanceHash: null } : {}),
-        allowedTools: all
-          ? []
-          : [
-              ...new Set(
-                names
-                  .split(/\r?\n/)
-                  .map((name) => name.trim())
-                  .filter(Boolean),
-              ),
-            ],
-      });
-      if (!isCurrent() || scope.current !== requestScope) return;
-      setServers((rows) => rows.map((server) => (server.id === next.id ? next : server)));
-      select(next);
-      setSaved(true);
-    } catch (reason) {
-      if (isCurrent() && scope.current === requestScope)
-        setError(errorText(reason, t("Could not save tool access")));
-    } finally {
-      if (isCurrent() && scope.current === requestScope) setBusy(false);
-    }
-  }
-  async function openWeb() {
-    if (!isCurrent()) return;
-    const requestScope = scope.current;
-    try {
-      const setup = await rpc<IntegrationSetupState>("integrationSetup/get");
-      if (!isCurrent() || scope.current !== requestScope) return;
-      if (setup.webUrl) await Linking.openURL(setup.webUrl);
-      else
-        Alert.alert(
-          t("MCP servers"),
-          t("Open the web app to manage server configuration and OAuth."),
-        );
-    } catch (reason) {
-      if (isCurrent() && scope.current === requestScope)
-        setError(errorText(reason, t("Could not load integrations")));
-    }
-  }
-  async function reload() {
-    if (!active.current) return;
-    setError(null);
-    try {
-      const current = await integrationsCacheScope();
-      if (!active.current || !isIntegrationsScopeCurrent(current)) return;
-      scope.current = current;
-      const requestScope = current;
-      const rows = await rpc<McpServer[]>("mcp/servers/list");
-      if (!isCurrent() || scope.current !== requestScope) return;
-      setServers(rows);
-      const server = rows.find((row) => row.id === (selected?.id ?? serverId));
-      if (server) select(server);
-      else setSelected(null);
-    } catch (reason) {
-      if (active.current) setError(errorText(reason, t("Could not load MCP servers")));
-    }
-  }
-  return (
-    <>
-      <Stack.Screen options={{ title: t("MCP servers") }} />
+  const [target, setTarget] = useState<string | null | undefined>(selectedSpaceId);
+  useEffect(() => {
+    if (target !== null || origin !== scope) return;
+    let alive = true;
+    void integrationsCacheScope().then(
+      ({ spaceId }) => {
+        if (alive) setTarget(spaceId);
+      },
+      () => {
+        if (alive) setTarget(undefined);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [target, origin, scope]);
+  if (!focused) return null;
+  if (origin !== scope)
+    return (
+      <Text style={{ color: native.secondaryLabel, padding: 20 }}>
+        {t("This page isn't available")}
+      </Text>
+    );
+  if (target === undefined)
+    return (
       <ScrollView
-        contentContainerStyle={styles.content}
         contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 16 }}
       >
-        {error ? (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {error}
-          </Text>
-        ) : null}
-        {servers.length && !busy ? (
-          <MenuPicker
-            label={t("MCP server")}
-            value={selected?.id ?? ""}
-            choices={[
-              { key: "", label: t("Choose a server") },
-              ...servers.map((server) => ({ key: server.id, label: server.name })),
-            ]}
-            onChange={(id) => {
-              const server = servers.find((row) => row.id === id);
-              if (server) select(server);
-              else setSelected(null);
-            }}
+        <SettingsGroup label={t("Could not load MCP servers")}>
+          <SettingsRow
+            accessibilityRole="button"
+            title={t("Retry")}
+            onPress={() => setTarget(null)}
           />
-        ) : (
-          <Text style={styles.secondary}>{busy ? selected?.name : t("No MCP servers yet.")}</Text>
-        )}
-        {selected ? (
-          <View style={styles.card}>
-            <Text style={styles.title}>{selected.name}</Text>
-            <Text style={styles.secondary}>
-              {selected.transport} · {selected.endpoint ?? selected.command ?? selected.slug}
-            </Text>
-            <Text style={styles.secondary}>
-              {selected.oauthStatus === "unknown"
-                ? t("Connection status unavailable.")
-                : selected.oauthStatus === "connected"
-                  ? t("OAuth connected")
-                  : selected.oauthStatus === "reconnect"
-                    ? t("OAuth expired")
-                    : selected.hasSecret
-                      ? t("Credential saved")
-                      : t("No OAuth connection")}
-            </Text>
-            <View style={styles.switchRow}>
-              <Text style={styles.grow}>{t("Keep tool results whole")}</Text>
-              <NativeSwitch
-                accessibilityLabel={t("Keep tool results whole")}
-                value={verbatimResults}
-                disabled={busy}
-                onValueChange={(value) => {
-                  setVerbatimResults(value);
-                  setSaved(false);
-                }}
-              />
-            </View>
-            <View style={styles.switchRow}>
-              <Text style={styles.grow}>{t("Share all tools with this space")}</Text>
-              <NativeSwitch
-                accessibilityLabel={t("Share all tools with this space")}
-                value={all}
-                disabled={busy}
-                onValueChange={(value) => {
-                  setAll(value);
-                  setSaved(false);
-                }}
-              />
-            </View>
-            {selected.allowServerGuidance ? (
-              <>
-                <View style={styles.switchRow}>
-                  <Text style={styles.grow}>{t("Allow server instructions & workflows")}</Text>
-                  <NativeSwitch
-                    accessibilityLabel={t("Allow server instructions & workflows")}
-                    value={allowServerGuidance}
-                    disabled={busy}
-                    onValueChange={(value) => {
-                      setAllowServerGuidance(value);
-                      setSaved(false);
-                    }}
-                  />
-                </View>
-                {selected.guidanceChanged && allowServerGuidance ? (
-                  <Text style={styles.error}>
-                    {t(
-                      "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.",
-                    )}
-                  </Text>
-                ) : null}
-              </>
-            ) : (
-              <Text style={styles.secondary}>
-                {t(
-                  "Server instructions & workflows are off. Open the web app to preview and enable them.",
-                )}
-              </Text>
-            )}
-            {selected.botScope === "selected" ? (
-              <Text style={styles.secondary}>
-                {t(
-                  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.",
-                )}
-              </Text>
-            ) : null}
-            {!all ? (
-              <>
-                <Text style={styles.secondary}>{t("Tool names, one per line")}</Text>
-                <TextInput
-                  accessibilityLabel={t("Tool names, one per line")}
-                  value={names}
-                  multiline
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={!busy}
-                  onChangeText={(value) => {
-                    setNames(value);
-                    setSaved(false);
-                  }}
-                  style={styles.input}
-                />
-              </>
-            ) : null}
-            {changed ? (
-              <Text style={styles.error}>{t("Server changed. Reload settings to review it.")}</Text>
-            ) : null}
-            {saved ? <Text style={styles.secondary}>{t("Tool access saved.")}</Text> : null}
-            <NativeActionButton
-              label={t("Save tool access")}
-              disabled={busy || changed}
-              onPress={() => void save()}
-            />
-          </View>
-        ) : null}
-        <NativeActionButton
-          label={t("Reload settings")}
-          disabled={busy}
-          prominence="secondary"
-          onPress={() => void reload()}
-        />
-        <NativeActionButton
-          label={t("Server configuration and OAuth")}
-          disabled={busy}
-          prominence="secondary"
-          onPress={() => void openWeb()}
-        />
+        </SettingsGroup>
       </ScrollView>
-    </>
+    );
+  if (!target) return <ActivityIndicator />;
+  const adding = mode === "add";
+  const id = typeof serverId === "string" ? serverId : undefined;
+  return (
+    <McpPage key={adding ? "add" : `server:${id ?? ""}`} spaceId={target} adding={adding} id={id} />
   );
 }
 
-function createStyles() {
-  const tokens = mobileTokens();
-  return StyleSheet.create({
-    content: { padding: 20, gap: 16, backgroundColor: native.page },
-    card: { padding: 16, borderRadius: 16, gap: 14, backgroundColor: native.fill },
-    title: { color: native.label, fontSize: 17, fontWeight: "600" },
-    secondary: { color: native.secondaryLabel, fontSize: 14 },
-    error: { color: tokens.destructive, fontSize: 14 },
-    switchRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-    grow: { flex: 1, color: native.label },
-    input: {
-      color: native.label,
-      backgroundColor: native.fillPressed,
-      minHeight: 120,
-      padding: 12,
-      borderRadius: 12,
-      textAlignVertical: "top",
+function transportLabel(server: McpServer) {
+  return server.transport === "streamable_http" ? "HTTP" : server.transport.toUpperCase();
+}
+
+function statusText(server: McpServer) {
+  if (server.oauthStatus === "unknown") return t("Connection status unavailable.");
+  if (server.oauthStatus === "connected") return t("OAuth connected");
+  if (server.oauthStatus === "reconnect") return t("OAuth expired");
+  return server.hasSecret ? t("Credential saved") : undefined;
+}
+
+function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id?: string }) {
+  const client = useSpaceSettings(spaceId);
+  const { rpc, isCurrent } = client;
+  const { t } = useI18n();
+  const router = useRouter();
+  const [rows, setRows] = useState<McpServer[]>();
+  const [busy, setBusy] = useState(false);
+  const active = useRef(false);
+  const [notice, setNotice] = useState<string>();
+  const [catalog, setCatalog] = useState<McpServerToolCatalog>();
+  const [stale, setStale] = useState(false);
+  const server = rows?.find((row) => row.id === id);
+  const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const list = McpServerSchema.array().parse(await rpc("mcp/servers/list", {}, { signal }));
+      if (!isCurrent() || signal?.aborted) return;
+      setRows(list.filter((row) => row.spaceId === spaceId));
+      setStale(false);
+      setCatalog(undefined);
     },
-  });
+    [rpc, isCurrent, spaceId],
+  );
+
+  useEffect(() => {
+    if (adding) return;
+    const controller = new AbortController();
+    void load(controller.signal).catch(() => {
+      if (isCurrent() && !controller.signal.aborted) setNotice(t("Could not load MCP servers"));
+    });
+    return () => controller.abort();
+  }, [adding, load, isCurrent, t]);
+
+  async function run(action: () => Promise<void>, fallback: string) {
+    if (active.current || !isCurrent()) return;
+    active.current = true;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      await action();
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error instanceof Error && "status" in error && error.status === 409) setStale(true);
+      else if (
+        error instanceof Error &&
+        error.message === "Uninstall the plugin to remove its servers."
+      )
+        setNotice(t("Uninstall the plugin to remove its servers."));
+      else setNotice(fallback);
+    } finally {
+      active.current = false;
+      if (isCurrent()) setBusy(false);
+    }
+  }
+  function refresh() {
+    void run(load, t("Could not load MCP servers"));
+  }
+  function oauth(row: McpServer, disconnect = false) {
+    void run(async () => {
+      if (disconnect) {
+        const result = await rpc<{ ok: true }>("mcp/oauth/disconnect", { serverId: row.id });
+        if (result?.ok !== true) throw new Error();
+      } else {
+        const outcome = await connectMcp(client, row.id).catch(() => "failed" as const);
+        if (!isCurrent()) return;
+        if (outcome === "authorization_not_requested")
+          setNotice(t("This server did not request browser authorization."));
+        if (outcome === "already_connected")
+          setNotice(t("Disconnect OAuth before authorizing again."));
+        if (outcome === "cancelled") setNotice(t("Authorization cancelled."));
+        if (outcome === "failed") setNotice(t("Authorization failed. Try again."));
+        if (outcome === "expired") setNotice(t("Authorization timed out. Please try again."));
+      }
+      await load();
+    }, t("Update not confirmed. Check the current status."));
+  }
+  function confirm(row: McpServer, action: "remove" | "disconnect") {
+    const remove = action === "remove";
+    Alert.alert(remove ? t("Remove server?") : t("Disconnect OAuth?"), row.name, [
+      { text: t("Cancel"), style: "cancel" },
+      {
+        text: remove ? t("Remove") : t("Disconnect"),
+        style: "destructive",
+        onPress: () => {
+          if (!remove) return oauth(row, true);
+          void run(async () => {
+            const result = await rpc<{ ok: true }>("mcp/servers/remove", { id: row.id });
+            if (result?.ok !== true) throw new Error();
+            if (!isCurrent()) return;
+            if (router.canGoBack()) router.back();
+            else router.replace("/(settings)/mcp");
+          }, t("Could not remove MCP server"));
+        },
+      },
+    ]);
+  }
+  function discover(row: McpServer) {
+    void run(async () => {
+      const next = McpServerToolCatalogSchema.parse(
+        await rpc("mcp/servers/listTools", { id: row.id }),
+      );
+      if (next.revision !== row.revision) {
+        setStale(true);
+        return;
+      }
+      setCatalog(next);
+      if (next.health.status !== "ok")
+        setNotice(
+          next.health.status === "installing" ? t("Installing…") : t("Could not load tools"),
+        );
+    }, t("Could not load tools"));
+  }
+  function save(row: McpServer, selection: ToolSelection) {
+    void run(async () => {
+      const next = McpServerSchema.parse(
+        await rpc("mcp/servers/setTools", { id: row.id, revision: row.revision, ...selection }),
+      );
+      if (next.id !== row.id || next.spaceId !== spaceId) throw new Error();
+      // setTools does not re-read the STDIO OAuth client or the tool catalog.
+      setRows([{ ...row, ...next }]);
+      setNotice(t("Tool access saved."));
+    }, t("Could not save tool access"));
+  }
+  function button(label: string, onPress: () => void, destructive = false) {
+    return (
+      <SettingsRow
+        title={label}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={onPress}
+        disabled={busy}
+        destructive={destructive}
+      />
+    );
+  }
+
+  return (
+    <>
+      <Stack.Screen
+        options={{ title: adding ? t("Add MCP server") : (server?.name ?? t("MCP servers")) }}
+      />
+      <ScrollView
+        style={{ flex: 1, backgroundColor: native.groupedPage }}
+        contentContainerStyle={{ padding: 16, gap: 20, paddingBottom: 44 }}
+        contentInsetAdjustmentBehavior="automatic"
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          !adding && rows ? (
+            <RefreshControl refreshing={busy} enabled={!busy} onRefresh={refresh} />
+          ) : undefined
+        }
+      >
+        {notice ? (
+          <Text accessibilityRole="alert" style={{ color: native.secondaryLabel }}>
+            {notice}
+          </Text>
+        ) : null}
+        {adding ? (
+          <McpServerForm client={client} />
+        ) : !rows ? (
+          notice ? (
+            <SettingsGroup>{button(t("Retry"), refresh)}</SettingsGroup>
+          ) : (
+            <ActivityIndicator />
+          )
+        ) : !id ? (
+          <>
+            <SettingsGroup>
+              {rows.map((row) => (
+                <SettingsRow
+                  key={row.id}
+                  title={row.name}
+                  detail={statusText(row)}
+                  value={transportLabel(row)}
+                  accessibilityRole="button"
+                  accessibilityLabel={row.name}
+                  chevron="right"
+                  disabled={busy}
+                  onPress={() =>
+                    router.push({ pathname: "/(settings)/mcp", params: { serverId: row.id } })
+                  }
+                />
+              ))}
+            </SettingsGroup>
+            <SettingsGroup label={!rows.length ? t("No MCP servers yet.") : undefined}>
+              <SettingsRow
+                title={t("Add server")}
+                accessibilityRole="button"
+                accessibilityLabel={t("Add server")}
+                chevron="right"
+                disabled={busy}
+                onPress={() =>
+                  router.push({ pathname: "/(settings)/mcp", params: { mode: "add" } })
+                }
+              />
+            </SettingsGroup>
+          </>
+        ) : !server ? (
+          <SettingsGroup label={t("This page isn't available")}>
+            {button(t("Reload settings"), refresh)}
+          </SettingsGroup>
+        ) : (
+          <>
+            <SettingsGroup
+              footer={
+                server.transport === "stdio"
+                  ? t("Commands run on the connected instance.")
+                  : undefined
+              }
+            >
+              <SettingsRow
+                title={
+                  server.endpoint ? new URL(server.endpoint).host : (server.command ?? server.name)
+                }
+                value={transportLabel(server)}
+                detail={statusText(server)}
+              />
+              {available && server.enabled && server.oauthStatus !== "unknown"
+                ? button(
+                    server.oauthStatus === "none" ? t("Connect OAuth") : t("Reconnect OAuth"),
+                    () => oauth(server),
+                  )
+                : null}
+              {available &&
+              (server.oauthStatus === "connected" || server.oauthStatus === "reconnect")
+                ? button(t("Disconnect OAuth"), () => confirm(server, "disconnect"), true)
+                : null}
+              {button(t("Check status"), refresh)}
+            </SettingsGroup>
+            {stale ? (
+              <SettingsGroup label={t("Server changed. Reload settings to review it.")}>
+                {button(t("Reload settings"), refresh)}
+              </SettingsGroup>
+            ) : null}
+            <McpToolAccess
+              key={server.revision}
+              onEdit={() => setNotice(undefined)}
+              server={server}
+              catalog={catalog}
+              busy={busy}
+              stale={stale}
+              discover={() => discover(server)}
+              save={(selection) => save(server, selection)}
+            />
+            <SettingsGroup>
+              {button(t("Remove server"), () => confirm(server, "remove"), true)}
+            </SettingsGroup>
+          </>
+        )}
+      </ScrollView>
+    </>
+  );
 }

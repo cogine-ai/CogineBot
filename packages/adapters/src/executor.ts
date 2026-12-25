@@ -50,6 +50,7 @@ import type {
   ComputerCommand,
   HistorySourceReference,
   MessageBlock,
+  RoutineOfferDraft,
   RunStatus,
 } from "@rakazo/contracts";
 import {
@@ -153,7 +154,11 @@ import {
   websiteCredentialNotice,
   withToolStepOutcomes,
 } from "@rakazo/core";
-import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
+import {
+  isAuthorizedGithubCompanionReadUrl,
+  normalizedHttpUrl,
+  urlSite,
+} from "@rakazo/core/egress";
 import {
   approvalEffectKey,
   stableJsonValue,
@@ -165,6 +170,7 @@ import {
   authorizeCollaborationRunStart,
   BOT_COLLABORATION_ORIGINS,
   beginRoutineRetryExecution,
+  canOfferRoutine,
   checkMemoryWritePolicy,
   claimDelegatedApprovedEffect,
   claimRunQuotaResume,
@@ -654,6 +660,7 @@ import {
   ROUTINE_MODEL_CONNECTION_FAILURE,
   ROUTINE_MODEL_MISSING,
 } from "./routine-failure-pause.js";
+import { prepareRoutineOffer, ROUTINE_OFFER_NOTE, routineOfferEligible } from "./routine-offer.js";
 import { publishRoutineTiming } from "./routine-timing.js";
 import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 import { lazyRunComputer } from "./run-computer.js";
@@ -928,6 +935,7 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "task_catalog",
   "recall_memory",
   "schedule_list",
+  "suggest_routine",
   "holding_list",
   "inspect_usage",
   "scratchpad_list",
@@ -4047,6 +4055,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
           activeAuthorize: resolved.authorize,
           registerSecrets: (values) => runSecrets.push(...values),
         });
+        let routineOfferEnabled =
+          routineOfferEligible({
+            privateOwnerChat,
+            trigger: run.trigger,
+            scopedTask: !!scopedTask,
+            resuming:
+              fence !== 1 ||
+              !!run.retryOfRunId ||
+              !!sourceMessage?.replyToMessageId ||
+              !!run.routineId ||
+              sourceMessage?.steeringMessages?.length !== 0,
+            hasOutsideMessages: run.receivedOutsideMessage !== false || peerInbox.length > 0,
+            sourceBlocks: sourceMessage?.blocks,
+          }) &&
+          !disabledBuiltinTools.has("schedule_create") &&
+          !disabledBuiltinTools.has("suggest_routine") &&
+          (await canOfferRoutine(deps.prisma, run).catch(() => false));
+        let routineOffer: RoutineOfferDraft | undefined;
+        let suggestionAttempted = false;
+        let scheduleTouched = false;
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
@@ -4069,6 +4097,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             voiceCall,
             appConnectionsEnabled,
             t3ConnectionEnabled: directOwnedChat && !run.clientNonce?.startsWith("t3-connect:"),
+            routineOfferEnabled,
             usageCheckEnabled,
             t3ProjectInspectEnabled: Boolean(
               dedicatedT3 && directOwnedChat && !cloudWake && desktop,
@@ -5186,6 +5215,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) => void,
         ) => {
           context.signal.throwIfAborted();
+          // Reserve the suggestion before tool lookup because a model can issue calls in parallel.
+          if (name === "suggest_routine" && routineOfferEnabled) suggestionAttempted = true;
           args = withoutMisroutedLoginUsername(name, args);
           if (handedOff) {
             return {
@@ -5200,6 +5231,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : !(await availableToolNames()).includes(name)))
           ) {
             return { error: "This tool is disabled for this bot." };
+          }
+          if (isRoutinePromptTool(name) || name === "schedule_cancel") {
+            if (suggestionAttempted)
+              return {
+                error: "A suggestion must be reviewed and saved by the owner. Do not schedule it.",
+              };
+            scheduleTouched = true;
           }
           const preparedInput = prepareBuiltinToolInput(name, args);
           if ("error" in preparedInput) return preparedInput;
@@ -6111,10 +6149,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           const rules = await loadApprovalRules();
+          const authorizedGithubCompanion = Boolean(
+            name === "web_fetch" &&
+              outboundUrl &&
+              isAuthorizedGithubCompanionReadUrl(
+                outboundUrl,
+                await trust.loadAuthorizedGithubRepos(),
+              ),
+          );
           const siteTrusted = Boolean(
             outboundUrl &&
               outboundSite &&
-              ((name === "web_fetch" && searchResultUrls.has(outboundUrl)) ||
+              (authorizedGithubCompanion ||
+                (name === "web_fetch" && searchResultUrls.has(outboundUrl)) ||
                 (await trust.loadTrustedSites()).has(outboundSite) ||
                 (name === "web_fetch" &&
                   (await trust.loadInheritedOwnerWebsiteSites()).has(outboundSite))),
@@ -6208,8 +6255,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : { ...args };
           }
           const genericBatch = batch !== undefined && !managedBatch;
+          const sameThreadToolResultRead =
+            !viaConnector &&
+            name === "read_history" &&
+            typeof args.toolResultId === "string" &&
+            args.toolResultId.trim().length > 0 &&
+            (args.threadId === undefined || args.threadId === run.threadId);
           const requiresUnattendedApproval =
             !dedicatedCloudT3Read &&
+            !sameThreadToolResultRead &&
             ((genericBatch &&
               unattendedTriggerToolRequiresApproval(
                 run.trigger,
@@ -8956,6 +9010,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (name === "web_fetch") {
             const trustedSites = await trust.loadTrustedSites();
             const ownerSites = await trust.loadInheritedOwnerWebsiteSites();
+            const authorizedGithubRepos = await trust.loadAuthorizedGithubRepos();
             const websiteAccessUrls = new Set<string>();
             if (usesWebsiteAccess && outboundUrl && !claimedApproval)
               websiteAccessUrls.add(outboundUrl);
@@ -8997,7 +9052,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   site !== undefined &&
                   outboundSiteGate({
                     site,
-                    trusted: trustedSites.has(site) || ownerSites.has(site),
+                    trusted:
+                      trustedSites.has(site) ||
+                      ownerSites.has(site) ||
+                      isAuthorizedGithubCompanionReadUrl(url, authorizedGithubRepos),
                     rules,
                   }) === "allow";
                 // An exact search hit grants its URL. Site authority is separate.
@@ -9345,6 +9403,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
               sourceMessageId: run.sourceMessageId,
             });
             return finish(result);
+          }
+          if (name === "suggest_routine") {
+            const draft = prepareRoutineOffer(args, runSecrets);
+            if (
+              !draft ||
+              historyEvidence !== undefined ||
+              (await trust.receivedOutsideMessage()) ||
+              !routineOfferEnabled ||
+              routineOffer ||
+              scheduleTouched
+            ) {
+              return finish({
+                error: "No suggestion is available. Finish the requested work without scheduling.",
+              });
+            }
+            routineOffer = draft;
+            return finish({
+              ok: true,
+              created: false,
+              note: "Provide the result now. The owner can review an optional draft below it.",
+            });
           }
           if (name === "inspect_usage") {
             if (!usageCheckEnabled || Object.keys(args).length > 0) {
@@ -11985,6 +12064,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           voiceCall && !callEndRun ? voiceCallInstruction(disabledBuiltinTools) : undefined,
           // Per-turn, not in the system prompt: the timestamp changes every call and would break the cacheable prefix.
           formatCurrentTimeInstruction(deps.routineClock?.() ?? new Date(), userTimezone),
+          !scripted && tools.some((tool) => tool.name === "suggest_routine")
+            ? ROUTINE_OFFER_NOTE
+            : undefined,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -12529,6 +12611,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   seenIds,
                   ...options,
                 });
+                // A suggestion belongs only to the request that started this attempt.
+                if (steering.some((item) => item.messageId !== run.sourceMessageId)) {
+                  routineOfferEnabled = false;
+                  routineOffer = undefined;
+                }
                 for (const message of steering) {
                   if (message.ownerInput && !taskOwnerMessageIds.includes(message.messageId))
                     taskOwnerMessageIds.push(message.messageId);
@@ -12778,7 +12865,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await flushProgress();
               // Promote streamed narration into a durable, replyable chat message before
               // tools continue, so long turns do not look stalled and stay replyable.
-              if (event.name !== "message_user") {
+              if (event.name !== "message_user" && event.name !== "suggest_routine") {
                 await serializeProgress(async () => {
                   if (
                     !scripted &&
@@ -13310,6 +13397,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               outcome: "completed",
               ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
               blocks,
+              ...(routineOffer &&
+                !historyEvidence &&
+                !scheduleTouched &&
+                !containsSecret(routineOffer, runSecrets) &&
+                !(await trust.receivedOutsideMessage()) && { routineOffer }),
               ...(storeDeferredPeerOutcome && {
                 peerOutcomeText: peerOutcome?.intent === "result" ? peerOutcome.text : "",
               }),

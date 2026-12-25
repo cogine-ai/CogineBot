@@ -3,7 +3,14 @@ import { canOfferPageRoutine } from "@rakazo/contracts";
 import { tokensForAppearance } from "@rakazo/ui-tokens";
 import { uuid } from "expo-modules-core";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeActionButton } from "../components/native-action-button";
@@ -23,6 +30,7 @@ import {
   pageScopeKey,
   previewPageRoutine,
   runPageRoutine,
+  subscribePageSaves,
   subscribePageScope,
 } from "../lib/pages";
 
@@ -40,7 +48,7 @@ type Loaded =
 
 /** A private page full screen, with a native close button. */
 export default function PageScreen() {
-  const { pageId } = useLocalSearchParams<{ pageId: string }>();
+  const { pageId, share } = useLocalSearchParams<{ pageId: string; share?: string }>();
   const router = useRouter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -51,6 +59,8 @@ export default function PageScreen() {
   const pageBackground = tokensForAppearance(theme).background;
   const scope = useSyncExternalStore(subscribePageScope, pageScopeKey, pageScopeKey);
   const [attempt, setAttempt] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const pendingSave = useRef(false);
   const documentKey = JSON.stringify([scope, pageId, theme, locale, attempt]);
   const [state, setLoaded] = useState<Loaded>({ status: "loading", scope: documentKey });
   const loaded: Loaded =
@@ -59,12 +69,50 @@ export default function PageScreen() {
   const drawnPage = useRef<symbol | null>(null);
   const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
+  const autoShared = useRef<string | null>(null);
+  const openSharing = useCallback(
+    (view: Extract<Loaded, { status: "ready" }>) => {
+      if (
+        drawnPage.current !== view.drawKey ||
+        scope !== pageScopeKey() ||
+        !navigation.isFocused() ||
+        AppState.currentState !== "active"
+      )
+        return;
+      const viewId = uuid.v4();
+      offerPageShareView(viewId, view.page);
+      router.push({ pathname: "/page-share", params: { pageId: view.page.id, viewId } });
+      autoShared.current = view.page.id;
+    },
+    [navigation, router, scope],
+  );
+  useEffect(() => {
+    if (
+      share !== "1" ||
+      autoShared.current === pageId ||
+      loaded.status !== "ready" ||
+      drawn !== loaded.drawKey
+    )
+      return;
+    const tryOpen = () => {
+      if (autoShared.current !== pageId) openSharing(loaded);
+    };
+    tryOpen();
+    if (autoShared.current === pageId) return;
+    const stopFocus = navigation.addListener("focus", tryOpen);
+    const state = AppState.addEventListener("change", tryOpen);
+    return () => {
+      stopFocus();
+      state.remove();
+    };
+  }, [share, loaded, drawn, pageId, navigation, openSharing]);
   useLayoutEffect(() => {
     currentPage.current = loaded;
     return () => {
       currentPage.current = null;
       drawnPage.current = null;
       routineRequest.current = null;
+      pendingSave.current = false;
     };
   }, [loaded]);
   // iOS keeps the native glass button as it is; Android's bordered button becomes a card circle.
@@ -73,7 +121,9 @@ export default function PageScreen() {
 
   useEffect(() => {
     let active = true;
-    setLoaded({ status: "loading", scope: documentKey });
+    const previous = currentPage.current;
+    if (previous?.status !== "ready" || previous.scope !== documentKey)
+      setLoaded({ status: "loading", scope: documentKey });
     if (typeof pageId !== "string" || !pageId) {
       setLoaded({ status: "error", error: { code: "NOT_FOUND" }, scope: documentKey });
       return;
@@ -82,6 +132,14 @@ export default function PageScreen() {
     void getLatestPage(pageId, { refresh: true })
       .then(async (page) => {
         if (!active || scope !== pageScopeKey()) return;
+        if (
+          previous?.status === "ready" &&
+          previous.scope === documentKey &&
+          previous.chat &&
+          previous.page.version === page.version &&
+          previous.page.title === page.title
+        )
+          return;
         const chatRead = getPageReplyChat(page).catch(() => null);
         const document = await pageDocument(
           apiBase,
@@ -129,7 +187,24 @@ export default function PageScreen() {
     return () => {
       active = false;
     };
-  }, [pageId, theme, locale, t, attempt, scope, documentKey]);
+  }, [pageId, theme, locale, t, attempt, scope, documentKey, revision]);
+
+  useEffect(
+    () =>
+      subscribePageSaves((botId) => {
+        const current = currentPage.current;
+        if (
+          scope !== pageScopeKey() ||
+          current?.status !== "ready" ||
+          current.page.botId !== botId ||
+          !canOfferPageRoutine(current.page)
+        )
+          return;
+        if (routineRequest.current) pendingSave.current = true;
+        else setRevision((n) => n + 1);
+      }),
+    [scope],
+  );
 
   function offerReply(text: string) {
     if (scope !== pageScopeKey() || loaded.status !== "ready" || !loaded.chat) return;
@@ -169,7 +244,12 @@ export default function PageScreen() {
     const request = Symbol();
     routineRequest.current = request;
     const release = () => {
-      if (routineRequest.current === request) routineRequest.current = null;
+      if (routineRequest.current !== request) return;
+      routineRequest.current = null;
+      if (pendingSave.current) {
+        pendingSave.current = false;
+        if (scope === pageScopeKey()) setRevision((n) => n + 1);
+      }
     };
     const failed = (error: unknown) => {
       release();
@@ -195,17 +275,22 @@ export default function PageScreen() {
               if (!current() || routineRequest.current !== request) return release();
               try {
                 await runPageRoutine({ ...input, revision }, current);
-                release();
-                if (current())
-                  Alert.alert(t("Routine queued"), name, [
-                    { text: t("Done"), style: "cancel" },
+                if (!current()) return release();
+                Alert.alert(
+                  t("Routine queued"),
+                  name,
+                  [
+                    { text: t("Done"), style: "cancel", onPress: release },
                     {
                       text: t("View chat"),
                       onPress: () => {
                         if (current()) openChat(chat);
+                        release();
                       },
                     },
-                  ]);
+                  ],
+                  { onDismiss: release },
+                );
               } catch (error) {
                 failed(error);
               }
@@ -282,18 +367,7 @@ export default function PageScreen() {
             icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
             prominence="secondary"
             style={round}
-            onPress={() => {
-              if (
-                drawnPage.current !== loaded.drawKey ||
-                scope !== pageScopeKey() ||
-                !navigation.isFocused() ||
-                AppState.currentState !== "active"
-              )
-                return;
-              const viewId = uuid.v4();
-              offerPageShareView(viewId, loaded.page);
-              router.push({ pathname: "/page-share", params: { pageId: loaded.page.id, viewId } });
-            }}
+            onPress={() => openSharing(loaded)}
           />
         ) : null}
       </View>

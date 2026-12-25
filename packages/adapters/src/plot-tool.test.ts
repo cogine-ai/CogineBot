@@ -37,6 +37,41 @@ describe("render_plot", () => {
     expect(svg).toContain("circle");
   });
 
+  it("adds interactive tips to the first data mark after a frame and honors an explicit opt-out", () => {
+    const data = [{ x: 1, y: 2 }];
+    const render = (tip?: boolean) =>
+      buildPlotParts(
+        {
+          marks: [
+            { type: "frame" },
+            { type: "dot", options: { x: "x", y: "y", ...(tip === undefined ? {} : { tip }) } },
+          ],
+        },
+        data,
+        dom(),
+        { interactive: true },
+      ).plotted;
+    const plot = render();
+    const dot = plot.querySelector("circle")!;
+    const { MouseEvent } = plot.ownerDocument.defaultView!;
+    dot.dispatchEvent(
+      new MouseEvent("pointermove", {
+        bubbles: true,
+        clientX: Number(dot.getAttribute("cx")),
+        clientY: Number(dot.getAttribute("cy")),
+      }),
+    );
+    expect(plot.querySelector('[aria-label="tip"]')?.textContent).toContain("2");
+    expect(render(false).querySelector('[aria-label="tip"]')).toBeNull();
+  });
+
+  it("uses the viewer's popover surface for tips without changing standalone exports", () => {
+    const spec = { marks: [{ type: "dot", options: { x: "length", y: "depth" } }] };
+    const interactive = buildPlotParts(spec, penguinish, dom(), { interactive: true });
+    expect(interactive.svg.getAttribute("style") ?? "").toContain("var(--popover, Canvas)");
+    expect(renderPlotSpecToSvg(spec, penguinish, dom())).not.toContain("var(--popover");
+  });
+
   it("does not mutate caller-owned scale options", () => {
     const color = Object.freeze({ legend: true });
     const spec: PlotSpec = {

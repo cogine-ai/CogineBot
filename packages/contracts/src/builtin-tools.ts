@@ -42,6 +42,7 @@ export const BUILTIN_TOOL_NAMES = [
   "search_history",
   "read_history",
   "inspect_usage",
+  "suggest_routine",
   "save_memory",
   "recall_memory",
   "forget_memory",

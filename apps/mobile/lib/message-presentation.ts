@@ -23,6 +23,7 @@ function isCardBlock(block: MessageBlock): boolean {
   return (
     block.kind === "app_connect" ||
     block.kind === "choice" ||
+    block.kind === "skill_draft" ||
     block.kind === "computer" ||
     block.kind === "page"
   );

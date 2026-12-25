@@ -1,21 +1,23 @@
 import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { SubagentSelection } from "@rakazo/core";
-import { isPeerReceiptBlocks, replyableSubagent } from "@rakazo/core";
+import { isPeerReceiptBlocks, replyableSubagent, replyPageBlocks } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
-import { useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GestureResponderEvent, LayoutChangeEvent, TextProps } from "react-native";
 import { Alert, AppState, Linking, Platform, Text, View } from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { blockText, copyableMobileMessageText, selectableMobileMessageText } from "../../lib/api";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
+import { newClientNonce } from "../../lib/client-nonce";
 import { useI18n } from "../../lib/i18n";
 import { presentMessageActionSheet } from "../../lib/message-action-sheet";
 import { buildMessageContextMenu, messageMenuReaction } from "../../lib/message-context-menu";
 import { isCenteredAgentEvent, quotableMessageSegments } from "../../lib/message-presentation";
 import { captureMobileScope, isMobileScopeCurrent } from "../../lib/mobile-scope";
 import { useMobileTokens, useResolvedAppearance } from "../../lib/native";
+import { createReplyPage } from "../../lib/pages";
 import { selectableTextFromMarkdown } from "../../lib/selectable-text";
 import { ThreadReadOnlyContext } from "../../lib/thread-read-only";
 import { BotAvatar } from "../bot-avatar";
@@ -64,6 +66,7 @@ type MessageRowProps = {
   message: MobileMessage;
   actions: MessageRowActions;
   botId?: string;
+  memberGrant?: string;
   bubbleBotId: string;
   groupId?: string;
   botName?: string;
@@ -98,6 +101,7 @@ export const MessageRow = memo(function MessageRow({
   message,
   actions,
   botId,
+  memberGrant,
   bubbleBotId,
   groupId,
   botName,
@@ -126,7 +130,10 @@ export const MessageRow = memo(function MessageRow({
   const tokens = useMobileTokens();
   const colorScheme = useResolvedAppearance();
   const { t, locale } = useI18n();
-  const menuVersion = useMemo(() => ({}), [message, readOnly, onCall, canAnswer, canSpeak]);
+  const menuVersion = useMemo(
+    () => ({}),
+    [message, readOnly, onCall, canAnswer, canSpeak, memberGrant],
+  );
   const currentMenuVersion = useRef<typeof menuVersion | null>(null);
   useLayoutEffect(() => {
     currentMenuVersion.current = menuVersion;
@@ -135,6 +142,8 @@ export const MessageRow = memo(function MessageRow({
     };
   }, [menuVersion]);
   const menuActive = useRef(true);
+  const creatingPage = useRef(false);
+  const replyPageNonce = useRef<string | null>(null);
   const closeMenu = useRef<(() => void) | null>(null);
   useEffect(() => {
     closeMenu.current?.();
@@ -209,6 +218,60 @@ export const MessageRow = memo(function MessageRow({
       const text = copyableMobileMessageText(message);
       if (text) void Clipboard.setStringAsync(text).catch(() => undefined);
     });
+    const blocks = !readOnly && artifactTarget ? replyPageBlocks(message) : [];
+    const includeCharts = blocks.some((block) => block.kind === "chart");
+    const page = guardAction(() => {
+      if (!artifactTarget || creatingPage.current) return;
+      Alert.alert(
+        t("Create a private page?"),
+        includeCharts
+          ? t(
+              "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.",
+            )
+          : t("Only this reply’s text will be copied. Files and other messages stay in the chat."),
+        [
+          { text: t("Cancel"), style: "cancel" },
+          {
+            text: t("Create page"),
+            onPress: guardAction(() => {
+              if (creatingPage.current) return;
+              creatingPage.current = true;
+              const clientNonce = replyPageNonce.current ?? newClientNonce();
+              replyPageNonce.current = clientNonce;
+              void createReplyPage(
+                {
+                  ...artifactTarget,
+                  memberGrant,
+                  messageId: message.id,
+                  includeCharts,
+                  clientNonce,
+                },
+                menuIsCurrent,
+              )
+                .then(({ id }) => {
+                  if (!menuIsCurrent()) return;
+                  router.push({ pathname: "/page", params: { pageId: id, share: "1" } });
+                  replyPageNonce.current = null;
+                })
+                .catch((error) => {
+                  if (error instanceof Error && "status" in error && error.status === 409)
+                    replyPageNonce.current = null;
+                  if (menuIsCurrent()) Alert.alert(t("Could not create page"));
+                })
+                .finally(() => {
+                  creatingPage.current = false;
+                });
+            }),
+          },
+        ],
+      );
+    });
+    const pageAction = {
+      name: "page",
+      text: t("Share as page"),
+      onPress: page,
+      icon: "share-outline" as const,
+    };
     const react = (reaction: MessageReaction) => {
       if (menuIsCurrent()) actions.react(message, reaction);
     };
@@ -238,11 +301,13 @@ export const MessageRow = memo(function MessageRow({
       ...(includeSpeak ? [{ name: "speak", text: t("Speak message"), onPress: speakMessage }] : []),
       ...(includeSelect ? [{ name: "select", text: t("Select text"), onPress: select }] : []),
       { name: "copy", text: t("Copy"), onPress: copy },
+      ...(blocks.length ? [pageAction] : []),
     ];
     const menu = buildMessageContextMenu({
       labels: {
         reply: t("Reply"),
         copy: t("Copy"),
+        page: pageAction.text,
         react: t("React"),
         quote: t("Quote"),
         speak: t("Speak message"),
@@ -252,6 +317,7 @@ export const MessageRow = memo(function MessageRow({
       include: {
         reply: includeReply,
         quote: includeQuote,
+        page: blocks.length > 0,
         react: includeReact,
         speak: includeSpeak,
         select: includeSelect,
@@ -297,6 +363,7 @@ export const MessageRow = memo(function MessageRow({
           ],
           [
             { name: "copy", text: t("Copy"), icon: "copy-outline" as const, onPress: copy },
+            ...(blocks.length ? [pageAction] : []),
             ...(includeSelect
               ? [
                   {
@@ -348,7 +415,19 @@ export const MessageRow = memo(function MessageRow({
         },
       },
     };
-  }, [message, actions, readOnly, onCall, canSpeak, colorScheme, t, locale, menuVersion]);
+  }, [
+    message,
+    actions,
+    readOnly,
+    onCall,
+    canSpeak,
+    colorScheme,
+    t,
+    locale,
+    menuVersion,
+    memberGrant,
+    artifactTarget,
+  ]);
   const ownMessage = isOwnThreadMessage(message);
   const firstBlock = message.blocks[0];
   const helperReply =

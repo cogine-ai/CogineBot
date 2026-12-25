@@ -1,5 +1,12 @@
-import type { Bot, ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
-import { AiConsentBlocked, isOneShotRoutineCrons } from "@rakazo/core";
+import type {
+  Bot,
+  ModelCatalogEntry,
+  ModelCredential,
+  Routine,
+  RoutineOfferDraft,
+  TaughtSkill,
+} from "@rakazo/contracts";
+import { AiConsentBlocked, isOneShotRoutineCrons, routineOfferPreset } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -36,13 +43,29 @@ import { deviceTimeZone } from "../lib/routine";
 import type { RoutineDraft } from "../lib/routine-draft";
 import { hasRoutineTrigger, newRoutineDraft, routineChanges } from "../lib/routine-draft";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { routineFromSkill } from "../lib/teaching";
 import { errorText } from "../lib/user-error";
 
-type Source = { bot: Bot; routine?: Routine; timezone: string; requestContext: ApiRequestContext };
-type Destination = { botId?: string; spaceId?: string; routineId?: string };
+type Source = {
+  skill?: { skillId: string; name: string; prompt: string };
+  bot: Bot;
+  routine?: Routine;
+  timezone: string;
+  requestContext: ApiRequestContext;
+  offer?: RoutineOfferDraft;
+  offerMessageId?: string;
+};
+type Destination = {
+  botId?: string;
+  spaceId?: string;
+  routineId?: string;
+  skillId?: string;
+  offerMessageId?: string;
+};
 
 export default function RoutineEditor() {
-  const { botId, spaceId, routineId } = useLocalSearchParams<Destination>();
+  const { botId, spaceId, routineId, skillId, offerMessageId } =
+    useLocalSearchParams<Destination>();
   const router = useRouter();
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -59,7 +82,8 @@ export default function RoutineEditor() {
     setSource(undefined);
     setError("");
     void (async () => {
-      if (!botId || !spaceId) throw new Error(t("Routine link is incomplete"));
+      if (!botId || !spaceId || [routineId, skillId, offerMessageId].filter(Boolean).length > 1)
+        throw new Error(t("Routine link is incomplete"));
       const context = await spaceRequestContext(owner, isCurrent, spaceId);
       const requestContext = { ...context, isCurrent };
       const options = { requestContext, signal };
@@ -83,20 +107,44 @@ export default function RoutineEditor() {
         const me = await rpc<{ timezone?: string | null }>("me", {}, options);
         timezone = me.timezone || deviceTimeZone() || "UTC";
       }
-      if (isCurrent()) setSource({ bot, routine, timezone, requestContext });
+      if (!isCurrent()) return;
+      const offer = offerMessageId
+        ? await rpc<RoutineOfferDraft>(
+            "routines/offer",
+            { botId, messageId: offerMessageId },
+            options,
+          )
+        : undefined;
+      let skill: Source["skill"];
+      if (skillId) {
+        // Resolve the saved playbook in the original Space, never from route text.
+        const row = await rpc<TaughtSkill>("skills/get", { skillId }, options);
+        const seed = routineFromSkill(row, botId, skillId);
+        if (!seed) throw new Error(t("This page isn't available"));
+        skill = { skillId, ...seed };
+      }
+      if (isCurrent())
+        setSource({ bot, routine, timezone, requestContext, skill, offer, offerMessageId });
     })().catch((cause) => {
       if (isCurrent()) setError(errorText(cause, t("Could not load routine")));
     });
     return () => controller.abort();
-  }, [owner, botId, spaceId, routineId, attempt, t]);
+  }, [owner, botId, spaceId, routineId, skillId, offerMessageId, attempt, t]);
   if (
     valid &&
     source &&
     source.bot.id === botId &&
     source.bot.spaceId === spaceId &&
-    source.routine?.id === routineId
+    source.skill?.skillId === skillId &&
+    source.routine?.id === routineId &&
+    source.offerMessageId === offerMessageId
   ) {
-    return <Editor source={source} />;
+    return (
+      <Editor
+        key={JSON.stringify([botId, spaceId, routineId, skillId, offerMessageId])}
+        source={source}
+      />
+    );
   }
   return (
     <View
@@ -126,8 +174,16 @@ function Editor({ source }: { source: Source }) {
   const router = useRouter();
   const tokens = useMobileTokens();
   const { bot, routine, timezone, requestContext } = source;
-  const [initial] = useState(() => newRoutineDraft(routine));
-  const [draft, setDraft] = useState(initial);
+  const [initial] = useState(() => {
+    const draft = newRoutineDraft(routine);
+    const { offer } = source;
+    return offer
+      ? { ...draft, name: offer.name, prompt: offer.prompt, schedules: [routineOfferPreset(offer)] }
+      : draft;
+  });
+  const [draft, setDraft] = useState(() =>
+    source.skill ? { ...initial, name: source.skill.name, prompt: source.skill.prompt } : initial,
+  );
   const [model, setModel] = useState(() => routineModelChoice(routine));
   const [models, setModels] = useState<{
     credentials: ModelCredential[];
@@ -155,7 +211,7 @@ function Editor({ source }: { source: Source }) {
   const canSave =
     !busy &&
     !uncertain &&
-    dirty &&
+    (!routine || dirty) &&
     !needsSetup &&
     !!draft.name.trim() &&
     !!draft.prompt.trim() &&
@@ -243,10 +299,19 @@ function Editor({ source }: { source: Source }) {
     try {
       const changes = routineChanges(draft, timezone, routine);
       const modelChanges = modelChanged ? routineModelPatch(model) : {};
-      const target = routine ? { routineId: routine.id } : { botId: bot.id };
+      const target = routine
+        ? { routineId: routine.id }
+        : {
+            botId: bot.id,
+            ...(source.offerMessageId && { offerMessageId: source.offerMessageId }),
+          };
       creating = !routine;
       const saved = await rpc<Routine>(
-        routine ? "routines/update" : "routines/create",
+        routine
+          ? "routines/update"
+          : source.offerMessageId
+            ? "routines/createFromOffer"
+            : "routines/create",
         { ...target, ...changes, ...modelChanges },
         { requestContext },
       );
@@ -260,10 +325,11 @@ function Editor({ source }: { source: Source }) {
       if (!current()) return;
       pending.current = false;
       setBusy(false);
-      // A create may already have committed before the response was lost. Never replay it.
+      // Only offer-backed creates can recover a committed result after a lost response.
       const status = cause instanceof Error && "status" in cause ? Number(cause.status) : undefined;
       if (
         creating &&
+        !source.offerMessageId &&
         !(cause instanceof AiConsentBlocked) &&
         (!status || status === 408 || status >= 500)
       ) {

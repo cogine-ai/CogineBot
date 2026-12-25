@@ -5413,6 +5413,7 @@ describe("mobile screen released-event callback", () => {
       memoryCleanupOwnerRef,
       snapRef,
       replyEventObserver: { current: vi.fn() },
+      notifyPageSave: vi.fn(),
       commitSnap,
       applyMobileThreadEvent,
       observeMemoryCleanup,
@@ -5438,6 +5439,7 @@ describe("mobile screen released-event callback", () => {
     )(...Object.values(scope)) as (event: Parameters<typeof applyMobileThreadEvent>[1]) => void;
     return {
       handler,
+      notifyPageSave: scope.notifyPageSave,
       snapRef,
       commitSnap,
       state,
@@ -5447,6 +5449,24 @@ describe("mobile screen released-event callback", () => {
       pendingMemoryCleanupEvents,
     };
   }
+
+  it("forwards Page saves only from the active thread subscription", () => {
+    const h = screenCallback();
+    const event = {
+      type: "agent.tool.completed",
+      seq: 11,
+      botId: "bot-1",
+      threadId: "thread-1",
+      payload: { name: "save_page", outcome: "succeeded" },
+    } as const;
+    h.handler({ ...event, threadId: "other-thread" });
+    expect(h.notifyPageSave).not.toHaveBeenCalled();
+    h.handler(event);
+    expect(h.notifyPageSave).toHaveBeenCalledExactlyOnceWith("bot-1", event);
+    h.state.selection++;
+    h.handler({ ...event, seq: 12 });
+    expect(h.notifyPageSave).toHaveBeenCalledOnce();
+  });
 
   it("routes the screen's real released callback into the thread reducer", () => {
     const h = screenCallback();

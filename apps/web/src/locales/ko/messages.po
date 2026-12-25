@@ -7429,6 +7429,30 @@ msgstr ""
 msgid "Page link"
 msgstr ""
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "페이지로 공유"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "비공개 페이지를 만들까요?"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "이 답변의 텍스트만 복사됩니다. 파일과 다른 메시지는 채팅에 남습니다."
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "페이지에 이 답변의 텍스트와 차트가 포함됩니다. 공유받은 사람은 숨겨진 열을 포함한 모든 차트 데이터를 볼 수 있습니다."
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "페이지 만들기"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "페이지를 만들 수 없습니다"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"
@@ -8644,3 +8668,7 @@ msgstr "루틴이 대기열에 추가됨"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "루틴이 변경되었거나 더 이상 사용할 수 없습니다."
+
+#: src/pages/shell/RoutineOfferCard.tsx:78
+msgid "Set up routine"
+msgstr "루틴 설정"

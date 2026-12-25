@@ -148,6 +148,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -323,6 +324,7 @@ import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-pro
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
+import type { AddRoutine } from "./shell/RoutineOfferCard";
 import type { SubagentDetails } from "./shell/SubagentCard";
 import { SubagentPanel } from "./shell/SubagentCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
@@ -1379,6 +1381,10 @@ export function ShellPage() {
     ]),
     settingsCurrentSpaceId,
   );
+  // Changing the Page binding must not restart the chat reader during a Space switch.
+  const observePageSave = useEffectEvent((event: ProductEvent) => {
+    pages.store.onPageSave(pages.session.dock.get().page?.id, event);
+  });
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
   const voiceStatusRequest = useRef(0);
   const refreshSettingsVoiceStatus = useCallback(async () => {
@@ -2787,6 +2793,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        observePageSave(event);
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         if (
           event.type === "run.queued" ||
@@ -5194,9 +5201,15 @@ export function ShellPage() {
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
   }, []);
-  const addSkillRoutine = useCallback(
-    (name: string, prompt: string) => {
-      resetRoutineEditor(null, { ...emptyRoutineDraft(), name, prompt });
+  const addChatRoutine = useCallback<AddRoutine>(
+    (name, prompt, offer) => {
+      if (routineSavePending.current) return;
+      resetRoutineEditor(null, {
+        ...emptyRoutineDraft(),
+        name,
+        prompt,
+        ...(offer && { schedules: [offer.schedule], offerMessageId: offer.messageId }),
+      });
       setPanel("routine");
     },
     [resetRoutineEditor, setPanel],
@@ -7608,6 +7621,7 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
+              memberGrant={activeSnapshot?.memberGrant}
               messages={displayMessages}
               peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
@@ -7673,7 +7687,7 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
-              onAddRoutine={addSkillRoutine}
+              onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
               onSpeak={speakMessage}
@@ -8478,7 +8492,7 @@ export function ShellPage() {
                         ...(runAt ? { runAt } : {}),
                       });
                     } else {
-                      saved = await rpc.routines.create({
+                      const createInput = {
                         botId: targetBotId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
@@ -8493,7 +8507,11 @@ export function ShellPage() {
                         webhookEnabled: routineDraft.webhookEnabled,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
-                      });
+                      };
+                      const { offerMessageId } = routineDraft;
+                      saved = offerMessageId
+                        ? await rpc.routines.createFromOffer({ ...createInput, offerMessageId })
+                        : await rpc.routines.create(createInput);
                     }
                     if (
                       routineSaveRequest.current === saveRequest &&
@@ -8547,11 +8565,7 @@ export function ShellPage() {
                   }
                 }}
                 onDelete={() => {
-                  if (editingRoutine) {
-                    setDeleteRoutineTarget(editingRoutine);
-                    return;
-                  }
-                  setPanel("computer");
+                  if (editingRoutine) setDeleteRoutineTarget(editingRoutine);
                 }}
               />
             ) : null}
