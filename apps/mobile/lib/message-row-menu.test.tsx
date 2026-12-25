@@ -97,6 +97,7 @@ function row(
     replyableSubagent,
     replyPageBlocks,
     artifactTarget: { botId: "bot" },
+    memberGrant: "displayed-grant",
     creatingPage: { current: false },
     createReplyPage: vi.fn(async () => ({ id: "page-1" })),
     router: { push: vi.fn() },
@@ -216,7 +217,7 @@ describe("actual MessageRow callback lifetime", () => {
     await Promise.resolve();
     expect(value.env.createReplyPage).toHaveBeenCalledTimes(1);
     expect(value.env.createReplyPage).toHaveBeenCalledWith(
-      { botId: "bot", messageId: "message", includeCharts: false },
+      { botId: "bot", memberGrant: "displayed-grant", messageId: "message", includeCharts: false },
       expect.any(Function),
     );
     expect(value.env.router.push).toHaveBeenCalledWith({
@@ -273,6 +274,7 @@ describe("actual MessageRow callback lifetime", () => {
       "message",
       `${stripTypeScriptTypes(`function bindMenuVersion() {
         const readOnly = false, onCall = false, canAnswer = true, canSpeak = true;
+        const memberGrant = undefined;
         ${source.slice(versionStart, versionEnd)}
         return { version: menuVersion, current: currentMenuVersion, active: menuActive };
       }`)}; return bindMenuVersion();`,

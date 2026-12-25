@@ -7491,6 +7491,30 @@ msgstr "页面操作"
 msgid "Page link"
 msgstr "页面链接"
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "分享为页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "创建私有页面？"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "只复制这条回复的文字。文件和其他消息会留在聊天中。"
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。"
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "创建页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "无法创建页面"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"
@@ -10067,27 +10091,3 @@ msgstr "已加入运行队列"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "任务已变更或不可用。"
-
-#: src/pages/shell/MessageView.tsx:248
-msgid "Share as page"
-msgstr "分享为页面"
-
-#: src/components/pages/ReplyPageDialog.tsx:64
-msgid "Create a private page?"
-msgstr "创建私有页面？"
-
-#: src/components/pages/ReplyPageDialog.tsx:68
-msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
-msgstr "只复制这条回复的文字。文件和其他消息会留在聊天中。"
-
-#: src/components/pages/ReplyPageDialog.tsx:67
-msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
-msgstr "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。"
-
-#: src/components/pages/ReplyPageDialog.tsx:84
-msgid "Create page"
-msgstr "创建页面"
-
-#: src/components/pages/ReplyPageDialog.tsx:71
-msgid "Could not create page"
-msgstr "无法创建页面"

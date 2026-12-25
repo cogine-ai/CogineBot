@@ -3,11 +3,12 @@ import type { Actor } from "@rakazo/contracts";
 import { normalizePageTitle, PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
 import type { ReplyPageBlock } from "@rakazo/core";
 import { replyPageBlocks, textBoundary } from "@rakazo/core";
+import { parseMarkdown } from "@rakazo/core/markdown";
 import type { PrismaClient } from "@rakazo/db";
 import { IsolationError, lockMemberGrant, lockOwnedGroup } from "@rakazo/db";
 import { checkPageSource } from "@rakazo/page-kit/validate";
 import { visibleBotReply } from "./thread-message-pages.js";
-import { assertPrivateBotMode, resolveChatTarget } from "./thread-target.js";
+import { assertPrivateBotMode, resolveChatAction } from "./thread-target.js";
 
 // Insert user-visible strings as literals only. Parse objects as JSON so keys like
 // "__proto__" stay data and chart contents can never become authored page code.
@@ -18,8 +19,34 @@ function literal(text: string) {
     .replaceAll("\u2029", "\\u2029");
 }
 
+type CopyPart = ReplyPageBlock | { kind: "code"; text: string };
+
+// The Page text component applies inline Markdown. Keep code out of that second pass.
+function splitCode(block: ReplyPageBlock): CopyPart[] {
+  if (block.kind !== "text" || !/^(?: {0,3}(?:`{3,}|~{3,})| {4}|\t)/m.test(block.text))
+    return [block];
+  const parts: CopyPart[] = [];
+  let start = 0;
+  const prose = (end: number) => {
+    const text = block.text.slice(start, end).trim();
+    if (text) parts.push({ kind: "text", text });
+  };
+  for (const node of parseMarkdown(block.text).children) {
+    if (node.type !== "code") continue;
+    const from = node.position?.start.offset;
+    const to = node.position?.end.offset;
+    if (from === undefined || to === undefined) continue;
+    prose(from);
+    parts.push({ kind: "code", text: node.value });
+    start = to;
+  }
+  prose(block.text.length);
+  return parts;
+}
+
 export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
-  const first = blocks[0];
+  const parts = blocks.flatMap(splitCode);
+  const first = parts[0];
   if (!first) throw new ORPCError("BAD_REQUEST");
   const lead = first.kind === "text" ? first.text.trim().split(/\r?\n/, 1)[0]! : "";
   const heading = lead.replace(/^#{1,6}\s+/, "").replace(/^\*\*(.+)\*\*$/, "$1");
@@ -28,10 +55,18 @@ export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
   const label = normalizePageTitle(heading || plotTitle || "") || "Reply";
   const title = label.slice(0, textBoundary(label, PAGE_TITLE_MAX_LENGTH)).trim();
   const content: string[] = [];
-  for (const block of blocks) {
+  for (const block of parts) {
+    if (block.kind === "code") {
+      content.push(`<pre style={{overflowX:"auto"}}><code>{${literal(block.text)}}</code></pre>`);
+      continue;
+    }
     if (block.kind === "chart") {
       const payload = JSON.stringify({ spec: block.spec, data: block.data });
-      content.push(`<Section><Plot {...JSON.parse(${literal(payload)})} /></Section>`);
+      const caption = typeof block.spec.title === "string" ? block.spec.title : block.name;
+      // Older viewers can still show the rest of the copy and identify this chart.
+      content.push(
+        `<Section>{typeof Plot === "function" ? <Plot {...JSON.parse(${literal(payload)})} /> : <strong>{${literal(caption)}}</strong>}</Section>`,
+      );
       continue;
     }
     const text =
@@ -55,9 +90,15 @@ export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
 export async function createReplyPage(
   prisma: PrismaClient,
   actor: Actor,
-  input: { botId?: string; groupId?: string; messageId: string; includeCharts: boolean },
+  input: {
+    botId?: string;
+    groupId?: string;
+    memberGrant?: string;
+    messageId: string;
+    includeCharts: boolean;
+  },
 ) {
-  const target = await resolveChatTarget(prisma, actor, input);
+  const target = await resolveChatAction(prisma, actor, input);
   return prisma.$transaction(async (tx) => {
     if (target.kind === "group") {
       await lockOwnedGroup(tx, actor, target.groupId);

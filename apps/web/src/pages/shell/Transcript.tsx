@@ -62,6 +62,7 @@ export const Transcript = memo(function Transcript({
   sentMessageSeq,
   onSentMessageScrolled,
   artifactTarget,
+  memberGrant,
   messages,
   peerReplyTimes,
   groupReplyTimes,
@@ -117,6 +118,7 @@ export const Transcript = memo(function Transcript({
   sentMessageSeq: number | null;
   onSentMessageScrolled: () => void;
   artifactTarget: ArtifactTarget;
+  memberGrant?: string;
   messages: ThreadMessage[];
   peerReplyTimes?: ReadonlyMap<string, string>;
   groupReplyTimes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
@@ -755,6 +757,8 @@ export const Transcript = memo(function Transcript({
                         hoverActions={
                           peerReceipt || readOnly || message.blocks.length === 0 ? undefined : (
                             <MessageHoverActions
+                              key={memberGrant}
+                              memberGrant={memberGrant}
                               target={artifactTarget}
                               message={message}
                               // Reserve space below live choices so hovering cannot scroll them out from under a click.

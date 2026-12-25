@@ -1712,7 +1712,15 @@ export const appContract = {
   /** Pages bots built for the caller in this Space. */
   pages: {
     fromReply: oc
-      .input(threadTarget.safeExtend({ messageId: Id, includeCharts: z.boolean() }).strict())
+      .input(
+        threadTarget
+          .safeExtend({
+            messageId: Id,
+            includeCharts: z.boolean(),
+            memberGrant: Id.optional(),
+          })
+          .strict(),
+      )
       .output(z.strictObject({ id: Id })),
     /** Pinned first, then most recently updated. */
     list: oc

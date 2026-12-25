@@ -20,6 +20,9 @@ const host = vi.hoisted(() => ({
   locale: "en",
   theme: "light" as "light" | "dark",
   appState: "active",
+  focused: true,
+  focusEvents: new Set<() => void>(),
+  stateEvents: new Set<(state: string) => void>(),
   listeners: new Set<() => void>(),
   routes: [] as { name: string; params?: object }[],
   rpc: vi.fn(),
@@ -34,6 +37,10 @@ vi.mock("react-native", () => ({
   Alert: { alert: host.alert },
   ActivityIndicator: () => <div data-testid="loading" />,
   AppState: {
+    addEventListener: (_: string, onChange: (state: string) => void) => {
+      host.stateEvents.add(onChange);
+      return { remove: () => host.stateEvents.delete(onChange) };
+    },
     get currentState() {
       return host.appState;
     },
@@ -47,7 +54,11 @@ vi.mock("expo-modules-core", () => ({ uuid: { v4: () => "synthetic-native-view" 
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ pageId: host.pageId, share: host.share }),
   useNavigation: () => ({
-    isFocused: () => true,
+    isFocused: () => host.focused,
+    addListener: (name: string, listener: () => void) => {
+      if (name === "focus") host.focusEvents.add(listener);
+      return () => host.focusEvents.delete(listener);
+    },
     getState: () => ({ routes: [...host.routes, { name: "page" }], index: host.routes.length }),
   }),
   useRouter: () => ({
@@ -143,6 +154,7 @@ beforeEach(() => {
   host.locale = "en";
   host.theme = "light";
   host.appState = "active";
+  host.focused = true;
   host.routes = [];
   switchSpace("space-a");
   host.rpc.mockReset().mockImplementation(async (proc: string) => {
@@ -212,28 +224,6 @@ it("confirms saved instructions natively, ignores a stale dialog and opens the r
   await choose("View chat");
   expect(host.replace).toHaveBeenCalledWith({ pathname: "/thread", params: { botId: "bot-1" } });
   expect(takePageReply("/thread", "bot-1")).toBeNull();
-});
-
-it("opens sharing for a copied reply once, only after drawing it", async () => {
-  host.share = "1";
-  host.rpc.mockImplementation(async (proc: string) => {
-    if (proc === "pages/get") return detail({ title: "Sales", version: 1, currentVersion: 1 });
-    if (proc === "bots/list") return [{ id: "bot-1" }];
-    throw new Error(`Unexpected procedure ${proc}`);
-  });
-  await show();
-  expect(host.push).not.toHaveBeenCalled();
-  await act(async () => frame().onDrawnChange?.(true));
-  await act(async () => frame().onDrawnChange?.(false));
-  await act(async () => frame().onDrawnChange?.(true));
-  expect(host.push).toHaveBeenCalledExactlyOnceWith({
-    pathname: "/page-share",
-    params: { pageId: "page-1", viewId: "synthetic-native-view" },
-  });
-  expect(viewedPageShare("page-1", "synthetic-native-view")).toEqual({
-    title: "Sales",
-    version: 1,
-  });
 });
 
 it("opens sharing with the actual title and version displayed by this viewer", async () => {
@@ -312,6 +302,51 @@ it.each([
   });
   expect(takePageReply(input.target.pathname, input.thread)).toBeNull();
   expect(host.rpc.mock.calls.map(([procedure]) => procedure)).not.toContain("threads/send");
+});
+
+it("opens sharing for a copied reply once, only after drawing it", async () => {
+  host.share = "1";
+  host.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "pages/get") return detail({ title: "Sales", version: 1, currentVersion: 1 });
+    if (proc === "bots/list") return [{ id: "bot-1" }];
+    throw new Error(`Unexpected procedure ${proc}`);
+  });
+  await show();
+  expect(host.push).not.toHaveBeenCalled();
+  await act(async () => frame().onDrawnChange?.(true));
+  await act(async () => frame().onDrawnChange?.(false));
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(host.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/page-share",
+    params: { pageId: "page-1", viewId: "synthetic-native-view" },
+  });
+  expect(viewedPageShare("page-1", "synthetic-native-view")).toEqual({
+    title: "Sales",
+    version: 1,
+  });
+});
+
+it("waits for an active and focused screen before opening copied Page sharing once", async () => {
+  host.share = "1";
+  await show();
+  host.appState = "background";
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(host.push).not.toHaveBeenCalled();
+  host.focused = false;
+  host.appState = "active";
+  await act(async () => {
+    for (const listener of host.stateEvents) listener("active");
+  });
+  expect(host.push).not.toHaveBeenCalled();
+  host.focused = true;
+  await act(async () => {
+    for (const listener of host.focusEvents) listener();
+    for (const listener of host.stateEvents) listener("active");
+  });
+  expect(host.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/page-share",
+    params: { pageId: "page-1", viewId: "synthetic-native-view" },
+  });
 });
 
 it("opens the Page without replies during origin lookup, then creates a new document for replies", async () => {

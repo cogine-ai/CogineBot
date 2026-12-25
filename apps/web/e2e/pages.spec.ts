@@ -218,12 +218,13 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
     {
       title: "Previous report",
       source: 'export default function App() { return <Page title="Previous report" />; }',
-      reply: "# Weekly sales\n\nMonday was our busiest day.",
+      reply:
+        '# Weekly sales\n\nMonday was our busiest day.\n\n```js\nconst label = "*sales*";\n```',
       extra: [
         {
           kind: "chart",
           name: "Sales",
-          spec: { marks: [{ type: "barY", options: { x: "day", y: "sales" } }] },
+          spec: { marks: [{ type: "frame" }, { type: "dot", options: { x: "day", y: "sales" } }] },
           data: [
             { day: "Mon", sales: 24 },
             { day: "Tue", sales: 16 },
@@ -249,8 +250,12 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
   const frame = pageFrame(page, title);
   await expect(frame.getByText("Monday was our busiest day.")).toBeVisible();
   await expect(frame.locator(".rk-plot svg").first()).toBeVisible();
+  await expect(frame.locator("pre code")).toHaveText('const label = "*sales*";');
   await captureScreenshot(page, testInfo, "reply-page-sharing");
   await page.keyboard.press("Escape");
+  await frame.locator('.rk-plot [aria-label="dot"] circle').first().hover();
+  await expect(frame.locator('.rk-plot [aria-label="tip"]')).toContainText("24");
+  await captureScreenshot(page, testInfo, "reply-page-chart");
   const pages = (await list()).items;
   expect(pages).toHaveLength(2);
   const copied = pages.find((item) => item.title === title);

@@ -7429,6 +7429,30 @@ msgstr ""
 msgid "Page link"
 msgstr ""
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "Als Seite teilen"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "Private Seite erstellen?"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "Nur der Text dieser Antwort wird kopiert. Dateien und andere Nachrichten bleiben im Chat."
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "Die Seite enthält den Text und die Diagramme dieser Antwort. Alle, mit denen du sie teilst, können sämtliche Diagrammdaten einschließlich ausgeblendeter Spalten einsehen."
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "Seite erstellen"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "Seite konnte nicht erstellt werden"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"
@@ -8700,27 +8724,3 @@ msgstr "Routine eingereiht"
 #: src/components/pages/PageRoutineDialog.tsx
 msgid "This routine changed or is no longer available."
 msgstr "Diese Routine wurde geändert oder ist nicht mehr verfügbar."
-
-#: src/pages/shell/MessageView.tsx:248
-msgid "Share as page"
-msgstr "Als Seite teilen"
-
-#: src/components/pages/ReplyPageDialog.tsx:64
-msgid "Create a private page?"
-msgstr "Private Seite erstellen?"
-
-#: src/components/pages/ReplyPageDialog.tsx:68
-msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
-msgstr "Nur der Text dieser Antwort wird kopiert. Dateien und andere Nachrichten bleiben im Chat."
-
-#: src/components/pages/ReplyPageDialog.tsx:67
-msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
-msgstr "Die Seite enthält den Text und die Diagramme dieser Antwort. Alle, mit denen du sie teilst, können sämtliche Diagrammdaten einschließlich ausgeblendeter Spalten einsehen."
-
-#: src/components/pages/ReplyPageDialog.tsx:84
-msgid "Create page"
-msgstr "Seite erstellen"
-
-#: src/components/pages/ReplyPageDialog.tsx:71
-msgid "Could not create page"
-msgstr "Seite konnte nicht erstellt werden"

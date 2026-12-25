@@ -19,7 +19,7 @@ export function ReplyPageDialog({
   includeCharts,
   onClose,
 }: {
-  target: ArtifactTarget;
+  target: ArtifactTarget & { memberGrant?: string };
   messageId: string;
   includeCharts: boolean;
   onClose: () => void;

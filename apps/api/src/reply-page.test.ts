@@ -40,6 +40,45 @@ describe("private reply snapshots", () => {
     expect(buildReplyPage([chart]).title).toBe("Units");
   });
 
+  it("keeps Markdown fences out of the title and renders their contents literally", () => {
+    const code = 'const marker = "*value*";';
+    const fence = "```";
+    for (const heading of ["# Example\n\n", ""]) {
+      const { source } = buildReplyPage(
+        visible({
+          kind: "text",
+          text: `${heading}${fence}js\n${code}\n${fence}\n\n**Ready**`,
+        }),
+      );
+      expect(source).toContain(`<code>{${JSON.stringify(code)}}</code>`);
+      expect(source).not.toContain(fence);
+      expect(source).toContain("**Ready**");
+    }
+  });
+
+  it("keeps a copy readable in a viewer without the new Plot component", () => {
+    const { code } = buildReplyPage(
+      visible({ kind: "text", text: "# Results\n\nWeekly totals" }, chart),
+    );
+    const exports: { default?: () => unknown } = {};
+    const react = {
+      createElement: (type: string, _props: unknown, ...children: unknown[]) => ({
+        type,
+        children,
+      }),
+    };
+    new Function("exports", "React", "Page", "Text", "Section", code)(
+      exports,
+      react,
+      "Page",
+      "Text",
+      "Section",
+    );
+    const fallback = JSON.stringify(exports.default!());
+    expect(fallback).toContain("Weekly totals");
+    expect(fallback).toContain("Units");
+  });
+
   it("ignores transient, owner and metadata-only messages", () => {
     const blocks: MessageBlock[] = [{ kind: "text", text: "hello" }];
     expect(replyPageBlocks({ id: "m", role: "user", blocks })).toEqual([]);

@@ -1,12 +1,4 @@
 export const DE_MESSAGES: Record<string, string> = {
-  "Share as page": "Als Seite teilen",
-  "Create a private page?": "Private Seite erstellen?",
-  "Only this reply’s text will be copied. Files and other messages stay in the chat.":
-    "Nur der Text dieser Antwort wird kopiert. Dateien und andere Nachrichten bleiben im Chat.",
-  "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.":
-    "Die Seite enthält den Text und die Diagramme dieser Antwort. Alle, mit denen du sie teilst, können sämtliche Diagrammdaten einschließlich ausgeblendeter Spalten einsehen.",
-  "Create page": "Seite erstellen",
-  "Could not create page": "Seite konnte nicht erstellt werden",
   "Run once": "Einmal ausführen",
   "Routine queued": "Routine eingereiht",
   "This routine changed or is no longer available.":
@@ -432,6 +424,14 @@ export const DE_MESSAGES: Record<string, string> = {
   Page: "Seite",
   Pages: "Seiten",
   Shared: "Geteilt",
+  "Share as page": "Als Seite teilen",
+  "Create a private page?": "Private Seite erstellen?",
+  "Only this reply’s text will be copied. Files and other messages stay in the chat.":
+    "Nur der Text dieser Antwort wird kopiert. Dateien und andere Nachrichten bleiben im Chat.",
+  "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.":
+    "Die Seite enthält den Text und die Diagramme dieser Antwort. Alle, mit denen du sie teilst, können sämtliche Diagrammdaten einschließlich ausgeblendeter Spalten einsehen.",
+  "Create page": "Seite erstellen",
+  "Could not create page": "Seite konnte nicht erstellt werden",
   "Share “{title}”": "„{title}“ teilen",
   Owner: "Eigentümer",
   "Who can view": "Wer kann die Seite ansehen?",

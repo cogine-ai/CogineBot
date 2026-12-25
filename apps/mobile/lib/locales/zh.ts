@@ -1,12 +1,4 @@
 export const ZH_MESSAGES: Record<string, string> = {
-  "Share as page": "分享为页面",
-  "Create a private page?": "创建私有页面？",
-  "Only this reply’s text will be copied. Files and other messages stay in the chat.":
-    "只复制这条回复的文字。文件和其他消息会留在聊天中。",
-  "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.":
-    "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。",
-  "Create page": "创建页面",
-  "Could not create page": "无法创建页面",
   "Run once": "运行一次",
   "Routine queued": "已加入运行队列",
   "This routine changed or is no longer available.": "任务已变更或不可用。",
@@ -400,6 +392,14 @@ export const ZH_MESSAGES: Record<string, string> = {
   Page: "页面",
   Pages: "页面",
   Shared: "已分享",
+  "Share as page": "分享为页面",
+  "Create a private page?": "创建私有页面？",
+  "Only this reply’s text will be copied. Files and other messages stay in the chat.":
+    "只复制这条回复的文字。文件和其他消息会留在聊天中。",
+  "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns.":
+    "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。",
+  "Create page": "创建页面",
+  "Could not create page": "无法创建页面",
   "Share “{title}”": "分享“{title}”",
   Owner: "所有者",
   "Who can view": "谁可以查看",

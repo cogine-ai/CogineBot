@@ -62,6 +62,7 @@ type MessageRowProps = {
   message: MobileMessage;
   actions: MessageRowActions;
   botId?: string;
+  memberGrant?: string;
   bubbleBotId: string;
   groupId?: string;
   botName?: string;
@@ -94,6 +95,7 @@ export const MessageRow = memo(function MessageRow({
   message,
   actions,
   botId,
+  memberGrant,
   bubbleBotId,
   groupId,
   botName,
@@ -122,7 +124,10 @@ export const MessageRow = memo(function MessageRow({
   const tokens = useMobileTokens();
   const colorScheme = useResolvedAppearance();
   const { t, locale } = useI18n();
-  const menuVersion = useMemo(() => ({}), [message, readOnly, onCall, canAnswer, canSpeak]);
+  const menuVersion = useMemo(
+    () => ({}),
+    [message, readOnly, onCall, canAnswer, canSpeak, memberGrant],
+  );
   const currentMenuVersion = useRef<typeof menuVersion | null>(null);
   useLayoutEffect(() => {
     currentMenuVersion.current = menuVersion;
@@ -225,7 +230,7 @@ export const MessageRow = memo(function MessageRow({
               if (creatingPage.current) return;
               creatingPage.current = true;
               void createReplyPage(
-                { ...artifactTarget, messageId: message.id, includeCharts },
+                { ...artifactTarget, memberGrant, messageId: message.id, includeCharts },
                 menuIsCurrent,
               )
                 .then(({ id }) => {
@@ -402,6 +407,7 @@ export const MessageRow = memo(function MessageRow({
     t,
     locale,
     menuVersion,
+    memberGrant,
     artifactTarget,
   ]);
   const ownMessage = isOwnThreadMessage(message);

@@ -221,7 +221,13 @@ async function pageRpc<T>(proc: string, body: unknown, isCurrent?: () => boolean
 }
 
 export function createReplyPage(
-  input: { botId?: string; groupId?: string; messageId: string; includeCharts: boolean },
+  input: {
+    botId?: string;
+    groupId?: string;
+    memberGrant?: string;
+    messageId: string;
+    includeCharts: boolean;
+  },
   current: () => boolean,
 ) {
   return pageRpc<{ id: string }>("pages/fromReply", input, current);

@@ -119,6 +119,7 @@ export function previewMessageText(message: ThreadMessage): string {
 
 export function MessageHoverActions({
   target,
+  memberGrant,
   message,
   side,
   onReply,
@@ -127,6 +128,7 @@ export function MessageHoverActions({
 }: {
   compact?: boolean;
   target: ArtifactTarget;
+  memberGrant?: string;
   message: ThreadMessage;
   side: "start" | "end";
   onReply: (message: ThreadMessage) => void;
@@ -252,7 +254,7 @@ export function MessageHoverActions({
         </DropdownMenu>
         {shareReply && pageBlocks.length > 0 && (
           <ReplyPageDialog
-            target={target}
+            target={{ ...target, memberGrant }}
             messageId={message.id}
             includeCharts={pageBlocks.some((block) => block.kind === "chart")}
             onClose={() => setShareReply(false)}

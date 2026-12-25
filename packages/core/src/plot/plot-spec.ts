@@ -317,8 +317,10 @@ export function buildPlotParts(
   assertPlotDataWithinLimits(spec, data);
   const { title, marks, data: nestedData, ...plotOptions } = spec;
   // Chat and copied pages offer the same inspection unless the author configured tips.
-  const addTip =
-    overrides.interactive && !marks.some((mark) => mark.options && "tip" in mark.options);
+  const tipIndex =
+    overrides.interactive && !marks.some((mark) => mark.options && "tip" in mark.options)
+      ? marks.findIndex((mark) => Object.hasOwn(DATA_MARKS, mark.type))
+      : -1;
   const sharedData = data ?? (Array.isArray(nestedData) ? nestedData : undefined);
   const normalizedData = new WeakMap<unknown[], unknown[]>();
   const normalizeData = (rows: unknown[]) => {
@@ -347,7 +349,7 @@ export function buildPlotParts(
     ...(overrides.height ? { height: overrides.height } : {}),
     marks: marks.map((mark, index) =>
       buildMark(
-        addTip && index === 0 ? { ...mark, options: { ...mark.options, tip: true } } : mark,
+        index === tipIndex ? { ...mark, options: { ...mark.options, tip: true } } : mark,
         sharedData,
         normalizeData,
       ),

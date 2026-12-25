@@ -7548,6 +7548,7 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
+              memberGrant={activeSnapshot?.memberGrant}
               messages={displayMessages}
               peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
