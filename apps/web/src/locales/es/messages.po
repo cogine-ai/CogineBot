@@ -8620,3 +8620,15 @@ msgstr "Últimas 24 horas"
 #: src/components/UsageCheckCard.tsx
 msgid "Avg. per active day"
 msgstr "Media por día activo"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Run once"
+msgstr "Ejecutar una vez"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Routine queued"
+msgstr "Rutina en cola"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "This routine changed or is no longer available."
+msgstr "Esta rutina ha cambiado o ya no está disponible."

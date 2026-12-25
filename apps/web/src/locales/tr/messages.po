@@ -8620,3 +8620,15 @@ msgstr "Son 24 saat"
 #: src/components/UsageCheckCard.tsx
 msgid "Avg. per active day"
 msgstr "Aktif gün ortalaması"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Run once"
+msgstr "Bir kez çalıştır"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Routine queued"
+msgstr "Rutin sıraya alındı"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "This routine changed or is no longer available."
+msgstr "Bu rutin değişti veya artık kullanılamıyor."

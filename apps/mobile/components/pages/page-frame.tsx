@@ -27,6 +27,7 @@ type PageFrameProps = {
   active?: boolean;
   isCurrent?: () => boolean;
   onReply?: (text: string) => void;
+  onRoutine?: (routineId: string) => void;
   onDrawnChange?: (drawn: boolean) => void;
   onError?: () => void;
   scrollEnabled?: boolean;
@@ -35,14 +36,16 @@ type PageFrameProps = {
 const shell = { html: NATIVE_PAGE_SHELL, baseUrl: "about:blank" };
 
 export function PageFrame({ documentKey, ...props }: PageFrameProps) {
-  const { document, interactive = false, onReply, onDrawnChange } = props;
+  const { document, interactive = false, onReply, onRoutine, onDrawnChange } = props;
   const canReply = onReply !== undefined;
+  const canRunRoutine = onRoutine !== undefined;
   const reportsDraw = onDrawnChange !== undefined;
   const [frame, setFrame] = useState({
     document,
     documentKey,
     interactive,
     canReply,
+    canRunRoutine,
     reportsDraw,
     generation: 0,
   });
@@ -51,6 +54,7 @@ export function PageFrame({ documentKey, ...props }: PageFrameProps) {
     frame.documentKey !== documentKey ||
     frame.interactive !== interactive ||
     frame.canReply !== canReply ||
+    frame.canRunRoutine !== canRunRoutine ||
     frame.reportsDraw !== reportsDraw
   )
     setFrame({
@@ -58,6 +62,7 @@ export function PageFrame({ documentKey, ...props }: PageFrameProps) {
       documentKey,
       interactive,
       canReply,
+      canRunRoutine,
       reportsDraw,
       generation: frame.generation + 1,
     });
@@ -80,6 +85,7 @@ function PageFrameDocument({
   active = true,
   isCurrent,
   onReply,
+  onRoutine,
   onDrawnChange,
   onError,
   scrollEnabled,
@@ -92,7 +98,15 @@ function PageFrameDocument({
   const actionGeneration = useRef(0);
   const navigation = useNavigation();
   const openLink = useNativeLinkConfirm();
-  const handlers = useRef({ active, isCurrent, onReply, onDrawnChange, onError, openLink });
+  const handlers = useRef({
+    active,
+    isCurrent,
+    onReply,
+    onRoutine,
+    onDrawnChange,
+    onError,
+    openLink,
+  });
 
   const clearTap = useCallback(() => {
     tap.current = null;
@@ -111,8 +125,8 @@ function PageFrameDocument({
   }, [revoke]);
 
   useLayoutEffect(() => {
-    handlers.current = { active, isCurrent, onReply, onDrawnChange, onError, openLink };
-  }, [active, isCurrent, onReply, onDrawnChange, onError, openLink]);
+    handlers.current = { active, isCurrent, onReply, onRoutine, onDrawnChange, onError, openLink };
+  }, [active, isCurrent, onReply, onRoutine, onDrawnChange, onError, openLink]);
   useLayoutEffect(() => {
     if (!active) revoke();
   }, [active, revoke]);
@@ -164,9 +178,11 @@ function PageFrameDocument({
     const at = tappedAt.current;
     if (!canAct() || at === null || now < at || now - at > PAGE_ACTION_WINDOW_MS) return;
     if (action.kind === "reply" && !handlers.current.onReply) return;
+    if (action.kind === "routine" && !handlers.current.onRoutine) return;
     // One native tap permits one validated action from the current opaque child.
     tappedAt.current = null;
     if (action.kind === "reply") handlers.current.onReply?.(action.text);
+    else if (action.kind === "routine") handlers.current.onRoutine?.(action.routineId);
     else if (action.kind === "link") handlers.current.openLink(action.url);
     else {
       const generation = actionGeneration.current;

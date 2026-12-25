@@ -105,6 +105,27 @@ export type PageTextContext = z.infer<typeof PageTextContextSchema>;
 
 export const PageVersionSchema = z.number().int().min(1).max(2_147_483_647);
 
+/** The host supplies the Page and version. Authored code can name only a saved routine. */
+export const PageRoutineRefSchema = z.strictObject({
+  pageId: PageInputIdSchema.max(128),
+  version: PageVersionSchema,
+  routineId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+});
+export type PageRoutineRef = z.infer<typeof PageRoutineRefSchema>;
+
+export const PageRoutinePreviewSchema = z.strictObject({
+  botName: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type PageRoutinePreview = z.infer<typeof PageRoutinePreviewSchema>;
+
+export const PageRoutineRunSchema = PageRoutineRefSchema.extend({
+  revision: PageRoutinePreviewSchema.shape.revision,
+});
+export type PageRoutineRun = z.infer<typeof PageRoutineRunSchema>;
+
 export const PageShareInputSchema = z.discriminatedUnion("visibility", [
   z.strictObject({ pageId: PageInputIdSchema, visibility: z.literal("private") }),
   z.strictObject({
@@ -196,3 +217,8 @@ export const PageDetailSchema = z.strictObject({
   owner: z.strictObject({ name: z.string(), image: z.string().nullable() }),
 });
 export type PageDetail = z.infer<typeof PageDetailSchema>;
+
+/** Called only in an owner's authenticated reader, after resolving its chat. */
+export function canOfferPageRoutine(page: PageDetail): boolean {
+  return !!page.botId && !page.groupId && page.currentVersion === page.version;
+}

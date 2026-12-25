@@ -1,4 +1,9 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "Run once": "Einmal ausführen",
+  "Routine queued": "Routine eingereiht",
+  "This routine changed or is no longer available.":
+    "Diese Routine wurde geändert oder ist nicht mehr verfügbar.",
+  "Could not run routine": "Routine konnte nicht ausgeführt werden",
   "Usage and performance": "Nutzung und Leistung",
   "Last 7 days": "Letzte 7 Tage",
   "Recorded tokens": "Erfasste Token",

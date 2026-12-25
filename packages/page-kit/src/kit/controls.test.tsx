@@ -11,6 +11,7 @@ import {
   Input,
   LinkButton,
   ReplyButton,
+  RunRoutineButton,
   replyText,
   Select,
   TextLink,
@@ -32,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   host.remove();
   document.documentElement.removeAttribute("data-reply");
+  document.documentElement.removeAttribute("data-run-routine");
   vi.restoreAllMocks();
 });
 
@@ -62,6 +64,23 @@ describe("controls", () => {
     click(buttons[0]!);
     click(buttons[1]!);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("only asks a capable host to confirm the saved routine id", () => {
+    const view = render(<RunRoutineButton label="Refresh" routineId="daily-1" />);
+    expect(q<HTMLButtonElement>("button")!.disabled).toBe(true);
+    document.documentElement.setAttribute("data-run-routine", "");
+    view.rerender(
+      <>
+        <RunRoutineButton label="Refresh" routineId="daily-1" />
+        <RunRoutineButton label="Invalid" routineId={"x".repeat(129)} />
+        <RunRoutineButton label="Blank" routineId="  " />
+      </>,
+    );
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((button) => button.disabled)).toEqual([false, true, true]);
+    for (const button of buttons) click(button);
+    expect(posted).toEqual([{ type: "rakazo-page:run-routine", routineId: "daily-1" }]);
   });
 
   it("offers a reply only where the host has a composer, collapsed and at most 300 characters", () => {

@@ -145,6 +145,7 @@ export function usePageDocument(
   reply = false,
   bottomInset = 0,
   documentKey?: string,
+  runRoutine = false,
 ) {
   const { t, i18n } = useLingui();
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => "dark" as const);
@@ -187,10 +188,11 @@ export function usePageDocument(
             surface,
             touch,
             reply,
+            runRoutine,
             bottomInset,
             lang: i18n.locale,
           }),
-    [runtimeText, code, theme, t, surface, touch, reply, bottomInset, i18n.locale],
+    [runtimeText, code, theme, t, surface, touch, reply, runRoutine, bottomInset, i18n.locale],
   );
   return {
     document,

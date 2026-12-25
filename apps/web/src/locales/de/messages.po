@@ -8676,3 +8676,15 @@ msgstr "Letzte 24 Stunden"
 #: src/components/UsageCheckCard.tsx
 msgid "Avg. per active day"
 msgstr "Ø pro aktivem Tag"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Run once"
+msgstr "Einmal ausführen"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Routine queued"
+msgstr "Routine eingereiht"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "This routine changed or is no longer available."
+msgstr "Diese Routine wurde geändert oder ist nicht mehr verfügbar."
