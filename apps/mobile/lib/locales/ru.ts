@@ -817,6 +817,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Too many unsent messages": "Слишком много неотправленных сообщений",
   "Not sent": "Не отправлено",
   "Not sent · Tap to retry": "Не отправлено · Нажмите, чтобы повторить",
+  "Choose photo": "Выбрать фото",
   Photo: "Фото",
   Today: "Сегодня",
   Yesterday: "Вчера",

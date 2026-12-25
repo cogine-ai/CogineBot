@@ -782,6 +782,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Too many unsent messages": "未发送消息过多",
   "Not sent": "未发送",
   "Not sent · Tap to retry": "未发送 · 轻点重试",
+  "Choose photo": "选择照片",
   Photo: "照片",
   Today: "今天",
   Yesterday: "昨天",
