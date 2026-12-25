@@ -223,6 +223,15 @@ function SpaceSettingsForm({ spaceId, name }: { spaceId?: string; name?: string 
             ) : null}
             <MemoryDocumentsRow spaceId={spaceId} title={t("Your private memory")} />
             <SettingsRow
+              title={t("Semantic memory")}
+              accessibilityRole="button"
+              chevron="right"
+              onPress={() => {
+                if (settings.isCurrent())
+                  router.push({ pathname: "/semantic-memory", params: { spaceId } });
+              }}
+            />
+            <SettingsRow
               title={t("Credentials")}
               chevron="right"
               onPress={() => {

@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import Account from "../app/(settings)/account";
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn(), capture: vi.fn() }));
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), capture: vi.fn(), push: vi.fn() }));
 vi.mock("./api", () => ({
   rpc: mocks.rpc,
   captureApiRequestContext: mocks.capture,
@@ -25,7 +25,7 @@ vi.mock("./mobile-scope", () => ({
   subscribeMobileScope: () => () => {},
 }));
 vi.mock("expo-router", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
   useLocalSearchParams: () => ({}),
   useFocusEffect: (effect: () => (() => void) | undefined) => useEffect(effect, [effect]),
 }));
@@ -51,7 +51,8 @@ vi.mock("../components/settings-group", () => ({
   useStackedSettings: () => false,
   SettingsGroup: ({ children }: { children?: ReactNode }) =>
     createElement("section", null, children),
-  SettingsRow: ({ title }: { title: string }) => createElement("span", null, title),
+  SettingsRow: ({ title, onPress }: { title: string; onPress?: () => void }) =>
+    createElement("button", { type: "button", onClick: onPress }, title),
   SettingsLabel: () => null,
   SettingsSwitch: () => null,
 }));
@@ -145,4 +146,13 @@ it("loads the real account editor without authorizing its obsolete selected Spac
   await act(async () => root.render(<Account />));
   expect(container.querySelector('select[aria-label="Timezone"]')).not.toBeNull();
   expect(mocks.capture).toHaveBeenCalledWith(null);
+  const memory = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Semantic memory",
+  );
+  expect(memory).toBeDefined();
+  await act(async () => memory!.click());
+  expect(mocks.push).toHaveBeenCalledWith({
+    pathname: "/semantic-memory",
+    params: { spaceId: "default-space" },
+  });
 });

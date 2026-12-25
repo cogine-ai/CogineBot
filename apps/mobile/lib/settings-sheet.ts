@@ -17,6 +17,7 @@ const settingsScreens = new Set([
   "space-credentials",
   "shared-skills",
   "space-settings",
+  "semantic-memory",
   "mcp",
   "voice",
 ]);

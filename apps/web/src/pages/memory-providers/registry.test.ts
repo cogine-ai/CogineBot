@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
 import {
   SERENITY_ENDPOINT_PLACEHOLDER,
   serenityConnectionDraft,
   serenityEndpointError,
-} from "./serenity-settings";
+} from "@rakazo/core";
+import { describe, expect, it } from "vitest";
 
 describe("Serenity memory provider settings", () => {
   it("does not register a default endpoint", () => {
