@@ -109,6 +109,7 @@ import {
   subscribeSessionGeneration,
 } from "../lib/session";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { useLocalDay } from "../lib/use-local-day";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 import { errorText } from "../lib/user-error";
@@ -144,28 +145,7 @@ function Home() {
   const appearance = resolveMobileAppearance();
   const styles = useThemedStyles(createHomeStyles);
   const { t, locale } = useI18n();
-  const [day, setDay] = useState(() => new Date().setHours(0, 0, 0, 0));
-  useFocusEffect(
-    useCallback(() => {
-      let timer: ReturnType<typeof setTimeout>;
-      const refreshDay = () => {
-        clearTimeout(timer);
-        const now = new Date();
-        setDay(new Date(now).setHours(0, 0, 0, 0));
-        const midnight = new Date(now);
-        midnight.setHours(24, 0, 0, 0);
-        timer = setTimeout(refreshDay, midnight.getTime() - now.getTime());
-      };
-      refreshDay();
-      const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") refreshDay();
-      });
-      return () => {
-        clearTimeout(timer);
-        subscription.remove();
-      };
-    }, []),
-  );
+  const day = useLocalDay();
   const [bots, setBots] = useState<MobileBot[]>([]);
   const [groups, setGroups] = useState<MobileGroup[]>([]);
   const [botSections, setBotSections] = useState<MobileBotSection[]>([]);
