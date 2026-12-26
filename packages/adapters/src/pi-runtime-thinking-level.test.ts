@@ -206,6 +206,45 @@ describe("Pi agent thinking level", () => {
     expect(levels).toEqual(["high", "high"]);
   });
 
+  it("applies the helper's choice after resolving its model without mutating the connection", async () => {
+    fakeAgentState.subagentArgs = {
+      name: "helper",
+      task: "review",
+      model_provider: "xai",
+      model_id: "grok-4.6",
+      model_credential_id: "child-connection",
+      thinking_level: "high",
+    };
+    const child = {
+      provider: "xai",
+      id: "grok-4.6",
+      modelCredentialId: "child-connection",
+      thinkingLevel: "low" as const,
+    };
+    const levels = await runWithModel(
+      "plain-model",
+      "test",
+      new AbortController().signal,
+      null,
+      async () => child,
+    );
+    expect(levels).toEqual(["off", "high"]);
+    expect(child.thinkingLevel).toBe("low");
+  });
+
+  it("keeps plain helper models off even when a high level is requested", async () => {
+    fakeAgentState.subagentArgs.thinking_level = "high";
+    expect(await runWithModel("plain-model")).toEqual(["off", "off"]);
+  });
+
+  it("rejects an invalid thinking level before starting the helper", async () => {
+    fakeAgentState.subagentArgs.thinking_level = "unknown";
+    expect(await runWithModel("reasoning-model")).toEqual(["medium"]);
+    expect(fakeAgentState.lastSubagentResult).toMatchObject({
+      details: { result: expect.stringContaining("thinking_level") },
+    });
+  });
+
   it("resolves and runs an explicitly selected subagent model", async () => {
     fakeAgentState.subagentArgs = {
       name: "helper",
