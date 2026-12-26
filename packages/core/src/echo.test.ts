@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { isEchoOfSpeech, SpokenMemory } from "./echo.js";
+import { isEchoOfSpeech, SpokenMemory, spokenChoiceLabel } from "./echo.js";
+
+describe("spokenChoiceLabel", () => {
+  it("returns the exact option label despite transcription punctuation and spacing", () => {
+    expect(spokenChoiceLabel("new  YORK。", ["New York", "York"])).toBe("New York");
+    expect(spokenChoiceLabel("Next Monday", ["Next Monday!"])).toBe("Next Monday!");
+  });
+
+  it("preserves distinct labels and never guesses from fragments or ambiguous matches", () => {
+    expect(spokenChoiceLabel("New York", ["New York", "New-York"])).toBe("New York");
+    expect(spokenChoiceLabel("New York.", ["New York", "New-York"])).toBeUndefined();
+    expect(spokenChoiceLabel("York.", ["New York"])).toBeUndefined();
+    expect(spokenChoiceLabel("Which city? New York, Paris", ["New York", "Paris"])).toBeUndefined();
+    expect(spokenChoiceLabel("!", ["?"])).toBeUndefined();
+  });
+});
 
 const SPOKEN = "I'm here and hearing you…";
 

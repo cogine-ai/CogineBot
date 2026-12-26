@@ -11,6 +11,7 @@ import {
   latestAnswerableAskMessageId,
   latestCallReply,
   speechFromBlocks,
+  spokenChoiceLabel,
   spokenMemory,
 } from "@rakazo/core";
 import type { AudioRecorder } from "expo-audio";
@@ -428,11 +429,13 @@ async function handleTranscript(raw: string): Promise<void> {
   // The session stopped itself to deliver this.
   micOpen = false;
   failures = 0;
-  const text = raw.trim();
-  if (!text) {
+  const heard = raw.trim();
+  if (!heard) {
     void listen();
     return;
   }
+  const choice = question && spokenChoiceLabel(heard, question.choices);
+  const text = choice ?? heard;
   if (state.phase === "speaking") {
     if (!isCallBargeIn(text)) {
       // The microphone caught the reply, not the caller: reopen so a real interruption
@@ -448,10 +451,7 @@ async function handleTranscript(raw: string): Promise<void> {
     set({ phase: "thinking", caption: "" });
   }
   // A caller can repeat an entire option, including a multi-word one, after playback.
-  if (
-    spokenMemory.isEcho(text) &&
-    !question?.choices.some((label) => label.toLowerCase() === text.toLowerCase())
-  ) {
+  if (!choice && spokenMemory.isEcho(text)) {
     set({ heard: "" });
     void listen();
     return;

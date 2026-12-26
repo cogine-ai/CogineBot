@@ -974,8 +974,12 @@ describe("mobile call session on a timer", () => {
       expect(fake.spoken).toEqual(["Which city?", "Trip planned."]);
     });
 
-    it("accepts a multi-word choice after reading it, including on the recorder path", async () => {
-      const { fake, emit } = await callWithFeed(false);
+    it.each([
+      { onDevice: false, transcript: "New York" },
+      { onDevice: false, transcript: "New York." },
+      { onDevice: true, transcript: "NEW  YORK！" },
+    ])("accepts a dictated choice $transcript after playback", async ({ onDevice, transcript }) => {
+      const { fake, emit } = await callWithFeed(onDevice);
       emit([
         {
           ...ask,
@@ -988,7 +992,8 @@ describe("mobile call session on a timer", () => {
       expect(fake.spoken).toEqual(["Which city? New York, Paris"]);
       fake.speeches[0]?.resolve();
       await tick();
-      fake.say("New York");
+      if (onDevice) fake.hear(transcript);
+      else fake.say(transcript);
       await tick();
       expect(rpc).toHaveBeenLastCalledWith(
         "threads/answer",
