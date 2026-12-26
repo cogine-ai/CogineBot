@@ -2574,6 +2574,42 @@ msgstr "Docker अतिरिक्त सुरक्षा के लिए �
 msgid "Don’t have an account?"
 msgstr "खाता नहीं है?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "वेबपेज में बदलाव"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "सार्वजनिक HTTPS यूआरएल"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "वेबपेज की जाँच हटाएँ"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "पिछली जाँच विफल रही"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "पहली जाँच में मूल टेक्स्ट सहेजा जाता है। इसके बाद बॉट तभी चलता है जब टेक्स्ट बदलता है।"
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "पहली जाँच"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "अगली जाँच: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "सार्वजनिक HTTPS यूआरएल दर्ज करें।"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "वेबपेज की जाँच के लिए दोहराया जाने वाला शेड्यूल जोड़ें।"
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"

@@ -668,6 +668,7 @@ import {
 } from "./routine-failure-pause.js";
 import { prepareRoutineOffer, ROUTINE_OFFER_NOTE, routineOfferEligible } from "./routine-offer.js";
 import { publishRoutineTiming } from "./routine-timing.js";
+import { checkWebpage, webpageChangeSuffix } from "./routine-webpage.js";
 import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 import { lazyRunComputer } from "./run-computer.js";
 import {
@@ -735,6 +736,7 @@ import {
   isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
   ownsRecurringScheduleUpdateTarget,
+  routinePromptSites,
   routineSiteApprovalDetails,
   routineSiteApprovalRequest,
   scheduleTimingArguments,
@@ -1192,6 +1194,17 @@ function quotaBinding(resolved: Awaited<ReturnType<typeof resolveModelKey>>, rev
   return resolved.apiKey ? { quotaConnectionRevision: null } : {};
 }
 
+async function actionRulesFor(
+  store: Pick<Prisma.TransactionClient, "actionApprovalRule">,
+  owner: { spaceId: string; userId: string },
+  effect?: "deny",
+) {
+  return (await store.actionApprovalRule.findMany({
+    where: { spaceId: owner.spaceId, createdByUserId: owner.userId, effect },
+    select: { effect: true, matchKind: true, matchValue: true },
+  })) as ActionApprovalRule[];
+}
+
 export function createRunExecutor(deps: ExecutorDeps) {
   const baseDeps = deps;
   const remoteMcpSessions = new RemoteMcpSessionPool({
@@ -1497,10 +1510,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
             routine.intervalBased,
           );
       const activeAfterClaim = oneShot || nextRunAt !== null;
-      const skillRecords = await listAgentSkillRecords(deps.prisma, {
-        spaceId: routine.spaceId,
-        userId: routine.userId,
-      });
+      // Fetch outside the transaction. The claim below rejects stale checks after an edit.
+      let reading: Awaited<ReturnType<typeof checkWebpage>> | undefined;
+      if (routine.watchUrl) {
+        const denied =
+          disabledBuiltinToolSet(bot.disabledBuiltinTools).has("web_fetch") ||
+          resolveActionApprovalDetail({
+            toolName: "web_fetch",
+            site: urlSite(routine.watchUrl),
+            readOnly: true,
+            rules: await actionRulesFor(deps.prisma, routine, "deny"),
+          }).decision === "deny";
+        reading = denied ? { failed: true } : await checkWebpage(web, routine);
+      }
+      const quiet = reading !== undefined && !reading.context;
+      const skillRecords = quiet
+        ? []
+        : await listAgentSkillRecords(deps.prisma, {
+            spaceId: routine.spaceId,
+            userId: routine.userId,
+          });
       const claimed = await deps.prisma.$transaction(async (tx) => {
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
         if (routine.workPoolPoolId && routine.workPoolItemId) {
@@ -1550,6 +1579,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             active: true,
             nextRunAt: scheduledAt,
             crons: { equals: routine.crons },
+            watchUrl: routine.watchUrl ?? null,
+            ...(reading && { updatedAt: routine.updatedAt }),
             timezone: routine.timezone,
             intervalBased: routine.intervalBased,
             ...(routine.groupScoped
@@ -1558,12 +1589,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot: { archivedAt: null },
           },
           data: {
-            ...(!oneShot && { lastRunAt: deps.routineClock?.() ?? new Date() }),
+            ...(!oneShot && !quiet && { lastRunAt: deps.routineClock?.() ?? new Date() }),
+            ...(reading && {
+              watchCheckedAt: deps.routineClock?.() ?? new Date(),
+              watchFailed: reading.failed,
+              ...(reading.text &&
+                reading.text !== routine.watchText && { watchText: reading.text }),
+            }),
             nextRunAt,
             ...(activeAfterClaim ? {} : { active: false }),
           },
         });
         if (updated.count !== 1) return null;
+        if (quiet) return "checked" as const;
         // The claim locks the row, so instructions and model are from the same firing.
         const current = await tx.routine.findUnique({
           where: { id: routine.id },
@@ -1578,7 +1616,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           },
         });
         if (!current) return null;
-        const routinePrompt = expandSkillReferencesInPrompt(current.prompt, skillRecords);
+        // Page text is never expanded as a skill or granted owner authority.
+        const routinePrompt =
+          expandSkillReferencesInPrompt(current.prompt, skillRecords) + (reading?.context ?? "");
         const timerNonce = oneShot ? undefined : routineTimerNonce(routine.id, scheduledFor);
         if (timerNonce) {
           const pending = await findPendingRoutineTick(tx, {
@@ -1638,7 +1678,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         return { ...run, coalesced: false };
       });
       if (!claimed) return;
-      if (claimed === "fired") {
+      if (claimed === "fired" || claimed === "checked") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
         await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
         return;
@@ -2807,8 +2847,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const pageContextSuffix = promptPageContext
           ? pageReplyTaskPrompt("", promptPageContext)
           : "";
+        const changeContext = run.trigger === "routine" ? webpageChangeSuffix(task.prompt) : "";
         const modelPageContext =
-          pageContextSuffix && task.prompt.endsWith(pageContextSuffix) ? pageContextSuffix : "";
+          changeContext ||
+          (pageContextSuffix && task.prompt.endsWith(pageContextSuffix) ? pageContextSuffix : "");
         // Model context cannot activate a skill or seed retrieval and scripted action inference.
         const ownerTaskPrompt = modelPageContext
           ? task.prompt.slice(0, -modelPageContext.length)
@@ -4194,14 +4236,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           return tools;
         };
-        const loadApprovalRules = async (
+        const loadApprovalRules = (
           store: Pick<Prisma.TransactionClient, "actionApprovalRule"> = deps.prisma,
           effect?: "deny",
-        ): Promise<ActionApprovalRule[]> =>
-          (await store.actionApprovalRule.findMany({
-            where: { spaceId: run.spaceId, createdByUserId: run.userId, effect },
-            select: { effect: true, matchKind: true, matchValue: true },
-          })) as ActionApprovalRule[];
+        ) => actionRulesFor(store, run, effect);
         let autoReviewPreferencePromise: Promise<boolean> | undefined;
         const readAutoReviewPreference = (
           store: Pick<PrismaClient, "actionAutoReviewPreference"> = deps.prisma,
@@ -4814,7 +4852,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : undefined,
           sourceMessage: pendingPageSource ? null : sourceMessage,
           sourceMessageId: run.sourceMessageId,
-          sourcePage: pageSource && !pendingPageSource,
+          sourcePage: Boolean(changeContext) || (pageSource && !pendingPageSource),
           waitingAnswer,
           ownerStartedRun,
           outsidePeerInput: hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0,
@@ -6258,10 +6296,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const routineSitePolicy = isRoutinePromptTool(name)
             ? await trust.routineSitePolicy(String(args.prompt ?? ""), rules)
             : undefined;
-          const routineSitesToReview = routineSitePolicy?.sitesToReview ?? [];
+          // The exact recurring GET needs consent even on a trusted site. It grants
+          // no general site access to future model calls.
+          const watchedUrl =
+            isRoutinePromptTool(name) && typeof args.watchUrl === "string"
+              ? args.watchUrl
+              : undefined;
+          const routineSitesToReview = watchedUrl
+            ? routinePromptSites(args)
+            : (routineSitePolicy?.sitesToReview ?? []);
           const routineApproval =
-            routineSitesToReview.length && !nextApprovedTool
-              ? formatRoutineSiteApprovalDetail(routineSitesToReview, runSecrets)
+            (watchedUrl || routineSitesToReview.length) && !nextApprovedTool
+              ? formatRoutineSiteApprovalDetail(
+                  watchedUrl ? [watchedUrl, ...routineSitesToReview] : routineSitesToReview,
+                  runSecrets,
+                )
               : undefined;
           if (routineApproval && "error" in routineApproval) return routineApproval;
           const routineSiteDetail = routineApproval?.detail;
@@ -6370,6 +6419,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             Boolean(ownSettings) ||
             routineUpdateGated ||
             (batch !== undefined && !batch.complete) ||
+            watchedUrl !== undefined ||
             routineSitesToReview.length > 0 ||
             historyActionNeedsApproval ||
             toolRequiresExplicitApproval(name);
@@ -9802,6 +9852,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               groupScoped: Boolean(thread.groupId),
               name: String(args.name ?? ""),
               prompt: String(args.prompt ?? ""),
+              watchUrl: watchedUrl,
               authorizedSites: [
                 ...new Set([
                   ...(routineSitePolicy?.authorizedSites ?? []),
@@ -9827,6 +9878,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 requireBotSchedule: botScheduleUpdateAuthorized,
                 name: typeof args.name === "string" ? args.name : undefined,
                 prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+                watchUrl: watchedUrl,
                 active: typeof args.active === "boolean" ? args.active : undefined,
                 timezone:
                   typeof args.timezone === "string" && args.timezone.trim()

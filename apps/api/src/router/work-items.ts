@@ -18,6 +18,7 @@ import {
   routineAdmissionError,
   routineIntervalMode,
   routineNextRepeat,
+  routineWatchPatch,
   syncRoutineWakeup,
   updateTicket,
 } from "@rakazo/adapters";
@@ -296,6 +297,7 @@ export function createRoutineRoutes({
     if (prior) return prior;
     const now = deps.routineClock?.() ?? new Date();
     const repeating = input.crons.length > 0 && !isOneShotRoutineCrons(input.crons);
+    const watch = validateRoutineTiming(() => routineWatchPatch(null, input.watchUrl, input.crons));
     if (input.startAt && !repeating) {
       throw new ORPCError("BAD_REQUEST", {
         message: "Start time is only for repeating schedules.",
@@ -368,6 +370,7 @@ export function createRoutineRoutes({
               name: input.name,
               prompt: input.prompt,
               authorizedInstructions: input.prompt,
+              ...watch,
               crons: input.crons,
               timezone: input.timezone,
               notify: input.notify,
@@ -554,6 +557,9 @@ export function createRoutineRoutes({
               });
             }
             const oneShot = isOneShotRoutineCrons(input.crons ?? current.crons);
+            const watch = validateRoutineTiming(() =>
+              routineWatchPatch(current.watchUrl, input.watchUrl, input.crons ?? current.crons),
+            );
             const armingOneShot = active && oneShot && !current.nextRunAt && !current.lastRunAt;
             if (active && oneShot && !isOneShotRoutineCrons(current.crons)) {
               throw new ORPCError("BAD_REQUEST", {
@@ -625,6 +631,7 @@ export function createRoutineRoutes({
             }
             const promptChanged = input.prompt !== undefined && input.prompt !== current.prompt;
             const authorizationChanged =
+              watch.watchUrl !== undefined ||
               promptChanged ||
               (input.webhookEnabled ?? current.webhookEnabled) !== current.webhookEnabled ||
               (input.githubEnabled ?? current.githubEnabled) !== current.githubEnabled ||
@@ -648,6 +655,7 @@ export function createRoutineRoutes({
                     ? { authorizedInstructions: input.prompt, authorizedSites: [] }
                     : {}),
                   ...(timing.changed ? timing.data : {}),
+                  ...watch,
                   ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
                   webhookEnabled: input.webhookEnabled,

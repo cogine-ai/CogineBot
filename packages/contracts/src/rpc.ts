@@ -275,6 +275,7 @@ import {
 } from "./plugins.js";
 import { MessageReactionSchema } from "./reactions.js";
 import { RoutineOfferDraft } from "./routine-offer.js";
+import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
 import {
@@ -1125,6 +1126,7 @@ export const appContract = {
             thinkingLevel: ThinkingLevelSchema.nullable().optional(),
             expectedRevision: z.number().int().positive().optional(),
             nativeTriggers: NativeRoutineTriggersInputSchema.optional(),
+            watchUrl: RoutineWebpageUrl.nullable().optional(),
             name: z.string().optional(),
             prompt: z.string().optional(),
             crons: z.array(z.string().min(1)).optional(),

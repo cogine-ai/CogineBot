@@ -2125,12 +2125,15 @@ export function createRouter(deps: RouterDeps) {
         return {
           ...exportBotSettings(bot),
           memory: memory.map((m) => ({ path: m.path, content: m.content })),
-          routines: routines.map((r) => ({
-            name: r.name,
-            prompt: r.prompt,
-            crons: r.crons,
-            timezone: r.timezone,
-          })),
+          // Older manifests cannot represent a change gate. Never turn it into an unconditional timer.
+          routines: routines
+            .filter((r) => !r.watchUrl)
+            .map((r) => ({
+              name: r.name,
+              prompt: r.prompt,
+              crons: r.crons,
+              timezone: r.timezone,
+            })),
           files,
           history,
         };

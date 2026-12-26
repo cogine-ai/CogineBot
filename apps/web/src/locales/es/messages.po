@@ -2574,6 +2574,42 @@ msgstr "Docker limita el acceso a tu computadora para mayor seguridad. Usar {hos
 msgid "Don’t have an account?"
 msgstr "¿No tienes una cuenta?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Cambios en la página web"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "URL HTTPS pública"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Quitar comprobación de página"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Error en la última comprobación"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "La primera comprobación guarda el texto inicial. Después, el Bot solo se ejecuta si el texto cambia."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "Primera comprobación"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Próxima comprobación: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Introduce una URL HTTPS pública."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Añade una programación periódica para comprobar la página."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"

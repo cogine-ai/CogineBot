@@ -39,6 +39,26 @@ function trigger(spec: NativeRoutineEventSpec, id = spec.kind): NativeRoutineTri
 }
 
 describe("mobile routine drafts", () => {
+  it("sends only edited webpage checks, including an explicit removal", () => {
+    const original = routine({ crons: ["0 9 * * *"], watchUrl: "https://example.test/price" });
+    const draft = newRoutineDraft(original);
+    expect(draft.watchUrl).toBe(original.watchUrl);
+    expect(routineChanges(draft, "UTC", original)).toEqual({});
+    draft.watchUrl = "https://example.test/update#section";
+    expect(routineChanges(draft, "UTC", original)).toEqual({
+      watchUrl: "https://example.test/update",
+    });
+    expect(routineStatusLine(original)).toContain("Webpage changes");
+    draft.watchUrl = null;
+    expect(routineChanges(draft, "UTC", original)).toEqual({ watchUrl: null });
+    draft.watchUrl = "http://example.test/";
+    expect(() => routineChanges(draft, "UTC", original)).toThrow();
+    draft.watchUrl = "https://example.test/";
+    draft.schedules = [];
+    draft.webhookEnabled = true;
+    expect(() => routineChanges(draft, "UTC", original)).toThrow();
+  });
+
   it("creates a scheduled routine in the selected time zone and requires explicit instructions", () => {
     const draft = newRoutineDraft();
     expect(() => routineChanges(draft, "Asia/Taipei")).toThrow();

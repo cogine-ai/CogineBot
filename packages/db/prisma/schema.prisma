@@ -1536,6 +1536,11 @@ model Routine {
   authorizedInstructions String?
   /// Canonical sites approved for model-written instructions.
   authorizedSites String[] @default([])
+  /// A public page can qualify recurring timer ticks. Its last good text stays server-side.
+  watchUrl       String?
+  watchText      String?
+  watchCheckedAt DateTime?
+  watchFailed    Boolean   @default(false)
   crons          String[]
   timezone       String    @default("UTC")
   active         Boolean   @default(false)

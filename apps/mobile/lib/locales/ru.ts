@@ -644,6 +644,17 @@ export const RU_MESSAGES: Record<string, string> = {
   "Pick {min}–{max}": "Выберите от {min} до {max} участников",
   "No members yet": "Участников пока нет",
   Routines: "Задачи",
+  "Webpage changes": "Изменения на веб-странице",
+  "Public HTTPS URL": "Общедоступный HTTPS-адрес",
+  "Remove webpage check": "Удалить проверку страницы",
+  "Last check failed": "Последняя проверка не удалась",
+  "The first check saves a baseline. Later checks run the Bot only if the text changes.":
+    "Первая проверка сохраняет исходный текст. Затем бот запускается только при изменении текста.",
+  "First check": "Первая проверка",
+  "Next check: {nextRun}": "Следующая проверка: {nextRun}",
+  "Enter a public HTTPS URL.": "Введите общедоступный HTTPS-адрес.",
+  "Add a repeating schedule for webpage checks.":
+    "Добавьте повторяющееся расписание для проверки страницы.",
   "Set start time": "Задать время начала",
   "Copy GitHub URL": "Скопировать URL GitHub",
   "Add a trigger": "Добавить условие запуска",

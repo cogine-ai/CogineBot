@@ -2574,6 +2574,42 @@ msgstr "Docker는 보안을 위해 컴퓨터 접근을 제한합니다. {hostLab
 msgid "Don’t have an account?"
 msgstr "계정이 없나요?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "웹페이지 변경"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "공개 HTTPS 주소"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "웹페이지 확인 삭제"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "마지막 확인 실패"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "처음에는 기준 텍스트만 저장합니다. 이후 텍스트가 변경될 때만 봇이 실행됩니다."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "첫 확인"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "다음 확인: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "공개 HTTPS 주소를 입력하세요."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "웹페이지를 확인할 반복 일정을 추가하세요."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"

@@ -2574,6 +2574,42 @@ msgstr "Docker ограничивает доступ к вашему компь�
 msgid "Don’t have an account?"
 msgstr "У вас нет учетной записи?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Изменения на веб-странице"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "Общедоступный HTTPS-адрес"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Удалить проверку страницы"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Последняя проверка не удалась"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "Первая проверка сохраняет исходный текст. Затем бот запускается только при изменении текста."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "Первая проверка"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Следующая проверка: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Введите общедоступный HTTPS-адрес."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Добавьте повторяющееся расписание для проверки страницы."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"

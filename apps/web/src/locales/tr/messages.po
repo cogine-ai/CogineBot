@@ -2574,6 +2574,42 @@ msgstr "Docker, ek güvenlik için bilgisayarına erişimi sınırlar. {hostLabe
 msgid "Don’t have an account?"
 msgstr "Hesabın yok mu?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Web sayfası değişiklikleri"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "Herkese açık HTTPS adresi"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Sayfa kontrolünü kaldır"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Son kontrol başarısız oldu"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "İlk kontrolde başlangıç metni kaydedilir. Sonraki kontrollerde Bot yalnızca metin değişirse çalışır."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "İlk kontrol"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Sonraki kontrol: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Herkese açık bir HTTPS adresi girin."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Web sayfasını kontrol etmek için yinelenen bir zamanlama ekleyin."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"

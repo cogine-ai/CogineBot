@@ -74,6 +74,9 @@ function routineTriggers(routine: Routine): string {
     ...(routine.nativeTriggers?.some((trigger) => trigger.spec.kind.startsWith("discord."))
       ? [t("Discord bot event")]
       : []),
+    ...(routine.watchUrl
+      ? [routine.watchFailed ? t("Last check failed") : t("Webpage changes")]
+      : []),
     ...routine.crons.map(localizedSchedule),
     ...(routine.webhookEnabled ? [t("Webhook")] : []),
     ...(routine.githubEnabled ? [t("Git event")] : []),
