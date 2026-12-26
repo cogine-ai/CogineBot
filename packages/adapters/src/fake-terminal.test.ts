@@ -68,6 +68,14 @@ describe("fake terminal gateway", () => {
     await expect(refused(`ws://${page.host}/websockify?token=guess`)).rejects.toThrow("refused");
   });
 
+  it("erases one Unicode code point per terminal delete", async () => {
+    const { socket, waitFor } = await connect();
+    await waitFor(/^\$ $/);
+    socket.send(encodeTerminalInput("echo A😀\x7f\r"));
+    const output = await waitFor(/\r\n\$ $/);
+    expect(output).toContain("\r\nA\r\n$ ");
+  });
+
   it("closes the connection when the shell exits", async () => {
     const { socket, waitFor, closed } = await connect();
     await waitFor(/^\$ $/);

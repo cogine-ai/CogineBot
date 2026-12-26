@@ -22,28 +22,16 @@ export type ComputerKeyboardCommand =
   | { type: "key"; name: ComputerKeyName; control?: boolean }
   | { type: "char"; text: string; control?: boolean };
 
-/** Same edit shape as the in-viewer keyboard: insertions and deletions. */
-export function computerKeyboardChanges(
-  oldValue: string,
-  newValue: string,
-  selectionStart = newValue.length,
-): { backspaces: number; text: string } {
-  const newLength = Math.max(selectionStart ?? newValue.length, newValue.length);
-  const oldLength = oldValue.length;
-  let inputCount = newLength - oldLength;
-  let backspaces = inputCount < 0 ? -inputCount : 0;
-
-  for (let index = 0; index < Math.min(oldLength, newLength); index += 1) {
-    if (newValue.charAt(index) !== oldValue.charAt(index)) {
-      inputCount = newLength - index;
-      backspaces = oldLength - index;
-      break;
-    }
+/** Remote erases count code points. Keep the slice offset on a full character boundary too. */
+export function computerKeyboardChanges(oldValue: string, newValue: string) {
+  let offset = 0;
+  for (const character of oldValue) {
+    if (!newValue.startsWith(character, offset)) break;
+    offset += character.length;
   }
-
   return {
-    backspaces,
-    text: newValue.slice(newLength - inputCount, newLength),
+    backspaces: Array.from(oldValue.slice(offset)).length,
+    text: newValue.slice(offset),
   };
 }
 

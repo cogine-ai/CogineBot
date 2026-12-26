@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  COMPUTER_KEYBOARD_SEED,
+  commandsForKeyboardChange,
+  normalizeComputerKeyboardEdit,
+} from "./computer-keyboard";
 import { mobileTerminalUrl, terminalInput } from "./computer-terminal";
 
 describe("mobile terminal", () => {
@@ -24,6 +29,22 @@ describe("mobile terminal", () => {
   ])("does not open a missing or non-control destination", (value) => {
     expect(mobileTerminalUrl(value, base)).toBeNull();
   });
+  it.each([
+    ["echo A😀", "echo A", "\x7f"],
+    ["echo A😀", "echo A😃", "\x7f😃"],
+    ["echo A🍊🍎", "echo A", "\x7f\x7f"],
+    ["echo A😀B", "echo A😄B", "\x7f\x7f😄B"],
+    ["echo A👋🏽", "echo A", "\x7f\x7f"],
+    ["echo A𠮷", "echo A", "\x7f"],
+  ])("erases complete code points when changing %s to %s", (oldText, newText, expected) => {
+    const edit = normalizeComputerKeyboardEdit(
+      COMPUTER_KEYBOARD_SEED + oldText,
+      COMPUTER_KEYBOARD_SEED + newText,
+    );
+    const commands = commandsForKeyboardChange(edit.changes, false);
+    expect(commands.map(terminalInput).join("")).toBe(expected);
+  });
+
   it("translates native input, edits, arrows and single-use control keys", () => {
     expect(terminalInput({ type: "text", text: "周一 🌤️" })).toBe("周一 🌤️");
     expect(terminalInput({ type: "key", name: "Return" })).toBe("\r");

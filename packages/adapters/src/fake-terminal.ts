@@ -168,7 +168,7 @@ class FakeShell {
       this.print("$ ");
     } else if (char === "\x7f") {
       if (!this.line) return;
-      this.line = this.line.slice(0, -1);
+      this.line = this.line.replace(/.$/su, "");
       this.print("\b \b");
     } else if (char >= " ") {
       this.line += char;
