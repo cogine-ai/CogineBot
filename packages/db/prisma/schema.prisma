@@ -1618,6 +1618,7 @@ model ScratchpadItem {
   handoffWakePrompt String?
   ownerMessageIds   String[]       @default([])
   missedPlans       Int            @default(0)
+  consecutiveSilentWakes Int       @default(0)
   attentionAt       DateTime?
   closedOutcome     String?
   pullRequestUrl    String?

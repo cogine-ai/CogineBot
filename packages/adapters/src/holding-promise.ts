@@ -1,6 +1,37 @@
 import { localPartsInTimeZone } from "./active-hours.js";
+import { sanitizeNoticeTitle } from "./wake-outbox.js";
 
 export const PLATFORM_DELAY_RECOVERY_MS = 10 * 60_000;
+export const DEFAULT_SILENT_WAKE_BACKOFF_START = 3;
+export const DEFAULT_MAX_CONSECUTIVE_SILENT_WAKES = 8;
+export const SILENT_WAKE_BACKOFF_BASE_MINUTES = 30;
+export const SILENT_WAKE_BACKOFF_CAP_MINUTES = 8 * 60;
+
+export function readMaxConsecutiveSilentWakes(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.HOLDING_MAX_CONSECUTIVE_SILENT_WAKES?.trim();
+  if (!raw) return DEFAULT_MAX_CONSECUTIVE_SILENT_WAKES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_CONSECUTIVE_SILENT_WAKES;
+}
+
+export function silentWakeMinCooldownMs(
+  consecutiveSilentWakes: number,
+  backoffStart = DEFAULT_SILENT_WAKE_BACKOFF_START,
+): number {
+  if (consecutiveSilentWakes < backoffStart) return 0;
+  const exponent = consecutiveSilentWakes - backoffStart;
+  const minutes = Math.min(
+    SILENT_WAKE_BACKOFF_CAP_MINUTES,
+    SILENT_WAKE_BACKOFF_BASE_MINUTES * 2 ** exponent,
+  );
+  return minutes * 60_000;
+}
+
+export function formatSilentWakePauseNotice(title: string, consecutiveSilentWakes: number): string {
+  return `Paused automatic check-ins for ${sanitizeNoticeTitle(title, "an item on my list")} after ${consecutiveSilentWakes} quiet checks with no new updates. Ask me to check on it or update it in On hand whenever you want me to resume.`;
+}
 
 type HoldingWakeDecision =
   | { action: "none" }
@@ -58,6 +89,8 @@ export function buildHoldingWakePrompt(input: {
   wakeNote?: string;
   quietIfNothingNew?: boolean;
   budgetDeferredNote?: string;
+  consecutiveSilentWakes?: number;
+  maxConsecutiveSilentWakes?: number;
   now?: Date;
   timeZone?: string | null;
 }): string {
@@ -71,6 +104,15 @@ export function buildHoldingWakePrompt(input: {
   if (input.quietIfNothingNew) {
     lines.push(
       "Quiet check (quietIfNothingNew): only inspect channels, inbox connectors, or task records that can plausibly carry new updates for this item — do NOT waste tool calls rummaging unrelated local files, shell, or browser when no matching source is connected. If nothing new has arrived, update the holding only if needed and reply with exact NO_RESPONSE.",
+    );
+  }
+  if (
+    input.kind !== "standing" &&
+    (input.consecutiveSilentWakes ?? 0) >= DEFAULT_SILENT_WAKE_BACKOFF_START
+  ) {
+    const limit = input.maxConsecutiveSilentWakes ?? DEFAULT_MAX_CONSECUTIVE_SILENT_WAKES;
+    lines.push(
+      `Fact: ${input.consecutiveSilentWakes} consecutive quiet checks had no new updates (auto-pauses after ${limit}). If nothing can move without owner input or an unavailable tool, update the owner briefly, park the item, or close it instead of re-polling.`,
     );
   }
   if (input.budgetDeferredNote) {

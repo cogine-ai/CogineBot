@@ -517,6 +517,8 @@ export async function updateHoldingFromTool(
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
     requestIds?: unknown;
+    /** Active run calling holding_update; used to avoid resetting silent-wake streaks on self-rearms. */
+    activeRunId?: string;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -643,10 +645,17 @@ export async function updateHoldingFromTool(
         data.notes = edited.notes;
       }
 
+      const fromOwnTimerWake = Boolean(
+        input.activeRunId &&
+          existing.wakeRunId === input.activeRunId &&
+          existing.wakeKey?.startsWith("timer:"),
+      );
+
       if ((input.status !== undefined && parking) || reopening || parsedNext?.clear) {
         data.nextWakeAt = null;
         data.cadenceMinutes = null;
         data.missedPlans = 0;
+        data.consecutiveSilentWakes = 0;
         data.attentionAt = null;
       }
       if (!parking && parsedNext) {
@@ -662,7 +671,10 @@ export async function updateHoldingFromTool(
         }
         if (parsedNext.hasTimer) {
           data.missedPlans = 0;
-          data.attentionAt = null;
+          if (!fromOwnTimerWake) {
+            data.consecutiveSilentWakes = 0;
+            data.attentionAt = null;
+          }
         }
       }
       if (input.pullRequestUrl !== undefined) data.pullRequestUrl = pullRequestUrl;
@@ -801,6 +813,7 @@ export async function closeHoldingFromTool(
         handoffBotName: recipient?.name ?? null,
         nextWakeAt: null,
         missedPlans: 0,
+        consecutiveSilentWakes: 0,
         attentionAt: null,
         wakeKey: null,
         wakeRunId: null,

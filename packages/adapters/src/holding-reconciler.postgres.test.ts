@@ -12,6 +12,7 @@ import {
   addHoldingFromTool,
   closeHoldingFromTool,
   ensureStandingHolding,
+  updateHoldingFromTool,
 } from "./holding-tools.js";
 import { WAKE_MAX_ATTEMPTS, wakeRetryDelayMs } from "./wake-outbox.js";
 
@@ -506,6 +507,249 @@ describePostgres(
         await processHoldingWake(t.deps, h3.item.id, new Date("2026-12-22T00:04:00.000Z")),
       ).toBe("acted");
       expect(await prisma.run.count({ where: { spaceId: t.spaceId } })).toBe(runsBeforeH3 + 2);
+    });
+
+    it("backs off and auto-pauses a held item after consecutive silent timer wakes, and resets on productive wake or external update", async () => {
+      const t = await setup();
+      const guardedDeps = { ...t.deps, maxConsecutiveSilentWakes: 4 };
+      const t0 = new Date("2026-12-27T01:00:00.000Z");
+      const added = await addHoldingFromTool(
+        { prisma, now: () => t0 },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          title: "Wait for teammate reply",
+          next: { afterMinutes: 10, quietIfNothingNew: true, note: "check again" },
+        },
+      );
+      if (!("item" in added)) throw new Error("expected item");
+      const holdingId = added.item.id;
+
+      // Helper: fire timer wake, simulate a silent NO_RESPONSE run that re-arms +10m from inside itself, and settle.
+      async function runSilentCycle(at: Date, rearm = true) {
+        expect(await processHoldingWake(guardedDeps, holdingId, at)).toBe("acted");
+        const waking = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+        const wakeRunId = waking.wakeRunId!;
+        expect(wakeRunId).toBeTruthy();
+
+        const updateAt = new Date(at.getTime() + 15_000);
+        if (rearm) {
+          // Mirror executor.ts recording a completed externalEffect for holding_update
+          // (and also verify failed non-bookkeeping effects do not falsely reset the streak).
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "holding_update",
+              idempotencyKey: `holding-update:${wakeRunId}`,
+              status: "completed",
+              request: { id: holdingId, next: { afterMinutes: 10, quietIfNothingNew: true } },
+            },
+          });
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "shell",
+              idempotencyKey: `shell-failed:${wakeRunId}`,
+              status: "failed",
+              request: { command: "check status" },
+            },
+          });
+          const updated = await updateHoldingFromTool(
+            { prisma, now: () => updateAt },
+            {
+              spaceId: t.spaceId,
+              botId: t.botId,
+              userId: t.userId,
+              id: holdingId,
+              activeRunId: wakeRunId,
+              next: { afterMinutes: 10, quietIfNothingNew: true },
+            },
+          );
+          expect("item" in updated).toBe(true);
+        }
+
+        const completedAt = new Date(at.getTime() + 20_000);
+        await prisma.run.update({
+          where: { id: wakeRunId },
+          data: { status: "completed", completedAt },
+        });
+        const settleAt = new Date(at.getTime() + 30_000);
+        expect(await processHoldingWake(guardedDeps, holdingId, settleAt)).toBe("acted");
+        return { wakeRunId, settleAt };
+      }
+
+      // Wakes 1 & 2: below backoff threshold (3) — keep requested +10m cadence.
+      const c1 = await runSilentCycle(new Date("2026-12-27T01:10:00.000Z"));
+      const after1 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      expect(after1.consecutiveSilentWakes).toBe(1);
+      expect(after1.attentionAt).toBeNull();
+      expect(after1.nextWakeAt!.getTime()).toBe(new Date("2026-12-27T01:20:15.000Z").getTime());
+
+      await runSilentCycle(after1.nextWakeAt!);
+      const after2 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      expect(after2.consecutiveSilentWakes).toBe(2);
+      expect(after2.attentionAt).toBeNull();
+
+      // Wake 3: hits backoff threshold (3) -> nextWakeAt pushed to at least settleAt + 30m!
+      const c3 = await runSilentCycle(after2.nextWakeAt!);
+      const after3 = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      expect(after3.consecutiveSilentWakes).toBe(3);
+      expect(after3.attentionAt).toBeNull();
+      expect(after3.nextWakeAt!.getTime()).toBeGreaterThanOrEqual(
+        c3.settleAt.getTime() + 30 * 60_000,
+      );
+
+      // Wake 4: prompt includes silent-streak warning, and settling at cap (4) with re-arm pauses the loop!
+      const c4 = await runSilentCycle(after3.nextWakeAt!);
+      const wake4Run = await prisma.run.findUniqueOrThrow({
+        where: { id: c4.wakeRunId },
+        include: { task: true },
+      });
+      expect(wake4Run.task.prompt).toContain(
+        "3 consecutive quiet checks had no new updates (auto-pauses after 4)",
+      );
+
+      const paused = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      expect(paused.consecutiveSilentWakes).toBe(4);
+      expect(paused.nextWakeAt).toBeNull();
+      expect(paused.attentionAt).not.toBeNull();
+      expect(t.deps.notifications.send).toHaveBeenCalledTimes(1);
+      expect(await prisma.message.count({ where: { threadId: t.threadId, role: "bot" } })).toBe(1);
+
+      // Reconciler must stay completely idle for this holding after pause.
+      expect(
+        await processHoldingWake(
+          guardedDeps,
+          holdingId,
+          new Date(c4.settleAt.getTime() + 60 * 60_000),
+        ),
+      ).toBe("idle");
+      expect(await prisma.run.count({ where: { holdingId } })).toBe(4);
+
+      // External / owner-driven holding_update resets consecutiveSilentWakes and clears attentionAt.
+      const resumeAt = new Date(c4.settleAt.getTime() + 2 * 60 * 60_000);
+      const resumed = await updateHoldingFromTool(
+        { prisma, now: () => resumeAt },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          id: holdingId,
+          next: { afterMinutes: 15, note: "owner asked to retry" },
+        },
+      );
+      expect("item" in resumed).toBe(true);
+      const afterResume = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: holdingId },
+      });
+      expect(afterResume.consecutiveSilentWakes).toBe(0);
+      expect(afterResume.attentionAt).toBeNull();
+      expect(afterResume.nextWakeAt).not.toBeNull();
+
+      // A productive wake (emitting a message) also resets a non-zero streak back to 0.
+      await prisma.scratchpadItem.update({
+        where: { id: holdingId },
+        data: { consecutiveSilentWakes: 3 },
+      });
+      const productiveAt = afterResume.nextWakeAt!;
+      expect(await processHoldingWake(guardedDeps, holdingId, productiveAt)).toBe("acted");
+      const prodItem = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      const prodRunId = prodItem.wakeRunId!;
+      await prisma.message.create({
+        data: {
+          threadId: t.threadId,
+          botId: t.botId,
+          runId: prodRunId,
+          seq: 99,
+          role: "bot",
+          blocks: [{ kind: "text", text: "Teammate replied with the final draft." }],
+        },
+      });
+      await prisma.run.update({
+        where: { id: prodRunId },
+        data: { status: "completed", completedAt: new Date(productiveAt.getTime() + 5_000) },
+      });
+      expect(
+        await processHoldingWake(guardedDeps, holdingId, new Date(productiveAt.getTime() + 10_000)),
+      ).toBe("acted");
+      const afterProd = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: holdingId },
+      });
+      expect(afterProd.consecutiveSilentWakes).toBe(0);
+      expect(c1.wakeRunId).not.toBe(prodRunId);
+
+      // A completed non-bookkeeping external effect (e.g. write_file) also resets the streak.
+      const effectWakeAt = new Date(productiveAt.getTime() + 60 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: holdingId },
+        data: { consecutiveSilentWakes: 3, nextWakeAt: effectWakeAt },
+      });
+      expect(await processHoldingWake(guardedDeps, holdingId, effectWakeAt)).toBe("acted");
+      const effItem = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      const effRunId = effItem.wakeRunId!;
+      await prisma.externalEffect.create({
+        data: {
+          spaceId: t.spaceId,
+          runId: effRunId,
+          kind: "write_file",
+          idempotencyKey: `write-file:${effRunId}`,
+          status: "completed",
+          request: { path: "shared/report.md" },
+        },
+      });
+      await prisma.run.update({
+        where: { id: effRunId },
+        data: { status: "completed", completedAt: new Date(effectWakeAt.getTime() + 5_000) },
+      });
+      expect(
+        await processHoldingWake(guardedDeps, holdingId, new Date(effectWakeAt.getTime() + 10_000)),
+      ).toBe("acted");
+      const afterEff = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: holdingId },
+      });
+      expect(afterEff.consecutiveSilentWakes).toBe(0);
+    });
+
+    it("does not mark stuck when a bot stops re-polling on the final silent wake", async () => {
+      const t = await setup();
+      const guardedDeps = { ...t.deps, maxConsecutiveSilentWakes: 2 };
+      const t0 = new Date("2026-12-27T05:00:00.000Z");
+      const added = await addHoldingFromTool(
+        { prisma, now: () => t0 },
+        {
+          spaceId: t.spaceId,
+          botId: t.botId,
+          userId: t.userId,
+          title: "One last check",
+          next: { afterMinutes: 10 },
+        },
+      );
+      if (!("item" in added)) throw new Error("expected item");
+      const holdingId = added.item.id;
+      await prisma.scratchpadItem.update({
+        where: { id: holdingId },
+        data: { consecutiveSilentWakes: 1 },
+      });
+
+      const wakeAt = new Date("2026-12-27T05:10:00.000Z");
+      expect(await processHoldingWake(guardedDeps, holdingId, wakeAt)).toBe("acted");
+      const waking = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      await prisma.run.update({
+        where: { id: waking.wakeRunId! },
+        data: { status: "completed", completedAt: new Date(wakeAt.getTime() + 5_000) },
+      });
+      expect(
+        await processHoldingWake(guardedDeps, holdingId, new Date(wakeAt.getTime() + 10_000)),
+      ).toBe("acted");
+
+      const settled = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      expect(settled.consecutiveSilentWakes).toBe(2);
+      expect(settled.attentionAt).toBeNull();
+      expect(settled.nextWakeAt).toBeNull();
+      expect(t.deps.notifications.send).not.toHaveBeenCalled();
     });
   },
 );

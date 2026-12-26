@@ -850,6 +850,7 @@ export function createRouter(deps: RouterDeps) {
           throw new ORPCError("BAD_REQUEST", { message: "Invalid scratchpad status." });
         }
         const closing = input.status === "done" || input.status === "parked";
+        const reopening = input.status === "open" && existing.status !== "open";
         const expectedStatus = input.expectedStatus;
         const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
           where: {
@@ -870,12 +871,18 @@ export function createRouter(deps: RouterDeps) {
               ? {
                   nextWakeAt: null,
                   missedPlans: 0,
+                  consecutiveSilentWakes: 0,
                   attentionAt: null,
                   wakeKey: null,
                   wakeRunId: null,
                   wakeAttempts: 0,
                 }
-              : {}),
+              : reopening
+                ? {
+                    consecutiveSilentWakes: 0,
+                    attentionAt: null,
+                  }
+                : {}),
           },
         });
         if (!row)
