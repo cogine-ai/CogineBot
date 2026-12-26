@@ -1551,6 +1551,7 @@ model Routine {
   active         Boolean   @default(false)
   notify         Boolean   @default(true)
   webhookEnabled Boolean   @default(false)
+  webhookFilter  Json?
   githubEnabled  Boolean   @default(false)
   messageProvider String?
   modelProvider  String?

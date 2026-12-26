@@ -5912,6 +5912,30 @@ msgid "What to return"
 msgstr "완료 후 전달할 결과"
 
 #: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "조건 추가"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "조건 삭제"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "키워드 중 하나, 쉼표로 구분"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "필드 경로"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "같음"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "웹훅 조건을 확인하세요."
+
+#: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
 msgstr "웹훅이 실행될 때"
 

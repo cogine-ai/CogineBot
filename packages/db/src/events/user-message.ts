@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import {
@@ -107,7 +108,7 @@ export interface SendUserMessageInput {
   routineSources?: {
     trigger: "webhook" | "github" | "messaging";
     messageProvider?: string;
-    routines: Array<{ id: string; prompt: string; name?: string }>;
+    routines: Array<{ id: string; prompt: string; name?: string; webhookFilter?: unknown }>;
   };
   /** Model every routine in an inbound delivery agreed on. */
   modelPin?: {
@@ -143,6 +144,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       name: string;
       active: boolean;
       webhookEnabled: boolean;
+      webhookFilter: Prisma.JsonValue;
       githubEnabled: boolean;
       messageProvider: string | null;
       groupScoped: boolean;
@@ -154,7 +156,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       thinkingLevel: string | null;
     }>
   >(Prisma.sql`
-    SELECT id, prompt, name, active, "webhookEnabled", "githubEnabled", "messageProvider", "groupScoped",
+    SELECT id, prompt, name, active, "webhookEnabled", "webhookFilter", "githubEnabled", "messageProvider", "groupScoped",
       "authorizedInstructions", "authorizedSites",
       "modelProvider", "modelId", "modelCredentialId", "thinkingLevel"
     FROM routines
@@ -204,9 +206,17 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       !routine?.active ||
       !enabled ||
       captured.prompt !== routine.prompt ||
+      (source.trigger === "webhook" &&
+        !isDeepStrictEqual(captured.webhookFilter ?? null, routine.webhookFilter ?? null)) ||
       (captured.name !== undefined && captured.name !== routine.name)
     ) {
-      if (input.teamChatClaim?.route === "routine") throw new MessageRoutineSelectionChanged();
+      // Edited filters can change whether the delivery should exist at all.
+      if (
+        input.teamChatClaim?.route === "routine" ||
+        (source.trigger === "webhook" &&
+          (captured.webhookFilter != null || routine?.webhookFilter != null))
+      )
+        throw new MessageRoutineSelectionChanged();
       continue;
     }
     inboundRoutineIds.add(routine.id);

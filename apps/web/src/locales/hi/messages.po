@@ -5912,6 +5912,30 @@ msgid "What to return"
 msgstr "क्या लौटाना है"
 
 #: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "शर्तें जोड़ें"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "शर्तें हटाएँ"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "कोई भी कीवर्ड, कॉमा से अलग करें"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "फ़ील्ड पथ"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "के बराबर"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "वेबहुक की शर्तें जाँचें।"
+
+#: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
 msgstr ""
 

@@ -5912,6 +5912,30 @@ msgid "What to return"
 msgstr "Ne döndürülecek"
 
 #: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "Koşul ekle"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "Koşulları kaldır"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "Herhangi bir anahtar kelime, virgülle ayırın"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "Alan yolu"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "Eşittir"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "Webhook koşullarını kontrol edin."
+
+#: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
 msgstr ""
 

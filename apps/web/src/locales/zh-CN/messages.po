@@ -5961,6 +5961,30 @@ msgid "What to return"
 msgstr "返回什么"
 
 #: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "添加条件"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "移除条件"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "任一关键词，用逗号分隔"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "字段路径"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "等于"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "请检查 Webhook 触发条件。"
+
+#: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
 msgstr "当 Webhook 触发时"
 

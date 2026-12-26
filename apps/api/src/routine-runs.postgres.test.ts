@@ -12,7 +12,13 @@ import type {
   ThreadSnapshot,
 } from "@rakazo/contracts";
 import { RoutineHistorySchema } from "@rakazo/contracts";
-import { claimSteering, createDb, createPendingSteeringRun, sendUserMessage } from "@rakazo/db";
+import {
+  claimSteering,
+  createDb,
+  createPendingSteeringRun,
+  MessageRoutineSelectionChanged,
+  sendUserMessage,
+} from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
@@ -203,6 +209,92 @@ describePostgres("routine runs and history HTTP acceptance", () => {
       active,
     });
   }
+
+  it("persists webhook filters and links only matching deliveries to routine history", async () => {
+    const owner = await fixture();
+    const { cookie, bot, actor, thread } = owner;
+    const { path, secret } = await rpc<{ path: string; secret: string }>(
+      cookie,
+      "bots/rotateWebhookSecret",
+      { botId: bot.id },
+    );
+    const webhookFilter = {
+      keywords: ["dispatch"],
+      fields: [{ path: "order.shipped", value: "true" }],
+    };
+    const input = {
+      botId: bot.id,
+      name: "Shipping",
+      prompt: "Record the order",
+      crons: [],
+      webhookEnabled: true,
+      webhookFilter,
+      active: true,
+    };
+    const routine = await rpc<Routine>(cookie, "routines/create", input);
+    expect(routine.webhookFilter).toEqual(webhookFilter);
+    const other = await webhookRoutine(owner, "Billing");
+    const update = (data: Record<string, unknown>) =>
+      rpc<Routine>(cookie, "routines/update", { routineId: other.id, ...data });
+    await update({ webhookFilter: { keywords: ["invoice"], fields: [] } });
+    await update({ name: "New billing" });
+    expect(
+      (await rpc<Routine[]>(cookie, "routines/list", { botId: bot.id })).find(
+        (row) => row.id === other.id,
+      )?.webhookFilter?.keywords,
+    ).toEqual(["invoice"]);
+    const post = async (event: string, shipped: boolean) => {
+      const response = await handles.app.request(path, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: JSON.stringify({ event, order: { shipped } }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { runId: string | null; ignored?: boolean };
+    };
+    const count = () => database.prisma.message.count({ where: { threadId: thread.id } });
+    const before = await count();
+    expect(await post("dispatch", false)).toMatchObject({ ignored: true, runId: null });
+    expect(await post("refund", true)).toMatchObject({ ignored: true, runId: null });
+    expect(await count()).toBe(before);
+    const sent = await post("Dispatched", true);
+    await handles.awaitIdle!();
+    expect((await history({ ...owner, routine })).runs).toMatchObject([
+      { id: sent.runId, status: "completed" },
+    ]);
+    expect((await history({ ...owner, routine: other })).runs).toEqual([]);
+    await expect(
+      sendUserMessage(database.prisma, {
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        botId: bot.id,
+        threadId: thread.id,
+        trigger: "webhook",
+        blocks: [{ kind: "text", text: "Stale delivery" }],
+        prompt: "Stale delivery",
+        routineSources: {
+          trigger: "webhook",
+          routines: [{ id: other.id, prompt: other.prompt, webhookFilter }],
+        },
+      }),
+    ).rejects.toBeInstanceOf(MessageRoutineSelectionChanged);
+    expect((await update({ webhookFilter: null })).webhookFilter).toBeNull();
+    await update({ webhookFilter });
+    expect(
+      (await update({ webhookEnabled: false, crons: ["0 9 * * *"] })).webhookFilter,
+    ).toBeNull();
+    expect(
+      (await raw(cookie, "routines/update", { routineId: other.id, webhookFilter })).status,
+    ).toBe(400);
+    expect(
+      (
+        await raw(cookie, "routines/create", {
+          ...input,
+          webhookFilter: { keywords: [], fields: [] },
+        })
+      ).status,
+    ).toBe(400);
+  });
 
   it("lists one shared webhook run for every matching routine, even after edits or replay", async () => {
     const owner = await fixture();

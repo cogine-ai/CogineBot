@@ -5912,6 +5912,30 @@ msgid "What to return"
 msgstr "Que retourner"
 
 #: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "Ajouter des conditions"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "Supprimer les conditions"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "Un des mots-clés, séparés par des virgules"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "Chemin du champ"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "Égal à"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "Vérifiez les conditions du webhook."
+
+#: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
 msgstr "Lorsqu'un webhook se déclenche"
 
