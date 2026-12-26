@@ -1282,8 +1282,13 @@ export const TR_MESSAGES: Record<string, string> = {
     "Sunucu talimatları ve iş akışları kapalı. Önizlemek ve etkinleştirmek için web uygulamasını açın.",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "Sunucu talimatları veya iş akışları değiştiği için okuma duraklatıldı. Web uygulamasında inceleyip yeniden onaylayın ya da sunucu yönlendirmesini kapatıp kaydedin.",
-  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
-    "Bu alandaki belirli botlarla sınırlı. Bot görünürlüğünü düzenlemek için web uygulamasını açın.",
+  "Visible to": "Görünürlük",
+  "Selected bots": "Seçilen botlar",
+  "No bots can use this server.": "Hiçbir bot bu sunucuyu kullanamaz.",
+  "All tools": "Tüm araçlar",
+  "Some bots are unavailable. Reload settings.":
+    "Bazı botlar kullanılamıyor. Ayarları yeniden yükleyin.",
+  "Select up to {limit} bots.": "En fazla {limit} bot seçin.",
   Language: "Dil",
   "Live update settings": "Canlı güncelleme ayarları",
   "Live working status": "Canlı çalışma durumu",

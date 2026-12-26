@@ -1057,6 +1057,7 @@ export const McpServerToolCatalogSchema = z.object({
 });
 export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
 
+export const MCP_BOT_SELECTION_LIMIT = 200;
 export const McpBotScopeSchema = z.enum(["all", "selected"]);
 export type McpBotScope = z.infer<typeof McpBotScopeSchema>;
 

@@ -1254,8 +1254,12 @@ export const HI_MESSAGES: Record<string, string> = {
     "सर्वर के निर्देश और वर्कफ़्लो बंद हैं। इन्हें देखने और चालू करने के लिए वेब ऐप खोलें।",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "सर्वर के निर्देश या वर्कफ़्लो बदल गए हैं, इसलिए पढ़ना रोक दिया गया है। वेब ऐप में समीक्षा करके फिर मंज़ूरी दें या सर्वर के निर्देश बंद करके सहेजें।",
-  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
-    "यह इस स्पेस के कुछ बॉट तक सीमित है। कौन से बॉट दिखेंगे, यह बदलने के लिए वेब ऐप खोलें।",
+  "Visible to": "किसे दिखे",
+  "Selected bots": "चुने हुए बॉट",
+  "No bots can use this server.": "कोई भी बॉट इस सर्वर का इस्तेमाल नहीं कर सकता।",
+  "All tools": "सभी टूल",
+  "Some bots are unavailable. Reload settings.": "कुछ बॉट उपलब्ध नहीं हैं। सेटिंग दोबारा लोड करें।",
+  "Select up to {limit} bots.": "ज़्यादा से ज़्यादा {limit} बॉट चुनें।",
   Language: "भाषा",
   "Live update settings": "लाइव अपडेट सेटिंग",
   "Live working status": "लाइव कार्य स्थिति",

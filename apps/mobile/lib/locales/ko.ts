@@ -1267,8 +1267,13 @@ export const KO_MESSAGES: Record<string, string> = {
     "서버 지침 및 워크플로가 꺼져 있습니다. 웹 앱에서 미리 보고 활성화하세요.",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "서버 지침이나 워크플로가 변경되어 읽기가 일시 중지되었습니다. 웹 앱에서 검토 후 다시 승인하거나 서버 안내를 끄고 저장하세요.",
-  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
-    "이 스페이스의 특정 봇으로 제한됩니다. 봇 공개 범위를 변경하려면 웹 앱을 여세요.",
+  "Visible to": "공개 범위",
+  "Selected bots": "선택한 봇",
+  "No bots can use this server.": "이 서버를 사용할 수 있는 봇이 없습니다.",
+  "All tools": "모든 도구",
+  "Some bots are unavailable. Reload settings.":
+    "일부 봇을 사용할 수 없습니다. 설정을 다시 불러오세요.",
+  "Select up to {limit} bots.": "봇을 최대 {limit}개까지 선택하세요.",
   Language: "언어",
   "Live update settings": "실시간 업데이트 설정",
   "Live working status": "실시간 작업 상태",
