@@ -1,4 +1,8 @@
 export const COMPUTER_KEYBOARD_SEED = "_".repeat(99);
+const alternateSeed = ".".repeat(COMPUTER_KEYBOARD_SEED.length);
+function keyboardSeed(value: string) {
+  return value.startsWith(alternateSeed) ? alternateSeed : COMPUTER_KEYBOARD_SEED;
+}
 
 export const NATIVE_COMPUTER_KEYBOARD_BOOT = "window.__rakazoNativeKeys=true;true;";
 
@@ -43,11 +47,14 @@ export function computerKeyboardChanges(
   };
 }
 
-export function nextComputerKeyboardDraft(next: string): string {
-  if (next.length < 1 || next.length > COMPUTER_KEYBOARD_SEED.length * 2) {
-    return COMPUTER_KEYBOARD_SEED;
-  }
-  return next;
+export function nextComputerKeyboardDraft(next: string, nativeValue = next): string {
+  if (!next) return COMPUTER_KEYBOARD_SEED;
+  if (next.length <= COMPUTER_KEYBOARD_SEED.length * 2) return next;
+  // Keep recent text for Backspace. Alternating the unsent padding distinguishes queued
+  // edits to the old native value from edits after TextInput applies this shorter draft.
+  const seed = keyboardSeed(nativeValue) === alternateSeed ? COMPUTER_KEYBOARD_SEED : alternateSeed;
+  const tail = next.slice(-Math.floor(seed.length / 2)).replace(/^[\uDC00-\uDFFF]/, "");
+  return seed + tail;
 }
 
 /** One newline per Return so a later Backspace deletes that break before the text before it. */
@@ -57,7 +64,7 @@ function withReturnBoundaries(value: string): string {
 
 /** Leading seed characters that were never sent. An edit there is not the remote caret. */
 export function computerKeyboardPadding(draft: string): number {
-  const seed = COMPUTER_KEYBOARD_SEED;
+  const seed = keyboardSeed(draft);
   if (draft.startsWith(seed)) return seed.length;
   if (seed.startsWith(draft)) return draft.length;
   let index = 0;
@@ -82,17 +89,21 @@ export function isRemoteAlignedKeyboardEdit(oldValue: string, newValue: string):
   return index >= computerKeyboardPadding(oldValue);
 }
 
-export function normalizeComputerKeyboardEdit(
-  oldValue: string,
-  nextValue: string,
-): { changes: { backspaces: number; text: string }; draft: string; aligned: boolean } {
-  const next = withReturnBoundaries(nextValue);
+export function normalizeComputerKeyboardEdit(oldValue: string, nextValue: string, skipped = 0) {
+  const native = withReturnBoundaries(nextValue);
+  const seed = keyboardSeed(oldValue);
+  const next =
+    skipped && keyboardSeed(native) !== seed && native.startsWith(keyboardSeed(native))
+      ? seed + native.slice(seed.length + skipped)
+      : native;
   if (!isRemoteAlignedKeyboardEdit(oldValue, next)) {
-    return { changes: { backspaces: 0, text: "" }, draft: oldValue, aligned: false };
+    return { changes: { backspaces: 0, text: "" }, draft: oldValue, aligned: false, skipped };
   }
+  const draft = nextComputerKeyboardDraft(next, native);
   return {
     changes: computerKeyboardChanges(oldValue, next),
-    draft: nextComputerKeyboardDraft(next),
+    draft,
+    skipped: Math.max(0, native.length - draft.length),
     aligned: true,
   };
 }

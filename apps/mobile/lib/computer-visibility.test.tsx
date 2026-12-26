@@ -103,6 +103,9 @@ vi.mock("../components/computer-keyboard-bar", () => ({ ComputerKeyboardBar: () 
 vi.mock("../components/computer-maintenance-actions", () => ({
   ComputerMaintenanceActions: () => null,
 }));
+vi.mock("../components/computer-terminal", () => ({
+  ComputerTerminal: ({ botId }: { botId: string }) => <div data-terminal="">{botId}</div>,
+}));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
 vi.mock("../components/settings-group", () => ({
   SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -131,7 +134,15 @@ vi.mock("../components/settings-group", () => ({
     </button>
   ),
 }));
-vi.mock("../components/glass-icon-button", () => ({ GlassIconButton: () => null }));
+vi.mock("../components/glass-icon-button", () => ({
+  GlassIconButton: ({
+    accessibilityLabel,
+    onPress,
+  }: {
+    accessibilityLabel: string;
+    onPress: () => void;
+  }) => <button type="button" aria-label={accessibilityLabel} onClick={onPress} />,
+}));
 vi.mock("../components/native-action-button", () => ({
   NativeActionButton: ({
     label,
@@ -302,6 +313,37 @@ it.each(["background", "inactive", null])(
     expect(host.querySelector("[data-screen]")).toBeNull();
   },
 );
+
+it("closes the terminal on background or loss of control and never reopens it automatically", async () => {
+  currentStatus = status({ controlHolder: "user", controlBotId: state.params.botId });
+  await render();
+  const click = async (label: string) => {
+    const control = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(control).not.toBeNull();
+    await act(async () => control?.click());
+  };
+  await click("Open computer");
+  expect(host.querySelector("[data-terminal]")).toBeNull();
+  await click("Terminal");
+  expect(host.querySelector("[data-terminal]")?.textContent).toBe("bot-a");
+  await appState("background");
+  expect(host.querySelector("[data-terminal]")).toBeNull();
+  await appState("active");
+  expect(host.querySelector("[data-terminal]")).toBeNull();
+  expect(host.querySelector('[aria-label="Terminal"]')).toBeNull();
+  const takeover = [...host.querySelectorAll<HTMLButtonElement>("section button")].find(
+    (button) => button.textContent === "Take control",
+  );
+  expect(takeover).toBeDefined();
+  await act(async () => takeover?.click());
+  expect(host.querySelector("[data-terminal]")).toBeNull();
+  await click("Terminal");
+  expect(host.querySelector("[data-terminal]")).not.toBeNull();
+  currentStatus = status({ controlHolder: "user", controlBotId: "other-bot" });
+  await advance(2050);
+  expect(host.querySelector("[data-terminal]")).toBeNull();
+  expect(host.querySelector('[aria-label="Terminal"]')).toBeNull();
+});
 
 it("requires route focus even when the app is active", async () => {
   state.focused = false;

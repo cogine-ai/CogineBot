@@ -26,6 +26,19 @@ export function encodeTerminalResize(cols: number, rows: number): Uint8Array<Arr
   return encodeTerminalFrame(TERMINAL_RESIZE, payload);
 }
 
+/** The sealed capability page and its websocket share one directory on the web origin. */
+export function terminalSocketUrl(capabilityUrl: string, base: string): string | null {
+  try {
+    const url = new URL("websockify", new URL(capabilityUrl, base));
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.search = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function clampSize(value: number) {
   return Math.min(1000, Math.max(1, Math.round(value) || 1));
 }
