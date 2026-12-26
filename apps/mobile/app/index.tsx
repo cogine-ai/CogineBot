@@ -75,10 +75,15 @@ import { replaceWithSignIn } from "../lib/auth-routing";
 import { mobileBotAvatarPresentation } from "../lib/bot-avatar";
 import { t, useI18n } from "../lib/i18n";
 import { botTag, formatThreadTime, userInitials } from "../lib/inbox";
-import type { InboxOrganizationChange, InboxOrganizationState } from "../lib/inbox-organization";
+import type {
+  BotMoves,
+  InboxOrganizationChange,
+  InboxOrganizationState,
+} from "../lib/inbox-organization";
 import {
   chatOrganizationActions,
   reconcileInboxOrganization,
+  reorderedBotIds,
   reorderedSectionIds,
   sectionNameValidationError,
   sectionOrganizationActions,
@@ -987,10 +992,11 @@ function Home() {
       kind: "bot" | "group",
       chat: MobileBot | SpaceBot | MobileGroup | SpaceGroup,
       action: string,
+      moves?: BotMoves,
     ) => {
       if (!organizationScope || !me) return;
       const spaceId = chat.spaceId ?? me.spaceId;
-      if (action === "duplicate") {
+      if (action === "up" || action === "down" || action === "duplicate") {
         if (
           spaceId !== me.spaceId ||
           ("chatAccess" in chat && chat.chatAccess?.kind === "member") ||
@@ -1001,6 +1007,39 @@ function Home() {
         const owner = captureMobileScope();
         const current = () =>
           mounted.current && isMobileScopeCurrent(owner) && navigation.isFocused();
+        if (action !== "duplicate") {
+          const targetId = moves?.[action];
+          if (kind !== "bot" || !targetId) return;
+          void saveOrganization(
+            organizationScope,
+            spaceId,
+            async () => {
+              const requestContext = await spaceRequestContext(owner, current, spaceId);
+              const state = inboxState.current;
+              const botIds = reorderedBotIds(state, chat.id, action, targetId);
+              if (
+                !current() ||
+                state.spaceId !== spaceId ||
+                requestContext.headers["x-rakazo-space-id"] !== spaceId ||
+                !botIds
+              )
+                throw new Error(t("Could not update chat"));
+              const result = await rpc<{ ok: true }>(
+                "bots/reorder",
+                { botIds },
+                { requestContext },
+              );
+              if (!result?.ok) throw new Error(t("Could not update chat"));
+              return botIds;
+            },
+            (botIds) => applyOrganization({ type: "botOrder", spaceId, botIds }),
+          ).catch((cause) => {
+            if (!current()) return;
+            reportOrganizationError(cause);
+            void loadBots();
+          });
+          return;
+        }
         void saveOrganization(
           organizationScope,
           spaceId,
@@ -1151,6 +1190,7 @@ function Home() {
     },
     [
       applyOrganization,
+      loadBots,
       me,
       navigation,
       organizationScope,
@@ -1332,8 +1372,8 @@ function Home() {
             (item.bot.spaceId ?? me?.spaceId) === me?.spaceId &&
             !organizationBusy
           }
-          actions={chatOrganizationActions(item.bot, botSections)}
-          onAction={(action) => handleChatAction("bot", item.bot, action)}
+          actions={chatOrganizationActions(item.bot, botSections, item.moves)}
+          onAction={(action) => handleChatAction("bot", item.bot, action, item.moves)}
         >
           <BotRow
             bot={item.bot}
