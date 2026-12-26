@@ -7,6 +7,7 @@ import {
   reorderedSectionIds,
   sectionNameValidationError,
   sectionOrganizationActions,
+  spaceNameValidationError,
 } from "./inbox-organization";
 
 const target = { pinned: false, sectionId: null, unread: false };
@@ -18,6 +19,14 @@ const sections = [
 beforeEach(() => activateUiLocale("en"));
 
 describe("native inbox organization", () => {
+  it("checks space names without reserving localized bot section labels", () => {
+    expect(spaceNameValidationError("  ")).toBe("Enter a name");
+    expect(spaceNameValidationError(" Unassigned ")).toBeNull();
+    expect(spaceNameValidationError(" 未分组 ")).toBeNull();
+    expect(spaceNameValidationError("a".repeat(61))).toBe("Use 60 characters or fewer");
+    expect(spaceNameValidationError(` ${"a".repeat(60)}`)).toBeNull();
+  });
+
   it("validates changed names with the shared rules while accepting unchanged historical names", () => {
     expect(sectionNameValidationError(" Product ", "Projects")).toBeNull();
     for (const name of [

@@ -984,6 +984,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Could not switch spaces": "Space konnte nicht gewechselt werden",
   Create: "Erstellen",
   "Delete space": "Space löschen",
+  "Rename space": "Space umbenennen",
+  "Could not rename space": "Space konnte nicht umbenannt werden",
   "Delete {name}?": "{name} löschen?",
   "Expand {name}": "{name} ausklappen",
   "Long press to pin or move to a section":

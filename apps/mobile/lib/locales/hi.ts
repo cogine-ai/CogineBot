@@ -1118,6 +1118,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Delete group": "समूह डिलीट करें",
   "Delete memories too": "मेमोरी भी डिलीट करें",
   "Delete space": "स्पेस मिटाएँ",
+  "Rename space": "स्पेस का नाम बदलें",
+  "Could not rename space": "स्पेस का नाम नहीं बदला जा सका",
   "Delete {name}?": "{name} मिटाएँ?",
   "Delete this group? Bots and their solo threads are kept.":
     "यह समूह मिटाएँ? बॉट और उनकी व्यक्तिगत बातचीत रहेंगी।",
