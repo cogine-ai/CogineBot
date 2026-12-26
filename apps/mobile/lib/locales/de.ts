@@ -499,6 +499,8 @@ export const DE_MESSAGES: Record<string, string> = {
     "Seiten, die diese Gruppe für dich erstellt, erscheinen hier.",
   "This page couldn't be shown.": "Diese Seite konnte nicht angezeigt werden.",
   "This page couldn't load": "Diese Seite konnte nicht geladen werden",
+  "Export PDF": "Als PDF exportieren",
+  "Could not export PDF": "PDF konnte nicht exportiert werden",
   "This page isn't available": "Diese Seite ist nicht verfügbar",
   "Updated below": "Unten aktualisiert",
   Deleted: "Gelöscht",

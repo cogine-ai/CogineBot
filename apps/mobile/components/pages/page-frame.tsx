@@ -31,6 +31,7 @@ type PageFrameProps = {
   onCite?: (selection: PageSelection) => void;
   onRoutine?: (routineId: string) => void;
   onDrawnChange?: (drawn: boolean) => void;
+  onPrintReadyChange?: (ready: boolean) => void;
   onError?: () => void;
   scrollEnabled?: boolean;
 };
@@ -94,6 +95,7 @@ function PageFrameDocument({
   onCite,
   onRoutine,
   onDrawnChange,
+  onPrintReadyChange,
   onError,
   scrollEnabled,
 }: Omit<PageFrameProps, "documentKey">) {
@@ -112,6 +114,7 @@ function PageFrameDocument({
     onCite,
     onRoutine,
     onDrawnChange,
+    onPrintReadyChange,
     onError,
     openLink,
   });
@@ -128,8 +131,10 @@ function PageFrameDocument({
     const previous = load.current;
     load.current = null;
     revoke();
-    if (previous?.drawn && mounted.current && handlers.current.isCurrent?.() !== false)
-      handlers.current.onDrawnChange?.(false);
+    if (previous && mounted.current && handlers.current.isCurrent?.() !== false) {
+      handlers.current.onPrintReadyChange?.(false);
+      if (previous.drawn) handlers.current.onDrawnChange?.(false);
+    }
   }, [revoke]);
 
   useLayoutEffect(() => {
@@ -140,10 +145,21 @@ function PageFrameDocument({
       onCite,
       onRoutine,
       onDrawnChange,
+      onPrintReadyChange,
       onError,
       openLink,
     };
-  }, [active, isCurrent, onReply, onCite, onRoutine, onDrawnChange, onError, openLink]);
+  }, [
+    active,
+    isCurrent,
+    onReply,
+    onCite,
+    onRoutine,
+    onDrawnChange,
+    onPrintReadyChange,
+    onError,
+    openLink,
+  ]);
   useLayoutEffect(() => {
     if (!active) revoke();
   }, [active, revoke]);
@@ -184,6 +200,10 @@ function PageFrameDocument({
       return;
     const action = readNativePageMessage(data, current.instance);
     if (!action) return;
+    if (action.kind === "print-ready") {
+      handlers.current.onPrintReadyChange?.(action.ready);
+      return;
+    }
     if (action.kind === "drawn") {
       if (action.drawn !== current.drawn) {
         current.drawn = action.drawn;

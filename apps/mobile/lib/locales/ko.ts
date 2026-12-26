@@ -475,6 +475,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Pages this group builds for you appear here.": "이 그룹이 만든 페이지가 여기에 표시됩니다.",
   "This page couldn't be shown.": "이 페이지를 표시할 수 없습니다.",
   "This page couldn't load": "이 페이지를 불러오지 못했습니다",
+  "Export PDF": "PDF 내보내기",
+  "Could not export PDF": "PDF를 내보낼 수 없습니다",
   "This page isn't available": "이 페이지를 사용할 수 없습니다",
   "Updated below": "아래에 업데이트됨",
   Deleted: "삭제됨",

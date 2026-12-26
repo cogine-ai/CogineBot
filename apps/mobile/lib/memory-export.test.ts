@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { clearAbandonedMemoryExport, exportMemoryMarkdown } from "./memory-export";
+import { clearAbandonedDocumentExport, shareDocument } from "./document-export";
+import { exportMemoryMarkdown } from "./memory-export";
 
 const io = vi.hoisted(() => ({
   platform: { OS: "ios" },
@@ -47,23 +48,23 @@ beforeEach(() => {
 });
 
 it("cleans an abandoned iOS export after restart without touching an active share", async () => {
-  clearAbandonedMemoryExport();
+  clearAbandonedDocumentExport();
   expect(io.removeFolder).not.toHaveBeenCalled();
   io.exists = true;
-  clearAbandonedMemoryExport();
+  clearAbandonedDocumentExport();
   expect(io.removeFolder).toHaveBeenCalledOnce();
   io.exists = false;
   io.removeFolder.mockClear();
   io.share.mockImplementationOnce(async () => {
     io.exists = true;
-    clearAbandonedMemoryExport();
+    clearAbandonedDocumentExport();
     expect(io.removeFolder).not.toHaveBeenCalled();
   });
   await exportMemoryMarkdown("memory.md", "note", current);
   expect(io.removeFolder).toHaveBeenCalledOnce();
   io.removeFolder.mockClear();
   io.platform.OS = "android";
-  clearAbandonedMemoryExport();
+  clearAbandonedDocumentExport();
   expect(io.removeFolder).not.toHaveBeenCalled();
 });
 
@@ -82,6 +83,20 @@ it.each([true, false])(
     expect(io.removeFolder).toHaveBeenCalledOnce();
   },
 );
+
+it("keeps the PDF private until sharing and protects it from overlapping Markdown exports", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  io.share.mockImplementationOnce(async () => {
+    expect(io.write).toHaveBeenCalledExactlyOnceWith(pdf);
+    await expect(exportMemoryMarkdown("memory.md", "note", current)).rejects.toThrow(
+      "Sharing in progress",
+    );
+    expect(io.removeFolder).not.toHaveBeenCalled();
+  });
+  await shareDocument("report.pdf", pdf, "application/pdf", current);
+  expect(io.share).toHaveBeenCalledExactlyOnceWith("report.pdf", { mimeType: "application/pdf" });
+  expect(io.removeFolder).toHaveBeenCalledOnce();
+});
 
 it("does not materialize private Markdown after the scope or foreground changed", async () => {
   let valid = true;

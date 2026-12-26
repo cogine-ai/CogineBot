@@ -22,6 +22,7 @@ import { useI18n } from "../lib/i18n";
 import { presentMessageActionSheet } from "../lib/message-action-sheet";
 import { useMobileTokens, useResolvedAppearance } from "../lib/native";
 import { HEADER_CONTROL_SIZE } from "../lib/native-controls";
+import { canExportPagePdf, exportPagePdf } from "../lib/page-pdf";
 import { pageDocument } from "../lib/page-runtime";
 import {
   getLatestPage,
@@ -83,6 +84,10 @@ export default function PageScreen() {
   const drawnPage = useRef<symbol | null>(null);
   const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
+  const pdfView = useRef<View>(null);
+  const [printable, setPrintable] = useState<symbol | null>(null);
+  const pdfRequest = useRef<symbol | null>(null);
+  const [exporting, setExporting] = useState(false);
   const autoShared = useRef<string | null>(null);
   const openSharing = useCallback(
     (view: Extract<Loaded, { status: "ready" }>) => {
@@ -235,6 +240,43 @@ export default function PageScreen() {
     scope === pageScopeKey() &&
     navigation.isFocused() &&
     AppState.currentState === "active";
+
+  function cancelPdfExport() {
+    if (!pdfRequest.current) return;
+    pdfRequest.current = null;
+    setExporting(false);
+  }
+
+  async function exportPdf() {
+    if (
+      loaded.status !== "ready" ||
+      printable !== loaded.drawKey ||
+      preview ||
+      !currentView() ||
+      pdfRequest.current
+    )
+      return;
+    const request = Symbol();
+    pdfRequest.current = request;
+    setExporting(true);
+    const current = () => pdfRequest.current === request && currentView();
+    const cancel = () => {
+      if (pdfRequest.current === request) cancelPdfExport();
+    };
+    const blur = navigation.addListener("blur", cancel);
+    const state = AppState.addEventListener("change", (next) => {
+      if (next !== "active") cancel();
+    });
+    try {
+      await exportPagePdf(pdfView.current, loaded.page.title, current);
+    } catch {
+      if (current()) Alert.alert(t("Could not export PDF"));
+    } finally {
+      blur();
+      state.remove();
+      cancel();
+    }
+  }
 
   async function history(before?: number) {
     if (!currentView() || preview) return;
@@ -398,7 +440,11 @@ export default function PageScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: pageBackground }]}>
       {loaded.status === "ready" ? (
-        <View style={[styles.screen, { paddingTop: insets.top + HEADER_CONTROL_SIZE }]}>
+        <View
+          ref={pdfView}
+          collapsable={false}
+          style={[styles.screen, { paddingTop: insets.top + HEADER_CONTROL_SIZE }]}
+        >
           <PageFrame
             document={loaded.document}
             documentKey={JSON.stringify([
@@ -410,8 +456,14 @@ export default function PageScreen() {
             background={pageBackground}
             interactive
             isCurrent={() => currentPage.current === loaded && scope === pageScopeKey()}
+            onPrintReadyChange={(ready) => {
+              if (currentPage.current !== loaded || scope !== pageScopeKey()) return;
+              if (!ready) cancelPdfExport();
+              setPrintable(ready ? loaded.drawKey : null);
+            }}
             onDrawnChange={(ready) => {
               if (currentPage.current !== loaded || scope !== pageScopeKey()) return;
+              if (!ready) cancelPdfExport();
               const next = ready ? loaded.drawKey : null;
               drawnPage.current = next;
               setDrawn(next);
@@ -495,6 +547,16 @@ export default function PageScreen() {
                   onPress={() => void history()}
                 />
               )}
+              {canExportPagePdf() && printable === loaded.drawKey ? (
+                <NativeActionButton
+                  accessibilityLabel={t("Export PDF")}
+                  icon={{ ios: "arrow.down.doc", android: "download-outline", size: 20 }}
+                  prominence="secondary"
+                  style={round}
+                  busy={exporting}
+                  onPress={() => void exportPdf()}
+                />
+              ) : null}
               <NativeActionButton
                 accessibilityLabel={t("Share")}
                 icon={{ ios: "square.and.arrow.up", android: "share-outline", size: 20 }}
