@@ -10,24 +10,37 @@ import {
   UI_LOCALES,
 } from "./ui-locale";
 
-describe("UI_LOCALES", () => {
-  it("offers every locale with a mobile catalog", () => {
-    expect([...UI_LOCALES]).toEqual(["en", "zh-CN", "ru", "de"]);
-    expect(Object.keys(UI_LOCALE_LABELS).sort()).toEqual(["de", "en", "ru", "zh-CN"]);
-    expect(isUiLocale("ko")).toBe(false);
-    expect(isUiLocale("tr")).toBe(false);
-    expect(isUiLocale("hi")).toBe(false);
-    expect(isUiLocale("pt-BR")).toBe(false);
-    expect(isUiLocale("ru")).toBe(true);
-    expect(isUiLocale("de")).toBe(true);
-  });
-});
+const languages = ["en", "de", "ko", "tr", "hi", "pt-BR", "zh-CN", "es", "ru", "fr"] as const;
 
-describe("ACCOUNT_UI_LOCALES", () => {
-  it("limits the Account picker to English and Simplified Chinese", () => {
-    expect([...ACCOUNT_UI_LOCALES]).toEqual(["en", "zh-CN"]);
-    expect(ACCOUNT_UI_LOCALES).not.toContain("ru");
-    expect(ACCOUNT_UI_LOCALES).not.toContain("de");
+describe("Account language choices", () => {
+  it("offers all ten interface languages with distinct native labels", () => {
+    expect(UI_LOCALES).toEqual(languages);
+    expect(ACCOUNT_UI_LOCALES).toEqual(languages);
+    expect(new Set(Object.values(UI_LOCALE_LABELS)).size).toBe(languages.length);
+    for (const language of languages) {
+      expect(UI_LOCALE_LABELS[language]?.trim()).toBeTruthy();
+      expect(isUiLocale(language)).toBe(true);
+    }
+    expect(isUiLocale("pt")).toBe(false);
+    expect(isUiLocale("it")).toBe(false);
+  });
+
+  it.each([
+    ["es-MX", "es"],
+    ["fr_CA", "fr"],
+    ["ko-KR", "ko"],
+    ["hi-IN", "hi"],
+    ["tr-TR", "tr"],
+    ["pt", "pt-BR"],
+    ["pt_PT", "pt-BR"],
+    ["PT-br", "pt-BR"],
+  ] as const)("recognizes %s on the device and in storage", (raw, expected) => {
+    expect(normalizeUiLocale(raw)).toBe(expected);
+    expect(selectUiLocale({ stored: raw, deviceLanguage: "de" })).toEqual({
+      locale: expected,
+      preference: expected,
+    });
+    expect(selectUiLocale({ deviceLanguage: raw, envDefault: "de" })).toEqual({ locale: expected });
   });
 });
 
@@ -52,14 +65,8 @@ describe("normalizeUiLocale", () => {
     expect(normalizeUiLocale("zh-Hant")).toBe("en");
   });
 
-  it("falls back to English for unknown locales and web-only languages", () => {
-    expect(normalizeUiLocale("fr-FR")).toBe("en");
-    expect(normalizeUiLocale("ko")).toBe("en");
-    expect(normalizeUiLocale("ko-KR")).toBe("en");
-    expect(normalizeUiLocale("tr")).toBe("en");
-    expect(normalizeUiLocale("hi")).toBe("en");
-    expect(normalizeUiLocale("pt")).toBe("en");
-    expect(normalizeUiLocale("pt-BR")).toBe("en");
+  it("falls back to English for unknown locales", () => {
+    expect(normalizeUiLocale("it-IT")).toBe("en");
     expect(normalizeUiLocale("")).toBe("en");
     expect(normalizeUiLocale(null)).toBe("en");
   });

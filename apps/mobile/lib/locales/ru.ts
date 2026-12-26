@@ -263,7 +263,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Share bot": "Поделиться ботом",
   "Turn off": "Отключить",
   Role: "Роль",
-  "computer.needsYou": "Требуется ваше участие",
+  "computer.needsYou": "Возьмите управление",
   "Needs you": "Требуется ваше участие",
   "Ready to check": "Готово к проверке",
   Stuck: "Заблокировано",
