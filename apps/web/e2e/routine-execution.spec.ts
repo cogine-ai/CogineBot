@@ -368,6 +368,8 @@ test("webhook conditions filter events before they appear in routine history", a
     "bots/rotateWebhookSecret",
     { botId },
   );
+  // Load the fixture's configured Bot before the editor decides whether to provision a key.
+  await page.reload();
   await page.getByTitle("Agent computer").click();
   await page.getByRole("button", { name: "Create Routine" }).click();
   await page.getByPlaceholder("Name this routine").fill("Paid orders");
@@ -398,7 +400,7 @@ test("webhook conditions filter events before they appear in routine history", a
       headers: { authorization: `Bearer ${secret}` },
       data: { event: "order.PAID", order: { status } },
     });
-    expect(response.ok()).toBe(true);
+    expect(response.status()).toBe(200);
     return response.json();
   };
   expect(await deliver("pending")).toMatchObject({ ignored: true, runId: null });

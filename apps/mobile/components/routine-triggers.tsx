@@ -125,7 +125,13 @@ export function RoutineTriggers({
   const canReceive = !routine?.groupScoped;
   const watching = draft.watchUrl != null;
   const filter = draft.webhookFilter;
-  const fieldStyle = { minHeight: 50, paddingHorizontal: 16, fontSize: 17, color: native.label };
+  const fieldStyle = {
+    minWidth: 0,
+    minHeight: 50,
+    paddingHorizontal: 16,
+    fontSize: 17,
+    color: native.label,
+  };
   const checked = routine?.watchUrl === draft.watchUrl && routine?.watchCheckedAt;
   const choices = [
     ...(!oneShot ? [{ key: "schedule", label: t("Schedule") }] : []),
@@ -296,7 +302,7 @@ export function RoutineTriggers({
                   />
                   {filter.fields.map((field, index) => (
                     <View key={index}>
-                      <View style={{ flexDirection: "row" }}>
+                      <View style={{ flexDirection: "row", alignItems: "center" }}>
                         <TextInput
                           autoCapitalize="none"
                           autoCorrect={false}
@@ -317,6 +323,9 @@ export function RoutineTriggers({
                             })
                           }
                         />
+                        <Text accessible={false} style={{ color: native.secondaryLabel }}>
+                          =
+                        </Text>
                         <TextInput
                           autoCapitalize="none"
                           autoCorrect={false}
