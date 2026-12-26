@@ -1,31 +1,40 @@
-import type { BotHoldingSummary } from "@rakazo/contracts";
+import type { HoldingListItem } from "@rakazo/contracts";
 import { useRouter } from "expo-router";
-import { useCallback } from "react";
-import { Pressable, Text } from "react-native";
+import { memo, useCallback } from "react";
+import { Pressable, Text, View } from "react-native";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
+import type { ThreadPeerReplies } from "../lib/work-progress";
+import { chatProgress } from "../lib/work-progress";
 import { NativeSymbol } from "./native-symbol";
 import { Chevron } from "./row-accessories";
 
-export function WorkProgress({ botId }: { botId: string }) {
+export const WorkProgress = memo(function WorkProgress({
+  botId,
+  peers,
+}: {
+  botId: string;
+  peers?: ThreadPeerReplies;
+}) {
   const router = useRouter();
   const { t } = useI18n();
-  const { data, valid } = useWorkResource(
+  const { data, valid, stale } = useWorkResource(
     useCallback(
-      async (call: WorkRequest) =>
-        (await call<BotHoldingSummary[]>("bots/holdingSummary")).find((s) => s.botId === botId) ??
-        null,
+      (call: WorkRequest) => call<HoldingListItem[]>("holdings/list", { botId, openOnly: true }),
       [botId],
     ),
     workRefreshDelay,
   );
   if (!valid) return null;
+  const progress = data && !stale ? chatProgress(botId, data, peers) : undefined;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t("On hand")}
+      accessibilityLabel={[t("On hand"), progress?.count, progress?.title, progress?.detail]
+        .filter(Boolean)
+        .join(", ")}
       onPress={() => router.push({ pathname: "/on-hand", params: { botId } })}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -39,11 +48,22 @@ export function WorkProgress({ botId }: { botId: string }) {
       })}
     >
       <NativeSymbol ios="checklist" android="list" size={17} />
-      <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, color: native.label }}>
-        {data?.ownerAttentionTitle || data?.attentionTitle || t("On hand")}
-      </Text>
-      {data ? <Text style={{ color: native.secondaryLabel }}>{data.openCount}</Text> : null}
+      <View style={{ flex: 1, paddingVertical: 7, gap: 2 }}>
+        <Text numberOfLines={1} style={{ fontSize: 14, color: native.label }}>
+          {progress?.title || t("On hand")}
+        </Text>
+        {progress?.detail ? (
+          <Text numberOfLines={1} style={{ fontSize: 13, color: native.secondaryLabel }}>
+            {progress.detail}
+          </Text>
+        ) : null}
+      </View>
+      {progress?.count ? (
+        <Text style={{ color: native.secondaryLabel, fontVariant: ["tabular-nums"] }}>
+          {progress.count}
+        </Text>
+      ) : null}
       <Chevron />
     </Pressable>
   );
-}
+});

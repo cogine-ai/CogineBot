@@ -500,6 +500,54 @@ it("opens live steps at the latest six and respects manual collapse while workin
   expect(container.textContent).not.toContain("Finish");
 });
 
+it.each([
+  ["message-a", "waiting_peer", "Replied"],
+  ["earlier", "waiting_peer", "Waiting…"],
+  ["message-a", "policy_disabled", "Automatic collaboration stopped"],
+] as const)(
+  "matches replies for %s while preserving delivery state %s",
+  async (replyToMessageId, deliveryStatus, display) => {
+    const original = state.rpc.getMockImplementation()!;
+    state.block = {
+      kind: "bot_message_sent",
+      toBotId: "bot-b",
+      toBotName: "Research",
+      intent: "request",
+      text: "Check",
+      deliveryStatus,
+    };
+    state.rpc.mockImplementation(async (procedure, body) => {
+      const result = await original(procedure, body);
+      if (procedure !== "threads/get") return result;
+      return {
+        ...result,
+        cursor: 4,
+        messages: [
+          { ...result.messages[0], createdAt: "2025-05-20T10:00:00Z" },
+          {
+            id: "answer",
+            threadId: "thread-a",
+            seq: 4,
+            role: "user",
+            replyToMessageId,
+            createdAt: "2025-05-20T10:01:00Z",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-b",
+                fromBotName: "Research",
+                text: "OK",
+              },
+            ],
+          },
+        ],
+      };
+    });
+    await act(async () => root.render(<ThreadRoute />));
+    expect(container.textContent).toContain(`Messaged Research · ${display}`);
+  },
+);
+
 it.each(["member", "creator"])(
   "updates iOS actions from the %s snapshot before the roster arrives",
   async (kind) => {

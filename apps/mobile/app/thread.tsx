@@ -255,6 +255,7 @@ import {
   probeProviderTranscribe,
   resolveVoiceCallPlan,
 } from "../lib/voice-call-entry";
+import { threadPeerReplies } from "../lib/work-progress";
 
 type PendingAttachment = PickedAttachment & { threadKey: string };
 
@@ -969,6 +970,13 @@ function Thread({
   const userMessages = useMemo(
     () => userVisibleMessages(snap?.messages ?? [], { includePeerReceipts: true }),
     [snap?.messages],
+  );
+  const peerReplies = useMemo(
+    () =>
+      botId && !groupId && snap?.threadId
+        ? threadPeerReplies(botId, snap.threadId, userMessages)
+        : undefined,
+    [botId, groupId, snap?.threadId, userMessages],
   );
   const reactionView = useMemo(
     () =>
@@ -3475,6 +3483,7 @@ function Thread({
           replyAuthor={replyAuthor}
           replyFallbackText={parent ? previewMessageText(parent) : undefined}
           messageReactions={messageReactions}
+          repliedBlocks={peerReplies?.byMessage.get(message.id)}
           activityBotId={activityBotId}
           activityColor={activityBot?.color}
           activityStatus={activityStatus}
@@ -3490,6 +3499,7 @@ function Thread({
       showToolActivity,
       activeHelper,
       messagesById,
+      peerReplies,
       snap?.memberGrant,
       snap?.members,
       snap?.activeRuns,
@@ -3628,7 +3638,7 @@ function Thread({
     >
       {showWork ? (
         <View style={{ paddingTop: overlayHeight }}>
-          <WorkProgress botId={botId} />
+          <WorkProgress key={botId} botId={botId} peers={peerReplies} />
         </View>
       ) : null}
       {error && error !== "platform_model_forbidden" ? (

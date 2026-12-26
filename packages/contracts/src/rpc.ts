@@ -1191,7 +1191,9 @@ export const appContract = {
   holdings: {
     workbench: oc.input(z.object({ timezone: TimeZoneSchema })).output(WorkbenchSchema),
     watchWorkbench: oc.output(eventIterator(z.literal("refresh"))),
-    list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
+    list: oc
+      .input(z.object({ botId: Id, openOnly: z.boolean().optional() }))
+      .output(z.array(HoldingListItemSchema)),
     unattachedSessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     timeline: oc
       .input(

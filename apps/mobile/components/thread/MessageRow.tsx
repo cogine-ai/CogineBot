@@ -1,4 +1,9 @@
-import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type {
+  DelegatedApproval,
+  MessageBlock,
+  MessageReaction,
+  WebsiteLoginAnswer,
+} from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { SubagentSelection } from "@rakazo/core";
 import {
@@ -69,6 +74,7 @@ type MessageRowProps = {
   pageCards: ReadonlyMap<string, string>;
   artifactDescriptions: ReadonlyMap<string, string>;
   message: MobileMessage;
+  repliedBlocks?: ReadonlySet<MessageBlock>;
   actions: MessageRowActions;
   botId?: string;
   memberGrant?: string;
@@ -126,6 +132,7 @@ export const MessageRow = memo(function MessageRow({
   replyAuthor,
   replyFallbackText,
   messageReactions,
+  repliedBlocks,
   activityBotId,
   activityColor,
   activityStatus,
@@ -573,6 +580,7 @@ export const MessageRow = memo(function MessageRow({
                     botId={bubbleBotId}
                     groupId={groupId}
                     message={message}
+                    repliedBlocks={repliedBlocks}
                     botName={botName}
                     bots={bots}
                     members={members}
