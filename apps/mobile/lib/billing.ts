@@ -2,6 +2,16 @@ import type { BillingStatus } from "@rakazo/contracts";
 
 type Price = NonNullable<BillingStatus["price"]>;
 
+export function billingLink(input: string): string | null {
+  try {
+    const url = new URL(input);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 /** Format the provider's minor units without guessing a missing price or currency. */
 export function formatBillingPrice(price: Price, locale: string): string | null {
   try {

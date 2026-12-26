@@ -143,7 +143,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderAccount(owner = false) {
+async function renderAccount(owner = false, billingEnabled = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.capture.mockImplementation(async (spaceId: string | null | undefined) => ({
     apiBase: "https://api.example.test",
@@ -173,6 +173,7 @@ async function renderAccount(owner = false) {
         return {
           userId: "user-a",
           isDeploymentOwner: owner,
+          billingEnabled,
           spaceId: "default-space",
           name: "Account",
           email: "test@example.com",
@@ -188,6 +189,29 @@ async function renderAccount(owner = false) {
   await act(async () => root.render(<Account />));
   return container;
 }
+
+it.each([
+  { billing: true, owner: false, visible: true },
+  { billing: false, owner: false, visible: false },
+  { billing: true, owner: true, visible: false },
+])(
+  "shows subscription settings only for billed accounts: %j",
+  async ({ billing, owner, visible }) => {
+    const container = await renderAccount(owner, billing);
+    const entry = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Subscription",
+    );
+    expect(Boolean(entry)).toBe(visible);
+    expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith("billing/"))).toBe(false);
+    if (entry) {
+      await act(async () => entry.click());
+      expect(mocks.push).toHaveBeenCalledWith({
+        pathname: "/billing",
+        params: { spaceId: "default-space" },
+      });
+    }
+  },
+);
 
 it.each([true, false])(
   "checks updater support only for an owner opening Advanced (owner=%s)",
