@@ -606,6 +606,17 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Pick {min}–{max}": "Escolha {min}–{max}",
   "No members yet": "Ainda não há membros",
   Routines: "Rotinas",
+  "Webpage changes": "Alterações na página da web",
+  "Public HTTPS URL": "URL HTTPS pública",
+  "Remove webpage check": "Remover verificação da página",
+  "Last check failed": "Falha na última verificação",
+  "The first check saves a baseline. Later checks run the Bot only if the text changes.":
+    "A primeira verificação salva o texto inicial. Depois, o Bot só é executado se o texto mudar.",
+  "First check": "Primeira verificação",
+  "Next check: {nextRun}": "Próxima verificação: {nextRun}",
+  "Enter a public HTTPS URL.": "Informe uma URL HTTPS pública.",
+  "Add a repeating schedule for webpage checks.":
+    "Adicione uma programação recorrente para verificar a página.",
   "Set start time": "Definir horário de início",
   "Copy GitHub URL": "Copiar URL do GitHub",
   "Add a trigger": "Adicionar um gatilho",

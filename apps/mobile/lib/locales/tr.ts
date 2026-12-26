@@ -599,6 +599,17 @@ export const TR_MESSAGES: Record<string, string> = {
   "Pick {min}–{max}": "{min}–{max} seçin",
   "No members yet": "Henüz üye yok",
   Routines: "Rutinler",
+  "Webpage changes": "Web sayfası değişiklikleri",
+  "Public HTTPS URL": "Herkese açık HTTPS adresi",
+  "Remove webpage check": "Sayfa kontrolünü kaldır",
+  "Last check failed": "Son kontrol başarısız oldu",
+  "The first check saves a baseline. Later checks run the Bot only if the text changes.":
+    "İlk kontrolde başlangıç metni kaydedilir. Sonraki kontrollerde Bot yalnızca metin değişirse çalışır.",
+  "First check": "İlk kontrol",
+  "Next check: {nextRun}": "Sonraki kontrol: {nextRun}",
+  "Enter a public HTTPS URL.": "Herkese açık bir HTTPS adresi girin.",
+  "Add a repeating schedule for webpage checks.":
+    "Web sayfasını kontrol etmek için yinelenen bir zamanlama ekleyin.",
   "Set start time": "Başlangıç saatini ayarla",
   "Copy GitHub URL": "GitHub URL’sini kopyala",
   "Add a trigger": "Tetikleyici ekle",
