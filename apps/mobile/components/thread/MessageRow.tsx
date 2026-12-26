@@ -21,8 +21,8 @@ import { createReplyPage } from "../../lib/pages";
 import { selectableTextFromMarkdown } from "../../lib/selectable-text";
 import { ThreadReadOnlyContext } from "../../lib/thread-read-only";
 import { BotAvatar } from "../bot-avatar";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { presentMessageMenu } from "../message-action-menu";
 import { MessageContextMenu } from "../message-context-menu";
 import { NewestPageCards, PagePreviewRowBounds } from "../pages/page-card";
@@ -51,7 +51,7 @@ export type MessageRowActions = {
   ) => Promise<void>;
   openBot: (id: string, name: string) => void;
   openComputer: (id: string, name: string) => void;
-  previewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  previewDocument: (target: DocumentArtifactPreviewTarget) => void;
   previewImage: (target: ImageArtifactPreviewTarget) => void;
   jump: (messageId: string) => void;
   dismissChoice: (messageId: string, question: string) => void;
@@ -573,7 +573,7 @@ export const MessageRow = memo(function MessageRow({
                     onOpenBot={actions.openBot}
                     onOpenComputer={actions.openComputer}
                     onChoiceDismissed={onChoiceDismissed}
-                    onPreviewMarkdown={actions.previewMarkdown}
+                    onPreviewDocument={actions.previewDocument}
                     onPreviewImage={actions.previewImage}
                     actionProps={actionProps}
                   />

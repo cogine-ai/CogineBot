@@ -15,10 +15,20 @@ import {
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import { Alert, Button, Linking, Pressable, Text, useWindowDimensions, View } from "react-native";
+import {
+  Alert,
+  Button,
+  Linking,
+  Platform,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
+import { canPreviewPdf } from "../../lib/artifact-file";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
@@ -37,11 +47,11 @@ import { BotAvatar } from "../bot-avatar";
 import { BotSettingsCard } from "../bot-settings-card";
 import { ChoiceCard } from "../ChoiceCard";
 import { ComputerCard } from "../ComputerCard";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
 import { McpApprovalCard } from "../McpApprovalCard";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
@@ -86,7 +96,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  onPreviewDocument: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -256,7 +266,7 @@ function MessagePart({
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewMarkdown,
+  onPreviewDocument,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
@@ -834,10 +844,15 @@ function MessagePart({
               key={attachment.artifactId ?? `file-${index}`}
               onPress={() =>
                 attachment.artifactId
-                  ? attachment.mimeType === "text/markdown"
-                    ? onPreviewMarkdown({
+                  ? attachment.mimeType === "text/markdown" ||
+                    canPreviewPdf(attachment.mimeType, Platform.OS)
+                    ? onPreviewDocument({
                         artifactId: attachment.artifactId,
-                        name: attachment.name ?? t("Markdown file"),
+                        name:
+                          attachment.name ??
+                          (attachment.mimeType === "text/markdown"
+                            ? t("Markdown file")
+                            : t("File")),
                         mimeType: attachment.mimeType,
                       })
                     : void openMobileArtifact(

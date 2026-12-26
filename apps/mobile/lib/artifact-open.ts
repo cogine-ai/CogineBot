@@ -143,13 +143,12 @@ async function cacheMobileArtifact(
   return file;
 }
 
-export async function readMobileArtifactText(
+export function readMobileArtifactFile(
   target: MobileArtifactTarget,
   artifactId: string,
   mimeType: string,
-): Promise<string> {
-  const file = await cacheMobileArtifact(target, artifactId, mimeType);
-  return file.text();
+): Promise<File> {
+  return cacheMobileArtifact(target, artifactId, mimeType);
 }
 
 export async function openMobileArtifact(

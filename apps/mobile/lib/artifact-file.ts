@@ -8,6 +8,14 @@ import { attachmentExtensionForMimeType } from "@rakazo/core";
  */
 export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 120_000;
 
+/** iOS has a built-in local PDF viewer. Android keeps the native file action. */
+export function canPreviewPdf(
+  mimeType: string | null | undefined,
+  platform: string,
+): mimeType is "application/pdf" {
+  return platform === "ios" && mimeType === "application/pdf";
+}
+
 export function artifactCacheFileName(artifactId: string, mimeType: string): string {
   const safeId = artifactId.replace(/[^A-Za-z0-9_-]/g, "_") || "attachment";
   return `${safeId}${attachmentExtensionForMimeType(mimeType)}`;

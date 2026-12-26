@@ -108,11 +108,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AttachmentLabel } from "../components/attachment-label";
 import { BotAvatar } from "../components/bot-avatar";
 import { ComposerReplyPreview } from "../components/composer-reply-preview";
+import type { DocumentArtifactPreviewTarget } from "../components/document-artifact-preview";
+import { DocumentArtifactPreview } from "../components/document-artifact-preview";
 import { FailedSendBubble } from "../components/failed-send-bubble";
 import { GlassSurface } from "../components/glass-surface";
 import { ImageInputChoice } from "../components/image-input-choice";
-import type { MarkdownArtifactPreviewTarget } from "../components/markdown-artifact-preview";
-import { MarkdownArtifactPreview } from "../components/markdown-artifact-preview";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { PagePreviewViewport, usePagePreviewViewport } from "../components/pages/page-card";
@@ -957,7 +957,7 @@ function Thread({
     jumpScrollTarget.current ?? pinnedAroundRef.current?.messageId ?? threadKey;
   const previewViewport = usePagePreviewViewport(previewScope, previewWindowKey);
   const joinPinnedAfterLayout = useRef<number | null>(null);
-  const [markdownPreview, setMarkdownPreview] = useState<MarkdownArtifactPreviewTarget | null>(
+  const [documentPreview, setDocumentPreview] = useState<DocumentArtifactPreviewTarget | null>(
     null,
   );
   const [dismissedChoiceQuestions, setDismissedChoiceQuestions] = useState<
@@ -3326,7 +3326,7 @@ function Thread({
     answer: answerMessage,
     openBot,
     openComputer,
-    previewMarkdown: setMarkdownPreview,
+    previewDocument: setDocumentPreview,
     previewImage: ({ messageId, marks, ...target }) => {
       const previewKey = newClientNonce();
       const origin = activeThreadKey.current;
@@ -3393,7 +3393,7 @@ function Thread({
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
       openComputer: (id, name) => rowActionsRef.current.openComputer(id, name),
-      previewMarkdown: (target) => rowActionsRef.current.previewMarkdown(target),
+      previewDocument: (target) => rowActionsRef.current.previewDocument(target),
       previewImage: (target) => rowActionsRef.current.previewImage(target),
       jump: (id) => rowActionsRef.current.jump(id),
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
@@ -4047,11 +4047,12 @@ function Thread({
         </View>
       </Modal>
       <SelectTextSheet text={selectableText} onClose={() => setSelectableText(null)} />
-      {markdownPreview && artifactTarget ? (
-        <MarkdownArtifactPreview
+      {documentPreview && artifactTarget ? (
+        <DocumentArtifactPreview
+          key={JSON.stringify([threadKey, documentPreview.artifactId, documentPreview.mimeType])}
           threadTarget={artifactTarget}
-          target={markdownPreview}
-          onClose={() => setMarkdownPreview(null)}
+          target={documentPreview}
+          onClose={() => setDocumentPreview(null)}
         />
       ) : null}
       {quoteTarget ? (

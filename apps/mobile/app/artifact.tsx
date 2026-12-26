@@ -16,6 +16,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,9 +24,11 @@ import {
   View,
 } from "react-native";
 import { NativeSymbol } from "../components/native-symbol";
+import { PdfArtifactPreview } from "../components/pdf-artifact-preview";
 import { SandboxedHtmlPreview } from "../components/sandboxed-html-preview";
 import { formatActivityRelativeTime } from "../lib/activity";
 import { mobileTokens } from "../lib/appearance";
+import { canPreviewPdf } from "../lib/artifact-file";
 import { shareLocalFile, writeArtifactCacheFile } from "../lib/artifact-open";
 import type { MobileArtifactWithContent } from "../lib/artifacts";
 import {
@@ -53,6 +56,7 @@ type PreviewContent =
   | { kind: "html"; html: string }
   | { kind: "markdown"; text: string }
   | { kind: "image"; uri: string }
+  | { kind: "pdf"; file: File }
   | { kind: "unsupported" };
 
 type ContentState =
@@ -64,6 +68,7 @@ async function computePreview(mimeType: string, file: File): Promise<PreviewCont
   if (mimeType === "text/html") return { kind: "html", html: await file.text() };
   if (mimeType === "text/markdown") return { kind: "markdown", text: await file.text() };
   if (isAttachmentImageMimeType(mimeType)) return { kind: "image", uri: file.uri };
+  if (canPreviewPdf(mimeType, Platform.OS)) return { kind: "pdf", file };
   return { kind: "unsupported" };
 }
 
@@ -358,7 +363,7 @@ function ArtifactDetail({
           <ArtifactPreview
             preview={content.preview}
             scrollHeader={scrolling ? versionPicker : undefined}
-            imageLabel={content.artifact.name}
+            fileLabel={content.artifact.name}
             onOpenImage={openImage}
           />
         )}
@@ -370,12 +375,12 @@ function ArtifactDetail({
 function ArtifactPreview({
   preview,
   scrollHeader,
-  imageLabel,
+  fileLabel,
   onOpenImage,
 }: {
   preview: PreviewContent;
   scrollHeader?: ReactNode;
-  imageLabel: string;
+  fileLabel: string;
   onOpenImage: (() => void) | null;
 }) {
   const styles = useThemedStyles(createStyles);
@@ -385,6 +390,13 @@ function ArtifactPreview({
     return (
       <View style={styles.previewCard}>
         <SandboxedHtmlPreview html={preview.html} />
+      </View>
+    );
+  }
+  if (preview.kind === "pdf") {
+    return (
+      <View style={styles.previewCard}>
+        <PdfArtifactPreview key={preview.file.uri} file={preview.file} label={fileLabel} />
       </View>
     );
   }
@@ -405,7 +417,7 @@ function ArtifactPreview({
     return (
       <Pressable
         accessibilityRole="imagebutton"
-        accessibilityLabel={imageLabel}
+        accessibilityLabel={fileLabel}
         disabled={!onOpenImage}
         onPress={onOpenImage ?? undefined}
         style={styles.imageWrap}

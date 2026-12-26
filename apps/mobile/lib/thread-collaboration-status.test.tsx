@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   approvals: [] as DelegatedApproval[],
   files: [] as MessageBlock[],
   openArtifact: vi.fn(async () => undefined),
+  readArtifact: vi.fn(),
   block: {
     kind: "bot_message_sent",
     toBotId: "bot-b",
@@ -73,7 +74,10 @@ vi.mock("./api", async (importOriginal) => {
     loadSessionToken: async () => "synthetic-session",
   };
 });
-vi.mock("./artifact-open", () => ({ openMobileArtifact: state.openArtifact }));
+vi.mock("./artifact-open", () => ({
+  openMobileArtifact: state.openArtifact,
+  readMobileArtifactFile: state.readArtifact,
+}));
 vi.mock("./session", () => ({
   currentSessionGeneration: () => 0,
   currentReadySessionGeneration: () => 0,
@@ -165,6 +169,8 @@ vi.mock("react-native-reanimated", () => ({
   },
 }));
 vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock("./native", () => ({
@@ -327,7 +333,22 @@ vi.mock("../components/message-context-menu", () => ({
   ),
 }));
 vi.mock("../components/select-text-sheet", () => ({ SelectTextSheet: () => null }));
-vi.mock("../components/markdown-artifact-preview", () => ({ MarkdownArtifactPreview: () => null }));
+vi.mock("../components/pdf-artifact-preview", () => ({
+  PdfArtifactPreview: ({ file }: { file: { uri: string } }) => <span>Preview {file.uri}</span>,
+}));
+vi.mock("../components/glass-icon-button", () => ({
+  GlassIconButton: ({
+    accessibilityLabel,
+    onPress,
+  }: {
+    accessibilityLabel: string;
+    onPress: () => void;
+  }) => (
+    <button type="button" onClick={onPress}>
+      {accessibilityLabel}
+    </button>
+  ),
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -343,6 +364,9 @@ beforeEach(() => {
   state.approvals = [];
   state.files = [];
   state.openArtifact.mockClear();
+  state.readArtifact
+    .mockReset()
+    .mockResolvedValue({ uri: "file:///cache/pdf-1.pdf", text: async () => "Read these notes" });
   state.router.push.mockReset();
   state.block = {
     kind: "bot_message_sent",
@@ -915,6 +939,69 @@ it.each([
     "review.xlsx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
+});
+
+it.each(["ios", "android"] as const)(
+  "opens a PDF result on %s with the supported local viewer",
+  async (platform) => {
+    state.platform = platform;
+    state.files = [
+      {
+        kind: "file",
+        artifactId: "pdf-1",
+        name: "Chart.pdf",
+        mimeType: "application/pdf",
+        size: 200,
+      },
+    ];
+    await act(async () => root.render(<ThreadRoute />));
+    const file = [...container.querySelectorAll("button")].find((item) =>
+      item.textContent?.includes("Chart.pdf"),
+    );
+    expect(file).toBeDefined();
+    await act(async () => file!.click());
+    if (platform === "ios") {
+      expect(container.textContent).toContain("Preview file:///cache/pdf-1.pdf");
+      expect(state.readArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "application/pdf",
+      );
+      expect(state.openArtifact).not.toHaveBeenCalled();
+      const action = (name: string) =>
+        [...container.querySelectorAll("button")].find((item) => item.textContent === name)!;
+      await act(async () => action("Share Chart.pdf").click());
+      expect(state.openArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "Chart.pdf",
+        "application/pdf",
+      );
+      await act(async () => action("Close preview").click());
+      expect(container.textContent).not.toContain("file:///cache/pdf-1.pdf");
+    } else {
+      expect(state.openArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "Chart.pdf",
+        "application/pdf",
+      );
+    }
+  },
+);
+
+it("continues to preview Markdown as text on Android", async () => {
+  state.files = [
+    { kind: "file", artifactId: "md-1", name: "Notes.md", mimeType: "text/markdown", size: 100 },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  const file = [...container.querySelectorAll("button")].find((item) =>
+    item.textContent?.includes("Notes.md"),
+  );
+  await act(async () => file!.click());
+  expect(state.readArtifact).toHaveBeenCalledWith({ botId: "bot-a" }, "md-1", "text/markdown");
+  expect(container.textContent).toContain("Read these notes");
+  expect(state.openArtifact).not.toHaveBeenCalled();
 });
 
 it("keeps narration and downloadable results alongside the localized T3 guidance", async () => {
