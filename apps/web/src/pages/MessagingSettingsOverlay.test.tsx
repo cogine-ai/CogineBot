@@ -443,3 +443,35 @@ it("aborts the old polling read when the selected link Bot changes", async () =>
   expect(view.container.textContent).not.toContain("example");
   expect(view.container.textContent).not.toContain("ABCD-2345");
 });
+
+it("hides Agent connections when no messaging identity is linked and no connections exist", async () => {
+  api.status.mockResolvedValue({
+    enabled: false,
+    providers: [],
+    openSignup: false,
+    identities: [],
+  });
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  const summary = view.container.querySelector("summary")!;
+  expect(summary.textContent).toContain("Team conversations");
+  expect(summary.textContent).not.toContain("Agent connections");
+  expect(section("Agent connections")).toBeUndefined();
+  expect(view.container.textContent).not.toContain("No agent connections yet.");
+});
+
+it("hides Agent connections when a provider is enabled but no bot identity is linked yet", async () => {
+  api.status.mockResolvedValue(empty);
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  expect(view.container.querySelector("summary")!.textContent).not.toContain("Agent connections");
+  expect(section("Agent connections")).toBeUndefined();
+});
+
+it("shows Agent connections when a messaging identity is linked even with zero connections", async () => {
+  api.status.mockResolvedValue(linked);
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  expect(view.container.querySelector("summary")!.textContent).toContain("Agent connections");
+  expect(section("Agent connections").textContent).toContain("No agent connections yet.");
+});
