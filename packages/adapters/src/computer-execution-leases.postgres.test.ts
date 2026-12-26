@@ -174,6 +174,35 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
     },
   );
 
+  it.each(["expired", "absent"])(
+    "preserves the control lease for provider cleanup when the expiry is %s",
+    async (expiry) => {
+      const computer = await createComputer(bot, "team");
+      const old = new Date(Date.now() - 600_000);
+      const pending = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          updatedAt: old,
+          providerRef: "pending-provider",
+          controlHolder: "none",
+          controlLeaseId: "pending-control",
+          controlLeaseExpiresAt: expiry === "expired" ? old : null,
+        },
+      });
+      const append = vi.fn();
+      const deps = { prisma, events: { append } as unknown as ThreadEvents };
+      await createAbandonedBootRecovery(deps)();
+      await refreshStaleBoot(deps, pending);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: pending.id } })).toMatchObject({
+        state: "booting",
+        controlLeaseId: "pending-control",
+        updatedAt: old,
+      });
+      expect(append).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["fresh", "maintenance", "stopping", "run", "execution", "control"])(
     "preserves a boot protected by %s",
     async (guard) => {

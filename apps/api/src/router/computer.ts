@@ -95,8 +95,8 @@ async function computerStatus(
   const repos = createRepos(deps.prisma);
   let bot = await repos.getBot(actor, botId);
   if (
-    (await refreshStaleBoot(deps, bot.computer)) ||
-    (await expireStaleComputerControl(deps, bot.computer))
+    (await expireStaleComputerControl(deps, bot.computer)) ||
+    (await refreshStaleBoot(deps, bot.computer))
   ) {
     bot = await repos.getBot(actor, botId);
   }

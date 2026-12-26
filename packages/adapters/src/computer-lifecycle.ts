@@ -175,11 +175,8 @@ function abandonedBootWhere(now: Date): Prisma.ComputerWhereInput {
         },
       },
     },
-    OR: [
-      { controlLeaseId: null },
-      { controlLeaseExpiresAt: null },
-      { controlLeaseExpiresAt: { lte: now } },
-    ],
+    // An expired lease still identifies the provider stream until revocation succeeds.
+    controlLeaseId: null,
   };
 }
 

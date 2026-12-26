@@ -38,6 +38,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
   const keepAlive = vi.fn().mockResolvedValue(undefined);
   const enqueue = vi.fn().mockResolvedValue(undefined);
   const stopProvider = vi.fn().mockResolvedValue(undefined);
+  const setScreenControl = vi.fn().mockResolvedValue(undefined);
   const inspectPowerState = vi.fn().mockResolvedValue("unknown");
   const exportWorkspace = vi.fn<() => AsyncIterable<never>>();
   const providerRead = vi.fn().mockResolvedValue(Buffer.from("partial provider contents"));
@@ -103,6 +104,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
         keepAlive,
         exportWorkspace,
         stop: stopProvider,
+        setScreenControl,
         inspectPowerState,
         readFile: providerRead,
         writeFile: providerWrite,
@@ -144,6 +146,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     keepAlive.mockClear();
     enqueue.mockClear();
     stopProvider.mockClear();
+    setScreenControl.mockClear();
     inspectPowerState.mockClear();
     exportWorkspace.mockClear();
     providerRead.mockClear();
@@ -187,6 +190,37 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     await database.prisma.organization.deleteMany({ where: { id: organizationId } });
     await database.prisma.$disconnect();
     await database.pool.end();
+  });
+
+  it("retries provider revocation before recovering an interrupted boot with an expired lease", async () => {
+    const old = new Date(Date.now() - 600_000);
+    const leaseId = "expired-screen";
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        kind: "desktop",
+        updatedAt: old,
+        controlHolder: "none",
+        controlLeaseId: leaseId,
+        controlLeaseExpiresAt: old,
+      },
+    });
+    setScreenControl.mockRejectedValueOnce(new Error("Provider unavailable"));
+    await expect(statusComputer()).resolves.toMatchObject({ state: "booting" });
+    expect(setScreenControl).toHaveBeenCalledWith(
+      expect.anything(),
+      false,
+      expect.anything(),
+      leaseId,
+    );
+    const read = () => database.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
+    await expect(read()).resolves.toMatchObject({ controlLeaseId: leaseId, state: "booting" });
+    await statusComputer();
+    expect(setScreenControl).toHaveBeenCalledTimes(2);
+    await expect(read()).resolves.toMatchObject({ controlLeaseId: null });
+    await database.prisma.computer.update({ where: { id: computerId }, data: { updatedAt: old } });
+    await expect(statusComputer()).resolves.toMatchObject({ state: "error" });
   });
 
   it("recovers a stale boot on status read and lets the user start the same computer again", async () => {
