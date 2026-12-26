@@ -138,6 +138,11 @@ export function formatRecalledMemory(
  */
 export const MAX_TRANSCRIPT_CHARS = 40_000;
 
+// For long inputs, reject acknowledgment-sized replacements. UTF-8 bytes leave room
+// for concise summaries in languages where a character carries more information.
+const LONG_COMPACTION_PROMPT_CHARS = 4_000;
+const MIN_LONG_SUMMARY_BYTES = 100;
+
 /**
  * Short prompts keep the historical two-minute bound. Larger ones, which a reasoning model often
  * cannot finish in that window, get more time up to a hard cap. The cap is the spend bound for one
@@ -487,6 +492,18 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
   if (!summary) {
     throw new Error(`history.compact summarizer returned no summary for thread ${threadId}`);
+  }
+  if (
+    prompt.length > LONG_COMPACTION_PROMPT_CHARS &&
+    Buffer.byteLength(summary) < MIN_LONG_SUMMARY_BYTES
+  ) {
+    getLogger().warn("history.compact summary rejected", {
+      "thread.id": threadId,
+      "history.compact.reason": "summary_too_short",
+      "history.compact.summary_chars": summary.length,
+      "history.compact.prompt_chars": prompt.length,
+    });
+    throw new Error(`history.compact summary too short for thread ${threadId}`);
   }
   if (summary.length > MAX_COMPACTED_SUMMARY_CHARS) {
     // Use the committed message cursor at the write, including messages received during the model call.
