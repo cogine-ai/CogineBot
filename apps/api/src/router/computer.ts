@@ -32,6 +32,7 @@ import {
   provisionComputer,
   publishComputerPowerStatus,
   queueComputerUpdate,
+  refreshStaleBoot,
   releaseComputerExecutionLease,
   replaceComputer,
   requestClaimedComputerStop,
@@ -93,7 +94,10 @@ async function computerStatus(
 ): Promise<ComputerStatus> {
   const repos = createRepos(deps.prisma);
   let bot = await repos.getBot(actor, botId);
-  if (await expireStaleComputerControl(deps, bot.computer)) {
+  if (
+    (await expireStaleComputerControl(deps, bot.computer)) ||
+    (await refreshStaleBoot(deps, bot.computer))
+  ) {
     bot = await repos.getBot(actor, botId);
   }
   const busyBotName = await resolveBusyBotName(deps.prisma, {

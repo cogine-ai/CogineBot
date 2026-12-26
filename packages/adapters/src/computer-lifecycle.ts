@@ -15,7 +15,7 @@ import {
 import type { ComputerUpdate } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, parseScreenLeaseId, screenLeaseId } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import { expireComputerExecutionLeases, Prisma, parseComputerMode } from "@rakazo/db";
+import { expireComputerExecutionLeases, Prisma, parseComputerMode, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { computerActiveDeadline, scheduleComputerActiveLimit } from "./computer-active-limit.js";
 import {
@@ -35,6 +35,7 @@ import {
   needsProviderIdentityProof,
   powerProvider,
   probeComputerPower,
+  publishComputerPowerStatus,
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
@@ -155,6 +156,74 @@ async function hasLiveForeignRunLease(
     select: { id: true },
   });
   return live !== null;
+}
+
+function abandonedBootWhere(now: Date): Prisma.ComputerWhereInput {
+  return {
+    state: "booting",
+    maintenanceId: null,
+    stopRequestedAt: null,
+    ...heldByNobodyElse(null),
+    // Dedicated provisioners heartbeat the run, not the computer execution lease.
+    bots: {
+      none: {
+        runs: {
+          some: {
+            status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
+            leaseExpiresAt: { gt: now },
+          },
+        },
+      },
+    },
+    // An expired lease still identifies the provider stream until revocation succeeds.
+    controlLeaseId: null,
+  };
+}
+
+/** A stale snapshot must be reloaded even when another reader won recovery or a new boot started. */
+export async function refreshStaleBoot(
+  deps: { prisma: PrismaClient; events?: ThreadEvents },
+  computer: { id: string; spaceId: string; state: string; updatedAt: Date } | null,
+): Promise<boolean> {
+  if (computer?.state !== "booting" || !isAbandonedLifecycleClaim(computer.updatedAt)) return false;
+  const result = await deps.prisma.computer.updateMany({
+    where: {
+      ...abandonedBootWhere(new Date()),
+      id: computer.id,
+      spaceId: computer.spaceId,
+      updatedAt: computer.updatedAt,
+    },
+    data: { state: "error", screenUrl: null, ...stoppedComputerControl },
+  });
+  if (result.count === 1 && deps.events) {
+    await publishComputerPowerStatus(
+      { prisma: deps.prisma, events: deps.events },
+      computer,
+      "error",
+    );
+  }
+  return true;
+}
+
+export function createAbandonedBootRecovery(deps: { prisma: PrismaClient; events: ThreadEvents }) {
+  let nextScan = 0;
+  return async () => {
+    const now = new Date();
+    if (now.getTime() < nextScan) return;
+    nextScan = now.getTime() + 60_000;
+    await runAsSystem("recover interrupted computer boots", async () => {
+      const computers = await deps.prisma.computer.findMany({
+        where: {
+          ...abandonedBootWhere(now),
+          updatedAt: { lte: new Date(now.getTime() - BOOT_CLAIM_STALE_MS) },
+        },
+        select: { id: true, spaceId: true, state: true, updatedAt: true },
+        orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+        take: 25,
+      });
+      for (const computer of computers) await refreshStaleBoot(deps, computer);
+    });
+  };
 }
 
 export class ComputerBusyError extends Error {

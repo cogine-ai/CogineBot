@@ -36,6 +36,7 @@ import {
   ComposioConnector,
   canRunDynamicMessagingSurface,
   connectorBatchApprovalFromEffect,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createComputerActiveLimitRecovery,
@@ -776,6 +777,7 @@ async function buildApp(
           await reconcilePendingSignals({ prisma, jobs });
         },
         reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+        reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,
         reconcileNativeEvents: () => nativeEvents.reconcile(),
