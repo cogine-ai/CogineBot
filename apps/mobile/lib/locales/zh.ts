@@ -928,6 +928,14 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Updating {name}’s Computer": "正在更新 {name} 的电脑",
 
   "Server integrations": "服务器集成",
+  "Server update": "服务器更新",
+  "Check for updates": "检查更新",
+  "Update server": "更新服务器",
+  "The server may restart and briefly disconnect everyone.":
+    "服务器可能重启，所有人的连接会短暂中断。",
+  "Up to date": "已是最新版本",
+  Updated: "已更新",
+  "Local changes prevent this update.": "服务器上有本地更改，暂时无法更新。",
   "Ask the server owner to configure this provider.": "请联系服务器所有者配置此服务。",
   "Client ID": "客户端 ID",
   "Client secret": "客户端密钥",

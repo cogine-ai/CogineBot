@@ -901,6 +901,14 @@ export const HI_MESSAGES: Record<string, string> = {
   "Updating Team Computer": "टीम कंप्यूटर अपडेट हो रहा है",
   "Updating {name}’s Computer": "{name} का कंप्यूटर अपडेट हो रहा है",
   "Server integrations": "सर्वर एकीकरण",
+  "Server update": "सर्वर अपडेट",
+  "Check for updates": "अपडेट देखें",
+  "Update server": "सर्वर अपडेट करें",
+  "The server may restart and briefly disconnect everyone.":
+    "सर्वर रीस्टार्ट हो सकता है और सभी का कनेक्शन कुछ देर के लिए टूट सकता है।",
+  "Up to date": "अप-टू-डेट",
+  Updated: "अपडेट हो गया",
+  "Local changes prevent this update.": "स्थानीय बदलावों के कारण अपडेट नहीं हो सकता।",
   "Ask the server owner to configure this provider.":
     "सर्वर स्वामी से इस प्रदाता को कॉन्फ़िगर करने को कहें।",
   "Client ID": "क्लाइंट ID",

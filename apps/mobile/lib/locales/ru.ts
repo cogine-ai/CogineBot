@@ -983,6 +983,14 @@ export const RU_MESSAGES: Record<string, string> = {
   "Restoring your workspace": "Восстановление вашего рабочего пространства",
   "Saving your workspace": "Сохранение вашего рабочего пространства",
   "Server integrations": "Интеграции сервера",
+  "Server update": "Обновление сервера",
+  "Check for updates": "Проверить обновления",
+  "Update server": "Обновить сервер",
+  "The server may restart and briefly disconnect everyone.":
+    "Сервер может перезапуститься и ненадолго отключить всех пользователей.",
+  "Up to date": "Установлена последняя версия",
+  Updated: "Обновлено",
+  "Local changes prevent this update.": "Локальные изменения мешают обновлению.",
   "Set up Executor on your server in the web app.":
     "Настройте Executor на сервере в веб-приложении.",
   "Space default": "Пространство по умолчанию",

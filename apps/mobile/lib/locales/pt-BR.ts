@@ -935,6 +935,14 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Updating Team Computer": "Atualizando computador da equipe",
   "Updating {name}’s Computer": "Atualizando computador de {name}",
   "Server integrations": "Integrações do servidor",
+  "Server update": "Atualização do servidor",
+  "Check for updates": "Verificar atualizações",
+  "Update server": "Atualizar servidor",
+  "The server may restart and briefly disconnect everyone.":
+    "O servidor pode reiniciar e desconectar todos por alguns instantes.",
+  "Up to date": "Em dia",
+  Updated: "Atualizado",
+  "Local changes prevent this update.": "As alterações locais impedem esta atualização.",
   "Ask the server owner to configure this provider.":
     "Peça ao proprietário do servidor para configurar este provedor.",
   "Client ID": "ID do cliente",

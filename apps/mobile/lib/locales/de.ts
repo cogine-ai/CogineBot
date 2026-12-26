@@ -986,6 +986,14 @@ export const DE_MESSAGES: Record<string, string> = {
   "New space": "Neuer Space",
   Routine: "Routine",
   "Server integrations": "Server-Integrationen",
+  "Server update": "Serverupdate",
+  "Check for updates": "Nach Updates suchen",
+  "Update server": "Server aktualisieren",
+  "The server may restart and briefly disconnect everyone.":
+    "Der Server kann neu starten und dabei alle Verbindungen kurz trennen.",
+  "Up to date": "Auf dem neuesten Stand",
+  Updated: "Aktualisiert",
+  "Local changes prevent this update.": "Lokale Änderungen verhindern dieses Update.",
   Thread: "Thread",
   Voice: "Stimme",
   // app/sign-in.tsx

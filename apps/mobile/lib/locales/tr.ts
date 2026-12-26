@@ -925,6 +925,14 @@ export const TR_MESSAGES: Record<string, string> = {
   "Updating Team Computer": "Takım bilgisayarı güncelleniyor",
   "Updating {name}’s Computer": "{name} bilgisayarı güncelleniyor",
   "Server integrations": "Sunucu entegrasyonları",
+  "Server update": "Sunucu güncellemesi",
+  "Check for updates": "Güncellemeleri denetle",
+  "Update server": "Sunucuyu güncelle",
+  "The server may restart and briefly disconnect everyone.":
+    "Sunucu yeniden başlatılabilir ve herkesin bağlantısı kısa süreliğine kesilebilir.",
+  "Up to date": "Güncel",
+  Updated: "Güncellendi",
+  "Local changes prevent this update.": "Yerel değişiklikler bu güncellemeyi engelliyor.",
   "Ask the server owner to configure this provider.":
     "Sunucu sahibinden bu sağlayıcıyı yapılandırmasını isteyin.",
   "Client ID": "İstemci kimliği",
