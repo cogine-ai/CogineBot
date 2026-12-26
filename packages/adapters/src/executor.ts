@@ -3358,7 +3358,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           useUnifiedCatalog &&
             deps.runtime.describe().capabilities.deferredConnectorDiscovery &&
             (run.trigger === "routine" || run.trigger === "webhook") &&
-            !dedicatedT3,
+            !dedicatedT3 &&
+            // Native apps expose account-bound actions directly. Keep their wire names and
+            // the registry's collision handling intact, including in mixed catalogs.
+            !connectedPlugins.some((connection) => connection.connectorId === "native"),
         );
         // Checkpoint validation and approval replay need the current routes before the model runs.
         const lazyDiscovery =
