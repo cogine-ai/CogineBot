@@ -2,9 +2,19 @@ import { expect, it, vi } from "vitest";
 import { NATIVE_PAGE_SHELL, nativePageMountScript, readNativePageMessage } from "./page-webview";
 
 function shell(key: string | null = "gesture") {
-  const source = {};
+  const source = { postMessage: vi.fn() };
+  const port = { onmessage: null as null | ((event: { data: unknown }) => void), close: vi.fn() };
+  class Channel {
+    port1 = port;
+    port2 = {};
+  }
   const setProperty = vi.fn();
-  const frame = { contentWindow: source, clientWidth: 390, style: { setProperty } };
+  const frame = {
+    contentWindow: source,
+    clientWidth: 390,
+    clientHeight: 700,
+    style: { setProperty },
+  };
   const messages: unknown[] = [];
   const host = {
     ReactNativeWebView: {
@@ -12,20 +22,36 @@ function shell(key: string | null = "gesture") {
     },
     coginePage: undefined as
       | undefined
-      | { mount(id: string, html: string, key: string | null): void },
+      | {
+          mount(id: string, html: string, key: string | null): void;
+          preparePrint(): Promise<number[] | null> | null;
+        },
   };
   let receive!: (event: object) => void;
   const script = NATIVE_PAGE_SHELL.match(/<script>([\s\S]*?)<\/script>/)![1]!;
-  new Function("document", "window", "addEventListener", script)(
+  new Function(
+    "document",
+    "window",
+    "addEventListener",
+    "matchMedia",
+    "MessageChannel",
+    "requestAnimationFrame",
+    script,
+  )(
     { getElementById: () => frame },
     host,
     (_type: string, listener: typeof receive) => {
       receive = listener;
     },
+    () => ({ matches: true }),
+    Channel,
+    (fn: () => void) => fn(),
   );
   host.coginePage!.mount("current", "", key);
   return {
     frame,
+    port,
+    preparePrint: host.coginePage!.preparePrint,
     messages,
     setProperty,
     send: (data: object, overrides?: object) =>
@@ -35,16 +61,50 @@ function shell(key: string | null = "gesture") {
 
 const height = (value: unknown) => ({ type: "rakazo-page:height", height: value });
 
-it("keeps the full print layout in sync without granting a gesture or streaming measurements to native", () => {
+it("opens a one-use print channel and uses the settled size, independent of later resize messages", async () => {
+  const view = shell();
+  expect(view.preparePrint()).toBeNull();
+  view.send(height(900));
+  const printing = view.preparePrint();
+  expect(view.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(
+    "rakazo-page:print",
+    "*",
+    [expect.anything()],
+  );
+  view.send(height(1380));
+  view.port.onmessage!({ data: [780, 4200] });
+  expect(await printing).toEqual([780, 4200]);
+  expect(view.setProperty).toHaveBeenCalledExactlyOnceWith("--page-scale", "scale(2,6)");
+  expect(view.port.close).toHaveBeenCalledOnce();
+});
+
+it("aborts without resizing the frame when the response is too large or never arrives", async () => {
+  const invalid = shell();
+  invalid.send(height(800));
+  const result = invalid.preparePrint();
+  invalid.port.onmessage!({ data: [780, 200000] });
+  expect(await result).toBeNull();
+  expect(invalid.setProperty).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  try {
+    const silent = shell();
+    silent.send(height(800));
+    const pending = silent.preparePrint();
+    await vi.runAllTimersAsync();
+    expect(await pending).toBeNull();
+    expect(silent.port.close).toHaveBeenCalledOnce();
+    expect(silent.setProperty).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not size a viewport-relative section from its own height notifications", () => {
   const view = shell();
   view.send(height(875.25));
-  expect(view.setProperty).toHaveBeenCalledWith("--page-width", "390px");
-  expect(view.setProperty).toHaveBeenCalledWith("--page-height", "876px");
-  view.frame.clientWidth = 720;
   view.send(height(1240));
-  expect(view.setProperty).toHaveBeenCalledWith("--page-width", "720px");
-  expect(view.setProperty).toHaveBeenLastCalledWith("--page-height", "1240px");
   view.send({ type: "rakazo-page:reply", text: "test" });
+  expect(view.setProperty).not.toHaveBeenCalled();
   expect(view.messages).toEqual([{ kind: "print-ready", ready: true }]);
   view.send(height(200001));
   expect(view.messages.at(-1)).toEqual({ kind: "print-ready", ready: false });
@@ -54,36 +114,67 @@ it("loads the initial child as srcdoc so WebKit cannot mistake it for a second s
   expect(NATIVE_PAGE_SHELL).toMatch(/<iframe [^>]*srcdoc=""/);
 });
 
-it("restores the reading position after WebKit expands the frame before its print event", () => {
+it("waits for a stable print layout at the original viewport and restores both reading offsets", () => {
   const mount = vi.fn();
   new Function("window", nativePageMountScript("", "current", "key", true))({
     coginePage: { mount },
   });
   const html: string = mount.mock.calls[0]![1];
   const setup = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
-  const viewport = { scrollY: 845, innerHeight: 700, scrollTo: vi.fn() };
-  const document = { currentScript: { remove: vi.fn() }, documentElement: { scrollHeight: 4000 } };
-  const events = new Map<string, () => void>();
-  const add = (name: string, listen: () => void) => events.set(name, listen);
-  const paper = { matches: false, addEventListener: add };
-  new Function("window", "document", "parent", "matchMedia", "addEventListener", setup)(
+  const viewport = {
+    scrollX: 74,
+    scrollY: 845,
+    innerWidth: 390,
+    innerHeight: 700,
+    scrollTo: vi.fn(),
+  };
+  const root = {
+    scrollHeight: 800,
+    scrollWidth: 780,
+    style: { setProperty: vi.fn(), removeProperty: vi.fn() },
+  };
+  const document = { currentScript: { remove: vi.fn() }, documentElement: root, body: root };
+  const parent = { postMessage: vi.fn() };
+  const events = new Map<string, (event?: object) => void>();
+  const add = (name: string, listen: (event?: object) => void) => events.set(name, listen);
+  const paper = { matches: true, addEventListener: add };
+  const ticks: Array<() => void> = [];
+  new Function(
+    "window",
+    "document",
+    "parent",
+    "matchMedia",
+    "addEventListener",
+    "requestAnimationFrame",
+    setup,
+  )(
     viewport,
     document,
-    { postMessage: vi.fn() },
+    parent,
     () => paper,
     add,
+    (fn: () => void) => ticks.push(fn),
   );
-  events.get("scroll")!();
-  viewport.innerHeight = 4000;
-  viewport.scrollY = 0;
-  events.get("scroll")!();
-  paper.matches = true;
-  events.get("change")!();
-  expect(viewport.scrollTo).not.toHaveBeenCalled();
+  const port = { postMessage: vi.fn() };
+  const event = { source: parent, data: "rakazo-page:print", ports: [port] };
+  events.get("message")?.({ ...event, source: {} });
+  expect(ticks).toHaveLength(0);
+  events.get("message")?.(event);
+  ticks.shift()!();
+  root.scrollHeight = 4200;
+  ticks.shift()!();
+  expect(port.postMessage).not.toHaveBeenCalled();
+  ticks.shift()!();
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith([780, 4200]);
+  expect(root.style.setProperty).toHaveBeenCalledWith(
+    "--page-scale",
+    "scale(0.5,0.16666666666666666)",
+  );
+  expect(html).toContain("transition:none!important");
   paper.matches = false;
-  viewport.innerHeight = 700;
   events.get("change")!();
-  expect(viewport.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 845);
+  expect(viewport.scrollTo).toHaveBeenLastCalledWith(74, 845);
+  expect(root.style.removeProperty).toHaveBeenCalledWith("--page-scale");
 });
 
 it("ignores invalid dimensions, other windows and noninteractive previews", () => {

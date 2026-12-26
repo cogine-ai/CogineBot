@@ -409,6 +409,44 @@ it("drops a pending export even if the same frame becomes printable again", asyn
   await act(async () => finish());
 });
 
+it("makes the next Page exportable without waiting for an obsolete native render", async () => {
+  const ready = async () => {
+    await show();
+    await act(async () => {
+      frame().onDrawnChange?.(true);
+      frame().onPrintReadyChange?.(true);
+    });
+    await act(async () => button("Export PDF")!.click());
+  };
+  let finishFirst!: () => void;
+  let finishSecond!: () => void;
+  host.exportPdf
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+  await ready();
+  const first = host.exportPdf.mock.calls[0]![2];
+  host.pageId = "page-2";
+  host.rpc.mockResolvedValueOnce(detail({ id: "page-2", title: "Second report" }));
+  await ready();
+  expect(first()).toBe(false);
+  expect(host.exportPdf).toHaveBeenCalledTimes(2);
+  const [, title, second] = host.exportPdf.mock.calls[1]!;
+  expect(title).toBe("Second report");
+  await act(async () => finishFirst());
+  expect(second()).toBe(true);
+  await act(async () => finishSecond());
+});
+
 it("keeps ordinary Page sharing available without a native renderer", async () => {
   host.hasPdf = false;
   await show();
