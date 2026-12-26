@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppMark } from "../../components/app-mark";
+import { ArchivedGroups } from "../../components/archived-groups";
 import { MenuPicker } from "../../components/menu-picker";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
@@ -90,7 +91,7 @@ function AccountSettings() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const [me, setMe] = useState<MobileMe | null>(null);
   const accountScope = captureMobileScope();
-  const memorySpace = accountScope.spaceId ?? me?.spaceId;
+  const settingsSpaceId = accountScope.spaceId ?? me?.spaceId;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [security, setSecurity] = useState<AccountSecurity | null>(null);
   const canChangePassword = security?.hasPassword && security.passwordChangeEnabled !== false;
@@ -454,7 +455,7 @@ function AccountSettings() {
             onPress={() => router.push("/models")}
             title={t("Models")}
           />
-          {memorySpace ? (
+          {settingsSpaceId ? (
             <SettingsRow
               accessibilityRole="button"
               chevron="right"
@@ -462,7 +463,10 @@ function AccountSettings() {
               title={t("Semantic memory")}
               onPress={() => {
                 if (isMobileScopeCurrent(accountScope))
-                  router.push({ pathname: "/semantic-memory", params: { spaceId: memorySpace } });
+                  router.push({
+                    pathname: "/semantic-memory",
+                    params: { spaceId: settingsSpaceId },
+                  });
               }}
             />
           ) : null}
@@ -550,6 +554,8 @@ function AccountSettings() {
             />
           </SettingsGroup>
         ) : null}
+
+        {settingsSpaceId ? <ArchivedGroups spaceId={settingsSpaceId} /> : null}
 
         <View style={styles.about}>
           <AppMark />

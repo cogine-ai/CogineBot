@@ -953,6 +953,9 @@ export const HI_MESSAGES: Record<string, string> = {
   "Collapse {name}": "{name} समेटें",
   "Expand {name}": "{name} फैलाएँ",
   "Archived bots": "संग्रहीत बॉट",
+  "Archived groups": "संग्रहित समूह",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "चल रहे काम रुक जाएँगे। समूह वापस लाने के बाद भी उसकी रूटीन रुकी रहेंगी।",
   "Archived. Chat, memory, and files kept.": "आर्काइव किया गया। चैट, मेमोरी और फ़ाइलें सुरक्षित रखी गईं।",
   Asleep: "सुप्त",
   Attach: "अटैच करें",

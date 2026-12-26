@@ -965,6 +965,9 @@ export const KO_MESSAGES: Record<string, string> = {
   "Collapse {name}": "{name} 접기",
   "Expand {name}": "{name} 펼치기",
   "Archived bots": "보관된 봇",
+  "Archived groups": "보관된 그룹",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "진행 중인 작업이 중지됩니다. 그룹을 복원해도 그룹 루틴은 일시 정지 상태로 유지됩니다.",
   "Archived. Chat, memory, and files kept.": "보관되었습니다. 대화, 기억, 파일은 유지됩니다.",
   Asleep: "절전 중",
   Attach: "첨부",
