@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry, ThreadMessage } from "@rakazo/contracts";
-import { ATTACHMENT_ALLOWED_MIME_TYPES } from "@rakazo/contracts";
+import { ATTACHMENT_ALLOWED_MIME_TYPES, ATTACHMENT_PLAIN_TEXT_EXTENSIONS } from "@rakazo/contracts";
 import type { ComposerMention, SlashActionId } from "@rakazo/core";
 import {
   attachmentLabels,
@@ -60,7 +60,10 @@ import { PointAndAsk } from "./PointAndAsk";
 
 export type PendingAttachment = PendingComposerAttachment;
 
-const ATTACHMENT_ACCEPT = ATTACHMENT_ALLOWED_MIME_TYPES.join(",");
+const ATTACHMENT_ACCEPT = [
+  ...ATTACHMENT_ALLOWED_MIME_TYPES,
+  ...ATTACHMENT_PLAIN_TEXT_EXTENSIONS,
+].join(",");
 
 export const Composer = memo(function Composer({
   imageAdmissionRevision = "",

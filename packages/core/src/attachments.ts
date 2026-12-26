@@ -2,6 +2,7 @@ import type { AttachmentMimeType, MessageBlock } from "@rakazo/contracts";
 import {
   ATTACHMENT_MAX_BASE64_LENGTH,
   ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_PLAIN_TEXT_EXTENSIONS,
   isAllowedAttachmentMimeType,
   isAttachmentImageMimeType,
 } from "@rakazo/contracts";
@@ -133,7 +134,12 @@ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
     .join("\n");
 }
 
+const PLAIN_TEXT_EXTENSION_MIME_TYPES = Object.fromEntries(
+  ATTACHMENT_PLAIN_TEXT_EXTENSIONS.map((ext) => [ext, "text/plain" as const]),
+) as Record<(typeof ATTACHMENT_PLAIN_TEXT_EXTENSIONS)[number], AttachmentMimeType>;
+
 const EXTENSION_MIME_TYPES: Record<string, AttachmentMimeType> = {
+  ...PLAIN_TEXT_EXTENSION_MIME_TYPES,
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",

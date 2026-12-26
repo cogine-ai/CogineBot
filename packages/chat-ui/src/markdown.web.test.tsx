@@ -675,3 +675,91 @@ it("compacts Chinese spacing around inline code and preserves code and Latin pro
   );
   expect(container.querySelector("pre code")?.textContent).toBe("中文  code\n");
 });
+
+describe("web CJK punctuation-adjacent emphasis", () => {
+  function renderHtml(source: string) {
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(<ChatMarkdown>{source}</ChatMarkdown>);
+    return container;
+  }
+
+  it.each([
+    ["1. **作者与原页：**ccch1mneyyy", ["作者与原页："], "作者与原页：ccch1mneyyy"],
+    ["**评分：**目标贴合 27/30", ["评分："], "评分：目标贴合 27/30"],
+    ["**（注）**说明", ["（注）"], "（注）说明"],
+    ["例如**（重要）**说明", ["（重要）"], "例如（重要）说明"],
+    ["**《三体》**很好看", ["《三体》"], "《三体》很好看"],
+    ["这是**“重点”**内容", ["“重点”"], "这是“重点”内容"],
+    ["**太好了！**我们走", ["太好了！"], "太好了！我们走"],
+    ["**真的吗？**是的", ["真的吗？"], "真的吗？是的"],
+    ["**作者：**普通 **结尾**", ["作者：", "结尾"], "作者：普通 结尾"],
+    ["**见 `read_x.py`：**说明", ["见read_x.py："], "见read_x.py：说明"],
+  ])("renders CJK bold in %s", (source, boldTexts, expectedText) => {
+    const container = renderHtml(source);
+    expect([...container.querySelectorAll("strong")].map((el) => el.textContent)).toEqual(
+      boldTexts,
+    );
+    expect(container.textContent?.trim()).toBe(expectedText);
+    expect(visibleWebTextFromMarkdown(source)).not.toContain("**");
+  });
+
+  it("handles CJK italic, strikethrough, and combined emphasis markers", () => {
+    const italic = renderHtml("*斜体：*内容");
+    expect(italic.querySelector("em")?.textContent).toBe("斜体：");
+    expect(italic.textContent).toBe("斜体：内容");
+
+    const strike = renderHtml("~~已删除：~~保留");
+    expect(strike.querySelector("del")?.textContent).toBe("已删除：");
+    expect(strike.textContent).toBe("已删除：保留");
+
+    const mixed = renderHtml("**作者：***斜体*");
+    expect(mixed.querySelector("strong")?.textContent).toBe("作者：");
+    expect(mixed.querySelector("em")?.textContent).toBe("斜体");
+
+    const nestedA = renderHtml("**~~删除：~~保留**");
+    expect(nestedA.querySelector("strong del")?.textContent).toBe("删除：");
+    expect(nestedA.querySelector("strong")?.textContent).toBe("删除：保留");
+
+    const nestedB = renderHtml("~~**作者：**内容~~");
+    expect(nestedB.querySelector("del strong")?.textContent).toBe("作者：");
+    expect(nestedB.querySelector("del")?.textContent).toBe("作者：内容");
+  });
+
+  it("leaves code spans, fenced blocks, escapes, spacing rules, URLs, and Latin CommonMark unchanged", () => {
+    expect(renderHtml("`**作者：**text`").querySelector("strong")).toBeNull();
+    expect(renderHtml("`**作者：**text`").querySelector("code")?.textContent).toBe(
+      "**作者：**text",
+    );
+
+    const fenced = renderHtml("```md\n**作者：**text\n```");
+    expect(fenced.querySelector("strong")).toBeNull();
+    expect(fenced.querySelector("pre code")?.textContent).toBe("**作者：**text\n");
+
+    const escaped = renderHtml("\\*\\*作者：\\*\\*text **作者：\\*\\*text");
+    expect(escaped.querySelector("strong")).toBeNull();
+    expect(escaped.textContent).toBe("**作者：**text **作者：**text");
+
+    expect(renderHtml("**你好： **世界").querySelector("strong")).toBeNull();
+    expect(renderHtml("** 你好：**世界").querySelector("strong")).toBeNull();
+
+    expect(renderHtml("**Hello** world").querySelector("strong")?.textContent).toBe("Hello");
+    expect(renderHtml("**foo?**bar").querySelector("strong")).toBeNull();
+    expect(renderHtml("**“hello”**world").querySelector("strong")).toBeNull();
+    expect(renderHtml("a*(b)*c").querySelector("em")).toBeNull();
+    expect(renderHtml("foo_bar_baz").querySelector("em")).toBeNull();
+
+    const linked = renderHtml("https://example.com/a**b：**c");
+    expect(linked.querySelector("strong")).toBeNull();
+    expect(linked.querySelector("a")?.getAttribute("href")).toBe(
+      "https://example.com/a**b%EF%BC%9A**c",
+    );
+  });
+
+  it("parses repeated CJK delimiters without pathological backtracking", () => {
+    const source = "**（注）**说明 ".repeat(2_000);
+    const started = performance.now();
+    const container = renderHtml(source);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(container.querySelectorAll("strong")).toHaveLength(2_000);
+  });
+});
