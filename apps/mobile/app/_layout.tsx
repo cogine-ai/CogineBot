@@ -53,6 +53,7 @@ import {
 import { loadResponseStreamingPreference } from "../lib/response-streaming";
 import { clearSavedChats } from "../lib/saved-chats";
 import { registerSessionDiskCache } from "../lib/session";
+import { loadToolActivityPreference } from "../lib/tool-activity-preference";
 import { startUnsentSends } from "../lib/unsent-sends";
 
 configureForegroundNotifications();
@@ -158,6 +159,7 @@ export default function Layout() {
         loadAppearancePreference().finally(() => setAppearanceReady(true)),
         loadResponseStreamingPreference(),
         loadRemoteImagesPreference(),
+        loadToolActivityPreference(),
         loadAvatarStyle(),
       ])
         .then(async () =>

@@ -25,7 +25,7 @@ import { newClientNonce } from "../../lib/client-nonce";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import {
-  messageChartSegments,
+  messageCardSegments,
   messagePresentationSegments,
   threadCardWidth,
 } from "../../lib/message-presentation";
@@ -52,6 +52,7 @@ import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
 import { RoutineOfferCard } from "./RoutineOfferCard";
+import { ToolActivity } from "./ToolActivity";
 import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
@@ -65,6 +66,7 @@ function collaborationDeliveryLabel(
 }
 
 type MessageBubbleProps = {
+  showToolActivity: boolean;
   helperExpanded: boolean;
   onSelectHelper: (helper: SubagentSelection | null) => void;
   onReplySubagent?: () => void;
@@ -217,12 +219,37 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
 });
 
 function MessageBubbleContent(props: MessageBubbleProps) {
-  const { message, actionProps } = props;
-  if (!message.blocks.some((block) => block.kind === "chart")) return <MessagePart {...props} />;
+  const { message, actionProps, showToolActivity } = props;
+  const segments = messageCardSegments(
+    message.blocks,
+    showToolActivity,
+    Boolean(message.botId ?? props.botId),
+  );
+  const first = segments[0];
+  if (!first) return null;
+  if (segments.length === 1 && first.kind === "content") {
+    return (
+      <MessagePart
+        {...props}
+        message={
+          first.blocks.length === message.blocks.length
+            ? message
+            : { ...message, blocks: first.blocks }
+        }
+      />
+    );
+  }
+  const live = message.id.startsWith("progress:");
   return (
     <View style={{ gap: 8, width: "100%" }}>
-      {messageChartSegments(message.blocks).map((segment, index) =>
-        segment.kind === "chart" ? (
+      {segments.map((segment, index) =>
+        segment.kind === "steps" ? (
+          <ToolActivity
+            key={`${message.id}-tools-${index}-${live}`}
+            block={segment.block}
+            live={live}
+          />
+        ) : segment.kind === "chart" ? (
           <ChartCard
             key={`${message.id}-chart-${index}`}
             block={segment.block}
@@ -899,7 +926,7 @@ function MessagePart({
       </View>
     );
   }
-  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
+  const segments = messagePresentationSegments(message.blocks);
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
   const choiceBlocks = message.blocks.filter(

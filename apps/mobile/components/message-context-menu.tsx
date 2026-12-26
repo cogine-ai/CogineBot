@@ -32,6 +32,7 @@ export function MessageContextMenu({
   onAction: (id: string) => void;
   onLongPress?: (event: GestureResponderEvent) => void;
 }) {
+  if (actions.length === 0) return <>{children}</>;
   if (Platform.OS !== "ios") {
     return (
       <Pressable

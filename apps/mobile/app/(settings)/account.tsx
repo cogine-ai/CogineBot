@@ -75,6 +75,7 @@ import {
   subscribeResponseStreaming,
 } from "../../lib/response-streaming";
 import { continueWithSso } from "../../lib/sso";
+import { setToolActivityEnabled, useToolActivity } from "../../lib/tool-activity-preference";
 import { ACCOUNT_UI_LOCALES, isUiLocale, UI_LOCALE_LABELS } from "../../lib/ui-locale";
 import { errorText } from "../../lib/user-error";
 
@@ -121,6 +122,7 @@ function AccountSettings() {
     getCachedResponseStreamingEnabled,
     () => false,
   );
+  const showToolActivity = useToolActivity();
   const loadRemoteImages = useSyncExternalStore(
     subscribeRemoteImages,
     getCachedRemoteImagesEnabled,
@@ -511,6 +513,13 @@ function AccountSettings() {
               label={t("Stream replies")}
               value={streamReplies}
               onChange={(checked) => void setResponseStreamingPreference(checked ? "on" : "off")}
+            />
+          ) : null}
+          {advancedOpen ? (
+            <SettingsSwitch
+              label={t("Show tool activity")}
+              value={showToolActivity}
+              onChange={setToolActivityEnabled}
             />
           ) : null}
           {advancedOpen ? (

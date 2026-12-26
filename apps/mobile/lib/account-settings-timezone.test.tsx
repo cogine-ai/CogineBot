@@ -122,6 +122,10 @@ vi.mock("./remote-images-preference", () => ({
   setRemoteImagesPreference: vi.fn(),
   subscribeRemoteImages: () => () => {},
 }));
+vi.mock("./tool-activity-preference", () => ({
+  useToolActivity: () => false,
+  setToolActivityEnabled: vi.fn(),
+}));
 vi.mock("./response-streaming", () => ({
   getCachedResponseStreamingEnabled: () => false,
   setResponseStreamingPreference: vi.fn(),

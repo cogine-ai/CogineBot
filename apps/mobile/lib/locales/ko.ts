@@ -1321,6 +1321,9 @@ export const KO_MESSAGES: Record<string, string> = {
   "Resetting…": "초기화 중…",
   Restore: "복원",
   "Stream replies": "답변 스트리밍",
+  "Show tool activity": "도구 활동 표시",
+  "Tool calls": "도구 호출",
+  "Earlier steps": "이전 단계",
   "Load web images automatically": "웹 이미지 자동으로 불러오기",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "마지막 저장 작업 공간을 복원합니다. 컴퓨터의 저장하지 않은 작업은 손실됩니다.",

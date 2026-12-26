@@ -1,7 +1,12 @@
 import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { SubagentSelection } from "@rakazo/core";
-import { isPeerReceiptBlocks, replyableSubagent, replyPageBlocks } from "@rakazo/core";
+import {
+  isPeerReceiptBlocks,
+  isToolActivityBlock,
+  replyableSubagent,
+  replyPageBlocks,
+} from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -75,6 +80,7 @@ type MessageRowProps = {
   readOnly: boolean;
   onCall: boolean;
   canSpeak: boolean;
+  showToolActivity: boolean;
   canAnswer: boolean;
   modelConnected?: boolean;
   delegatedApprovals?: DelegatedApproval[];
@@ -110,6 +116,7 @@ export const MessageRow = memo(function MessageRow({
   readOnly,
   onCall,
   canSpeak,
+  showToolActivity,
   canAnswer,
   modelConnected,
   delegatedApprovals,
@@ -428,6 +435,7 @@ export const MessageRow = memo(function MessageRow({
     memberGrant,
     artifactTarget,
   ]);
+  const toolOnly = showToolActivity && message.blocks.every(isToolActivityBlock);
   const ownMessage = isOwnThreadMessage(message);
   const firstBlock = message.blocks[0];
   const helperReply =
@@ -536,7 +544,7 @@ export const MessageRow = memo(function MessageRow({
             />
           )}
           <MessageContextMenu
-            actions={menu}
+            actions={toolOnly ? [] : menu}
             stretch={canAnswer && message.blocks.some(pendingChoiceMode)}
             maxWidth={
               isCenteredAgentEvent(message.blocks)
@@ -553,6 +561,7 @@ export const MessageRow = memo(function MessageRow({
               <NewestPageCards.Provider value={pageCards}>
                 <PagePreviewRowBounds.Provider value={previewBounds}>
                   <MessageBubble
+                    showToolActivity={showToolActivity}
                     helperExpanded={helperExpanded}
                     onSelectHelper={onSelectHelper}
                     artifactDescriptions={artifactDescriptions}

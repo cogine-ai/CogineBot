@@ -72,7 +72,7 @@ import {
   writeIntegrationsCache,
 } from "./integrations-cache.js";
 import { resumeLiveNotifications } from "./live-notifications.js";
-import { messageChartSegments } from "./message-presentation.js";
+import { messageCardSegments } from "./message-presentation.js";
 import type { RejectedDraftContent } from "./rejected-session-draft";
 import {
   discardRejectedSessionDraft,
@@ -4390,7 +4390,7 @@ describe("mobile thread event reduction", () => {
     for (const view of [committed, refreshed]) {
       const replay = applyMobileThreadEvent(view, event)!;
       expect(replay.messages.map((m) => m.id)).toEqual(["orders"]);
-      expect(messageChartSegments(replay.messages[0]!.blocks)).toEqual([
+      expect(messageCardSegments(replay.messages[0]!.blocks)).toEqual([
         { kind: "content", blocks: [blocks[0]] },
         { kind: "chart", block: chart },
       ]);

@@ -1361,6 +1361,9 @@ export const FR_MESSAGES: Record<string, string> = {
   "Resetting…": "Réinitialisation…",
   Restore: "Restaurer",
   "Stream replies": "Diffuser les réponses",
+  "Show tool activity": "Afficher l’activité des outils",
+  "Tool calls": "Appels d’outils",
+  "Earlier steps": "Étapes précédentes",
   "Load web images automatically": "Charger automatiquement les images web",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "Restaure le dernier espace de travail enregistré. Le travail non enregistré sur l’ordinateur est perdu.",
