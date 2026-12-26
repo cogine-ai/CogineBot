@@ -59,6 +59,7 @@ import {
   findBoundModelCredential,
   findDefaultVoiceCredential,
   findEffectiveModelDefault,
+  GroupArchiveConflictError,
   GroupCreationConflictError,
   GroupMembershipConflictError,
   groupMemberOrderBy,
@@ -598,6 +599,48 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     } finally {
       abort.abort();
     }
+  }
+
+  async function removeGroup(actor: Actor, groupId: string, expectedArchivedAt?: string) {
+    const removed = await groupRepos
+      .removeGroup(actor, groupId, expectedArchivedAt)
+      .catch((error) => {
+        if (error instanceof GroupArchiveConflictError) {
+          throw new ORPCError("CONFLICT", { message: error.message });
+        }
+        throw error;
+      });
+    try {
+      await Promise.all(
+        removed.cancelledRunIds.map((runId) =>
+          deps.jobs.cancel(runJobKey(runId)).catch(() => undefined),
+        ),
+      );
+      let failure: { error: unknown } | undefined;
+      for (const key of removed.teardowns) {
+        try {
+          await groupRunTeardown.settle(key);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
+    } finally {
+      // The group is already deleted. Sweep the captured objects even if lease teardown fails.
+      const cleanup = await Promise.allSettled(
+        removed.artifactStorageKeys.map(async (storageKey) =>
+          deps.artifacts.remove(
+            storageKey,
+            computerContext(actor, removed.contextBotId, `group-remove:${groupId}`),
+          ),
+        ),
+      );
+      for (const result of cleanup) {
+        if (result.status === "rejected")
+          getLogger().error("group artifact cleanup", result.reason);
+      }
+    }
+    return { ok: true as const };
   }
 
   return {
@@ -1473,44 +1516,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         await groupRepos.restoreGroup(context.actor, input.groupId);
         return { ok: true as const };
       }),
-      remove: authed.groups.remove.handler(async ({ context, input }) => {
-        const removed = await groupRepos.removeGroup(context.actor, input.groupId);
-        try {
-          await Promise.all(
-            removed.cancelledRunIds.map((runId) =>
-              deps.jobs.cancel(runJobKey(runId)).catch(() => undefined),
-            ),
-          );
-          let failure: { error: unknown } | undefined;
-          for (const key of removed.teardowns) {
-            try {
-              await groupRunTeardown.settle(key);
-            } catch (error) {
-              failure ??= { error };
-            }
-          }
-          if (failure) throw failure.error;
-        } finally {
-          // The group is already deleted. Sweep the captured objects even if lease teardown fails.
-          const cleanup = await Promise.allSettled(
-            removed.artifactStorageKeys.map(async (storageKey) =>
-              deps.artifacts.remove(
-                storageKey,
-                computerContext(
-                  context.actor,
-                  removed.contextBotId,
-                  `group-remove:${input.groupId}`,
-                ),
-              ),
-            ),
-          );
-          for (const result of cleanup) {
-            if (result.status === "rejected")
-              getLogger().error("group artifact cleanup", result.reason);
-          }
-        }
-        return { ok: true as const };
-      }),
+      remove: authed.groups.remove.handler(({ context, input }) =>
+        removeGroup(context.actor, input.groupId),
+      ),
+      removeArchived: authed.groups.removeArchived.handler(({ context, input }) =>
+        removeGroup(context.actor, input.groupId, input.expectedArchivedAt),
+      ),
     },
     botSections: {
       list: authed.botSections.list.handler(async ({ context }) =>

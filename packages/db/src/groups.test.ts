@@ -687,6 +687,45 @@ describe("updateGroup membership confirmation", () => {
 });
 
 describe("removeGroup", () => {
+  it.each([null, new Date("2026-09-26T00:00:01.000Z")])(
+    "rejects a stale archive after locking the group and before changing its thread (%s)",
+    async (archivedAt) => {
+      const actor = {
+        spaceId: "space-1",
+        userId: "user-1",
+        email: "user@example.test",
+        isDeploymentOwner: false,
+      };
+      const tx = {
+        $queryRaw: vi.fn(async () => [{ id: "group-1" }]),
+        chatGroup: {
+          findUnique: vi.fn(async () => ({
+            archivedAt,
+            artifacts: [],
+            members: [{ botId: "bot-1" }],
+            thread: { id: "thread-1" },
+          })),
+          delete: vi.fn(),
+        },
+        routine: { updateMany: vi.fn() },
+        run: { findMany: vi.fn() },
+      };
+      const groups = createGroupRepos({
+        $transaction: async (work: (client: typeof tx) => Promise<unknown>) => work(tx),
+      } as unknown as PrismaClient);
+      await expect(
+        groups.removeGroup(actor, "group-1", "2026-09-26T00:00:00.000Z"),
+      ).rejects.toMatchObject({ name: "GroupArchiveConflictError" });
+      expect(tx.$queryRaw).toHaveBeenCalledBefore(tx.chatGroup.findUnique);
+      expect(tx.chatGroup.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ select: expect.objectContaining({ archivedAt: true }) }),
+      );
+      expect(tx.routine.updateMany).not.toHaveBeenCalled();
+      expect(tx.run.findMany).not.toHaveBeenCalled();
+      expect(tx.chatGroup.delete).not.toHaveBeenCalled();
+    },
+  );
+
   it("records the exact cancelled Run's teardown before deleting its group", async () => {
     const actor = {
       spaceId: "space-1",
@@ -715,6 +754,7 @@ describe("removeGroup", () => {
       $executeRaw: append,
       chatGroup: {
         findUnique: vi.fn(async () => ({
+          archivedAt: new Date("2026-09-26T00:00:00.000Z"),
           artifacts: [],
           members: [{ botId: "bot-1" }],
           thread: { id: "thread-1" },
@@ -748,7 +788,9 @@ describe("removeGroup", () => {
     expect(remove).not.toHaveBeenCalled();
     append.mockClear();
 
-    await expect(groups.removeGroup(actor, "group-1")).resolves.toMatchObject({
+    await expect(
+      groups.removeGroup(actor, "group-1", "2026-09-26T00:00:00.000Z"),
+    ).resolves.toMatchObject({
       teardowns: [
         {
           computerId: computer.id,

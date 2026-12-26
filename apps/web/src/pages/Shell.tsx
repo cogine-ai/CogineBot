@@ -8755,7 +8755,14 @@ export function ShellPage() {
             noun="group"
             onCancel={() => setDeleteGroupTarget(null)}
             onConfirm={async () => {
-              await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              if (deleteGroupTarget.archivedAt) {
+                await rpc.groups.removeArchived({
+                  groupId: deleteGroupTarget.id,
+                  expectedArchivedAt: deleteGroupTarget.archivedAt,
+                });
+              } else {
+                await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              }
               releaseDeletedPendingGroup(deleteGroupTarget.id);
               setDeleteGroupTarget(null);
               setPanel(null);

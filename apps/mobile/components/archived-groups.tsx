@@ -45,16 +45,26 @@ function GroupList({ spaceId }: { spaceId: string }) {
     busy.current = true;
     setPending(true);
     try {
-      // A confirmation shown before a restore must not delete the now active group.
+      // Refresh the list for stale dialogs. The server checks again under the group lock.
       const latest = await list();
       if (!isCurrent()) return;
       setGroups(latest);
       if (!latest.some((row) => row.id === group.id && row.archivedAt === group.archivedAt)) return;
-      const result = await rpc<{ ok: boolean }>(`groups/${action}`, { groupId: group.id });
+      const result =
+        action === "remove"
+          ? await rpc<{ ok: boolean }>("groups/removeArchived", {
+              groupId: group.id,
+              expectedArchivedAt: group.archivedAt,
+            })
+          : await rpc<{ ok: boolean }>("groups/restore", { groupId: group.id });
       if (!result?.ok) throw new Error(t("Could not update chat"));
       if (isCurrent()) setGroups(latest.filter((row) => row.id !== group.id));
     } catch (err) {
-      if (isCurrent()) Alert.alert(t("Could not update chat"), errorText(err, t("Try again.")));
+      if (!isCurrent()) return;
+      if (err instanceof Error && "status" in err && err.status === 409) {
+        setAttempt((n) => n + 1);
+      }
+      Alert.alert(t("Could not update chat"), errorText(err, t("Try again.")));
     } finally {
       busy.current = false;
       if (isCurrent()) setPending(false);

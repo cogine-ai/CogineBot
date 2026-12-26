@@ -132,12 +132,32 @@ it.each(["confirmed", "restored", "re-archived", "switched"] as const)(
       confirm();
       confirm();
     });
-    expect(state.rpc.mock.calls.filter(([method]) => method === "groups/remove")).toEqual(
-      outcome === "confirmed" ? [["groups/remove", { groupId: group.id }]] : [],
+    expect(state.rpc.mock.calls.filter(([method]) => method.startsWith("groups/remove"))).toEqual(
+      outcome === "confirmed"
+        ? [["groups/removeArchived", { groupId: group.id, expectedArchivedAt: group.archivedAt }]]
+        : [],
     );
     if (outcome === "confirmed") expect(container.textContent).toBe("");
   },
 );
+
+it("refreshes on a server conflict without falling back to unconditional deletion", async () => {
+  await render();
+  await press("Archived groups");
+  await press("Delete group");
+  state.rpc
+    .mockResolvedValueOnce([group])
+    .mockRejectedValueOnce(Object.assign(new Error("Group archive changed"), { status: 409 }))
+    .mockResolvedValueOnce([]);
+  await act(async () => state.alert.mock.lastCall![2][1].onPress());
+  expect(state.rpc.mock.calls.map(([method]) => method)).toEqual([
+    "groups/listArchived",
+    "groups/listArchived",
+    "groups/removeArchived",
+    "groups/listArchived",
+  ]);
+  expect(container.textContent).toBe("");
+});
 
 it("never offers a different Space or an active chat for deletion", async () => {
   state.rpc.mockResolvedValueOnce([
@@ -145,6 +165,5 @@ it("never offers a different Space or an active chat for deletion", async () => 
     { ...group, archivedAt: null },
   ]);
   await render();
-  expect(container.textContent).not.toContain("Studio");
-  expect(container.textContent).not.toContain("Delete group");
+  expect(container.textContent).toBe("");
 });
