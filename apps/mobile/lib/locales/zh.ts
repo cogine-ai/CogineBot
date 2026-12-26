@@ -464,6 +464,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Pages this group builds for you appear here.": "此群组为你创建的页面会显示在这里。",
   "This page couldn't be shown.": "无法显示此页面。",
   "This page couldn't load": "无法加载此页面",
+  "Export PDF": "导出 PDF",
+  "Could not export PDF": "无法导出 PDF",
   "This page isn't available": "此页面不可用",
   "Updated below": "已在下方更新",
   Deleted: "已删除",

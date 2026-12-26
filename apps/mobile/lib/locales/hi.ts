@@ -470,6 +470,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Pages this group builds for you appear here.": "यह समूह जो पेज बनाएगा वे यहाँ दिखेंगे।",
   "This page couldn't be shown.": "यह पेज दिखाया नहीं जा सका।",
   "This page couldn't load": "यह पेज लोड नहीं हो सका",
+  "Export PDF": "PDF निर्यात करें",
+  "Could not export PDF": "PDF निर्यात नहीं हो सका",
   "This page isn't available": "यह पेज उपलब्ध नहीं है",
   "Updated below": "नीचे अपडेट किया",
   Deleted: "मिटाया गया",

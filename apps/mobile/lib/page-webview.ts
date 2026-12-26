@@ -20,13 +20,17 @@ export function allowPageFrameNavigation(url: string, isTopFrame?: boolean): boo
 }
 
 // The WebView's top document is an isolated local shell. The authored document has a separate
-// opaque origin and cannot navigate the shell. The shell CSP also blocks remote child navigation.
-export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${SANDBOXED_PAGE_CSP}; frame-src about:; child-src 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}</style><iframe id="preview" title="Page preview" sandbox="allow-scripts" referrerpolicy="no-referrer" csp="${SANDBOXED_PAGE_CSP}"></iframe><script>
+// opaque origin and cannot navigate the shell. An explicit initial srcdoc prevents iOS from
+// reporting a late about:blank child navigation as a second load of the top document.
+export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${SANDBOXED_PAGE_CSP}; frame-src about:; child-src 'none'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}
+@media print{html,body{height:auto}iframe{width:var(--page-width);height:var(--page-height)}}
+</style><iframe srcdoc="" id="preview" title="Page preview" sandbox="allow-scripts" referrerpolicy="no-referrer" csp="${SANDBOXED_PAGE_CSP}"></iframe><script>
 (() => {
   const preview = document.getElementById("preview");
   let instance = null;
   let gestureKey = null;
   let tappedAt = null;
+  let printable = false;
 
   // Only the native host can call this across the inner document's opaque origin.
   window.coginePage = {
@@ -46,6 +50,23 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
     if (!gestureKey || event.source !== preview.contentWindow || event.origin !== "null") return;
     const message = event.data;
     if (!message || typeof message !== "object") return;
+    // Pin the rendered width on paper so a responsive layout keeps the measured height.
+    if (message.type === "rakazo-page:height") {
+      const height = message.height;
+      const width = preview.clientWidth;
+      const ready = Number.isFinite(height) && height > 0 && height <= 200000 &&
+        width > 0 && width <= 4096 && Math.ceil(height) * width <= 64000000;
+      if (ready) {
+        preview.style.setProperty("--page-width", width + "px");
+        preview.style.setProperty("--page-height", Math.ceil(height) + "px");
+      }
+      if (ready !== printable) {
+        printable = ready;
+        const status = { type: "rakazo-page:print-ready", ready };
+        window.ReactNativeWebView?.postMessage(JSON.stringify({ instance, message: status }));
+      }
+      return;
+    }
     if (message.type === "rakazo-page:drawn") {
       if (message.key === gestureKey && typeof message.drawn === "boolean") {
         const status = { type: message.type, drawn: message.drawn };
@@ -89,6 +110,19 @@ function scriptData(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
+// WebKit expands the opaque frame before switching to print media. The
+// resulting non-scrollable viewport can emit a zero offset before the change.
+const preservePrintPosition = `
+  const paper = matchMedia("print");
+  let position = 0;
+  addEventListener("scroll", () => {
+    if (!paper.matches && (window.scrollY || document.documentElement.scrollHeight > window.innerHeight))
+      position = window.scrollY;
+  }, { passive: true });
+  paper.addEventListener?.("change", () => {
+    if (!paper.matches) window.scrollTo(0, position);
+  });`;
+
 /** The boot code runs in the shell, ahead of the authored content in the opaque child. */
 export function nativePageMountScript(
   document: string,
@@ -101,6 +135,7 @@ export function nativePageMountScript(
   const key = ${scriptData(gestureKey)};
   const send = parent.postMessage.bind(parent);
   document.currentScript.remove();
+  ${reportDraw ? preservePrintPosition : ""}
   addEventListener("pointerup", (event) => {
     if (event.isTrusted) send({ type: "rakazo-page:gesture", key }, "*");
   }, true);
@@ -118,6 +153,7 @@ export function nativePageAnswerScript(instance: string, message: object): strin
 type NativePageMessage =
   | { kind: "cite"; selection: PageSelection }
   | { kind: "drawn"; drawn: boolean }
+  | { kind: "print-ready"; ready: boolean }
   | { kind: "copy"; id: string; text: string }
   | { kind: "link"; url: string }
   | { kind: "routine"; routineId: string }
@@ -134,7 +170,9 @@ export function readNativePageMessage(data: string, instance: string): NativePag
   }
   if (envelope?.instance !== instance) return null;
   const { message } = envelope;
-  const status = message as { type?: unknown; drawn?: unknown } | null;
+  const status = message as { type?: unknown; drawn?: unknown; ready?: unknown } | null;
+  if (status?.type === "rakazo-page:print-ready" && typeof status.ready === "boolean")
+    return { kind: "print-ready", ready: status.ready };
   if (status?.type === "rakazo-page:drawn" && typeof status.drawn === "boolean")
     return { kind: "drawn", drawn: status.drawn };
   const copy = pageCopyRequest(message);

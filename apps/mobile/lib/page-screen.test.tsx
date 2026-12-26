@@ -28,6 +28,8 @@ const host = vi.hoisted(() => ({
   rpc: vi.fn(),
   alert: vi.fn(),
   compile: vi.fn(),
+  hasPdf: true,
+  exportPdf: vi.fn(),
   back: vi.fn(),
   push: vi.fn(),
   replace: vi.fn(),
@@ -119,6 +121,10 @@ vi.mock("./session", () => ({
   currentReadySessionGeneration: () => 1,
   subscribeSessionGeneration: () => () => {},
 }));
+vi.mock("./page-pdf", () => ({
+  canExportPagePdf: () => host.hasPdf,
+  exportPagePdf: host.exportPdf,
+}));
 vi.mock("./page-runtime", () => ({ pageDocument: host.compile }));
 vi.mock("./i18n", () => {
   const t = (text: string) => text;
@@ -158,6 +164,8 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host.frame = undefined;
+  host.hasPdf = true;
+  host.exportPdf.mockReset().mockResolvedValue(undefined);
   host.pageId = "page-1";
   host.share = undefined;
   host.locale = "en";
@@ -345,6 +353,86 @@ it("keeps the frame on unrelated saves and redraws after a new private version",
   expect(gets()).toBe(3);
   expect(frame().documentKey).not.toBe(before);
   expect(host.compile.mock.calls.at(-1)?.[1]).toBe("new report");
+});
+
+it("exports only a drawn Page on explicit input, without changing link visibility", async () => {
+  await show();
+  expect(button("Export PDF")).toBeNull();
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(button("Export PDF")).toBeNull();
+  await act(async () => frame().onPrintReadyChange?.(true));
+  const exported = button("Export PDF");
+  expect(exported).not.toBeNull();
+  expect(host.exportPdf).not.toHaveBeenCalled();
+  let finish!: () => void;
+  host.exportPdf.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () => {
+    exported!.click();
+    exported!.click();
+  });
+  expect(host.exportPdf).toHaveBeenCalledOnce();
+  const [, name, current] = host.exportPdf.mock.calls[0]!;
+  expect(name).toBe(detail().title);
+  expect(current()).toBe(true);
+  expect(host.push).not.toHaveBeenCalled();
+  expect(host.rpc.mock.calls.map(([method]) => method)).not.toContain("pages/share");
+  await act(async () => switchSpace("space-b"));
+  expect(current()).toBe(false);
+  await act(async () => finish());
+});
+
+it("drops a pending export even if the same frame becomes printable again", async () => {
+  await show();
+  await act(async () => {
+    frame().onDrawnChange?.(true);
+    frame().onPrintReadyChange?.(true);
+  });
+  let finish!: () => void;
+  host.exportPdf.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () => button("Export PDF")!.click());
+  const [, , current] = host.exportPdf.mock.calls[0]!;
+  await act(async () => {
+    frame().onPrintReadyChange?.(false);
+    frame().onPrintReadyChange?.(true);
+  });
+  expect(current()).toBe(false);
+  await act(async () => finish());
+});
+
+it("keeps ordinary Page sharing available without a native renderer", async () => {
+  host.hasPdf = false;
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(button("Export PDF")).toBeNull();
+  await act(async () => frame().onPrintReadyChange?.(true));
+  expect(button("Export PDF")).toBeNull();
+  expect(button("Share")).not.toBeNull();
+});
+
+it("does not export a stale Page and recovers from a native print error", async () => {
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  expect(button("Export PDF")).toBeNull();
+  await act(async () => frame().onPrintReadyChange?.(true));
+  host.appState = "background";
+  await act(async () => button("Export PDF")!.click());
+  expect(host.exportPdf).not.toHaveBeenCalled();
+  host.appState = "active";
+  host.exportPdf.mockRejectedValueOnce(new Error("internal viewer detail"));
+  await act(async () => button("Export PDF")!.click());
+  expect(host.alert).toHaveBeenCalledExactlyOnceWith("Could not export PDF");
+  await act(async () => button("Export PDF")!.click());
+  expect(host.exportPdf).toHaveBeenCalledTimes(2);
 });
 
 it("opens sharing with the actual title and version displayed by this viewer", async () => {

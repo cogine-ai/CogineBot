@@ -479,6 +479,8 @@ export const TR_MESSAGES: Record<string, string> = {
     "Bu grubun sizin için oluşturduğu sayfalar burada görünür.",
   "This page couldn't be shown.": "Bu sayfa gösterilemedi.",
   "This page couldn't load": "Bu sayfa yüklenemedi",
+  "Export PDF": "PDF olarak dışa aktar",
+  "Could not export PDF": "PDF dışa aktarılamadı",
   "This page isn't available": "Bu sayfa kullanılamıyor",
   "Updated below": "Aşağıda güncellendi",
   Deleted: "Silindi",

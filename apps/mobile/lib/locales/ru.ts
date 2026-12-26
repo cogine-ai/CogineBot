@@ -488,6 +488,8 @@ export const RU_MESSAGES: Record<string, string> = {
     "Здесь появятся страницы, которые эта группа создаст для вас.",
   "This page couldn't be shown.": "Не удалось показать эту страницу.",
   "This page couldn't load": "Не удалось загрузить страницу",
+  "Export PDF": "Экспортировать в PDF",
+  "Could not export PDF": "Не удалось экспортировать PDF",
   "This page isn't available": "Эта страница недоступна",
   "Updated below": "Обновлено ниже",
   Deleted: "Удалена",

@@ -489,6 +489,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
     "As páginas criadas por este grupo aparecem aqui.",
   "This page couldn't be shown.": "Não foi possível mostrar esta página.",
   "This page couldn't load": "Não foi possível carregar esta página",
+  "Export PDF": "Exportar PDF",
+  "Could not export PDF": "Não foi possível exportar o PDF",
   "This page isn't available": "Esta página não está disponível",
   "Updated below": "Atualizado abaixo",
   Deleted: "Excluído",
