@@ -1,3 +1,4 @@
+import { ATTACHMENT_PLAIN_TEXT_EXTENSIONS } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   AttachmentValidationError,
@@ -35,11 +36,41 @@ describe("attachment helpers", () => {
     expect(() => validateAttachmentMimeType("application/octet-stream")).toThrow(
       AttachmentValidationError,
     );
+    expect(() => validateAttachmentMimeType("image/svg+xml")).toThrow(AttachmentValidationError);
+    expect(() => validateAttachmentMimeType("text/javascript")).toThrow(AttachmentValidationError);
+    expect(() => validateAttachmentMimeType("text/x-python")).toThrow(AttachmentValidationError);
     expect(() => decodeAttachmentBase64("")).toThrow(AttachmentValidationError);
     expect(() => decodeAttachmentBase64("aGVsbG8=trailing-junk")).toThrow(
       AttachmentValidationError,
     );
     expect(() => decodeAttachmentBase64("aGVsbG8")).toThrow(AttachmentValidationError);
+  });
+
+  it("maps plain-text script, code, and config extensions to text/plain and rejects unsafe binaries", () => {
+    for (const ext of ATTACHMENT_PLAIN_TEXT_EXTENSIONS) {
+      expect(inferAttachmentMimeType(`sample${ext}`, "")).toBe("text/plain");
+      expect(
+        inferAttachmentMimeType(`SAMPLE${ext.toUpperCase()}`, "application/octet-stream"),
+      ).toBe("text/plain");
+    }
+    expect(inferAttachmentMimeType("read_x.py", "text/x-python")).toBe("text/plain");
+    expect(inferAttachmentMimeType("setup.sh", "application/x-sh")).toBe("text/plain");
+    expect(inferAttachmentMimeType("app.ts", "video/mp2t")).toBe("text/plain");
+    expect(inferAttachmentMimeType("index.js", "text/javascript")).toBe("text/plain");
+    expect(inferAttachmentMimeType("config.yaml", "application/x-yaml")).toBe("text/plain");
+    expect(inferAttachmentMimeType("style.css", "text/css")).toBe("text/plain");
+
+    for (const [name, reportedType] of [
+      ["icon.svg", "image/svg+xml"],
+      ["icon.svg", ""],
+      ["payload.exe", "application/x-msdownload"],
+      ["installer.dmg", "application/x-apple-diskimage"],
+      ["program.bin", "application/octet-stream"],
+      ["module.wasm", "application/wasm"],
+      ["library.dll", ""],
+    ] as const) {
+      expect(inferAttachmentMimeType(name, reportedType)).toBeNull();
+    }
   });
 
   it("validates a large base64 payload without blowing the stack", () => {
