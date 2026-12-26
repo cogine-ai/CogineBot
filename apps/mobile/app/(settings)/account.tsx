@@ -19,6 +19,7 @@ import { ArchivedGroups } from "../../components/archived-groups";
 import { MenuPicker } from "../../components/menu-picker";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
+import { ServerUpdateSettings } from "../../components/server-update-settings";
 import {
   SettingsGroup,
   SettingsLabel,
@@ -551,6 +552,8 @@ function AccountSettings() {
             />
           ) : null}
         </SettingsGroup>
+
+        {advancedOpen && me?.isDeploymentOwner ? <ServerUpdateSettings disabled={pending} /> : null}
 
         <View style={styles.section}>
           <NativeActionButton

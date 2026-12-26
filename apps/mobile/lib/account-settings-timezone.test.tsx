@@ -20,6 +20,7 @@ vi.mock("./api", () => ({
   deleteAccount: vi.fn(),
   requestAccountDeletionCode: vi.fn(),
 }));
+vi.mock("./app-active", () => ({ useAppActive: () => true }));
 vi.mock("./mobile-scope", () => ({
   captureMobileScope: () => ({}),
   isMobileScopeCurrent: () => true,
@@ -142,7 +143,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderAccount() {
+async function renderAccount(owner = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.capture.mockImplementation(async (spaceId: string | null | undefined) => ({
     apiBase: "https://api.example.test",
@@ -158,11 +159,20 @@ async function renderAccount() {
       _input: unknown,
       options?: { requestContext?: { headers: Record<string, string> } },
     ) => {
+      if (procedure === "updater/status")
+        return {
+          supported: true,
+          installKind: "sidecar",
+          running: false,
+          imageTag: "test",
+          lastRun: null,
+        };
       if (procedure === "me") {
         if (options?.requestContext?.headers["x-rakazo-space-id"])
           throw new Error("Space access revoked");
         return {
           userId: "user-a",
+          isDeploymentOwner: owner,
           spaceId: "default-space",
           name: "Account",
           email: "test@example.com",
@@ -178,6 +188,24 @@ async function renderAccount() {
   await act(async () => root.render(<Account />));
   return container;
 }
+
+it.each([true, false])(
+  "checks updater support only for an owner opening Advanced (owner=%s)",
+  async (owner) => {
+    const container = await renderAccount(owner);
+    const updates = () => mocks.rpc.mock.calls.filter(([name]) => name.startsWith("updater/"));
+    expect(updates()).toHaveLength(0);
+    const advanced = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Advanced",
+    );
+    expect(advanced).toBeDefined();
+    await act(async () => advanced?.click());
+    expect(updates().map(([method]) => method)).toEqual(owner ? ["updater/status"] : []);
+    expect(container.textContent?.includes("Check for updates")).toBe(owner);
+    await act(async () => advanced?.click());
+    expect(container.textContent).not.toContain("Check for updates");
+  },
+);
 
 it("opens usage history for the current account Space and timezone", async () => {
   const container = await renderAccount();

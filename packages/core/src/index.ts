@@ -109,6 +109,7 @@ export * from "./thread-scroll.js";
 export * from "./thread-subscription.js";
 export * from "./time-separators.js";
 export * from "./tool-activity.js";
+export * from "./updater-recreate.js";
 export * from "./usage-check.js";
 export * from "./user-error.js";
 export * from "./voice-chat-groups.js";

@@ -913,6 +913,14 @@ export const KO_MESSAGES: Record<string, string> = {
   "Updating Team Computer": "팀 컴퓨터 업데이트 중",
   "Updating {name}’s Computer": "{name}의 컴퓨터 업데이트 중",
   "Server integrations": "서버 연동",
+  "Server update": "서버 업데이트",
+  "Check for updates": "업데이트 확인",
+  "Update server": "서버 업데이트하기",
+  "The server may restart and briefly disconnect everyone.":
+    "서버가 재시작되어 모든 사용자의 연결이 잠시 끊길 수 있습니다.",
+  "Up to date": "최신 버전입니다",
+  Updated: "업데이트됨",
+  "Local changes prevent this update.": "로컬 변경 사항으로 인해 업데이트할 수 없습니다.",
   "Ask the server owner to configure this provider.":
     "서버 소유자에게 이 제공자 구성을 요청하세요.",
   "Client ID": "클라이언트 ID",
