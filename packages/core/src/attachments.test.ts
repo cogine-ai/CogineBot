@@ -114,6 +114,37 @@ describe("attachment helpers", () => {
         },
       ]),
     ).toBe("hello\n[image: shot.png]\n[file: brief.pdf (application/pdf, 99 bytes)]");
+    expect(
+      blocksToAgentHistoryText([
+        {
+          kind: "bot_message_sent",
+          toBotId: "bot-b",
+          toBotName: "Bot B",
+          text: "public note",
+        },
+        {
+          kind: "bot_message_sent",
+          toBotId: "bot-b",
+          toBotName: "Bot B",
+          text: "top secret budget 1200",
+          confidential: true,
+        },
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-b",
+          fromBotName: "Bot B",
+          text: "secret reply 1200",
+          confidential: true,
+        },
+        {
+          kind: "text",
+          text: "confidential bot reply 1200",
+          confidential: true,
+        },
+      ]),
+    ).toBe(
+      "[to Bot B] public note\n[to Bot B] [confidential teammate message omitted from history]\n[from Bot B] [confidential teammate message omitted from history]\n[confidential peer turn reply omitted from later history]",
+    );
   });
 
   it("infers attachment mime types from extensions", () => {

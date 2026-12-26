@@ -8870,3 +8870,9 @@ msgstr "Entrar com OpenCode Go"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Entrar com OpenCode"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "Confidencial"

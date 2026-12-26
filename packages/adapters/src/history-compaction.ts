@@ -6,6 +6,7 @@ import { blocksToAgentHistoryText, PlatformModelForbiddenError } from "@rakazo/c
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { recordUsage, runAsSystem } from "@rakazo/db";
 import { getLogger, unwrapJobPayload } from "@rakazo/logging";
+import { findConfidentialBotRunIds } from "./bot-messages.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import type {
@@ -258,7 +259,13 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
 
   let fromSeqExclusive = previousCursor ?? NOTHING_COMPACTED;
-  let batch: Array<{ seq: number; role: string; blocks: unknown }> = [];
+  let batch: Array<{
+    id?: string;
+    runId?: string | null;
+    seq: number;
+    role: string;
+    blocks: unknown;
+  }> = [];
   let bootstrappingLocalSummary = false;
   if (needsLocalBootstrap) {
     if (previousCursor < 0) {
@@ -269,7 +276,7 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
       where: { threadId, seq: { lte: previousCursor } },
       orderBy: { seq: "desc" },
       take: LEGACY_HISTORY_WINDOW_SIZE + 1,
-      select: { seq: true, role: true, blocks: true },
+      select: { id: true, runId: true, seq: true, role: true, blocks: true },
     });
     batch = bootstrapCandidates.reverse();
     if (batch.length > 0) {
@@ -298,7 +305,7 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
       where: { threadId, seq: { gt: range.fromSeqExclusive } },
       orderBy: { seq: "asc" },
       take: range.take,
-      select: { seq: true, role: true, blocks: true },
+      select: { id: true, runId: true, seq: true, role: true, blocks: true },
     });
     if (batch.some((message, index) => message.seq !== fromSeqExclusive + index + 1)) {
       logHistoryCompactPermanentFailure(threadId, "message_coverage_gap");
@@ -307,14 +314,21 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
   if (batch.length === 0) return;
 
+  const confidentialRunIds = await findConfidentialBotRunIds(deps.prisma, threadId, batch);
+
   // Validate coverage on physical rows first. Only parent-visible turns consume transcript
   // space. A skipped row advances the cursor, but a message beyond the size limit must not.
   let lastSeq = batch[0]!.seq - 1;
   const parts: string[] = [];
   let length = 0;
   for (const message of batch) {
-    const blocks = message.blocks as MessageBlock[];
-    if (!blocks.some((block) => block.kind === "text" && block.subagentReply)) {
+    const rawBlocks = message.blocks as MessageBlock[];
+    const omitConfidentialMessage =
+      message.role === "bot" && Boolean(message.runId) && confidentialRunIds.has(message.runId!);
+    const blocks: MessageBlock[] = omitConfidentialMessage
+      ? [{ kind: "text", text: "[confidential peer turn reply omitted from history]" }]
+      : rawBlocks;
+    if (!rawBlocks.some((block) => block.kind === "text" && block.subagentReply)) {
       const part = `${message.role}: ${blocksToAgentHistoryText(blocks)}`;
       length += (parts.length ? 2 : 0) + part.length;
       if (length > MAX_TRANSCRIPT_CHARS) {

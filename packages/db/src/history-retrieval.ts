@@ -297,6 +297,7 @@ function visible(scope: HistoryScope, myChats = false, threadId?: string): Prism
   return Prisma.sql`
     ${myChats ? visibleOwnedChat(scope, threadId) : visibleThread(scope)}
     AND NOT (m.blocks @> '[{"subagentReply": {}}]'::jsonb)
+    AND NOT (m.blocks @> '[{"confidential":true}]'::jsonb)
     AND NOT (
       (
         jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "text" && exists(@.pageContext))')
@@ -362,6 +363,9 @@ export function historyMessageText(blocks: Prisma.JsonValue): string {
   )
     .flatMap((block) => {
       if (block.kind === "subagent") return [block.task, block.result ?? ""].filter(Boolean);
+      if ("confidential" in block && block.confidential === true) {
+        return [];
+      }
       return [
         "text",
         "channel_message",

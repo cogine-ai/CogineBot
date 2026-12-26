@@ -10374,3 +10374,9 @@ msgstr "使用 OpenCode Go 登录"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "使用 OpenCode 登录"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "私密"

@@ -106,6 +106,7 @@ import {
   COMPUTER_UNAVAILABLE_ERROR,
   CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
+  confidentialPeerSenders,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
   connectorToolRequiresApproval,
@@ -294,7 +295,9 @@ import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.j
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
 import {
   absorbedPeerInboxPrompt,
+  findConfidentialBotRunIds,
   loadPeerInbox,
+  loadPeerSourceContexts,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
   peerInboxPrompt,
@@ -2755,6 +2758,42 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const sourceMessagePeerContexts = Array.isArray(sourceMessage?.blocks)
+          ? (sourceMessage.blocks as MessageBlock[]).filter(
+              (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
+                block.kind === "bot_message_received",
+            )
+          : [];
+        let confidentialPeerActive =
+          confidentialPeerSenders([
+            ...peerInbox.map(({ context }) => context),
+            ...sourceMessagePeerContexts,
+          ]).size > 0;
+        const hasConfidentialPeerContext = async () => {
+          if (confidentialPeerActive) return true;
+          const refreshed =
+            isDirectPeerRun(run) || run.receivedOutsideMessage
+              ? run
+              : await deps.prisma.run.findUnique({
+                  where: { id: run.id },
+                  select: {
+                    id: true,
+                    peerRequestRunId: true,
+                    threadId: true,
+                    sourceMessageId: true,
+                    trigger: true,
+                    origin: true,
+                    receivedOutsideMessage: true,
+                  },
+                });
+          const latestRun = refreshed?.id && refreshed?.threadId ? refreshed : run;
+          const latestContexts = await loadPeerSourceContexts(deps.prisma, latestRun);
+          if (confidentialPeerSenders(latestContexts).size > 0) {
+            confidentialPeerActive = true;
+            return true;
+          }
+          return false;
+        };
         const peerWaitSet =
           run.origin === "peer_return"
             ? await loadPeerWaitSet(
@@ -3386,18 +3425,39 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const discoveredPromise = lazyDiscovery ? Promise.resolve<ConnectorTool[]>([]) : discover();
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
+        const confidentialHistoryRunIds = await findConfidentialBotRunIds(
+          deps.prisma,
+          thread.id,
+          messages,
+          runId,
+        );
         const pageHistoryIds = new Set<string>();
         const threadContext = threadContextForRun(
           run.trigger,
           {
             messages: [...messages].reverse().map<CompactedHistoryMessage>((message) => {
-              const blocks = Array.isArray(message.blocks)
-                ? (message.blocks as MessageBlock[]).map((block) =>
-                    block.kind === "bot_message_received" || block.kind === "bot_message_sent"
-                      ? { ...block, text: redactSecrets(block.text, runSecrets) }
-                      : block,
-                  )
-                : message.blocks;
+              const omitConfidentialBotReply =
+                message.role === "bot" &&
+                Boolean(message.runId) &&
+                confidentialHistoryRunIds.has(message.runId!);
+              const blocks = omitConfidentialBotReply
+                ? ([
+                    {
+                      kind: "text",
+                      text: "[confidential peer turn reply omitted from later history]",
+                    },
+                  ] as MessageBlock[])
+                : Array.isArray(message.blocks)
+                  ? (message.blocks as MessageBlock[]).map((block) => {
+                      if (
+                        block.kind === "bot_message_received" ||
+                        block.kind === "bot_message_sent"
+                      ) {
+                        return { ...block, text: redactSecrets(block.text, runSecrets) };
+                      }
+                      return block;
+                    })
+                  : message.blocks;
               const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
                 message.role === "user"
@@ -3521,7 +3581,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 return loadAgentMemoryDocuments(deps.memory, bot.id, context).finally(() => stop());
               })(),
           // A turn about one item opens with that item's record instead of the list.
-          messagingChannelRun || scopedTask || taskHoldingId
+          // Group runs never inject private 1-on-1 Holdings.
+          messagingChannelRun || thread.groupId || scopedTask || taskHoldingId
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
@@ -4721,7 +4782,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const nonce = userProgressClientNonce(run.id, midTurnUserTexts.length);
           context.signal.throwIfAborted();
-          if (await publishMessage(deps, run, "bot", [{ kind: "text", text }], undefined, nonce)) {
+          const narrationBlock: MessageBlock = (await hasConfidentialPeerContext())
+            ? { kind: "text", text, confidential: true }
+            : { kind: "text", text };
+          if (await publishMessage(deps, run, "bot", [narrationBlock], undefined, nonce)) {
             recordPublishedProgress(text, nonce);
           }
         };
@@ -6028,6 +6092,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
             pageMode = prepared.mode;
           }
           const viaConnector = !BUILTIN_AGENT_TOOL_NAMES.has(name);
+          if (
+            !viaConnector &&
+            (MEMORY_MUTATION_TOOL_NAMES.has(name) || SEMANTIC_MEMORY_MUTATION_TOOLS.has(name)) &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to durable memory.",
+            };
+          }
+          if (
+            !connectorCall.route &&
+            (name === "holding_add" ||
+              name === "holding_update" ||
+              name === "holding_close" ||
+              name === "scratchpad_add" ||
+              name === "scratchpad_update" ||
+              name === "scratchpad_complete") &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to holdings.",
+            };
+          }
           // Declared effect of the operation this call dispatches (installed API method and
           // flag). Install config is immutable per route resource, so it cannot drift before
           // execute; a catalog call uses the tool it was just resolved to.
@@ -11299,10 +11386,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               let published = false;
+              const userMessageBlock: MessageBlock = (await hasConfidentialPeerContext())
+                ? { kind: "text", text, confidential: true }
+                : { kind: "text", text };
               try {
                 if (isSteeringContinuation && lastScriptedState) {
                   published = await publishDurableScriptedOutput(
-                    [{ kind: "text", text }],
+                    [userMessageBlock],
                     true,
                     "message_user",
                     snapshotScriptedOutput(),
@@ -11310,7 +11400,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if (published) recordPublishedProgress(text);
                 } else {
                   published = Boolean(
-                    await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
+                    await publishMessage(deps, run, "bot", [userMessageBlock], true, nonce, {
                       allowBackgroundText: run.trigger === "tickets",
                     }),
                   );
@@ -11555,6 +11645,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(result);
           }
           if (name === "message_agent") {
+            if (await hasConfidentialPeerContext()) {
+              return finish({
+                error:
+                  "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+              });
+            }
             const result = await messageConnectedAgent(
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
@@ -12437,7 +12533,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               messagingContext,
               redactedMemoryContext:
                 [
-                  renderAgentMemoryContext(memoryDocuments, runSecrets),
+                  renderAgentMemoryContext(memoryDocuments, runSecrets, undefined, undefined, {
+                    groupChat: Boolean(thread.groupId),
+                  }),
                   thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
                     ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
                     : "",
@@ -13254,10 +13352,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
               if (event.status === "completed" || event.status === "failed") {
                 publishedTerminalSubagent ||= !subagentMarksUnread(run.trigger, event.status);
+                const confidentialSubagent = await hasConfidentialPeerContext();
                 const blocks: MessageBlock[] = [
                   {
                     kind: "subagent",
                     agentId: event.agentId,
+                    ...(confidentialSubagent ? { confidential: true as const } : {}),
                     name: event.name,
                     task: safeTask,
                     status: event.status,
@@ -13600,6 +13700,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
+          if (await hasConfidentialPeerContext()) {
+            for (let index = 0; index < blocks.length; index += 1) {
+              const block = blocks[index]!;
+              if (block.kind === "text") {
+                blocks[index] = { ...block, confidential: true };
+              }
+            }
+          }
           let completed: Awaited<ReturnType<typeof deps.events.finalizeRun>>;
           try {
             completed = await deps.events.finalizeRun({

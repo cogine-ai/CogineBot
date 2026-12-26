@@ -106,7 +106,11 @@ export function promptTextForAttachments(
 export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
   return blocks
     .map((block) => {
-      if (block.kind === "text") return block.text;
+      if (block.kind === "text") {
+        return block.confidential
+          ? "[confidential peer turn reply omitted from later history]"
+          : block.text;
+      }
       if (block.kind === "chart") return `[chart: ${block.name}]`;
       if (block.kind === "image") return `[image: ${block.name}]`;
       if (block.kind === "page")
@@ -121,6 +125,9 @@ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
           block.kind === "bot_message_received"
             ? `from ${block.fromBotName}`
             : `to ${block.toBotName}`;
+        if (block.confidential) {
+          return `[${label}] [confidential teammate message omitted from history]`;
+        }
         const report = block.intent === "result" || block.intent === "status";
         return `[${label}] ${report ? teammateResultPreview(block.text) : block.text}`;
       }

@@ -158,6 +158,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     /** The reply was generated with attachment content in the model context. */
     attachmentContext: z.literal(true).optional(),
+    /** The reply was generated during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     usageCheck: UsageCheck.optional(),
     routineOffer: RoutineOffer.optional(),
@@ -247,6 +249,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     kind: z.literal("subagent"),
     agentId: z.string(),
     acceptsReplies: z.literal(true).optional(),
+    /** The subagent ran during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
     status: z.enum(["running", "completed", "failed"]),
@@ -355,6 +359,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     requestReceiptId: Id.optional(),
     /** The sender's list item a request was sent for; its result wakes the sender about it. */
     holdingId: Id.optional(),
@@ -368,6 +373,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     /** Sender-thread echo this delivery answers, when applicable. */
     returnToMessageId: Id.optional(),
     /** Links in a bot-started chain; absent when a person started it. */

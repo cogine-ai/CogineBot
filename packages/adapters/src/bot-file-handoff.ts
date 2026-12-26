@@ -6,10 +6,11 @@ import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
   BOT_MESSAGE_MAX_LENGTH,
   BOT_MESSAGE_TOO_LONG,
+  confidentialPeerSenders,
   redactSecrets,
   resolveBotAddress,
 } from "@rakazo/core";
-import { messageBot } from "./bot-messages.js";
+import { loadPeerSourceContexts, messageBot } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import {
   isDockerWorkspaceAliasPath,
@@ -256,20 +257,68 @@ function deliveredMessage(
   return { message: `${text.trim()}${list}` };
 }
 
+async function activeConfidentialSenders(ctx: BotFileContext): Promise<Map<string, string>> {
+  const { deps, run, servedRequest } = ctx;
+  if (
+    typeof deps.prisma.message?.findMany !== "function" &&
+    typeof deps.prisma.message?.findUnique !== "function"
+  ) {
+    return new Map();
+  }
+  const sourceContexts = await loadPeerSourceContexts(deps.prisma, run);
+  const requestContexts =
+    servedRequest && servedRequest.id !== run.id
+      ? await loadPeerSourceContexts(deps.prisma, servedRequest)
+      : sourceContexts;
+  return confidentialPeerSenders([...sourceContexts, ...requestContexts]);
+}
+
 export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall) {
   const { deps, run, bot } = ctx;
   const { args, effectKey } = call;
   const invalid = messageError(ctx, args.message);
   if (invalid) return { ok: false as const, error: invalid };
+  const confidentialSenders = await activeConfidentialSenders(ctx);
+  let pinnedRecipientId: string | undefined;
+  if (confidentialSenders.size > 0) {
+    if (args.handoff === true || confidentialSenders.size > 1) {
+      return {
+        ok: false as const,
+        error:
+          "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+      };
+    }
+    const candidates =
+      typeof deps.prisma.bot?.findMany === "function"
+        ? await deps.prisma.bot.findMany({
+            where: { spaceId: run.spaceId, userId: run.userId, archivedAt: null },
+            select: { id: true, name: true },
+          })
+        : [];
+    const target = resolveBotAddress(candidates, {
+      botId: args.bot_id ? String(args.bot_id) : undefined,
+      name: args.confirm_name ? String(args.confirm_name) : undefined,
+    });
+    if (!target || !confidentialSenders.has(target.id)) {
+      return {
+        ok: false as const,
+        error:
+          "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+      };
+    }
+    // Pin the verified recipient ID so prepareSentFiles and messageBot cannot resolve a renamed bot.
+    pinnedRecipientId = target.id;
+  }
   const stored = await prepareSentFiles(ctx, call, {
-    botId: args.bot_id ? String(args.bot_id) : undefined,
-    name: args.confirm_name ? String(args.confirm_name) : undefined,
+    botId: pinnedRecipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
+    name: pinnedRecipientId ? undefined : args.confirm_name ? String(args.confirm_name) : undefined,
   });
   if ("error" in stored) return { ok: false as const, error: stored.error };
   const sender = { id: bot.id, name: bot.name };
+  const resolvedRecipientId = pinnedRecipientId ?? stored.recipientId;
   const input: Parameters<typeof messageBot>[3] = {
-    bot_id: stored.recipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
-    confirm_name: stored.recipientId
+    bot_id: resolvedRecipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
+    confirm_name: resolvedRecipientId
       ? undefined
       : args.confirm_name
         ? String(args.confirm_name)
@@ -277,6 +326,7 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
     message: stored.message,
     intent: args.intent as BotMessageIntent | undefined,
     handoff: args.handoff === true,
+    ...(args.confidential === true ? { confidential: true } : {}),
     deliveryKey: effectKey,
     files: stored.files,
     ...(stored.attachmentFingerprints
@@ -301,6 +351,13 @@ export async function handoffToBotWithFiles(ctx: BotFileContext, call: BotFileCa
   if (!groupId) return { error: "group_id is required outside a group chat" };
   const invalid = messageError(ctx, args.message);
   if (invalid) return { error: invalid };
+  const confidentialSenders = await activeConfidentialSenders(ctx);
+  if (confidentialSenders.size > 0) {
+    return {
+      error:
+        "This turn carries confidential teammate context and cannot hand off into a group chat.",
+    };
+  }
   const stored = await prepareSentFiles(ctx, call, {
     botId: args.bot_id ? String(args.bot_id) : undefined,
     name: args.confirm_name ? String(args.confirm_name) : undefined,
