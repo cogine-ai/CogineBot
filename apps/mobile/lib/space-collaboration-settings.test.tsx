@@ -192,6 +192,15 @@ function button(label: string) {
   return control!;
 }
 
+it("opens semantic memory for the displayed Space", async () => {
+  await render();
+  await act(async () => button("Semantic memory").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/semantic-memory",
+    params: { spaceId: "space-b" },
+  });
+});
+
 it("targets shared skills at the opened Space even while another Space is selected", async () => {
   await render();
   await act(async () => button("Shared skills").click());
