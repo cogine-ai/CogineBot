@@ -204,7 +204,9 @@ export function ThreadComposer({
     },
     addReply: (text) => {
       const current = draftValue.current;
-      const next = current.trim() ? `${current.trimEnd()} ${text}` : text;
+      const next = current.trim()
+        ? [current.trimEnd(), text].join(text.startsWith("> ") ? "\n\n" : " ")
+        : text;
       setDraft(next);
       requestAnimationFrame(() => {
         input.current?.focus();

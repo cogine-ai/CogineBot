@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "주석 달기"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "주석 삭제"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "의견 추가"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "메시지당 최대 8개 구절을 선택할 수 있습니다."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "참조를 확인할 수 없습니다."

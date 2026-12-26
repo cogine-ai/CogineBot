@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "Not ekle"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "Notu kaldır"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "Yorum ekle"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "Mesaj başına en fazla 8 alıntı."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "Bir başvuru çözümlenemedi."

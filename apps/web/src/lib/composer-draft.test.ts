@@ -37,6 +37,23 @@ const reply: ThreadMessage = {
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 
+it("keeps only edited or newly selected passages while a send is in flight", () => {
+  const first = {
+    page: { id: "p", title: "Report", version: 1 },
+    section: "",
+    text: "Sales",
+    comment: "Check",
+  };
+  const second = { ...first, text: "Revenue" };
+  const submitted = writeComposerDraft(key, { citations: [first, second] });
+  expect(insertEmptyComposerDraft(key, "unrelated", () => true)).toBe(false);
+  const edited = { ...second, comment: "Updated" };
+  const third = { ...first, text: "Growth" };
+  writeComposerDraft(key, { citations: [first, edited, third] });
+  expect(consumeSubmittedComposerDraft(key, submitted)).toBe(true);
+  expect(readComposerDraft(key).citations).toEqual([edited, third]);
+});
+
 afterEach(() => {
   clearComposerDrafts();
   vi.restoreAllMocks();

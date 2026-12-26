@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import type { ReactNode } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import Account from "../app/(settings)/account";
+import { setUiLocale } from "./i18n";
+import { UI_LOCALE_LABELS, UI_LOCALES } from "./ui-locale";
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), capture: vi.fn(), push: vi.fn() }));
 vi.mock("./api", () => ({
@@ -57,7 +59,26 @@ vi.mock("../components/settings-group", () => ({
   SettingsSwitch: () => null,
 }));
 vi.mock("../components/menu-picker", () => ({
-  MenuPicker: ({ label }: { label: string }) => createElement("select", { "aria-label": label }),
+  MenuPicker: ({
+    label,
+    choices,
+    value,
+    onChange,
+  }: {
+    label: string;
+    choices: { key: string; label: string }[];
+    value: string;
+    onChange: (key: string) => void;
+  }) =>
+    createElement(
+      "select",
+      {
+        "aria-label": label,
+        value,
+        onChange: (e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value),
+      },
+      choices.map(({ key, label }) => createElement("option", { key, value: key }, label)),
+    ),
 }));
 vi.mock("../components/native-action-button", () => ({ NativeActionButton: () => null }));
 vi.mock("../components/native-segmented-control", () => ({ NativeSegmentedControl: () => null }));
@@ -75,7 +96,11 @@ vi.mock("./appearance", () => ({
 }));
 vi.mock("./i18n", () => {
   const t = (value: string) => value;
-  return { t, useI18n: () => ({ t, locale: "en" }), setUiLocale: vi.fn() };
+  return {
+    t,
+    useI18n: () => ({ t, locale: "en" }),
+    setUiLocale: vi.fn(async (locale: string) => locale),
+  };
 });
 vi.mock("./app-version", () => ({
   getAppVersionInfo: () => ({ nativeLabel: "test" }),
@@ -91,7 +116,6 @@ vi.mock("./live-notifications", () => ({
   openPromotedNotificationSettings: vi.fn(),
   setLiveNotificationSettings: vi.fn(),
 }));
-vi.mock("./message-action-sheet", () => ({ presentMessageActionSheet: vi.fn() }));
 vi.mock("./push", () => ({ registerPushToken: vi.fn() }));
 vi.mock("./remote-images-preference", () => ({
   getCachedRemoteImagesEnabled: () => false,
@@ -108,9 +132,11 @@ vi.mock("./sso", () => ({ continueWithSso: vi.fn() }));
 let cleanup = () => {};
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
-it("loads the real account editor without authorizing its obsolete selected Space", async () => {
+
+async function renderAccount() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.capture.mockImplementation(async (spaceId: string | null | undefined) => ({
     apiBase: "https://api.example.test",
@@ -144,6 +170,25 @@ it("loads the real account editor without authorizing its obsolete selected Spac
   const root = createRoot(container);
   cleanup = () => act(() => root.unmount());
   await act(async () => root.render(<Account />));
+  return container;
+}
+
+it("lets the user choose a supported interface language in Account", async () => {
+  const container = await renderAccount();
+  const languages = container.querySelector<HTMLSelectElement>('select[aria-label="Language"]')!;
+  expect([...languages.options].map((option) => option.text)).toEqual(
+    UI_LOCALES.map((locale) => UI_LOCALE_LABELS[locale]),
+  );
+  expect(languages.value).toBe("en");
+  await act(async () => {
+    languages.value = "pt-BR";
+    languages.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(setUiLocale).toHaveBeenCalledWith("pt-BR");
+});
+
+it("loads the real account editor without authorizing its obsolete selected Space", async () => {
+  const container = await renderAccount();
   expect(container.querySelector('select[aria-label="Timezone"]')).not.toBeNull();
   expect(mocks.capture).toHaveBeenCalledWith(null);
   const memory = [...container.querySelectorAll("button")].find(

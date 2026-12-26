@@ -1,5 +1,7 @@
+import type { PageSelection } from "@rakazo/core";
 import {
   PAGE_COPY_MAX_LENGTH,
+  pageCitationRequest,
   pageCopyRequest,
   pageLinkRequest,
   pageReplyText,
@@ -64,6 +66,9 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
     } else if (message.type === "rakazo-page:reply" && typeof message.text === "string" &&
         message.text.length <= 300) {
       action = { type: message.type, text: message.text };
+    } else if (message.type === "rakazo-page:cite" && typeof message.text === "string" &&
+        message.text.length <= 1200 && typeof message.section === "string" && message.section.length <= 100) {
+      action = { type: message.type, text: message.text, section: message.section };
     } else if (message.type === "rakazo-page:run-routine" && typeof message.routineId === "string" &&
         message.routineId.length <= 128) {
       action = { type: message.type, routineId: message.routineId };
@@ -111,6 +116,7 @@ export function nativePageAnswerScript(instance: string, message: object): strin
 }
 
 type NativePageMessage =
+  | { kind: "cite"; selection: PageSelection }
   | { kind: "drawn"; drawn: boolean }
   | { kind: "copy"; id: string; text: string }
   | { kind: "link"; url: string }
@@ -137,6 +143,8 @@ export function readNativePageMessage(data: string, instance: string): NativePag
   if (url) return { kind: "link", url };
   const routineId = pageRoutineRequest(message);
   if (routineId) return { kind: "routine", routineId };
+  const selection = pageCitationRequest(message);
+  if (selection) return { kind: "cite", selection };
   const reply = message as { type?: unknown; text?: unknown } | null;
   const text = reply?.type === "rakazo-page:reply" ? pageReplyText(reply.text) : null;
   return text ? { kind: "reply", text } : null;

@@ -3,6 +3,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { UI_LOCALES } from "./ui-locale";
+
+const translations = UI_LOCALES.filter((language) => language !== "en");
+
 vi.mock("expo-localization", () => ({
   getLocales: vi.fn(() => [{ languageTag: "en-US" }]),
 }));
@@ -103,10 +107,9 @@ describe("mobile i18n", () => {
   });
 
   it("preserves interpolations in every non-English catalog", async () => {
-    const { ZH_MESSAGES } = await import("./locales/zh");
-    const { RU_MESSAGES } = await import("./locales/ru");
-    const { DE_MESSAGES } = await import("./locales/de");
-    for (const messages of [ZH_MESSAGES, RU_MESSAGES, DE_MESSAGES]) {
+    const { catalogs } = await import("./i18n");
+    for (const language of translations) {
+      const messages = catalogs[language];
       const empty = Object.entries(messages).filter(([, value]) => !value.trim());
       const interpolationMismatches = Object.entries(messages).filter(([id, value]) => {
         const tokens = (message: string) =>
@@ -118,21 +121,18 @@ describe("mobile i18n", () => {
     }
   });
 
-  it.each(["zh-CN", "ru", "de"] as const)(
-    "localizes model policy recovery in %s",
-    async (locale) => {
-      const { normalizeRunError } = await import("@rakazo/core");
-      const { resetI18nForTests, t } = await import("./i18n");
-      resetI18nForTests(locale);
-      const result = normalizeRunError("platform_model_forbidden", t, locale);
-      expect(result.action).toBe("add_key");
-      expect(result.summary).not.toBe("Add your own API key to continue.");
-      expect(result.details).toBe("platform_model_forbidden");
-      expect(t("Add API key")).not.toBe("Add API key");
-    },
-  );
+  it.each(translations)("localizes model policy recovery in %s", async (locale) => {
+    const { normalizeRunError } = await import("@rakazo/core");
+    const { resetI18nForTests, t } = await import("./i18n");
+    resetI18nForTests(locale);
+    const result = normalizeRunError("platform_model_forbidden", t, locale);
+    expect(result.action).toBe("add_key");
+    expect(result.summary).not.toBe("Add your own API key to continue.");
+    expect(result.details).toBe("platform_model_forbidden");
+    expect(t("Add API key")).not.toBe("Add API key");
+  });
 
-  it.each(["zh-CN", "ru", "de"] as const)(
+  it.each(translations)(
     "localizes capacity failures in %s without adding a recovery action",
     async (locale) => {
       const {
@@ -154,16 +154,15 @@ describe("mobile i18n", () => {
   it("localizes shared provider recovery advice without exposing its diagnostics", async () => {
     const { normalizeRunError, RUN_ERROR_LIMIT_MESSAGES } = await import("@rakazo/core");
     const { resetI18nForTests, t } = await import("./i18n");
-    const { ZH_MESSAGES } = await import("./locales/zh");
-    const { RU_MESSAGES } = await import("./locales/ru");
-    const { DE_MESSAGES } = await import("./locales/de");
-    for (const messages of [ZH_MESSAGES, RU_MESSAGES, DE_MESSAGES]) {
+    const { catalogs } = await import("./i18n");
+    for (const language of translations) {
+      const messages = catalogs[language];
       for (const periods of Object.values(RUN_ERROR_LIMIT_MESSAGES)) {
         for (const message of Object.values(periods))
           expect(messages[message]?.trim()).toBeTruthy();
       }
     }
-    for (const locale of ["zh-CN", "ru", "de"] as const) {
+    for (const locale of translations) {
       resetI18nForTests(locale);
       const raw =
         '429: {"error":{"message":"OpenAI key reached its daily limit; resets at 2026-01-02T00:00:00Z","metadata":{"token":"synthetic-private-token"}}}';
@@ -176,9 +175,7 @@ describe("mobile i18n", () => {
   });
 
   it("translates every mobile chrome t() id in every non-English catalog", async () => {
-    const { ZH_MESSAGES } = await import("./locales/zh");
-    const { RU_MESSAGES } = await import("./locales/ru");
-    const { DE_MESSAGES } = await import("./locales/de");
+    const { catalogs } = await import("./i18n");
     const { EMPTY_PLUGIN_CATALOG_MESSAGE, MODEL_INFERENCE_PROBE_MESSAGES, SLASH_ACTIONS } =
       await import("@rakazo/core");
     const { AI_DATA_DISCLOSURES, OPENAI_COMPATIBLE_BASE_URL_HINT } = await import(
@@ -209,11 +206,49 @@ describe("mobile i18n", () => {
         ids.add(JSON.parse(`"${match[1]}"`) as string);
       }
     }
-    for (const messages of [ZH_MESSAGES, RU_MESSAGES, DE_MESSAGES]) {
+    for (const language of translations) {
+      const messages = catalogs[language];
       const missing = [...ids].filter((id) => !messages[id]?.trim()).sort();
-      expect(missing).toEqual([]);
+      expect(missing, language).toEqual([]);
     }
   });
+
+  it.each(UI_LOCALES)(
+    "restores %s with its interface, dates and distinct takeover prompt",
+    async (locale) => {
+      const store = await import("expo-secure-store");
+      const {
+        bootstrapI18n,
+        dateLocaleForUi,
+        getActiveUiLocale,
+        resetI18nForTests,
+        setUiLocale,
+        t,
+      } = await import("./i18n");
+      await setUiLocale(locale);
+      const value = vi.mocked(store.setItemAsync).mock.calls.at(-1)?.[1];
+      expect(value).toBe(locale);
+      vi.mocked(store.getItemAsync).mockResolvedValue(value ?? null);
+      resetI18nForTests(locale === "en" ? "zh-CN" : "en");
+      await bootstrapI18n();
+      expect(getActiveUiLocale()).toBe(locale);
+      expect(dateLocaleForUi()).toBe(locale === "en" ? "en-US" : locale);
+      if (locale === "en") return;
+      expect(t("Language")).not.toBe("Language");
+      expect(t("computer.needsYou")).not.toBe("computer.needsYou");
+      expect(t("computer.needsYou")).not.toBe(t("Needs you"));
+    },
+  );
+
+  it.each(translations)(
+    "distinguishes discarding changes from cancelling in %s",
+    async (locale) => {
+      const { resetI18nForTests, t } = await import("./i18n");
+      resetI18nForTests(locale);
+      expect(t("Discard")).not.toBe(t("Cancel"));
+      expect(t("Discard")).not.toBe(t("Ignore"));
+    },
+  );
 
   it("prefers the stored locale, then activates and persists a new choice", async () => {
     const { getItemAsync, setItemAsync } = await import("expo-secure-store");
@@ -262,7 +297,7 @@ describe("mobile i18n", () => {
     resetI18nForTests("en");
 
     const gates = new Map<string, { release: () => void; wait: Promise<void> }>();
-    for (const locale of ["en", "zh-CN", "ru", "de"] as const) {
+    for (const locale of UI_LOCALES) {
       let release!: () => void;
       const wait = new Promise<void>((resolve) => {
         release = resolve;

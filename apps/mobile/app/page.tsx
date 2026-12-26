@@ -14,6 +14,7 @@ import {
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeActionButton } from "../components/native-action-button";
+import { usePageAnnotations } from "../components/pages/page-annotations";
 import { PageFrame } from "../components/pages/page-frame";
 import { PageLoadFailure } from "../components/pages/page-load-failure";
 import { currentApiBase } from "../lib/api";
@@ -78,6 +79,7 @@ export default function PageScreen() {
   const loaded: Loaded =
     state.scope === documentKey ? state : { status: "loading", scope: documentKey };
   const currentPage = useRef<Loaded | null>(null);
+  const annotations = usePageAnnotations(JSON.stringify([scope, pageId]));
   const drawnPage = useRef<symbol | null>(null);
   const routineRequest = useRef<symbol | null>(null);
   const [drawn, setDrawn] = useState<symbol | null>(null);
@@ -179,7 +181,12 @@ export default function PageScreen() {
           page.code,
           theme,
           t("This page couldn't be shown."),
-          { reply: true, runRoutine: canOfferPageRoutine(page), lang: locale },
+          {
+            reply: true,
+            runRoutine: canOfferPageRoutine(page),
+            lang: locale,
+            citeLabel: t("Annotate"),
+          },
         ).catch(() => null);
         if (!interactive || !active || scope !== pageScopeKey()) return;
         setLoaded((previous) =>
@@ -294,7 +301,7 @@ export default function PageScreen() {
     if (scope !== pageScopeKey() || loaded.status !== "ready" || !loaded.chat) return;
     const { chat, page } = loaded;
     offerPageReply(chat.pathname, chat.threadKey, {
-      text,
+      text: annotations.append(text, page.id),
       page: { id: page.id, title: page.title },
     });
     openChat(chat);
@@ -420,8 +427,21 @@ export default function PageScreen() {
               }
             }}
             onReply={loaded.chat ? offerReply : undefined}
+            onCite={
+              loaded.chat
+                ? (selection) => {
+                    if (
+                      currentPage.current === loaded &&
+                      drawnPage.current === loaded.drawKey &&
+                      scope === pageScopeKey()
+                    )
+                      annotations.select(loaded.page, selection);
+                  }
+                : undefined
+            }
             onRoutine={loaded.chat && canOfferPageRoutine(loaded.page) ? offerRoutine : undefined}
           />
+          {loaded.chat ? annotations.panel(() => offerReply("")) : null}
         </View>
       ) : loaded.status === "error" ? (
         <View style={styles.center}>
