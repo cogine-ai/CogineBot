@@ -6,6 +6,8 @@ import {
   toolResultContentProvenance,
   validatedToolResultHistoryReference,
 } from "./context-selection.js";
+import type { RunOutputState } from "./scripted-state.js";
+import { validateRunOutput } from "./scripted-state.js";
 import { withoutThinkingFrom } from "./thinking-signatures.js";
 import { mcpToolResultRoute } from "./verbatim-mcp-result.js";
 
@@ -21,7 +23,11 @@ export interface TurnCheckpoint {
   provider: string;
   model: string;
   systemPrompt: string;
-  pendingToolCallId: string;
+  /** Null only at a complete tool boundary. Omission is never resumable. */
+  pendingToolCallId: string | null;
+  toolCallCount?: number;
+  /** Only an executor saving a completed batch attaches reply and workspace state. */
+  step?: { reply: RunOutputState; workspace?: string };
   messages: Message[];
   historyMessageIds?: string[];
   /** The instructions the saved system prompt was built from; own writes resume guarding on it. */
@@ -202,8 +208,10 @@ export function restoreTurnCheckpoint(
     typeof value.systemPrompt !== "string" ||
     typeof value.provider !== "string" ||
     typeof value.model !== "string" ||
-    typeof value.pendingToolCallId !== "string" ||
-    !value.pendingToolCallId ||
+    (value.pendingToolCallId !== null &&
+      (typeof value.pendingToolCallId !== "string" || !value.pendingToolCallId)) ||
+    (value.toolCallCount !== undefined &&
+      (!Number.isSafeInteger(value.toolCallCount) || Number(value.toolCallCount) < 0)) ||
     !Array.isArray(value.messages) ||
     !value.messages.every(validMessage) ||
     (value.historyMessageIds !== undefined &&
@@ -230,6 +238,17 @@ export function restoreTurnCheckpoint(
     throw new Error("Unsupported turn checkpoint");
   }
   const checkpoint = value as unknown as TurnCheckpoint;
+  if (checkpoint.pendingToolCallId === null && !completedToolBatch(checkpoint.messages))
+    throw new Error("Unsupported turn checkpoint");
+  if (checkpoint.step !== undefined) {
+    if (
+      checkpoint.pendingToolCallId !== null ||
+      !record(checkpoint.step) ||
+      (checkpoint.step.workspace !== undefined && typeof checkpoint.step.workspace !== "string")
+    )
+      throw new Error("Unsupported turn checkpoint");
+    validateRunOutput(checkpoint.step.reply);
+  }
   const messages = [...checkpoint.messages];
   for (const entry of checkpoint.resultMetadata ?? []) {
     const message = messages[entry.messageIndex];
@@ -248,6 +267,34 @@ export function restoreTurnCheckpoint(
         ? messages
         : withoutThinkingFrom(messages, 0),
   };
+}
+
+/** A complete batch ends in exactly one result per call from its last assistant message. */
+export function completedToolBatch(messages: Message[]): boolean {
+  const index = messages.findLastIndex((message) => message.role === "assistant");
+  const assistant = messages[index];
+  if (
+    assistant?.role !== "assistant" ||
+    (assistant.stopReason !== "toolUse" && assistant.stopReason !== "stop")
+  )
+    return false;
+  const calls = assistant.content.filter((part) => part.type === "toolCall");
+  const expected = new Map(calls.map((call) => [call.id, call.name]));
+  if (
+    !calls.length ||
+    calls.length !== expected.size ||
+    unresolvedTurnCheckpointCalls(messages).length
+  )
+    return false;
+  for (const result of messages.slice(index + 1)) {
+    if (
+      result.role !== "toolResult" ||
+      expected.get(result.toolCallId) !== result.toolName ||
+      !expected.delete(result.toolCallId)
+    )
+      return false;
+  }
+  return expected.size === 0;
 }
 
 /** Match results in transcript order: wire IDs may repeat in later responses. */

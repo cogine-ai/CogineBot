@@ -23,6 +23,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createRunExecutor } from "./executor.js";
 import { FakeSandboxProvider } from "./fake-sandbox.js";
 import { LocalAgentHomeStore } from "./home.js";
+import { PiAgentRuntime } from "./pi-runtime.js";
 import { InMemoryRealtimeFanout } from "./realtime.js";
 import {
   drainRuns,
@@ -155,7 +156,7 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
         data: { ...owner, taskId: task.id, trigger: "routine", status: "queued" },
       });
     };
-    return { createRun };
+    return { createRun, computer };
   }
 
   /**
@@ -164,7 +165,12 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
    */
   function startProcess(
     workerId: string,
-    options: { drains: boolean; database?: PrismaClient; writePrefix?: boolean },
+    options: {
+      drains: boolean;
+      database?: PrismaClient;
+      writePrefix?: boolean;
+      modelFetch?: typeof fetch;
+    },
   ) {
     const processDb = options.database ?? prisma;
     const stopping = new AbortController();
@@ -213,7 +219,9 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
       events: createThreadEvents(processDb, realtime),
       jobs,
       sandbox,
-      runtime,
+      runtime: options.modelFetch
+        ? new PiAgentRuntime({ modelFetch: options.modelFetch })
+        : runtime,
       home: new LocalAgentHomeStore(dataDir, processDb),
       memory: { read: async () => ({ documents: [] }) },
       memoryProviders: { resolve: async () => null },
@@ -442,6 +450,102 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
     ]);
     expect(await repliesOf(run.id)).toBe(1);
   });
+
+  it.each(["shutdown", "lease expiry"])(
+    "continues from the last completed Pi batch after %s without replaying tools",
+    async (interruption) => {
+      const { createRun, computer } = await seedBot();
+      const run = await createRun();
+      const writes = vi.spyOn(sandbox, "writeFile");
+      const reads = vi.spyOn(sandbox, "listFiles");
+      const saves = vi.spyOn(sandbox, "exportWorkspace");
+      const requests: number[] = [];
+      const answer = deferred();
+      const calls = [
+        {
+          name: "write_file",
+          arguments: JSON.stringify({ path: "notes/draft.txt", content: "first draft" }),
+        },
+        { name: "list_files", arguments: JSON.stringify({ path: "notes" }) },
+      ];
+      const modelFetch: typeof fetch = async (_input, init) => {
+        const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string }[] };
+        const results = messages.filter((item) => item.role === "tool").length;
+        requests.push(results);
+        // Hold the first attempt inside the model request following two completed batches.
+        if (requests.length === 3) await answer.promise;
+        const call = calls[results];
+        const delta = call
+          ? {
+              role: "assistant",
+              tool_calls: [{ index: 0, type: "function", id: `step-${results}`, function: call }],
+            }
+          : { role: "assistant", content: "Draft saved." };
+        const chunk = {
+          id: "step-fixture",
+          choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }],
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      };
+      const original = startProcess("original", { drains: false, modelFetch });
+      const next = startProcess("next", { drains: false, modelFetch });
+      const inFlight = original.continueRun(run.id);
+      try {
+        await wait(() => expect(requests).toEqual([0, 1, 2]));
+        expect(saves).not.toHaveBeenCalled();
+        if (interruption === "shutdown") {
+          original.signalStop();
+          answer.resolve();
+          await inFlight;
+        } else {
+          const past = new Date(Date.now() - 1_000);
+          await system.run.update({ where: { id: run.id }, data: { leaseExpiresAt: past } });
+          await system.computerExecutionLease.updateMany({
+            where: { runId: run.id },
+            data: { expiresAt: past },
+          });
+        }
+        await next.continueRun(run.id);
+        // A killed worker will never reach its finally block to close the old attempt.
+        expect(await attemptsOf(run.id)).toEqual([
+          { fence: 1, status: "interrupted" },
+          { fence: 2, status: "completed" },
+        ]);
+      } finally {
+        answer.resolve();
+        await inFlight;
+      }
+      expect.soft(requests).toEqual([0, 1, 2, 2]);
+      expect(writes).toHaveBeenCalledOnce();
+      expect(reads).toHaveBeenCalledOnce();
+      expect(saves).toHaveBeenCalledOnce();
+      const [, file, context] = writes.mock.calls[0]!;
+      const home = new LocalAgentHomeStore(dataDir, prisma);
+      expect(await home.readFile(computer.homeKey, file.path, context)).toBe("first draft");
+      expect(await repliesOf(run.id)).toBe(1);
+      const reply = await system.message.findFirstOrThrow({
+        where: { runId: run.id, role: "bot" },
+        select: { blocks: true },
+      });
+      expect(reply.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "steps",
+            steps: [
+              expect.objectContaining({ count: 1, outcomes: { succeeded: 1 } }),
+              expect.objectContaining({ count: 1, outcomes: { succeeded: 1 } }),
+            ],
+          }),
+          expect.objectContaining({ kind: "text", text: "Draft saved." }),
+        ]),
+      );
+      expect(
+        await system.externalEffect.count({ where: { runId: run.id, kind: "runtime_checkpoint" } }),
+      ).toBe(0);
+    },
+  );
 
   it("retains a committed file effect when a drain deadline hands the Run back", async () => {
     const { createRun } = await seedBot();
