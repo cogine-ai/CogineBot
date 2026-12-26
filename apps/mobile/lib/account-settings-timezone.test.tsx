@@ -179,6 +179,19 @@ async function renderAccount() {
   return container;
 }
 
+it("opens usage history for the current account Space and timezone", async () => {
+  const container = await renderAccount();
+  const usage = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Usage",
+  );
+  expect(usage).toBeDefined();
+  await act(async () => usage!.click());
+  expect(mocks.push).toHaveBeenCalledWith({
+    pathname: "/usage",
+    params: { spaceId: "default-space", timezone: "UTC" },
+  });
+});
+
 it("lets the user choose a supported interface language in Account", async () => {
   const container = await renderAccount();
   const languages = container.querySelector<HTMLSelectElement>('select[aria-label="Language"]')!;
