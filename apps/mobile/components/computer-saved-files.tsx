@@ -9,10 +9,11 @@ import { useI18n } from "../lib/i18n";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { errorText } from "../lib/user-error";
+import { ComputerFilePreview, canPreviewComputerFile } from "./computer-file-preview";
 import { NativeActionButton } from "./native-action-button";
 import { SettingsGroup, SettingsRow } from "./settings-group";
 
-type Entry = { path: string; kind: "file" | "dir" };
+type Entry = { path: string; kind: "file" | "dir"; size: number };
 const MIME_TYPE = "application/octet-stream";
 
 export function ComputerSavedFiles({
@@ -41,6 +42,7 @@ export function ComputerSavedFiles({
     };
   }, [canUpload]);
   const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,6 +77,7 @@ export function ComputerSavedFiles({
   }, [botId, live, open, path, t]);
 
   function navigate(next: string) {
+    setPreview(null);
     setEntries(null);
     setError(null);
     setSelection([]);
@@ -296,25 +299,65 @@ export function ComputerSavedFiles({
           ) : null}
           {entries?.length && !selection.length ? (
             <SettingsGroup>
-              {entries.map((entry) => (
-                <SettingsRow
-                  key={entry.path}
-                  accessibilityRole="button"
-                  title={entryName(entry.path)}
-                  chevron={entry.kind === "dir" ? "right" : undefined}
-                  accessibilityLabel={
-                    entry.kind === "file"
-                      ? t("Download {name}", { name: entryName(entry.path) })
-                      : entryName(entry.path)
-                  }
-                  disabled={busy}
-                  onPress={() => {
-                    if (entry.kind === "dir") navigate(entry.path);
-                    else void download(entry);
-                  }}
-                />
-              ))}
+              {entries.map((entry) => {
+                const name = entryName(entry.path);
+                if (entry.kind === "dir")
+                  return (
+                    <SettingsRow
+                      key={entry.path}
+                      accessibilityRole="button"
+                      title={name}
+                      disabled={busy}
+                      chevron="right"
+                      onPress={() => navigate(entry.path)}
+                    />
+                  );
+                const downloadLabel = t("Download {name}", { name });
+                const previewable = canPreviewComputerFile(entry.path, entry.size);
+                return (
+                  <View
+                    key={entry.path}
+                    style={{ flexDirection: "row", alignItems: "center", paddingRight: 8 }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <SettingsRow
+                        accessibilityRole="button"
+                        title={name}
+                        numberOfLines={2}
+                        accessibilityLabel={
+                          previewable ? t("Preview {name}", { name }) : downloadLabel
+                        }
+                        disabled={busy}
+                        onPress={() => {
+                          if (previewable) setPreview(entry.path);
+                          else void download(entry);
+                        }}
+                      />
+                    </View>
+                    {previewable ? (
+                      <NativeActionButton
+                        accessibilityLabel={downloadLabel}
+                        style={{ alignSelf: "center" }}
+                        icon={{ ios: "arrow.down.circle", android: "download-outline" }}
+                        disabled={busy}
+                        prominence="plain"
+                        onPress={() => void download(entry)}
+                      />
+                    ) : null}
+                  </View>
+                );
+              })}
             </SettingsGroup>
+          ) : null}
+          {preview ? (
+            <ComputerFilePreview
+              key={preview}
+              path={preview}
+              name={entryName(preview)}
+              botId={botId}
+              live={live}
+              onClose={() => setPreview(null)}
+            />
           ) : null}
         </>
       ) : null}

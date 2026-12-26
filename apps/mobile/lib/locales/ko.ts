@@ -453,6 +453,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Could not download file": "파일을 다운로드할 수 없습니다",
   "No complete rows to preview.": "미리 볼 수 있는 완전한 행이 없습니다.",
   "Empty table": "빈 표",
+  "Empty file": "빈 파일",
   "Partial preview": "일부만 미리보기",
   "Download {name}": "{name} 다운로드",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":

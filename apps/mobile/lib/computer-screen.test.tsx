@@ -17,13 +17,20 @@ vi.mock("../components/settings-group", () => ({
     title,
     onPress,
     accessibilityRole,
+    accessibilityLabel,
   }: {
     title: string;
+    accessibilityLabel?: string;
     onPress?: () => void;
     accessibilityRole?: string;
   }) =>
     onPress ? (
-      <button type="button" role={accessibilityRole} onClick={onPress}>
+      <button
+        type="button"
+        role={accessibilityRole}
+        aria-label={accessibilityLabel}
+        onClick={onPress}
+      >
         {title}
       </button>
     ) : (
@@ -106,6 +113,8 @@ vi.mock("react-native", () => {
         "aria-label": props.accessibilityLabel,
         onChange: (e: { target: { value: string } }) => props.onChangeText(e.target.value),
       }),
+    Image: ({ source }: { source: { uri: string } }) => <div data-image={source.uri} />,
+    Platform: { OS: "ios", select: (options: { ios?: string }) => options.ios },
     Modal: MockModal,
     Pressable: MockPressable,
     ScrollView: MockView,
@@ -162,10 +171,20 @@ vi.mock("expo-screen-orientation", () => ({
 
 vi.mock("../components/native-action-button", () => {
   return {
-    NativeActionButton: (props: { label: string; onPress: () => void; prominence?: string }) =>
+    NativeActionButton: (props: {
+      label?: string;
+      accessibilityLabel?: string;
+      onPress: () => void;
+      prominence?: string;
+    }) =>
       createElement(
         "button",
-        { type: "button", "data-prominence": props.prominence, onClick: props.onPress },
+        {
+          type: "button",
+          "data-prominence": props.prominence,
+          onClick: props.onPress,
+          "aria-label": props.accessibilityLabel,
+        },
         props.label,
       ),
   };
@@ -576,6 +595,140 @@ describe("computer screen", () => {
     ).toBe(false);
   });
 
+  async function openFileList(live = false) {
+    const view = await render();
+    const press = async (label: string) => {
+      const surface = view.querySelector("section") ?? view;
+      const target = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(
+        (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+      );
+      expect(target, label).toBeDefined();
+      await act(async () => target?.click());
+      await settle();
+    };
+    await press(live ? "View files" : "Files");
+    return { view, press };
+  }
+
+  function respondWithFiles(live: boolean, load: (method: string, path: string) => unknown) {
+    rpc.mockImplementation(async (method: string, input: { path: string }) => {
+      if (method === "skills/list") return [];
+      if (method === "computer/status")
+        return {
+          ...botWorking,
+          state: live ? "running" : "stopped",
+          homeRevision: "saved-revision",
+          screenAvailable: false,
+          busyBotName: null,
+        };
+      if (method === "computer/files")
+        return !input.path
+          ? [{ path: "Notes", kind: "dir", size: 0 }]
+          : [
+              { path: "Notes/plan.txt", kind: "file", size: 22 },
+              { path: "Notes/map.PNG", kind: "file", size: 12 },
+              { path: "Notes/large.txt", kind: "file", size: 2 * 1024 * 1024 + 1 },
+              { path: "Notes/archive.zip", kind: "file", size: 123 },
+            ];
+      if (method === "computer/readFile" || method === "computer/downloadFile")
+        return load(method, input.path);
+      return {};
+    });
+  }
+
+  it.each([true, false])(
+    "previews text and images in place without takeover or sharing (live=%s)",
+    async (live) => {
+      respondWithFiles(live, (method, path) =>
+        method === "computer/readFile"
+          ? { path, content: "<b>计划</b>\nnext" }
+          : { path, contentBase64: "cGljdHVyZQ==" },
+      );
+      const { view, press } = await openFileList(live);
+      await press("Notes");
+      expect(calls("computer/readFile")).toHaveLength(0);
+      expect(calls("computer/downloadFile")).toHaveLength(0);
+      await press("Preview plan.txt");
+      const source = live ? undefined : "saved";
+      expect(calls("computer/readFile")).toEqual([
+        [
+          "computer/readFile",
+          { botId: "bot-1", path: "Notes/plan.txt", source },
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        ],
+      ]);
+      expect(view.querySelector("section")?.textContent).toContain("<b>计划</b>\nnext");
+      expect(view.querySelector("section b")).toBeNull();
+      await press("Close preview");
+      expect(view.querySelector("section")).toBeNull();
+      await press("Preview map.PNG");
+      expect(calls("computer/downloadFile")).toEqual([
+        [
+          "computer/downloadFile",
+          { botId: "bot-1", path: "Notes/map.PNG", source },
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        ],
+      ]);
+      expect(view.querySelector("[data-image]")?.getAttribute("data-image")).toBe(
+        "data:image/png;base64,cGljdHVyZQ==",
+      );
+      await press("Close preview");
+      expect(calls("computer/files")).toHaveLength(2);
+      expect(nativeFiles.share).not.toHaveBeenCalled();
+      expect(nativeFiles.writeFile).not.toHaveBeenCalled();
+      expect(calls("computer/boot").map(([, input]) => input)).toEqual(
+        live ? [{ botId: "bot-1", onlyIfRunning: true }] : [],
+      );
+      expect(calls("computer/takeover")).toHaveLength(0);
+      expect(view.querySelector('[aria-label="Preview large.txt"]')).toBeNull();
+      expect(view.querySelector('[aria-label="Preview archive.zip"]')).toBeNull();
+      expect(view.querySelector('[aria-label="Download archive.zip"]')).not.toBeNull();
+      expect(view.querySelector('[aria-label="Download large.txt"]')).not.toBeNull();
+    },
+  );
+
+  it("cancels a closed preview and ignores its response after opening a second file", async () => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    respondWithFiles(false, (method, path) =>
+      method === "computer/readFile" ? pending : { path, contentBase64: "cGljdHVyZQ==" },
+    );
+    const { view, press } = await openFileList();
+    await press("Notes");
+    await press("Preview plan.txt");
+    const signal = calls("computer/readFile")[0]?.[2].signal;
+    expect(signal.aborted).toBe(false);
+    await press("Close preview");
+    expect(signal.aborted).toBe(true);
+    await press("Preview map.PNG");
+    await act(async () => finish({ path: "Notes/plan.txt", content: "old file" }));
+    expect(view.textContent).not.toContain("old file");
+    expect(view.querySelector("[data-image]")).not.toBeNull();
+  });
+
+  it("keeps the download action after a failed preview and can retry an empty file", async () => {
+    let attempt = 0;
+    respondWithFiles(false, (method, path) => {
+      if (method === "computer/downloadFile") return { path, contentBase64: "c2F2ZWQ=" };
+      if (++attempt === 1) throw new Error("unavailable");
+      return { path, content: "" };
+    });
+    const { view, press } = await openFileList();
+    await press("Notes");
+    await press("Preview plan.txt");
+    expect(calls("computer/readFile")).toHaveLength(1);
+    expect(view.querySelector("section")?.textContent).toContain("Could not open file");
+    await press("Retry");
+    expect(attempt).toBe(2);
+    expect(view.querySelector("section")?.textContent).toContain("Empty file");
+    await press("Close preview");
+    await press("Download plan.txt");
+    expect(nativeFiles.share).toHaveBeenCalledOnce();
+    expect(calls("computer/readFile")).toHaveLength(2);
+  });
+
   it.each([
     { state: "error", powerState: "quarantined", homeRevision: null },
     { state: "stopped", homeRevision: "last-saved-revision" },
@@ -613,7 +766,7 @@ describe("computer screen", () => {
         ],
       ]);
       await act(async () => {
-        const file = button("notes.txt");
+        const file = view.querySelector<HTMLButtonElement>('[aria-label="Download notes.txt"]')!;
         file.click();
         file.click();
       });

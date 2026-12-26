@@ -457,6 +457,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Could not download file": "Не удалось скачать файл",
   "No complete rows to preview.": "Нет полных строк для просмотра.",
   "Empty table": "Пустая таблица",
+  "Empty file": "Пустой файл",
   "Partial preview": "Показана часть таблицы",
   "Download {name}": "Скачать {name}",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":

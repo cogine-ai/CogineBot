@@ -448,6 +448,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Could not download file": "फ़ाइल डाउनलोड नहीं हुई",
   "No complete rows to preview.": "पूर्वावलोकन के लिए कोई पूरी पंक्ति नहीं है।",
   "Empty table": "खाली तालिका",
+  "Empty file": "खाली फ़ाइल",
   "Partial preview": "आंशिक पूर्वावलोकन",
   "Download {name}": "{name} डाउनलोड करें",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":

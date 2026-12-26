@@ -454,6 +454,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Could not download file": "Dosya indirilemedi",
   "No complete rows to preview.": "Önizleme için tam satır yok.",
   "Empty table": "Boş tablo",
+  "Empty file": "Boş dosya",
   "Partial preview": "Kısmi önizleme",
   "Download {name}": "{name} indir",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
