@@ -50,6 +50,11 @@ vi.mock("./space-settings", () => ({
   useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
 }));
 vi.mock("./api", () => ({ rpc: mocks.rpc }));
+vi.mock("./pick-bot-avatar", () => ({ pickBotAvatar: vi.fn() }));
+vi.mock("./mobile-scope", () => ({
+  mobileScopeKey: () => "scope",
+  subscribeMobileScope: () => () => {},
+}));
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useRouter: () => ({ back: vi.fn() }),

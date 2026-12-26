@@ -35,6 +35,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
@@ -47,6 +48,7 @@ import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
+import { trailingHeaderOptions } from "../components/sheet-header";
 import { TeamAccessSection } from "../components/space-members";
 import { TeamMemorySection } from "../components/team-memory";
 import type { MobileBot, MobileMe, MobileModel, MobileModelCredential } from "../lib/api";
@@ -55,8 +57,11 @@ import { deviceVoices, setVoiceForBot, voiceForBot, voiceLabel } from "../lib/bo
 import { COMPUTER_LIFECYCLE_TIMEOUT_MS } from "../lib/computer";
 import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { useI18n } from "../lib/i18n";
+import { mobileScopeKey, subscribeMobileScope } from "../lib/mobile-scope";
 import { thinkingLevelLabel } from "../lib/model-catalog";
 import { native, useMobileTokens } from "../lib/native";
+import { pickBotAvatar } from "../lib/pick-bot-avatar";
+import { useSpaceSettings } from "../lib/space-settings";
 import { errorText } from "../lib/user-error";
 import { stopVoicePlayback } from "../lib/voice";
 
@@ -78,11 +83,33 @@ type BotSettingsRecord = MobileBot & {
 };
 
 export default function BotSettingsScreen() {
+  const { botId } = useLocalSearchParams<{ botId: string }>();
+  const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  return (
+    <BotSettings
+      key={JSON.stringify([scope, botId])}
+      botId={botId}
+      advancedOpen={advancedOpen}
+      toggleAdvanced={() => setAdvancedOpen((open) => !open)}
+    />
+  );
+}
+
+function BotSettings({
+  botId,
+  advancedOpen,
+  toggleAdvanced,
+}: {
+  botId: string;
+  advancedOpen: boolean;
+  toggleAdvanced: () => void;
+}) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
   const router = useRouter();
-  const { botId } = useLocalSearchParams<{ botId: string }>();
   const [bot, setBot] = useState<BotSettingsRecord | null>(null);
+  const { rpc: settingsRpc, isCurrent: settingsCurrent } = useSpaceSettings(bot?.spaceId);
   const [shared, setShared] = useState(false);
   const [restricted, setRestricted] = useState(false);
   const [name, setName] = useState("");
@@ -90,8 +117,11 @@ export default function BotSettingsScreen() {
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [color, setColor] = useState<string>(GAZE_BOT_COLORS[0]);
+  const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState(false);
+  const choosingPhoto = useRef(false);
+  const saving = useRef(false);
   const [computerMode, setComputerMode] = useState<ComputerMode>("team");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [packageOpen, setPackageOpen] = useState(false);
   const [modelKey, setModelKey] = useState("");
   const [modelRevision, setModelRevision] = useState<number | undefined>();
@@ -387,8 +417,49 @@ export default function BotSettingsScreen() {
     }
   }
 
+  function changeAvatar(value: string) {
+    if (pending || choosingPhoto.current || saving.current || !settingsCurrent()) return;
+    setPhotoError(false);
+    setColor(value);
+  }
+
+  async function choosePhoto() {
+    if (
+      !bot ||
+      bot.id !== botId ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      !settingsCurrent()
+    )
+      return;
+    const lifetime = botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
+    choosingPhoto.current = true;
+    setPickingPhoto(true);
+    setPhotoError(false);
+    try {
+      const value = await pickBotAvatar(current);
+      if (value && current()) setColor(value);
+    } catch {
+      if (current()) setPhotoError(true);
+    } finally {
+      choosingPhoto.current = false;
+      if (current()) setPickingPhoto(false);
+    }
+  }
+
   async function save(confirmed = false) {
-    if (!botId || !bot || bot.id !== botId || pending) return;
+    if (
+      !botId ||
+      !bot ||
+      bot.id !== botId ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      !settingsCurrent()
+    )
+      return;
     if (!instructionsConflict && instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH) {
       setError(
         t("Instructions must be at most {count} characters", {
@@ -398,10 +469,10 @@ export default function BotSettingsScreen() {
       return;
     }
     const lifetime = botLifetime.current;
-    const current = () => lifetime === botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
     const refreshAccess = async (reviewProfile: boolean) => {
       accessUnknown.current = true;
-      const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+      const latest = await settingsRpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
       if (!current() || latest?.id !== botId) return;
       accessUnknown.current = false;
       if (reviewProfile) loadSettings(latest);
@@ -459,6 +530,8 @@ export default function BotSettingsScreen() {
       );
       return;
     }
+    saving.current = true;
+    let profileSaved = false;
     setPending(true);
     setError(null);
     const changeAccess = async (write: () => Promise<unknown>) => {
@@ -536,13 +609,13 @@ export default function BotSettingsScreen() {
       // A draft intended to be private must never be saved while the bot is shared.
       if (changing && !shared) {
         await changeAccess(() =>
-          rpc("bots/setTeamAccess", { botId, shared, revision: access.revision }),
+          settingsRpc("bots/setTeamAccess", { botId, shared, revision: access.revision }),
         );
         if (!current()) return;
         setBot({ ...bot, chatAccess: { ...access, shared: false } });
       }
       if (computerMode !== bot.computerMode) {
-        await rpc(
+        await settingsRpc(
           "bots/setComputer",
           { botId, mode: computerMode },
           { timeoutMs: COMPUTER_LIFECYCLE_TIMEOUT_MS },
@@ -555,9 +628,10 @@ export default function BotSettingsScreen() {
       // Use key presence so clearing title/description to "" still persists.
       let saved = bot;
       if (Object.keys(input).length > 1) {
-        saved = await rpc<BotSettingsRecord>("bots/update", input);
+        saved = await settingsRpc<BotSettingsRecord>("bots/update", input);
         if (!current()) return;
-        if (saved?.id === botId)
+        profileSaved = saved?.id === botId;
+        if (profileSaved)
           setBot(instructionsConflict ? { ...saved, instructions: bot.instructions } : saved);
       }
       if (changing && shared && current()) {
@@ -574,7 +648,7 @@ export default function BotSettingsScreen() {
         }
         if (saved.spaceId && saved.chatAccess.managed === false) {
           const target = { spaceId: saved.spaceId, botId };
-          const state = await rpc<BotAudience>("bots/audience", target);
+          const state = await settingsRpc<BotAudience>("bots/audience", target);
           if (!current()) return;
           if (
             state.audience !== "personal" ||
@@ -582,7 +656,7 @@ export default function BotSettingsScreen() {
           )
             throw new Error(t("Bot settings changed. Review them again."));
           await changeAccess(() =>
-            rpc("bots/changeAudience", {
+            settingsRpc("bots/changeAudience", {
               ...target,
               change: { kind: "audience", audience: restricted ? "selected" : "everyone" },
               revision: state.revision,
@@ -590,13 +664,14 @@ export default function BotSettingsScreen() {
           );
         } else {
           const { revision } = saved.chatAccess;
-          await changeAccess(() => rpc("bots/setTeamAccess", { botId, shared, revision }));
+          await changeAccess(() => settingsRpc("bots/setTeamAccess", { botId, shared, revision }));
         }
       }
       // A successful partial save must leave the unresolved rule draft available.
       if (current() && !instructionsConflict) router.back();
     } catch (err) {
       if (!current()) return;
+      if (!profileSaved && color !== bot.color) setColor(bot.color);
       setError(
         isReadAloudConflict(err)
           ? t("Settings changed elsewhere.")
@@ -607,7 +682,9 @@ export default function BotSettingsScreen() {
         await refreshAccess(false);
       }
       if (isReadAloudConflict(err)) {
-        const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+        const latest = await settingsRpc<BotSettingsRecord>("bots/get", { botId }).catch(
+          () => null,
+        );
         if (current() && latest?.id === botId) {
           setBot((baseline) =>
             baseline?.id === botId
@@ -623,6 +700,7 @@ export default function BotSettingsScreen() {
         }
       }
     } finally {
+      saving.current = false;
       if (current()) setPending(false);
     }
   }
@@ -673,9 +751,24 @@ export default function BotSettingsScreen() {
     </View>
   );
 
+  const avatarChanged = !!bot && color !== bot.color;
+  const saveDisabled = !name.trim() || pending || pickingPhoto || !bot;
+  const saveLabel = pending
+    ? t("Saving…")
+    : instructionsConflict
+      ? t("Save other settings")
+      : t("Save");
+
   return (
     <>
-      <Stack.Screen options={glassHeaderOptions(t("Chat settings"))} />
+      <Stack.Screen
+        options={{
+          ...glassHeaderOptions(t("Chat settings")),
+          ...(avatarChanged && !instructionsConflict
+            ? trailingHeaderOptions(saveLabel, () => void save(), saveDisabled)
+            : { headerRight: undefined, unstable_headerRightItems: undefined }),
+        }}
+      />
       <ScrollView
         style={{ flex: 1, backgroundColor: tokens.background }}
         contentContainerStyle={{ padding: 24 }}
@@ -684,8 +777,32 @@ export default function BotSettingsScreen() {
         keyboardDismissMode="on-drag"
       >
         {bot ? (
-          <View style={{ alignItems: "center", marginBottom: 24 }}>
-            <BotAvatar color={color} identity={bot.id} size={64} status={bot.status} />
+          <View style={{ alignItems: "center", marginBottom: 16, gap: 6 }}>
+            <BotAvatar color={color} identity={bot.id} size={72} status={bot.status} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+              <NativeActionButton
+                label={t("Choose photo")}
+                prominence="plain"
+                icon={{ ios: "photo", android: "image-outline" }}
+                disabled={pending || pickingPhoto}
+                busy={pickingPhoto}
+                onPress={() => void choosePhoto()}
+              />
+              {avatarChanged ? (
+                <NativeActionButton
+                  label={t("Undo")}
+                  style={{ alignSelf: "center" }}
+                  prominence="quiet"
+                  disabled={pending || pickingPhoto}
+                  onPress={() => changeAvatar(bot.color)}
+                />
+              ) : null}
+            </View>
+            {photoError ? (
+              <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
+                {t("Could not open image")}
+              </Text>
+            ) : null}
           </View>
         ) : null}
         <Text style={{ color: tokens.mutedForeground, fontSize: 14 }}>{t("Name")}</Text>
@@ -759,7 +876,12 @@ export default function BotSettingsScreen() {
             textAlignVertical: "top",
           }}
         />
-        <BotAvatarFields color={color} setColor={setColor} pending={pending} botId={bot?.id} />
+        <BotAvatarFields
+          color={color}
+          setColor={changeAvatar}
+          pending={pending || pickingPhoto}
+          botId={bot?.id}
+        />
         <ComputerModePicker
           value={computerMode}
           onChange={(mode) => {
@@ -856,7 +978,7 @@ export default function BotSettingsScreen() {
           accessibilityRole="button"
           accessibilityLabel={t("Advanced")}
           accessibilityState={{ expanded: advancedOpen }}
-          onPress={() => setAdvancedOpen((open) => !open)}
+          onPress={toggleAdvanced}
           style={{
             marginTop: 20,
             minHeight: 44,
@@ -950,10 +1072,8 @@ export default function BotSettingsScreen() {
           />
         ) : null}
         <NativeActionButton
-          disabled={!name.trim() || pending || !bot}
-          label={
-            pending ? t("Saving…") : instructionsConflict ? t("Save other settings") : t("Save")
-          }
+          disabled={saveDisabled}
+          label={saveLabel}
           onPress={() => void save()}
           style={{ marginTop: 24 }}
         />

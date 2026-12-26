@@ -885,6 +885,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Too many unsent messages": "Zu viele ungesendete Nachrichten",
   "Not sent": "Nicht gesendet",
   "Not sent · Tap to retry": "Nicht gesendet · Zum Wiederholen tippen",
+  "Choose photo": "Foto auswählen",
   Photo: "Foto",
   "Filter by date": "Nach Datum filtern",
   "All dates": "Alle Daten",
