@@ -24,6 +24,10 @@ import {
 import { getLogger } from "@rakazo/logging";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 
+export function groupHandoffNonce(key: string) {
+  return `group-handoff:${key}`;
+}
+
 export async function handoffToGroupBot(
   deps: PeerDispatchDeps,
   run: {
@@ -124,7 +128,7 @@ export async function handoffToGroupBot(
       for (const threadId of [...new Set([run.threadId, targetThreadId])].sort()) {
         await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
       }
-      const deliveryKey = `group-handoff:${inGroup ? run.id : (input.deliveryKey ?? run.id)}`;
+      const deliveryKey = groupHandoffNonce(inGroup ? run.id : (input.deliveryKey ?? run.id));
       if (!group.members.some((member) => member.bot.id === run.botId)) {
         return { error: "source bot is no longer a group member" } as const;
       }

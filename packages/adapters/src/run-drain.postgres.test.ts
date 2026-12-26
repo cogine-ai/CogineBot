@@ -147,16 +147,26 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
       data: { spaceId: id, userId: id, name: "Fixture", color: "test", computerId: computer.id },
     });
     const thread = await system.thread.create({ data: { spaceId: id, userId: id, botId: bot.id } });
-    const createRun = async () => {
-      const owner = { spaceId: id, userId: id, botId: bot.id, threadId: thread.id };
+    const createRun = async (groupThreadId?: string) => {
+      const owner = {
+        spaceId: id,
+        userId: id,
+        botId: bot.id,
+        threadId: groupThreadId ?? thread.id,
+      };
       const task = await system.task.create({
         data: { ...owner, prompt: "Say hello.", status: "queued" },
       });
       return system.run.create({
-        data: { ...owner, taskId: task.id, trigger: "routine", status: "queued" },
+        data: {
+          ...owner,
+          taskId: task.id,
+          trigger: groupThreadId ? "user" : "routine",
+          status: "queued",
+        },
       });
     };
-    return { createRun, computer };
+    return { createRun, computer, bot };
   }
 
   /**
@@ -451,6 +461,85 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
     expect(await repliesOf(run.id)).toBe(1);
   });
 
+  function piBatchResponse(results: number, call?: { name: string; arguments: string }) {
+    const delta = call
+      ? {
+          role: "assistant",
+          tool_calls: [{ index: 0, type: "function", id: `step-${results}`, function: call }],
+        }
+      : { role: "assistant", content: "Draft saved." };
+    const chunk = {
+      id: "step-fixture",
+      choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
+  it("keeps a completed group handoff terminal across Pi worker replacement", async () => {
+    const { createRun, bot, computer } = await seedBot();
+    const { userId, spaceId } = bot;
+    const peer = await system.bot.create({
+      data: { userId, spaceId, name: "Peer", color: "test", computerId: computer.id },
+    });
+    const group = await system.chatGroup.create({
+      data: {
+        spaceId,
+        userId,
+        name: "Review",
+        members: { create: [{ botId: bot.id }, { botId: peer.id }] },
+      },
+    });
+    const thread = await system.thread.create({ data: { spaceId, userId, groupId: group.id } });
+    const run = await createRun(thread.id);
+    const reads = vi.spyOn(sandbox, "listFiles");
+    const requests: number[] = [];
+    const held = deferred();
+    const resultsByRequest: string[] = [];
+    const calls = [
+      {
+        name: "use_tool",
+        arguments: JSON.stringify({
+          name: "handoff_to_bot",
+          arguments: { bot_id: peer.id, message: "Review the draft." },
+        }),
+      },
+      { name: "list_files", arguments: JSON.stringify({ path: "notes" }) },
+    ];
+    const modelFetch: typeof fetch = async (_input, init) => {
+      const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string }[] };
+      const results = messages.filter((item) => item.role === "tool").length;
+      requests.push(results);
+      resultsByRequest.push(JSON.stringify(messages.filter((item) => item.role === "tool")));
+      if (requests.length === 2) await held.promise;
+      return piBatchResponse(results, calls[results]);
+    };
+    const original = startProcess("original", { drains: false, modelFetch });
+    const next = startProcess("next", { drains: false, modelFetch });
+    const inFlight = original.continueRun(run.id);
+    try {
+      await wait(() => expect(requests).toEqual([0, 1]));
+      expect(resultsByRequest[1]).toContain("Handoff recorded");
+      expect(await system.run.count({ where: { threadId: thread.id, botId: peer.id } })).toBe(1);
+      original.signalStop();
+    } finally {
+      held.resolve();
+      await inFlight;
+    }
+    await next.continueRun(run.id);
+    expect(await runRow(run.id)).toMatchObject({ status: "completed", leaseFence: 2 });
+    expect(requests).toEqual([0, 1, 1, 2]);
+    expect(resultsByRequest[3]).toContain("already handed off");
+    expect.soft(reads).not.toHaveBeenCalled();
+    expect(await system.run.count({ where: { threadId: thread.id, botId: peer.id } })).toBe(1);
+    const replies = await system.message.findMany({
+      where: { threadId: thread.id, runId: run.id, role: "bot" },
+      select: { blocks: true },
+    });
+    expect(replies).toMatchObject([{ blocks: [{ kind: "handoff", toBotId: peer.id }] }]);
+  });
+
   it.each(["shutdown", "lease expiry"])(
     "continues from the last completed Pi batch after %s without replaying tools",
     async (interruption) => {
@@ -475,19 +564,7 @@ describePostgres("a stopping process and the runs it is executing (PostgreSQL)",
         // Hold the first attempt inside the model request following two completed batches.
         if (requests.length === 3) await answer.promise;
         const call = calls[results];
-        const delta = call
-          ? {
-              role: "assistant",
-              tool_calls: [{ index: 0, type: "function", id: `step-${results}`, function: call }],
-            }
-          : { role: "assistant", content: "Draft saved." };
-        const chunk = {
-          id: "step-fixture",
-          choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return piBatchResponse(results, call);
       };
       const original = startProcess("original", { drains: false, modelFetch });
       const next = startProcess("next", { drains: false, modelFetch });

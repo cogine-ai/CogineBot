@@ -495,7 +495,7 @@ import {
   loginGenerationEffectArgs,
   readLoginEffectRequest,
 } from "./generated-login-request.js";
-import { loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
+import { groupHandoffNonce, loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
 import type { CompactedHistoryMessage } from "./history-compaction.js";
 import {
   COMPACTION_BATCH_SIZE,
@@ -4530,6 +4530,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Durable chat messages posted mid-turn (message_user / promoted narration).
         // Rehydrate from this run's prior progress rows so a resume after ask/takeover
         // still knows progress was already published (skip hollow finals; status outcome).
+        let handedOff = false;
         let publishedMidTurnUserMessage = false;
         let discardedMidTurnNarration = false;
         let assistantTurnBreakPending = false;
@@ -4544,6 +4545,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { blocks: true, clientNonce: true },
           });
           for (const message of priorProgress) {
+            // The handoff commits before the step checkpoint. Its recipient already owns the stage.
+            if (thread.groupId && message.clientNonce === groupHandoffNonce(run.id))
+              handedOff = true;
             if (!message.clientNonce || !isUserProgressClientNonce(message.clientNonce)) continue;
             progressNonces.add(message.clientNonce);
             const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
@@ -4637,7 +4641,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let unchangedVisualStreak: UnchangedVisualStreak = { count: 0 };
         let terminalCheckpointComplete = false;
         let approvalPausePending = false;
-        let handedOff = false;
         const progressContextTail = (text: string): string => {
           const length = Math.max(0, ...runSecrets.map((secret) => secret.length));
           return length > 0 ? text.slice(-length) : "";
