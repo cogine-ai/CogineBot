@@ -7832,6 +7832,114 @@ msgid "Thinking"
 msgstr "Düşünüyor"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Bellekte aranıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Bir anı kaydediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Bir anı siliniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Rutin taslağı hazırlanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Rutinler kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Rutinler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Kullanım kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Görevler kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Görevler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Bağlantı kuruluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Gizli bilgiler yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Görsel oluşturuluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Görsel düzenleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Grafik çiziliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Sayfa üzerinde çalışılıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Ekran görüntüsü alınıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Beceri okunuyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Beceriler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Ekiple koordinasyon sağlanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Botlar yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Tercihler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Alan oluşturuluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Mesaj gönderiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Bilgi isteniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Arama sonlandırılıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Bulut görevi yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Uygulama açılıyor"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Araç kullanıyor"
 

@@ -7888,6 +7888,114 @@ msgid "Thinking"
 msgstr "Думает"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Поиск в памяти"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Сохранение в память"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Удаление из памяти"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Подготовка сценария"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Проверка сценариев"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Обновление сценариев"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Проверка использования"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Проверка задач"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Обновление задач"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Настройка подключения"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Управление секретами"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Создание изображения"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Редактирование изображения"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Построение диаграммы"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Работа со страницей"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Создание снимка экрана"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Чтение навыка"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Обновление навыков"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Координация с командой"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Управление ботами"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Обновление настроек"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Создание пространства"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Отправка сообщения"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Запрос данных"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Завершение звонка"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Управление облачной задачей"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Открытие приложения"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Использует инструмент"
 

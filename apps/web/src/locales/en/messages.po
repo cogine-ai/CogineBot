@@ -8197,6 +8197,114 @@ msgid "Thinking"
 msgstr "Thinking"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Searching memory"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Saving a memory"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Removing a memory"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Drafting a routine"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Checking routines"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Updating routines"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Checking usage"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Checking tasks"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Updating tasks"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Setting up a connection"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Managing secrets"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Generating an image"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Editing an image"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Rendering a chart"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Working on a page"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Taking a screenshot"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Reading a skill"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Updating skills"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Coordinating with teammates"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Managing bots"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Updating preferences"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Creating a space"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Sending a message"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Requesting input"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Ending the call"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Managing a cloud task"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Opening an app"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Using a tool"
 

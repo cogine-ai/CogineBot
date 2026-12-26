@@ -7832,6 +7832,114 @@ msgid "Thinking"
 msgstr "생각 중"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "메모리 검색 중"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "메모리 저장 중"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "메모리 삭제 중"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "루틴 초안 작성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "루틴 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "루틴 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "사용량 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "작업 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "작업 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "연결 설정 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "시크릿 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "이미지 생성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "이미지 편집 중"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "차트 그리는 중"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "페이지 작업 중"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "화면 캡처 중"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "스킬 읽는 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "스킬 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "팀원과 조율 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "봇 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "환경설정 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "스페이스 생성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "메시지 전송 중"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "입력 요청 중"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "통화 종료 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "클라우드 작업 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "앱 여는 중"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "도구 사용 중"
 

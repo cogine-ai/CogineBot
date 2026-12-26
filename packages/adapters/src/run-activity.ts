@@ -1,4 +1,5 @@
 import type { RunActivityEvent, RunActivityKind } from "@rakazo/contracts";
+import type { ToolAction } from "@rakazo/core";
 import { redactSecrets } from "@rakazo/core";
 import type { AppendEventInput, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -22,6 +23,83 @@ const sensitivePath =
   /password|passwd|secret|credential|token|private|id_rsa|id_ed25519|api[-_]?key|[.](?:env|key|pem|p12|pfx|kdbx)(?:[./]|$)/i;
 const safeFileName =
   /^[A-Za-z0-9][A-Za-z0-9_-]*[.](?:[cm]?[jt]sx?|py|go|rs|java|md|txt|csv|html|css|sql)$/i;
+
+const builtinActions: Record<string, ToolAction> = {
+  recall_memory: "memorySearch",
+  save_memory: "memorySave",
+  remember: "memorySave",
+  save_shared_memory: "memorySave",
+  forget_memory: "memoryDelete",
+  suggest_routine: "routineDraft",
+  schedule_list: "routineRead",
+  schedule_create: "routineUpdate",
+  schedule_update: "routineUpdate",
+  schedule_cancel: "routineUpdate",
+  inspect_usage: "usageCheck",
+  work_pool_list: "workRead",
+  work_pool_read: "workRead",
+  task_catalog: "workRead",
+  holding_list: "workRead",
+  board_tickets: "workRead",
+  ticket_get: "workRead",
+  work_pool_comment: "workUpdate",
+  work_pool_submit_verdict: "workUpdate",
+  holding_add: "workUpdate",
+  holding_update: "workUpdate",
+  holding_close: "workUpdate",
+  ticket_create: "workUpdate",
+  ticket_update: "workUpdate",
+  ticket_comment: "workUpdate",
+  request_t3_connection: "connect",
+  connect_app: "connect",
+  add_mcp_server: "connect",
+  connect_agent: "connect",
+  respond_agent_connection: "connect",
+  request_secret: "secret",
+  generate_secret: "secret",
+  list_secrets: "secret",
+  secret_request: "secret",
+  forget_secret: "secret",
+  generate_image: "imageCreate",
+  render_plot: "chart",
+  save_page: "page",
+  browser_screenshot: "screenshot",
+  skill_read: "skillsRead",
+  skill_create: "skillsUpdate",
+  skill_update: "skillsUpdate",
+  skill_delete: "skillsUpdate",
+  message_bot: "collaborate",
+  read_teammate_result: "collaborate",
+  recall_bot_request: "collaborate",
+  handoff_to_bot: "collaborate",
+  message_agent: "collaborate",
+  spawn_bot: "botSettings",
+  update_bot: "botSettings",
+  archive_bot: "botSettings",
+  update_preferences: "settings",
+  create_space: "spaceCreate",
+  message_user: "messaging",
+  notify_owner: "messaging",
+  ask_user: "inputRequest",
+  request_takeover: "inputRequest",
+  end_call: "endCall",
+  cloud_agent_launch: "cloudWork",
+  cloud_agent_status: "cloudWork",
+  cloud_agent_reply: "cloudWork",
+  cloud_agent_cancel: "cloudWork",
+  t3_project_inspect: "cloudWork",
+  launch_app: "openApp",
+};
+
+export function builtinToolAction(
+  name: string,
+  args: Record<string, unknown>,
+): ToolAction | undefined {
+  if (name === "generate_image" && Array.isArray(args.references) && args.references.length) {
+    return "imageEdit";
+  }
+  return Object.hasOwn(builtinActions, name) ? builtinActions[name] : undefined;
+}
 
 /** Only static tool categories and display-safe objects are sent to a conversation. */
 export function toolRunActivity(
@@ -83,11 +161,14 @@ export function toolRunActivity(
     case "browser_snapshot":
     case "browser_act":
       return { kind: "browser" };
+    case "manage_computer":
     case "computer_observe":
     case "computer_act":
       return { kind: "computer" };
-    default:
-      return { kind: "tool" };
+    default: {
+      const object = builtinToolAction(name, args);
+      return object ? { kind: "tool", object } : { kind: "tool" };
+    }
   }
 }
 

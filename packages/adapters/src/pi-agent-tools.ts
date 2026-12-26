@@ -20,6 +20,7 @@ import {
   createStreamingRedactor,
   MODEL_OUTPUT_CUT_ERROR,
   redactSecrets,
+  toolActivityLabels,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { isToolPauseResult } from "./approval-effect.js";
@@ -78,6 +79,7 @@ import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
+import { builtinToolAction } from "./run-activity.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
 import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
@@ -289,15 +291,9 @@ export function describeToolActivity(toolName: string, args: unknown): string {
   if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
   if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
   if (toolName === "open_path") return `Opening ${detail(record.path)}`;
-  if (toolName === "generate_image") {
-    return Array.isArray(record.references) && record.references.length > 0
-      ? "Editing an image"
-      : "Generating an image";
-  }
-  if (toolName === "render_plot") return "Rendering a chart";
-  if (toolName === "save_page") {
-    return record.help === true ? "Reading the page kit reference" : "Working on a page";
-  }
+  if (toolName === "save_page" && record.help === true) return "Reading the page kit reference";
+  if (toolName === "read_history" || toolName === "search_history") return "Searching chat history";
+  if (toolName === "manage_computer") return "Using the computer";
   if (toolName === "add_mcp_server") return `Connecting MCP server: ${detail(record.name)}`;
   if (toolName === "computer_observe") return "Looking at the screen";
   if (toolName === "browser_navigate")
@@ -319,7 +315,8 @@ export function describeToolActivity(toolName: string, args: unknown): string {
     return `Deleting skill: ${detail(record.name ?? record.skillId)}`;
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return `Using ${mcp[1]}: ${mcp[2]}`;
-  return `Using ${toolName}`;
+  const action = builtinToolAction(toolName, record);
+  return action ? toolActivityLabels[action] : "Using a tool";
 }
 
 export function normalizeAgentToolNames(tools: readonly ConnectorTool[]): string[] {

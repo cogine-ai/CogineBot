@@ -7832,6 +7832,114 @@ msgid "Thinking"
 msgstr "Réflexion en cours"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Recherche en mémoire"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Enregistrement d’un souvenir"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Suppression d’un souvenir"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Préparation d’une routine"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Vérification des routines"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Mise à jour des routines"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Vérification de l’utilisation"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Vérification des tâches"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Mise à jour des tâches"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Configuration d’une connexion"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Gestion des secrets"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Génération d’une image"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Modification d’une image"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Création d’un graphique"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Travail sur une page"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Capture de l’écran"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Lecture d’une compétence"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Mise à jour des compétences"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Coordination avec l’équipe"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Gestion des bots"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Mise à jour des préférences"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Création d’un espace"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Envoi d’un message"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Demande d’informations"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Fin de l’appel"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Gestion d’une tâche dans le cloud"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Ouverture d’une application"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Utilisation d’un outil"
 
