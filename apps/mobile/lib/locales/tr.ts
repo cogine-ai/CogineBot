@@ -1864,6 +1864,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "Bunu yalnızca Space sahibi değiştirebilir.",
   "Work already running may finish.": "Devam eden işler tamamlanabilir.",
   "Automatic collaboration stopped": "Otomatik iş birliği durduruldu",
+  "peer.confidential": "Gizli",
   "Cleanup incomplete": "Temizleme tamamlanmadı",
   "GitHub plugins": "GitHub eklentileri",
   "Confirm removal": "Kaldırmayı onayla",

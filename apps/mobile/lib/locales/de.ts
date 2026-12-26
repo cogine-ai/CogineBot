@@ -1944,6 +1944,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "Nur der Space-Inhaber kann dies ändern.",
   "Work already running may finish.": "Bereits laufende Arbeit kann noch abgeschlossen werden.",
   "Automatic collaboration stopped": "Automatische Zusammenarbeit gestoppt",
+  "peer.confidential": "Vertraulich",
   "Cleanup incomplete": "Bereinigung unvollständig",
   "Confirm removal": "Entfernen bestätigen",
   "Could not complete this request.": "Diese Anfrage konnte nicht abgeschlossen werden.",

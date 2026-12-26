@@ -1867,6 +1867,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "只有 Space 所有者可以更改此设置。",
   "Work already running may finish.": "已开始的工作可能会继续完成。",
   "Automatic collaboration stopped": "自动协作已停止",
+  "peer.confidential": "私密",
   "Cleanup incomplete": "清理未完成",
   "GitHub plugins": "GitHub 插件",
   "Confirm removal": "确认移除",

@@ -12,7 +12,7 @@ import type { UiLocale } from "./ui-locale";
 import { htmlLangForLocale, selectUiLocale, UI_LOCALE_STORAGE_KEY } from "./ui-locale";
 
 export const catalogs: Readonly<Record<UiLocale, Readonly<Record<string, string>>>> = {
-  en: { "computer.needsYou": "Needs you" },
+  en: { "computer.needsYou": "Needs you", "peer.confidential": "Private" },
   "zh-CN": ZH_MESSAGES,
   ru: RU_MESSAGES,
   de: DE_MESSAGES,
