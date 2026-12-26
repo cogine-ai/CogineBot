@@ -180,6 +180,10 @@ msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Tek bir JSON veya YAML OpenAPI belgesi kullanın."
 
 #: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}, {to} kişisine mesaj gönderdi"
+
+#: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
 msgstr "Yanıt bekleniyor"
 
@@ -8870,7 +8874,3 @@ msgstr "OpenCode Go ile giriş yap"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode ile giriş yap"
-
-#: src/pages/shell/MessageView.tsx
-msgid "{from} messaged {to}"
-msgstr "{from}, {to} kişisine mesaj gönderdi"

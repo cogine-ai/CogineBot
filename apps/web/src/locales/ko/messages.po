@@ -180,6 +180,10 @@ msgid "Use one JSON or YAML OpenAPI document."
 msgstr "하나의 JSON 또는 YAML OpenAPI 문서를 사용하세요."
 
 #: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}이(가) {to}에게 메시지를 보냈습니다"
+
+#: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
 msgstr "답장 대기 중"
 
@@ -8870,7 +8874,3 @@ msgstr "OpenCode Go로 로그인"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode로 로그인"
-
-#: src/pages/shell/MessageView.tsx
-msgid "{from} messaged {to}"
-msgstr "{from}이(가) {to}에게 메시지를 보냈습니다"

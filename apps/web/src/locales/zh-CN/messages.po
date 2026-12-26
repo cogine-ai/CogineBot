@@ -236,6 +236,10 @@ msgid "Use one JSON or YAML OpenAPI document."
 msgstr "请使用单个 JSON 或 YAML OpenAPI 文档。"
 
 #: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} 已向 {to} 发消息"
+
+#: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
 msgstr "等待回复"
 
@@ -10374,7 +10378,3 @@ msgstr "使用 OpenCode Go 登录"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "使用 OpenCode 登录"
-
-#: src/pages/shell/MessageView.tsx
-msgid "{from} messaged {to}"
-msgstr "{from} 已向 {to} 发消息"

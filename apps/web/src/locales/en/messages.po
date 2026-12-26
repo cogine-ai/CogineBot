@@ -236,6 +236,10 @@ msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Use one JSON or YAML OpenAPI document."
 
 #: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} messaged {to}"
+
+#: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
 msgstr "Waiting for reply"
 
@@ -9323,7 +9327,3 @@ msgstr "Sign in with OpenCode Go"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Sign in with OpenCode"
-
-#: src/pages/shell/MessageView.tsx
-msgid "{from} messaged {to}"
-msgstr "{from} messaged {to}"
