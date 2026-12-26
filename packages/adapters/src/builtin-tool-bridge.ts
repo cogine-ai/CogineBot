@@ -108,6 +108,27 @@ export function isDeferredTool(name: string, deferComputerTools = false): boolea
   );
 }
 
+function isDeferrableExternal(tool: ConnectorTool) {
+  return (
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    !isWorkPoolTool(tool.name) &&
+    !isLazyCatalogControlRoute(tool.route) &&
+    tool.name !== FIND_TOOL &&
+    tool.name !== USE_TOOL
+  );
+}
+
+function isOversizedDeferredExternal(tool: ConnectorTool) {
+  return (
+    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+    Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > REGISTRY_MAX_SCHEMA_BYTES
+  );
+}
+
+export function canDeferConnectorTool(tool: ConnectorTool) {
+  return isDeferrableExternal(tool) && !isOversizedDeferredExternal(tool);
+}
+
 /**
  * Unified ToolRegistry partition: splits a run's offered tools into hot wire-listed tools and
  * deferred tools reached through the single `find_tool` + `use_tool` pair.
@@ -120,27 +141,20 @@ export function isDeferredTool(name: string, deferComputerTools = false): boolea
 export function partitionTools(
   tools: readonly ConnectorTool[],
   deferComputerTools = false,
+  deferConnectors = false,
 ): {
   listed: ConnectorTool[];
   deferred: ConnectorTool[];
 } {
-  const isDeferrableExternal = (tool: ConnectorTool) =>
-    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
-    !isWorkPoolTool(tool.name) &&
-    !isLazyCatalogControlRoute(tool.route) &&
-    tool.name !== FIND_TOOL &&
-    tool.name !== USE_TOOL;
-  const deferrableExternal = tools.filter(isDeferrableExternal);
-  const deferExternal = !fitsDirectToolBudget(deferrableExternal);
+  const deferExternal =
+    deferConnectors || !fitsDirectToolBudget(tools.filter(isDeferrableExternal));
   const shouldDefer = (tool: ConnectorTool) =>
     isDeferredTool(tool.name, deferComputerTools) || (deferExternal && isDeferrableExternal(tool));
   // Enforce the 100KB L2 schema ceiling ONCE at partition time for deferred external tools so
   // L0 capability map, L1 find_tool, checkpoint state, and use_tool all share one exact view.
-  const isOversizedDeferredExternal = (tool: ConnectorTool) =>
-    !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
-    Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > REGISTRY_MAX_SCHEMA_BYTES;
   const deferred = tools.filter((tool) => shouldDefer(tool) && !isOversizedDeferredExternal(tool));
-  if (deferred.length === 0) {
+  // A background turn can start with no deferred built-ins and discover connectors later.
+  if (deferred.length === 0 && !deferConnectors) {
     // No bridge is emitted when nothing is deferred, so an ordinary connector tool named
     // `use_tool` / `find_tool` remains intact without being treated as the built-in bridge,
     // while still excluding any >100KB external schemas that would have been deferred.

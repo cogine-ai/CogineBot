@@ -195,6 +195,7 @@ export class PiAgentRuntime implements AgentRuntime {
         tools: true,
         scripted: false,
         unifiedToolCatalog: true,
+        deferredConnectorDiscovery: true,
       },
     };
   }
@@ -328,10 +329,11 @@ export class PiAgentRuntime implements AgentRuntime {
         const { deferred: deferredTools } = partitionRuntimeTools(
           toolDefs,
           request.deferComputerTools,
+          Boolean(request.deferredConnectors),
         );
         const deferredNames = deferredTools.map(({ name }) => name);
         const legacyDirectDeferred = legacyDirectDeferredMap(deferredTools);
-        const hasToolBridge = deferredNames.length > 0;
+        const hasToolBridge = deferredNames.length > 0 || Boolean(request.deferredConnectors);
         const bridgeToolNames = hasToolBridge
           ? new Set(
               [...tools.map(({ name }) => name), ...deferredNames].filter(
@@ -339,6 +341,7 @@ export class PiAgentRuntime implements AgentRuntime {
               ),
             )
           : undefined;
+        host.bridgeToolNames = bridgeToolNames;
         const canMessageUser = toolDefs.some((tool) => tool.name === "message_user");
         const pageToolSecrets = request.pageToolSecrets ?? (() => []);
         const seenSteeringIds: string[] = [];

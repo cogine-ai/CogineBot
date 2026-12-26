@@ -87,7 +87,7 @@ export interface RunTurnCheckpointState {
   pendingToolName?: string;
   recoveredMemoryToolResults?: Record<string, { value: unknown; isError: boolean }>;
   pendingCaptures: Map<string, () => string>;
-  bridgeToolNames?: ReadonlySet<string>;
+  bridgeToolNames?: Set<string>;
 }
 
 /** Restore saved assignments and tool availability; execution still rechecks parameters and policy. */
@@ -130,6 +130,7 @@ export function createRunTurnCheckpointState(input: {
   model: { provider: string; id: string };
   tools: readonly ConnectorTool[];
   deferComputerTools?: boolean;
+  deferConnectors?: boolean;
   instructionsBaseline: string;
   counts?: Map<string, number>;
   recoveredMemoryApprovals?: ReadonlyMap<string, { value: unknown; isError: boolean }>;
@@ -143,7 +144,11 @@ export function createRunTurnCheckpointState(input: {
       : readSharedPageApprovalCheckpoint(input.blob, input.runId);
   const approval = connectionApproval ?? sharedPageApproval;
   const transcript = approval ? approval.transcript : input.blob;
-  const { listed, deferred } = partitionRuntimeTools(input.tools, input.deferComputerTools);
+  const { listed, deferred } = partitionRuntimeTools(
+    input.tools,
+    input.deferComputerTools,
+    input.deferConnectors,
+  );
   const namedTools = namedAgentTools(listed);
   const runnable = new Map(
     [
@@ -160,7 +165,9 @@ export function createRunTurnCheckpointState(input: {
     counts: input.counts ?? new Map(),
     occurrences: [],
     pendingCaptures: new Map(),
-    ...(deferred.length ? { bridgeToolNames: new Set(runnable.keys()) } : {}),
+    ...(deferred.length || input.deferConnectors
+      ? { bridgeToolNames: new Set(runnable.keys()) }
+      : {}),
   };
   if (transcript === undefined) return state;
   const saved = restoreTurnCheckpoint(transcript, input.model);
