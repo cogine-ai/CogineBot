@@ -8254,6 +8254,114 @@ msgid "Thinking"
 msgstr "正在思考"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "正在查找记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "正在保存记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "正在删除记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "正在拟定定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "正在查看定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "正在更新定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "正在查看用量"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "正在查看任务"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "正在更新任务"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "正在配置连接"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "正在管理密钥"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "正在生成图片"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "正在编辑图片"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "正在绘制图表"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "正在处理页面"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "正在截图"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "正在查看技能"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "正在更新技能"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "正在与队友协作"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "正在管理机器人"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "正在更新偏好设置"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "正在创建空间"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "正在发送消息"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "正在请求输入"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "正在结束通话"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "正在管理云端任务"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "正在打开应用"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "正在使用工具"
 

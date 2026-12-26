@@ -10,6 +10,8 @@ import {
   artifactCacheFileName,
   artifactShareFileName,
 } from "./artifact-file";
+import type { DocumentPreview, DocumentPreviewType } from "./document-artifact";
+import { readDocumentPreview } from "./document-artifact";
 import { t } from "./i18n";
 import type { ImageSize } from "./inline-image";
 import { createKeyedPromiseCache } from "./inline-image";
@@ -143,12 +145,13 @@ async function cacheMobileArtifact(
   return file;
 }
 
-export function readMobileArtifactFile(
+export async function readMobileDocumentPreview(
   target: MobileArtifactTarget,
   artifactId: string,
-  mimeType: string,
-): Promise<File> {
-  return cacheMobileArtifact(target, artifactId, mimeType);
+  mimeType: DocumentPreviewType,
+): Promise<DocumentPreview> {
+  const file = await cacheMobileArtifact(target, artifactId, mimeType);
+  return readDocumentPreview(file, mimeType);
 }
 
 export async function openMobileArtifact(

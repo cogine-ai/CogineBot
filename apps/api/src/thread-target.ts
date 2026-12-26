@@ -5,6 +5,7 @@ import {
   cancelComputerRunWork,
   emitTimingTraceRecord,
   isRunTimingTraceEnabled,
+  refreshStaleBoot,
   returnBotMessageOutcome,
   screenLeaseIdForRun,
   toComputerRef,
@@ -482,7 +483,7 @@ export async function threadHead(prisma: PrismaClient, target: ThreadTarget) {
 }
 
 export async function threadSnapshot(
-  deps: { prisma: PrismaClient; sandbox?: SandboxProvider },
+  deps: { prisma: PrismaClient; sandbox?: SandboxProvider; events?: ThreadEvents },
   target: ThreadTarget,
   {
     includeRunActivity,
@@ -504,9 +505,19 @@ export async function threadSnapshot(
   // otherwise advance the client cursor past thread.message.created while the
   // ask message page still omits it — leaving waiting_input with no AskCard.
   if (target.kind === "bot") {
+    let computer = target.bot.computer;
+    if (!target.memberGrant && computer && (await refreshStaleBoot(deps, computer))) {
+      // Recovery can race a switch. Follow the bot's current assignment within the same Space.
+      computer = await deps.prisma.computer.findFirst({
+        where: {
+          spaceId: computer.spaceId,
+          bots: { some: { id: target.botId, archivedAt: null } },
+        },
+      });
+    }
     const [busyBotName, core] = await Promise.all([
       resolveBusyBotName(deps.prisma, {
-        computerId: target.bot.computer?.id,
+        computerId: computer?.id,
         botId: target.botId,
         botName: target.bot.name,
       }),
@@ -717,7 +728,7 @@ export async function threadSnapshot(
       answerableApprovalMessageIds:
         core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
       ...(!target.memberGrant && {
-        computer: toComputerStatus(target.botId, target.bot.computer, busyBotName, deps.sandbox),
+        computer: toComputerStatus(target.botId, computer, busyBotName, deps.sandbox),
       }),
     };
   }

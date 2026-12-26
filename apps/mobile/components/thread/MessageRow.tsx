@@ -51,7 +51,7 @@ export type MessageRowActions = {
   ) => Promise<void>;
   openBot: (id: string, name: string) => void;
   openComputer: (id: string, name: string) => void;
-  previewDocument: (target: DocumentArtifactPreviewTarget) => void;
+  previewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   previewImage: (target: ImageArtifactPreviewTarget) => void;
   jump: (messageId: string) => void;
   dismissChoice: (messageId: string, question: string) => void;
@@ -573,7 +573,7 @@ export const MessageRow = memo(function MessageRow({
                     onOpenBot={actions.openBot}
                     onOpenComputer={actions.openComputer}
                     onChoiceDismissed={onChoiceDismissed}
-                    onPreviewDocument={actions.previewDocument}
+                    onPreviewDocumentArtifact={actions.previewDocumentArtifact}
                     onPreviewImage={actions.previewImage}
                     actionProps={actionProps}
                   />

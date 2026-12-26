@@ -19,6 +19,7 @@ loadRootEnv();
 import {
   CodexCatalogCache,
   canRunDynamicMessagingSurface,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createCloudT3Verifier,
@@ -457,6 +458,7 @@ async function main() {
     },
     reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),

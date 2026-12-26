@@ -1,5 +1,4 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/native";
-import type { File } from "expo-file-system";
 import { useEffect, useState } from "react";
 import { Alert, Modal, ScrollView, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -7,19 +6,21 @@ import { mobileTokens } from "../lib/appearance";
 import {
   type MobileArtifactTarget,
   openMobileArtifact,
-  readMobileArtifactFile,
+  readMobileDocumentPreview,
 } from "../lib/artifact-open";
+import type { DocumentPreview, DocumentPreviewType } from "../lib/document-artifact";
 import { useI18n } from "../lib/i18n";
 import { useResolvedAppearance } from "../lib/native";
 import { iosAtLeast } from "../lib/native-controls";
 import { errorText } from "../lib/user-error";
 import { GlassIconButton } from "./glass-icon-button";
 import { PdfArtifactPreview } from "./pdf-artifact-preview";
+import { TableArtifactPreview } from "./table-artifact-preview";
 
 export type DocumentArtifactPreviewTarget = {
   artifactId: string;
   name: string;
-  mimeType: string;
+  mimeType: DocumentPreviewType;
 };
 
 export function DocumentArtifactPreview({
@@ -36,8 +37,7 @@ export function DocumentArtifactPreview({
   const tokens = mobileTokens();
   const [state, setState] = useState<
     | { status: "loading" }
-    | { status: "ready"; markdown: string }
-    | { status: "pdf"; file: File }
+    | { status: "ready"; preview: DocumentPreview }
     | { status: "error"; message: string }
   >({ status: "loading" });
   const targetBotId = "botId" in threadTarget ? threadTarget.botId : undefined;
@@ -47,15 +47,10 @@ export function DocumentArtifactPreview({
     let cancelled = false;
     const requestTarget: MobileArtifactTarget =
       targetBotId !== undefined ? { botId: targetBotId } : { groupId: targetGroupId! };
-    void readMobileArtifactFile(requestTarget, target.artifactId, target.mimeType)
-      .then(async (file) => {
-        if (cancelled) return;
-        if (target.mimeType === "application/pdf") {
-          setState({ status: "pdf", file });
-          return;
-        }
-        const markdown = await file.text();
-        if (!cancelled) setState({ status: "ready", markdown });
+    setState({ status: "loading" });
+    void readMobileDocumentPreview(requestTarget, target.artifactId, target.mimeType)
+      .then((preview) => {
+        if (!cancelled) setState({ status: "ready", preview });
       })
       .catch((error) => {
         if (cancelled) return;
@@ -71,8 +66,8 @@ export function DocumentArtifactPreview({
 
   return (
     <Modal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <SafeAreaProvider style={{ backgroundColor: tokens.background }}>
-        <SafeAreaView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
           <View
             style={{
               height: 54,
@@ -113,8 +108,12 @@ export function DocumentArtifactPreview({
               />
             </View>
           </View>
-          {state.status === "pdf" ? (
-            <PdfArtifactPreview file={state.file} label={target.name} />
+          {state.status === "ready" && state.preview.kind === "pdf" ? (
+            <PdfArtifactPreview file={state.preview.file} label={target.name} />
+          ) : state.status === "ready" && state.preview.kind === "table" ? (
+            <View style={{ flex: 1, margin: 12 }}>
+              <TableArtifactPreview table={state.preview.table} />
+            </View>
           ) : (
             <ScrollView contentContainerStyle={{ paddingHorizontal: 24, paddingVertical: 28 }}>
               {state.status === "loading" ? (
@@ -133,11 +132,11 @@ export function DocumentArtifactPreview({
                 >
                   <Text style={{ color: tokens.destructive, fontSize: 15 }}>{state.message}</Text>
                 </View>
-              ) : (
+              ) : state.preview.kind === "markdown" ? (
                 <ChatMarkdown palette={tokens} colorScheme={colorScheme}>
-                  {state.markdown}
+                  {state.preview.text}
                 </ChatMarkdown>
-              )}
+              ) : null}
             </ScrollView>
           )}
         </SafeAreaView>

@@ -26,9 +26,9 @@ import {
 import { NativeSymbol } from "../components/native-symbol";
 import { PdfArtifactPreview } from "../components/pdf-artifact-preview";
 import { SandboxedHtmlPreview } from "../components/sandboxed-html-preview";
+import { TableArtifactPreview } from "../components/table-artifact-preview";
 import { formatActivityRelativeTime } from "../lib/activity";
 import { mobileTokens } from "../lib/appearance";
-import { canPreviewPdf } from "../lib/artifact-file";
 import { shareLocalFile, writeArtifactCacheFile } from "../lib/artifact-open";
 import type { MobileArtifactWithContent } from "../lib/artifacts";
 import {
@@ -37,6 +37,8 @@ import {
   listArtifactVersions,
   removeArtifact,
 } from "../lib/artifacts";
+import type { DocumentPreview } from "../lib/document-artifact";
+import { documentPreviewType, readDocumentPreview } from "../lib/document-artifact";
 import { useFloatingHeaderInset } from "../lib/floating-header";
 import { t, useI18n } from "../lib/i18n";
 import { presentMessageActionSheet } from "../lib/message-action-sheet";
@@ -54,9 +56,8 @@ import { errorText } from "../lib/user-error";
 
 type PreviewContent =
   | { kind: "html"; html: string }
-  | { kind: "markdown"; text: string }
+  | DocumentPreview
   | { kind: "image"; uri: string }
-  | { kind: "pdf"; file: File }
   | { kind: "unsupported" };
 
 type ContentState =
@@ -64,11 +65,11 @@ type ContentState =
   | { status: "error"; message: string }
   | { status: "ready"; artifact: MobileArtifactWithContent; file: File; preview: PreviewContent };
 
-async function computePreview(mimeType: string, file: File): Promise<PreviewContent> {
+async function computePreview(name: string, mimeType: string, file: File): Promise<PreviewContent> {
   if (mimeType === "text/html") return { kind: "html", html: await file.text() };
-  if (mimeType === "text/markdown") return { kind: "markdown", text: await file.text() };
+  const type = documentPreviewType(name, mimeType, Platform.OS);
+  if (type) return readDocumentPreview(file, type);
   if (isAttachmentImageMimeType(mimeType)) return { kind: "image", uri: file.uri };
-  if (canPreviewPdf(mimeType, Platform.OS)) return { kind: "pdf", file };
   return { kind: "unsupported" };
 }
 
@@ -169,7 +170,7 @@ function ArtifactDetail({
         const artifact = await getArtifactById(selectedVersionId, context);
         if (!eligible()) return;
         const file = writeArtifactCacheFile(artifact.id, artifact.mimeType, artifact.contentBase64);
-        const preview = await computePreview(artifact.mimeType, file);
+        const preview = await computePreview(artifact.name, artifact.mimeType, file);
         if (!eligible()) return;
         setContent({ status: "ready", artifact, file, preview });
       })().catch((error: unknown) => {
@@ -393,13 +394,8 @@ function ArtifactPreview({
       </View>
     );
   }
-  if (preview.kind === "pdf") {
-    return (
-      <View style={styles.previewCard}>
-        <PdfArtifactPreview key={preview.file.uri} file={preview.file} label={fileLabel} />
-      </View>
-    );
-  }
+  if (preview.kind === "pdf") return <PdfArtifactPreview file={preview.file} label={fileLabel} />;
+  if (preview.kind === "table") return <TableArtifactPreview table={preview.table} />;
   if (preview.kind === "markdown") {
     return (
       <ScrollView

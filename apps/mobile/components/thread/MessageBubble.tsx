@@ -28,10 +28,10 @@ import {
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
-import { canPreviewPdf } from "../../lib/artifact-file";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
+import { documentPreviewType } from "../../lib/document-artifact";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import {
@@ -96,7 +96,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewDocument: (target: DocumentArtifactPreviewTarget) => void;
+  onPreviewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -266,7 +266,7 @@ function MessagePart({
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewDocument,
+  onPreviewDocumentArtifact,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
@@ -842,29 +842,32 @@ function MessagePart({
             <Pressable
               {...actionProps}
               key={attachment.artifactId ?? `file-${index}`}
-              onPress={() =>
-                attachment.artifactId
-                  ? attachment.mimeType === "text/markdown" ||
-                    canPreviewPdf(attachment.mimeType, Platform.OS)
-                    ? onPreviewDocument({
-                        artifactId: attachment.artifactId,
-                        name:
-                          attachment.name ??
-                          (attachment.mimeType === "text/markdown"
-                            ? t("Markdown file")
-                            : t("File")),
-                        mimeType: attachment.mimeType,
-                      })
-                    : void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("File"),
-                        attachment.mimeType ?? "text/plain",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
-                      )
-                  : undefined
-              }
+              onPress={() => {
+                if (!attachment.artifactId) return;
+                const type = documentPreviewType(
+                  attachment.name ?? "",
+                  attachment.mimeType,
+                  Platform.OS,
+                );
+                const name =
+                  attachment.name ?? (type === "text/markdown" ? t("Markdown file") : t("File"));
+                if (type) {
+                  onPreviewDocumentArtifact({
+                    artifactId: attachment.artifactId,
+                    name,
+                    mimeType: type,
+                  });
+                  return;
+                }
+                void openMobileArtifact(
+                  artifactTarget,
+                  attachment.artifactId,
+                  name,
+                  attachment.mimeType ?? "text/plain",
+                ).catch((err) =>
+                  Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
+                );
+              }}
             >
               <Text
                 style={{

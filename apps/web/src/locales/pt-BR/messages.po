@@ -7832,6 +7832,114 @@ msgid "Thinking"
 msgstr "Pensando"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Pesquisando na memória"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Salvando uma memória"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Removendo uma memória"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Preparando uma rotina"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Verificando rotinas"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Atualizando rotinas"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Verificando o uso"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Verificando tarefas"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Atualizando tarefas"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Configurando uma conexão"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Gerenciando segredos"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Gerando uma imagem"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Editando uma imagem"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Gerando um gráfico"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Trabalhando em uma página"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Capturando a tela"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Lendo uma habilidade"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Atualizando habilidades"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Coordenando com a equipe"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Gerenciando bots"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Atualizando preferências"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Criando um espaço"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Enviando uma mensagem"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Solicitando informações"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Encerrando a chamada"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Gerenciando uma tarefa na nuvem"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Abrindo um aplicativo"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Usando uma ferramenta"
 

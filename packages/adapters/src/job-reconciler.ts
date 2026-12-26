@@ -122,6 +122,7 @@ export function createJobReconciler(
     notifications?: NotificationProvider;
     leadership?: ReconciliationLeadership;
     reconcileComputerUpdates?: () => Promise<void>;
+    reconcileAbandonedBoots?: () => Promise<void>;
     reconcileComputerActiveLimits?: () => Promise<void>;
     reconcileGroupRunTeardowns?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
@@ -242,6 +243,7 @@ export function createJobReconciler(
           deps.reconcileSignalPools,
           deps.reconcileUsageChecks,
           deps.reconcileComputerUpdates,
+          deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
           async () => {
             const now = Date.now();

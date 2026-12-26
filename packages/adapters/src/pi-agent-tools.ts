@@ -20,6 +20,7 @@ import {
   createStreamingRedactor,
   MODEL_OUTPUT_CUT_ERROR,
   redactSecrets,
+  toolActivityLabels,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { isToolPauseResult } from "./approval-effect.js";
@@ -78,6 +79,7 @@ import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
+import { builtinToolAction } from "./run-activity.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
 import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
@@ -140,8 +142,9 @@ export function legacyDirectDeferredMap(
 export function partitionRuntimeTools(
   toolDefs: readonly ConnectorTool[],
   deferComputerTools?: boolean,
+  deferConnectors = false,
 ) {
-  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools);
+  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools, deferConnectors);
   return {
     deferred,
     listed: listed.map((tool) =>
@@ -157,11 +160,16 @@ type RuntimeTool = AgentTool & {
 };
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): RuntimeTool[] {
-  const { listed, deferred } = partitionRuntimeTools(toolDefs, host.request.deferComputerTools);
-  const tools = namedAgentTools(listed).map(({ tool, name }) =>
-    toAgentTool(tool, host, name, { deferred }),
+  const catalog = host.request.deferredConnectors;
+  const { listed, deferred } = partitionRuntimeTools(
+    toolDefs,
+    host.request.deferComputerTools,
+    Boolean(catalog),
   );
-  if (!deferred.length) return tools;
+  const tools = namedAgentTools(listed).map(({ tool, name }) =>
+    toAgentTool(tool, host, name, { deferred, loadConnectors }),
+  );
+  if (!deferred.length && !catalog) return tools;
   const deferredSchemaOversized = new Set(
     deferred
       .filter(
@@ -180,6 +188,27 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
       .filter((tool) => tool.name !== FIND_TOOL && tool.name !== USE_TOOL)
       .map((tool) => [tool.name, tool]),
   );
+  // Each agent binds its own tools, while the executor shares discovery across helpers.
+  let binding: Promise<void> | undefined;
+  async function loadConnectors() {
+    if (!catalog?.load) return;
+    host.signal.throwIfAborted();
+    binding ??= catalog.load().then((connectors) => {
+      host.signal.throwIfAborted();
+      for (const tool of connectors) {
+        if (runnable.has(tool.name)) continue;
+        runnable.set(tool.name, toAgentTool(tool, host, tool.name, { viaUseTool: true }));
+        host.bridgeToolNames?.add(tool.name);
+        deferred.push(tool);
+      }
+    });
+    try {
+      await binding;
+    } catch {
+      host.signal.throwIfAborted();
+      throw new Error("Connector tools are unavailable.");
+    }
+  }
   return tools.map((tool) =>
     tool.name === USE_TOOL
       ? {
@@ -187,6 +216,13 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
           executionMode: "sequential" as const,
           execute: async (toolCallId, params, signal, onUpdate) => {
             const { name, arguments: args } = params as { name: string; arguments?: unknown };
+            if (
+              typeof name === "string" &&
+              !runnable.has(name) &&
+              !BUILTIN_AGENT_TOOL_NAMES.has(name)
+            ) {
+              await loadConnectors();
+            }
             const inner = runnable.get(name);
             if (!inner) {
               host.queue.push({
@@ -289,15 +325,9 @@ export function describeToolActivity(toolName: string, args: unknown): string {
   if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
   if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
   if (toolName === "open_path") return `Opening ${detail(record.path)}`;
-  if (toolName === "generate_image") {
-    return Array.isArray(record.references) && record.references.length > 0
-      ? "Editing an image"
-      : "Generating an image";
-  }
-  if (toolName === "render_plot") return "Rendering a chart";
-  if (toolName === "save_page") {
-    return record.help === true ? "Reading the page kit reference" : "Working on a page";
-  }
+  if (toolName === "save_page" && record.help === true) return "Reading the page kit reference";
+  if (toolName === "read_history" || toolName === "search_history") return "Searching chat history";
+  if (toolName === "manage_computer") return "Using the computer";
   if (toolName === "add_mcp_server") return `Connecting MCP server: ${detail(record.name)}`;
   if (toolName === "computer_observe") return "Looking at the screen";
   if (toolName === "browser_navigate")
@@ -319,7 +349,8 @@ export function describeToolActivity(toolName: string, args: unknown): string {
     return `Deleting skill: ${detail(record.name ?? record.skillId)}`;
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return `Using ${mcp[1]}: ${mcp[2]}`;
-  return `Using ${toolName}`;
+  const action = builtinToolAction(toolName, record);
+  return action ? toolActivityLabels[action] : "Using a tool";
 }
 
 export function normalizeAgentToolNames(tools: readonly ConnectorTool[]): string[] {
@@ -409,7 +440,15 @@ function toAgentTool(
   tool: ConnectorTool,
   host: ToolHost,
   exposedName: string,
-  { deferred = [], viaUseTool = false }: { deferred?: ConnectorTool[]; viaUseTool?: boolean } = {},
+  {
+    deferred = [],
+    viaUseTool = false,
+    loadConnectors,
+  }: {
+    deferred?: ConnectorTool[];
+    viaUseTool?: boolean;
+    loadConnectors?: () => Promise<void>;
+  } = {},
 ): RuntimeTool {
   const builtin = !tool.route || tool.route.connectorId === "builtin";
   return {
@@ -766,6 +805,11 @@ function toAgentTool(
           }
           if (tool.name === FIND_TOOL && tool.route?.connectorId === "builtin") {
             onActivity?.({ kind: "tool" });
+            const onlyBuiltins =
+              Array.isArray(args.names) &&
+              args.names.length > 0 &&
+              args.names.every((name) => BUILTIN_AGENT_TOOL_NAMES.has(name));
+            if (!onlyBuiltins) await loadConnectors?.();
             const names = host.request.availableToolNames
               ? new Set(await host.request.availableToolNames())
               : undefined;
@@ -1833,6 +1877,7 @@ export interface EventQueue {
 }
 
 export interface ToolHost {
+  bridgeToolNames?: Set<string>;
   modelFetch?: typeof globalThis.fetch;
   context?: Partial<AdapterContext>;
   onContextDecision?: PiAgentRuntimeOptions["onContextDecision"];

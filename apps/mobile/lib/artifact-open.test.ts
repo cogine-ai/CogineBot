@@ -96,7 +96,7 @@ beforeEach(() => {
 describe("artifact preview caches", () => {
   it("keeps the large-payload download timeout and captured auth context", async () => {
     const api = await load();
-    await api.readMobileArtifactFile(target, "art-1", "text/plain");
+    await api.readMobileDocumentPreview(target, "art-1", "text/markdown");
     expect(state.rpc).toHaveBeenCalledWith(
       "artifacts/get",
       { ...target, artifactId: "art-1" },
@@ -136,9 +136,10 @@ describe("artifact preview caches", () => {
     const fresh = await api.imageArtifactPreview(target, "art-1", "image/png");
     expect(fresh.uri).not.toBe(stored.uri);
     expect(fresh.size).toEqual(stored.size);
-    expect(await (await api.readMobileArtifactFile(target, "art-2", "text/plain")).text()).toBe(
-      "aGk=",
-    );
+    expect(await api.readMobileDocumentPreview(target, "art-2", "text/markdown")).toEqual({
+      kind: "markdown",
+      text: "aGk=",
+    });
     vi.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true);
     await api.openMobileArtifact(target, "art-3", "attachment.pdf", "application/pdf");
     expect(Sharing.shareAsync).toHaveBeenCalledWith(expect.any(String), {

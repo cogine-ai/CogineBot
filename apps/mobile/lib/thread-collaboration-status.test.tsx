@@ -76,7 +76,7 @@ vi.mock("./api", async (importOriginal) => {
 });
 vi.mock("./artifact-open", () => ({
   openMobileArtifact: state.openArtifact,
-  readMobileArtifactFile: state.readArtifact,
+  readMobileDocumentPreview: state.readArtifact,
 }));
 vi.mock("./session", () => ({
   currentSessionGeneration: () => 0,
@@ -333,6 +333,11 @@ vi.mock("../components/message-context-menu", () => ({
   ),
 }));
 vi.mock("../components/select-text-sheet", () => ({ SelectTextSheet: () => null }));
+vi.mock("../components/table-artifact-preview", () => ({
+  TableArtifactPreview: ({ table }: { table: { rows: string[][] } }) => (
+    <span>{table.rows.flat().join(" ")}</span>
+  ),
+}));
 vi.mock("../components/pdf-artifact-preview", () => ({
   PdfArtifactPreview: ({ file }: { file: { uri: string } }) => <span>Preview {file.uri}</span>,
 }));
@@ -366,7 +371,16 @@ beforeEach(() => {
   state.openArtifact.mockClear();
   state.readArtifact
     .mockReset()
-    .mockResolvedValue({ uri: "file:///cache/pdf-1.pdf", text: async () => "Read these notes" });
+    .mockImplementation(async (_target: unknown, _id: string, mimeType: string) => {
+      if (mimeType === "application/pdf")
+        return { kind: "pdf", file: { uri: "file:///cache/pdf-1.pdf" } };
+      if (mimeType === "text/csv")
+        return {
+          kind: "table",
+          table: { rows: [["Fruit"], ["Apple"]], columns: 1, truncated: false },
+        };
+      return { kind: "markdown", text: "Read these notes" };
+    });
   state.router.push.mockReset();
   state.block = {
     kind: "bot_message_sent",
@@ -989,6 +1003,20 @@ it.each(["ios", "android"] as const)(
     }
   },
 );
+
+it("routes a plain-text CSV to the table reader from chat", async () => {
+  state.files = [
+    { kind: "file", artifactId: "csv-1", name: "Fruit.csv", mimeType: "text/plain", size: 100 },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  const file = [...container.querySelectorAll("button")].find((item) =>
+    item.textContent?.includes("Fruit.csv"),
+  );
+  await act(async () => file!.click());
+  expect(state.readArtifact).toHaveBeenCalledWith({ botId: "bot-a" }, "csv-1", "text/csv");
+  expect(container.textContent).toContain("Apple");
+  expect(state.openArtifact).not.toHaveBeenCalled();
+});
 
 it("continues to preview Markdown as text on Android", async () => {
   state.files = [

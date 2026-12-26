@@ -75,6 +75,18 @@ describe("spaceInboxItems", () => {
     expect(inboxNeedsCreateHint(items)).toBe(true);
   });
 
+  it("keeps a rename target for a sole populated default space when authorized", () => {
+    const personal = space({ isDefault: true, canRename: true, bots: [bot] });
+    expect(spaceInboxItems([personal])[0]).toMatchObject({ type: "heading", space: personal });
+    for (const canRename of [false, undefined]) {
+      expect(
+        spaceInboxItems([{ ...personal, canRename }]).some(
+          (item) => item.type === "heading" && item.space,
+        ),
+      ).toBe(false);
+    }
+  });
+
   it("does not ask for a create hint once a space has a bot", () => {
     expect(inboxNeedsCreateHint(spaceInboxItems([space({ isDefault: true, bots: [bot] })]))).toBe(
       false,

@@ -41,6 +41,7 @@ import {
   hasNewThreadWork,
   isPeerReceiptBlocks,
   isRunTerminalEvent,
+  isToolAction,
   leaveThreadWindow,
   messageAttachmentLabels,
   newestPageCards,
@@ -61,6 +62,7 @@ import {
   threadClearCancelledRunIds,
   threadWindowMessages,
   timeSeparatorIds,
+  toolActivityLabels,
   USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
@@ -957,9 +959,8 @@ function Thread({
     jumpScrollTarget.current ?? pinnedAroundRef.current?.messageId ?? threadKey;
   const previewViewport = usePagePreviewViewport(previewScope, previewWindowKey);
   const joinPinnedAfterLayout = useRef<number | null>(null);
-  const [documentPreview, setDocumentPreview] = useState<DocumentArtifactPreviewTarget | null>(
-    null,
-  );
+  const [documentArtifactPreview, setDocumentArtifactPreview] =
+    useState<DocumentArtifactPreviewTarget | null>(null);
   const [dismissedChoiceQuestions, setDismissedChoiceQuestions] = useState<
     ReadonlyMap<string, ReadonlySet<string>>
   >(() => new Map());
@@ -1226,24 +1227,26 @@ function Thread({
     ? snap?.members?.find((member) => member.botId === workStatus?.run.botId)
     : currentBot;
   const workLabel = workStatus
-    ? {
-        queued: t("Queued"),
-        working: t("Working…"),
-        replying: t("Replying…"),
-        model: t("Waiting for the model"),
-        thinking: t("Thinking"),
-        shell: t("Running a command"),
-        read_file: t("Reading a file"),
-        write_file: t("Writing a file"),
-        list_files: t("Listing files"),
-        file: t("Working with a file"),
-        subagent: t("Delegating to a subagent"),
-        history: t("Searching chat history"),
-        web_search: t("Searching the web"),
-        browser: t("Browsing the web"),
-        computer: t("Using the computer"),
-        tool: t("Using a tool"),
-      }[workStatus.kind]
+    ? isToolAction(workStatus.kind)
+      ? t(toolActivityLabels[workStatus.kind])
+      : {
+          queued: t("Queued"),
+          working: t("Working…"),
+          replying: t("Replying…"),
+          model: t("Waiting for the model"),
+          thinking: t("Thinking"),
+          shell: t("Running a command"),
+          read_file: t("Reading a file"),
+          write_file: t("Writing a file"),
+          list_files: t("Listing files"),
+          file: t("Working with a file"),
+          subagent: t("Delegating to a subagent"),
+          history: t("Searching chat history"),
+          web_search: t("Searching the web"),
+          browser: t("Browsing the web"),
+          computer: t("Using the computer"),
+          tool: t("Using a tool"),
+        }[workStatus.kind]
     : undefined;
   const quotaWaits = (snap?.activeRuns ?? (snap?.run ? [snap.run] : [])).flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
@@ -3326,7 +3329,7 @@ function Thread({
     answer: answerMessage,
     openBot,
     openComputer,
-    previewDocument: setDocumentPreview,
+    previewDocumentArtifact: setDocumentArtifactPreview,
     previewImage: ({ messageId, marks, ...target }) => {
       const previewKey = newClientNonce();
       const origin = activeThreadKey.current;
@@ -3393,7 +3396,7 @@ function Thread({
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
       openComputer: (id, name) => rowActionsRef.current.openComputer(id, name),
-      previewDocument: (target) => rowActionsRef.current.previewDocument(target),
+      previewDocumentArtifact: (target) => rowActionsRef.current.previewDocumentArtifact(target),
       previewImage: (target) => rowActionsRef.current.previewImage(target),
       jump: (id) => rowActionsRef.current.jump(id),
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
@@ -4047,12 +4050,16 @@ function Thread({
         </View>
       </Modal>
       <SelectTextSheet text={selectableText} onClose={() => setSelectableText(null)} />
-      {documentPreview && artifactTarget ? (
+      {documentArtifactPreview && artifactTarget ? (
         <DocumentArtifactPreview
-          key={JSON.stringify([threadKey, documentPreview.artifactId, documentPreview.mimeType])}
+          key={JSON.stringify([
+            threadKey,
+            documentArtifactPreview.artifactId,
+            documentArtifactPreview.mimeType,
+          ])}
           threadTarget={artifactTarget}
-          target={documentPreview}
-          onClose={() => setDocumentPreview(null)}
+          target={documentArtifactPreview}
+          onClose={() => setDocumentArtifactPreview(null)}
         />
       ) : null}
       {quoteTarget ? (
