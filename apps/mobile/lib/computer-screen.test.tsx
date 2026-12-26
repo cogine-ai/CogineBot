@@ -171,6 +171,9 @@ vi.mock("../components/computer-maintenance-actions", () => ({
   ComputerMaintenanceActions: () => null,
 }));
 
+vi.mock("../components/computer-terminal", () => ({
+  ComputerTerminal: ({ botId }: { botId: string }) => <div data-terminal="">{botId}</div>,
+}));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
 vi.mock("../components/computer-storage", () => ({ ComputerStorageRow: () => null }));
 
@@ -392,6 +395,53 @@ describe("computer screen", () => {
     await act(async () => retry.click());
     expect(view.textContent).toContain("Teach a task");
   });
+
+  it("only opens a terminal on an explicit tap in a controlled desktop and closes it with the window", async () => {
+    respond({
+      ...botWorking,
+      controlHolder: "user",
+      controlBotId: "bot-1",
+      terminalAvailable: true,
+    });
+    const view = await render();
+    const toggle = (label: string) =>
+      view.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    expect(toggle("Terminal")).toBeNull();
+    await act(async () => preview(view).click());
+    await settle();
+    expect(toggle("Terminal")).toBeTruthy();
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => toggle("Terminal")?.click());
+    expect(view.querySelector("[data-terminal]")?.textContent).toBe("bot-1");
+    expect(view.querySelector("section iframe")).toBeNull();
+    expect(view.querySelectorAll("[data-keyboard-bar]")).toHaveLength(0);
+    await act(async () => toggle("Show desktop")?.click());
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => toggle("Terminal")?.click());
+    await act(async () => toggle("Close computer")?.click());
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => preview(view).click());
+    await settle();
+    expect(toggle("Terminal")).toBeTruthy();
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    expect(calls("computer/takeover")).toEqual([]);
+  });
+
+  it.each([
+    { ...botWorking, terminalAvailable: true },
+    { ...botWorking, terminalAvailable: true, controlHolder: "user", controlBotId: "other" },
+    { ...botWorking, terminalAvailable: false, controlHolder: "user", controlBotId: "bot-1" },
+  ] as ComputerStatus[])(
+    "keeps the shell unavailable without support and current control",
+    async (status) => {
+      respond(status);
+      const view = await render();
+      await act(async () => preview(view).click());
+      await settle();
+      expect(view.querySelector('[aria-label="Terminal"]')).toBeNull();
+      expect(view.querySelector("[data-terminal]")).toBeNull();
+    },
+  );
 
   it("keeps desktop hosts outside the recording flow", async () => {
     respond({ ...botWorking, kind: "desktop" });

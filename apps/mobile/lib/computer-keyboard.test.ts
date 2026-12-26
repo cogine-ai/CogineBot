@@ -16,8 +16,8 @@ import {
 
 describe("computer keyboard edits", () => {
   it("translates inserted and deleted text", () => {
-    expect(computerKeyboardChanges("___", "___a", 4)).toEqual({ backspaces: 0, text: "a" });
-    expect(computerKeyboardChanges("___a", "___", 3)).toEqual({ backspaces: 1, text: "" });
+    expect(computerKeyboardChanges("___", "___a")).toEqual({ backspaces: 0, text: "a" });
+    expect(computerKeyboardChanges("___a", "___")).toEqual({ backspaces: 1, text: "" });
   });
 
   it("turns a return into an Enter command and keeps the shadow buffer stocked", () => {

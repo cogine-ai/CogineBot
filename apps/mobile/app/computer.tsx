@@ -26,6 +26,7 @@ import { ComputerMaintenanceActions } from "../components/computer-maintenance-a
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { ComputerSavedFiles } from "../components/computer-saved-files";
 import { ComputerStorageRow } from "../components/computer-storage";
+import { ComputerTerminal } from "../components/computer-terminal";
 import { GlassIconButton } from "../components/glass-icon-button";
 import { NativeActionButton } from "../components/native-action-button";
 import {
@@ -159,7 +160,24 @@ export default function Computer() {
     !teaching.busy &&
     (!teachable || teaching.checked || !!teaching.error);
   const recordingReady = recording && hasControl && !teaching.busy && !teaching.error;
+  const [terminalTarget, setTerminalTarget] = useState<string | null>(null);
+  const terminalAvailable = Boolean(
+    botId &&
+      computer?.botId === botId &&
+      computer.state === "running" &&
+      computer.terminalAvailable &&
+      viewVisible &&
+      computerOpen &&
+      directControl &&
+      !booting &&
+      !switching,
+  );
+  const terminalOpen = terminalAvailable && terminalTarget === targetKey;
+  useLayoutEffect(() => {
+    if (!terminalAvailable) setTerminalTarget(null);
+  }, [terminalAvailable]);
   const screenVisible =
+    !terminalOpen &&
     viewVisible &&
     computerOpen &&
     computer?.state === "running" &&
@@ -173,7 +191,7 @@ export default function Computer() {
   heldScreenUrl.current = loadedScreenUrl;
   // The gate follows the page the WebView actually loaded. A capability refresh that
   // does not reload that page must not open a session the bridge will never acknowledge.
-  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${directControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
+  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${terminalOpen}:${directControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
   if (keyboardGate.current.key !== keyboardSurfaceKey) {
     keyboardGate.current = {
       key: keyboardSurfaceKey,
@@ -184,7 +202,7 @@ export default function Computer() {
   const keyboardSession = String(keyboardGate.current.session);
 
   useEffect(() => {
-    if (!viewVisible || !computerOpen || !directControl || !loadedScreenUrl) return;
+    if (terminalOpen || !viewVisible || !computerOpen || !directControl || !loadedScreenUrl) return;
     const gate = keyboardGate.current;
     if (gate.bridge.isReady()) return;
     const webView = screenWebViewRef.current;
@@ -197,6 +215,7 @@ export default function Computer() {
     loadedScreenUrl,
     embeddedScreenUrl,
     keyboardSession,
+    terminalOpen,
   ]);
 
   function injectKeyboardCommands(commands: ComputerKeyboardCommand[]) {
@@ -809,10 +828,19 @@ export default function Computer() {
                         fontWeight: "500",
                       }}
                     >
-                      {label}
+                      {terminalOpen ? t("Terminal") : label}
                     </Text>
                   )}
-                  {directControl ? (
+                  {terminalAvailable ? (
+                    <GlassIconButton
+                      accessibilityLabel={terminalOpen ? t("Show desktop") : t("Terminal")}
+                      ios={terminalOpen ? "desktopcomputer" : "terminal"}
+                      android={terminalOpen ? "desktop-outline" : "terminal-outline"}
+                      size={36}
+                      iconSize={18}
+                      onPress={() => setTerminalTarget(terminalOpen ? null : targetKey)}
+                    />
+                  ) : directControl ? (
                     <View
                       style={{
                         borderRadius: 999,
@@ -882,7 +910,9 @@ export default function Computer() {
                 />
               ) : null}
               <View style={{ flex: 1, backgroundColor: tokens.card }}>
-                {viewVisible && loadedScreenUrl ? (
+                {terminalOpen && botId ? (
+                  <ComputerTerminal key={targetKey} botId={botId} />
+                ) : viewVisible && loadedScreenUrl ? (
                   <ScreenWebView
                     key={screenRecovery.generation}
                     url={loadedScreenUrl}
@@ -939,7 +969,7 @@ export default function Computer() {
                     }}
                   />
                 )
-              ) : directControl ? (
+              ) : directControl && !terminalOpen ? (
                 <ComputerKeyboardBar
                   onCommand={(command) => {
                     if (

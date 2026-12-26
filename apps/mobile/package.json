@@ -26,6 +26,8 @@
     "@rakazo/ui-tokens": "workspace:*",
     "@react-native-vector-icons/ionicons": "13.1.4",
     "@react-native-vector-icons/material-design-icons": "13.1.4",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "expo": "57.0.28",
     "expo-application": "57.0.3",
     "expo-audio": "57.0.5",
