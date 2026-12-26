@@ -183,6 +183,31 @@ describe("private reply snapshots", () => {
     expect(checkPageSource(leadingTable.source)).toMatchObject({ ok: true });
   });
 
+  it("preserves task completion states in fallback lists with nested items or mixed bullets", () => {
+    const { source } = buildReplyPage(
+      visible({
+        kind: "text",
+        text: [
+          "# Checklist",
+          "",
+          "- [x] Ship compiler",
+          "  - Verify tables",
+          "- [ ] Add follow-up",
+          "  ```ts",
+          "  const done = false;",
+          "  ```",
+          "- Plain note",
+        ].join("\n"),
+      }),
+    );
+    expect(source).toContain("<Checkbox value={true} />");
+    expect(source).toContain("<Checkbox value={false} />");
+    expect(source).toContain("Ship compiler");
+    expect(source).toContain("Verify tables");
+    expect(source).toContain("Plain note");
+    expect(checkPageSource(source)).toMatchObject({ ok: true });
+  });
+
   it("enforces static Page media and link safety boundaries", () => {
     const pngData = "data:image/png;base64,iVBORw0KGgo=";
     const svgData = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";

@@ -17,7 +17,7 @@ import {
   TextLink,
   Toggle,
 } from "./controls.js";
-import { Segmented } from "./data.js";
+import { Segmented, Table } from "./data.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -255,5 +255,44 @@ describe("controls", () => {
     const buttons = host.querySelectorAll("button");
     expect(buttons).toHaveLength(200);
     expect(q('[aria-pressed="true"]')!.textContent).toBe("o240");
+  });
+
+  it("filters and sorts rich React fragment cells by their visible text", () => {
+    const rows = [
+      [
+        <>
+          {"Project "}
+          <strong>{"Alpha"}</strong>
+        </>,
+        "10",
+      ],
+      [
+        <>
+          {"Project "}
+          <em>{"Zeta"}</em>
+        </>,
+        "20",
+      ],
+      ...Array.from({ length: 14 }, (_, index) => [`Item ${index + 1}`, String(index + 1)]),
+    ];
+    render(<Table columns={["Name", "Score"]} rows={rows} sortable />);
+    const filter = q<HTMLInputElement>(".rk-table-filter")!;
+    expect(filter).not.toBeNull();
+    const setFilter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setFilter.call(filter, "alpha");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(q("tbody tr")!.textContent).toContain("Project Alpha");
+    act(() => {
+      setFilter.call(filter, "project");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Alpha");
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Zeta");
   });
 });

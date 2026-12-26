@@ -302,16 +302,21 @@ const LONG_TABLE = 15;
 /** Rows drawn at first; the rest arrive with "Show more" so huge tables stay quick. */
 const PAGE_ROWS = 200;
 
+function nodeText(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  if (isValidElement(node)) {
+    return nodeText((node.props as { children?: unknown }).children);
+  }
+  return "";
+}
+
 function cellText(cell: TableCell): string {
   if (typeof cell === "string" || typeof cell === "number") return String(cell);
   if (cell && typeof cell === "object" && !isValidElement(cell) && "text" in cell) {
     return cellText(cell.text as TableCell);
   }
-  if (isValidElement(cell)) {
-    const children = (cell.props as { children?: unknown }).children;
-    return typeof children === "string" || typeof children === "number" ? String(children) : "";
-  }
-  return "";
+  return nodeText(cell);
 }
 
 /** "$1,200", "-4.5%" and "12k" sort as the numbers they show. */

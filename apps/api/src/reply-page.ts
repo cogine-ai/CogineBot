@@ -474,7 +474,11 @@ function compileList(
       const children = item.children
         .map((child) => compileNestedBlock(child, definitions, depth + 1))
         .filter((piece): piece is string => Boolean(piece));
-      return children.length ? `<li>${children.join("")}</li>` : "";
+      if (!children.length) return "";
+      if (typeof item.checked === "boolean") {
+        return `<li style={{listStyle:"none"}}><div style={{display:"flex",alignItems:"flex-start",gap:"0.5rem"}}><Checkbox value={${item.checked ? "true" : "false"}} /><div style={{minWidth:0,flex:1,display:"flex",flexDirection:"column",gap:"0.5rem"}}>${children.join("")}</div></div></li>`;
+      }
+      return `<li>${children.join("")}</li>`;
     })
     .filter(Boolean);
   return items.length
