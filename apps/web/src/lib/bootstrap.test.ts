@@ -4,6 +4,10 @@ import { ORPCError } from "@orpc/client";
 import type { AppBootstrap } from "@rakazo/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+const rpcState = vi.hoisted(() => ({
+  spaceId: null as string | null,
+  selectionGeneration: 0,
+}));
 const bootstrapRequest = vi.hoisted(() =>
   vi.fn<
     (
@@ -12,12 +16,18 @@ const bootstrapRequest = vi.hoisted(() =>
     ) => Promise<AppBootstrap>
   >(),
 );
-vi.mock("./rpc", () => ({ rpc: { bootstrap: bootstrapRequest } }));
+vi.mock("./rpc", () => ({
+  rpc: { bootstrap: bootstrapRequest },
+  selectedSpaceId: () => rpcState.spaceId,
+  currentSpaceSelectionGeneration: () => rpcState.selectionGeneration,
+}));
 vi.mock("./performance", () => ({ markOnce: () => {} }));
 
 beforeEach(() => {
   vi.resetModules();
   bootstrapRequest.mockReset();
+  rpcState.spaceId = null;
+  rpcState.selectionGeneration = 0;
   window.history.replaceState({}, "", "/app/board");
 });
 
@@ -222,4 +232,21 @@ it("primes and consumes a group deep-link target", async () => {
     groupId: "group c",
     includeRunActivity: true,
   });
+});
+
+it("discards a primed bootstrap when the selected Space changed before consumption", async () => {
+  window.history.replaceState({}, "", "/app/bot-b");
+  rpcState.spaceId = "space-a";
+  rpcState.selectionGeneration = 1;
+  bootstrapRequest.mockResolvedValueOnce(bootstrapWithCapability(true));
+  const bootstrap = await import("./bootstrap");
+  expect(bootstrapRequest).toHaveBeenCalledOnce();
+
+  rpcState.spaceId = "space-c";
+  rpcState.selectionGeneration = 2;
+  bootstrapRequest.mockResolvedValueOnce(bootstrapWithCapability(false));
+  await expect(bootstrap.takeInitialBootstrap("bot-b")).resolves.toEqual(
+    bootstrapWithCapability(false),
+  );
+  expect(bootstrapRequest).toHaveBeenCalledTimes(2);
 });

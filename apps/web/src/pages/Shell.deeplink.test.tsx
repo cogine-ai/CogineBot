@@ -413,3 +413,134 @@ it("remembers the resolved Space implicitly when no Space was previously selecte
   expect(boundary.rememberImplicitRpcSpace).toHaveBeenCalledWith("space-b", 0, 0);
   expect(routerPath).toBe("/app/bot-b");
 });
+
+it("retries changed navigation before adopting an implicit Space", async () => {
+  boundary.space = null;
+  let resolveFirst!: (value: AppBootstrap) => void;
+  boundary.bootstrap.mockImplementationOnce(
+    () =>
+      new Promise<AppBootstrap>((resolve) => {
+        resolveFirst = resolve;
+      }),
+  );
+  const chiefA = bot("chief-a", "space-a", "Chief A");
+  const botB = bot("bot-b", "space-b", "Bot B");
+  boundary.bootstrap.mockResolvedValueOnce(
+    makeBootstrap("space-a", [chiefA], [], snapshot("chief-a")),
+  );
+
+  await mountAt("/app/bot-b");
+  await act(async () => {
+    navigate("/app/chief-a");
+  });
+  await act(async () => {
+    resolveFirst(makeBootstrap("space-b", [botB], [], snapshot("bot-b")));
+  });
+  await flush();
+
+  expect(boundary.rememberImplicitRpcSpace).not.toHaveBeenCalledWith("space-b", 0, 0);
+  expect(boundary.rememberImplicitRpcSpace).toHaveBeenCalledWith("space-a", 0, 0);
+  expect(routerPath).toBe("/app/chief-a");
+  expect(boundary.bootstrap).toHaveBeenNthCalledWith(2, "chief-a", undefined);
+});
+
+it("switches cleanly once for a targeted new-chat link in another Space", async () => {
+  const botB = bot("bot-b", "space-b", "Bot B");
+  boundary.bootstrap.mockResolvedValueOnce(makeBootstrap("space-b", [botB], [], snapshot("bot-b")));
+
+  await mountAt("/app/bot-b?new-chat=1");
+  await flush();
+
+  expect(boundary.bootstrap).toHaveBeenCalledTimes(1);
+  expect(boundary.selectSpace).toHaveBeenCalledWith("space-b");
+  expect(boundary.space).toBe("space-b");
+  expect(routerPath).toBe("/app/bot-b");
+  expect(routerSearch).toBe("?new-chat=1");
+});
+
+it("refreshes voice status for the switched Space and ignores stale Space A responses", async () => {
+  const botB = bot("bot-b", "space-b", "Bot B");
+  let resolveSpaceA!: (value: unknown) => void;
+  let voiceCalls = 0;
+  const baseImpl = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(
+    async (path: string, input?: { botId?: string; groupId?: string }) => {
+      if (path === "voice.status") {
+        voiceCalls += 1;
+        if (voiceCalls === 1) {
+          return new Promise((resolve) => {
+            resolveSpaceA = resolve;
+          });
+        }
+        return { configured: true, ready: true, transcribe: true, speak: true };
+      }
+      return baseImpl(path, input);
+    },
+  );
+  boundary.bootstrap.mockResolvedValueOnce(makeBootstrap("space-b", [botB], [], snapshot("bot-b")));
+
+  await mountAt("/app/bot-b");
+  await flush();
+  await act(async () => {
+    resolveSpaceA({ configured: false, ready: false, transcribe: false, speak: false });
+  });
+  await flush();
+
+  expect(boundary.selectSpace).toHaveBeenCalledWith("space-b");
+  expect(voiceCalls).toBeGreaterThanOrEqual(2);
+});
+
+it("invalidates a late fallback Space A roster and archived response after implicit Space B handoff", async () => {
+  boundary.space = null;
+  const chiefA = bot("chief-a", "space-a", "Chief A");
+  const botB = bot("bot-b", "space-b", "Bot B");
+  let resolveFallbackList!: (value: unknown) => void;
+  let resolveFallbackArchived!: (value: unknown) => void;
+  const baseImpl = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(
+    async (path: string, input?: { botId?: string; groupId?: string }) => {
+      if (path === "spaces.list") {
+        return new Promise((resolve) => {
+          resolveFallbackList = resolve;
+        });
+      }
+      if (path === "bots.listArchived") {
+        return new Promise((resolve) => {
+          resolveFallbackArchived = resolve;
+        });
+      }
+      return baseImpl(path, input);
+    },
+  );
+  boundary.bootstrap
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(makeBootstrap("space-b", [botB], [], snapshot("bot-b")));
+
+  await mountAt("/app/bot-b");
+  await flush();
+  await act(async () => {
+    Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.includes("Retry"))
+      ?.click();
+  });
+  await flush();
+  expect(boundary.bootstrap).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    resolveFallbackList({
+      current: {
+        id: "space-a",
+        name: "Space A",
+        bots: [chiefA],
+        groups: [],
+        externalConversations: [],
+        botSections: [],
+      },
+      spaces: [],
+    });
+    resolveFallbackArchived([{ ...chiefA, id: "archived-a", name: "Archived A" }]);
+  });
+  await flush();
+
+  expect(routerPath).toBe("/app/bot-b");
+  expect(container.textContent).not.toContain("Archived A");
+});

@@ -582,49 +582,65 @@ export function createRouter(deps: RouterDeps) {
       ),
     },
     bootstrap: authed.bootstrap.handler(async ({ context, input }) => {
-      const actor = await resolveBootstrapActor(deps.prisma, context.actor, input);
-      return runAsTenant(actor, async () => {
-        const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
-          meDto(deps, actor),
-          spaceNavigationDto(deps, actor, repos, groupRepos),
-          repos.listBots(actor, { archived: true }),
-          groupRepos.listGroups(actor, { archived: true }),
-        ]);
-        const { bots, groups, botSections } = navigation.current;
-        const active = input.groupId
-          ? undefined
-          : (bots.find((bot) => bot.id === input.botId) ?? bots[0]);
-        const [thread, routines] = active
-          ? await Promise.all([
-              resolveChatTarget(
-                deps.prisma,
-                actor,
-                { botId: active.id },
-                { openMember: "any" },
-              ).then((target) =>
-                threadSnapshot(deps, target, { includeRunActivity: input.includeRunActivity }),
-              ),
-              active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
-            ])
-          : [null, []];
-        if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
-          active.threadId = thread.threadId;
-          active.chatAccess.grant = thread.memberGrant;
-        }
-        return {
-          me,
-          bots,
-          groups,
-          botSections,
-          archivedBots,
-          archivedGroups,
-          thread: thread
-            ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
-            : null,
-          routines,
-          spaces: navigation.spaces,
-        };
-      });
+      const loadBootstrap = (targetActor: Actor, allowFallback: boolean) =>
+        runAsTenant(targetActor, async () => {
+          const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
+            meDto(deps, targetActor),
+            spaceNavigationDto(deps, targetActor, repos, groupRepos),
+            repos.listBots(targetActor, { archived: true }),
+            groupRepos.listGroups(targetActor, { archived: true }),
+          ]);
+          const { bots, groups, botSections } = navigation.current;
+          // If the resolved target vanished between discovery and roster read, fall back
+          // to the caller's original Space instead of opening a substitute chat there.
+          if (
+            !allowFallback &&
+            (input.groupId
+              ? !groups.some((group) => group.id === input.groupId)
+              : !bots.some((bot) => bot.id === input.botId))
+          ) {
+            return null;
+          }
+          const active = input.groupId
+            ? undefined
+            : (bots.find((bot) => bot.id === input.botId) ?? bots[0]);
+          const [thread, routines] = active
+            ? await Promise.all([
+                resolveChatTarget(
+                  deps.prisma,
+                  targetActor,
+                  { botId: active.id },
+                  { openMember: "any" },
+                ).then((target) =>
+                  threadSnapshot(deps, target, { includeRunActivity: input.includeRunActivity }),
+                ),
+                active.chatAccess?.kind === "member"
+                  ? []
+                  : listRoutinesDto(deps, targetActor, active.id),
+              ])
+            : [null, []];
+          if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
+            active.threadId = thread.threadId;
+            active.chatAccess.grant = thread.memberGrant;
+          }
+          return {
+            me,
+            bots,
+            groups,
+            botSections,
+            archivedBots,
+            archivedGroups,
+            thread: thread
+              ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
+              : null,
+            routines,
+            spaces: navigation.spaces,
+          };
+        });
+      const resolvedActor = await resolveBootstrapActor(deps.prisma, context.actor, input);
+      const switched = resolvedActor.spaceId !== context.actor.spaceId;
+      const result = await loadBootstrap(resolvedActor, !switched);
+      return result ?? (await loadBootstrap(context.actor, true))!;
     }),
     deployment: {
       get: authed.deployment.get.handler(async ({ context }) => {
