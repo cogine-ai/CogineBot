@@ -22,6 +22,8 @@ const testFileUrl = import.meta.url;
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   pickAvatar: vi.fn(),
+  share: vi.fn(),
+  alert: vi.fn(),
   back: vi.fn(),
   replace: vi.fn(),
   push: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
+vi.mock("./document-export", () => ({ shareDocument: mocks.share }));
 vi.mock("./space-settings", () => ({
   useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
 }));
@@ -116,6 +119,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    Alert: { alert: mocks.alert },
     useWindowDimensions: () => ({ fontScale: 1 }),
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
@@ -362,6 +366,97 @@ describe("native profile fields", () => {
   const avatarValue = () =>
     container.querySelector("[data-profile-avatar]")?.getAttribute("data-profile-avatar");
   const photo = "data:image/webp;base64,AQ==";
+
+  const savedSettings = {
+    version: 1,
+    exportedAt: "2026-01-01T00:00:00Z",
+    bot: {
+      name: "Research Bot",
+      title: "Lab",
+      description: "Notes",
+      instructions: acceptedInstructions,
+    },
+  };
+
+  it("exports only the server's saved fields on demand without saving the visible draft", async () => {
+    const request = deferred<unknown>();
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "export/botSettings") return request.promise;
+      return [];
+    });
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(container.textContent).not.toContain("Export saved settings");
+    await change(field("Instructions"), "An unsaved draft");
+    await submit("Advanced");
+    const action = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Export saved settings",
+    )!;
+    await act(async () => {
+      action.click();
+      action.click();
+    });
+    expect(mocks.rpc.mock.calls.filter(([method]) => method === "export/botSettings")).toEqual([
+      ["export/botSettings", { botId: acceptedBot.id }],
+    ]);
+    expect(mocks.share).not.toHaveBeenCalled();
+    await act(async () =>
+      request.resolve({
+        ...savedSettings,
+        bot: { ...savedSettings.bot, computer: "excluded" },
+        history: ["excluded"],
+        memory: ["excluded"],
+      }),
+    );
+    expect(mocks.share).toHaveBeenCalledExactlyOnceWith(
+      "research-bot-export.json",
+      JSON.stringify(savedSettings, null, 2),
+      "application/json",
+      expect.any(Function),
+    );
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    expect(field("Instructions").value).toBe("An unsaved draft");
+  });
+
+  it.each(["change space", "reopen", "invalid"])(
+    "drops a settings export after %s",
+    async (mode) => {
+      const request = deferred<unknown>();
+      mocks.rpc.mockImplementation(async (method: string) => {
+        if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+        if (method === "export/botSettings") return request.promise;
+        return [];
+      });
+      await act(async () => root.render(<BotSettingsScreen />));
+      await submit("Advanced");
+      await submit("Export saved settings");
+      if (mode === "change space") {
+        await act(async () => {
+          mocks.scope = { ...mocks.scope, spaceGeneration: mocks.scope.spaceGeneration + 2 };
+          for (const listener of mocks.listeners) listener();
+        });
+      }
+      if (mode === "reopen") {
+        await act(async () => root.render(null));
+        await act(async () => root.render(<BotSettingsScreen />));
+      }
+      await act(async () => request.resolve(mode === "invalid" ? { version: 42 } : savedSettings));
+      expect(mocks.share).not.toHaveBeenCalled();
+      expect(mocks.alert).toHaveBeenCalledTimes(mode === "invalid" ? 1 : 0);
+      if (mode === "invalid") expect(container.textContent).toContain("Export saved settings");
+    },
+  );
+
+  it("does not expose settings export for a member bot", async () => {
+    mocks.rpc.mockImplementation(async (method: string) =>
+      method === "bots/get"
+        ? { ...acceptedBot, spaceId: "studio", chatAccess: { kind: "member" } }
+        : [],
+    );
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(mocks.back).toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Export saved settings");
+  });
 
   it("opens tools and credentials with the loaded Bot and Space without saving the profile", async () => {
     mocks.rpc.mockImplementation(async (method: string) =>

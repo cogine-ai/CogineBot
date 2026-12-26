@@ -172,6 +172,8 @@ export const KO_MESSAGES: Record<string, string> = {
     "공유 채팅이 켜져 있으면 새 구성원이 봇 메모리와 파일을 포함한 공유 기록을 볼 수 있습니다.",
   "New members can see bot memory.": "새 구성원이 봇 메모리를 볼 수 있습니다.",
   "Export Markdown": "Markdown 내보내기",
+  "Export saved settings": "저장된 설정 내보내기",
+  "Could not export settings": "설정을 내보낼 수 없습니다",
   "Could not export memory": "메모리를 내보낼 수 없습니다",
   "Could not load memory": "메모리를 불러올 수 없습니다",
   "Memory changed elsewhere. Copy your draft before reloading.":

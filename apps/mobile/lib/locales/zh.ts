@@ -164,6 +164,8 @@ export const ZH_MESSAGES: Record<string, string> = {
     "新成员可以查看 Bot 记忆。开启共享聊天后，他们还可以查看共享聊天记录和文件。",
   "New members can see bot memory.": "新成员可以查看 Bot 记忆。",
   "Export Markdown": "导出 Markdown",
+  "Export saved settings": "导出已保存的设置",
+  "Could not export settings": "无法导出设置",
   "Could not export memory": "无法导出记忆",
   "Could not load memory": "无法加载记忆",
   "Memory changed elsewhere. Copy your draft before reloading.":

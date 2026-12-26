@@ -171,6 +171,8 @@ export const TR_MESSAGES: Record<string, string> = {
     "Paylaşılan sohbet etkinken yeni üyeler bot belleğini ve dosyalar dahil paylaşılan geçmişi görebilir.",
   "New members can see bot memory.": "Yeni üyeler bot belleğini görebilir.",
   "Export Markdown": "Markdown dışa aktar",
+  "Export saved settings": "Kayıtlı ayarları dışa aktar",
+  "Could not export settings": "Ayarlar dışa aktarılamadı",
   "Could not export memory": "Bellek dışa aktarılamadı",
   "Could not load memory": "Bellek yüklenemedi",
   "Memory changed elsewhere. Copy your draft before reloading.":

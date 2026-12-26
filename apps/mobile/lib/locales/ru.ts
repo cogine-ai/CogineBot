@@ -168,6 +168,8 @@ export const RU_MESSAGES: Record<string, string> = {
     "Новым участникам доступна память бота. Когда включён общий чат, они также видят его историю и файлы.",
   "New members can see bot memory.": "Новым участникам доступна память бота.",
   "Export Markdown": "Экспортировать в Markdown",
+  "Export saved settings": "Экспортировать сохранённые настройки",
+  "Could not export settings": "Не удалось экспортировать настройки",
   "Could not export memory": "Не удалось экспортировать память",
   "Could not load memory": "Не удалось загрузить память",
   "Memory changed elsewhere. Copy your draft before reloading.":

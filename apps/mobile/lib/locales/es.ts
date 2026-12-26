@@ -175,6 +175,8 @@ export const ES_MESSAGES: Record<string, string> = {
     "Con el chat compartido activo, los nuevos miembros pueden ver la memoria del bot y el historial compartido, incluidos los archivos.",
   "New members can see bot memory.": "Los nuevos miembros pueden ver la memoria del bot.",
   "Export Markdown": "Exportar Markdown",
+  "Export saved settings": "Exportar ajustes guardados",
+  "Could not export settings": "No se pudieron exportar los ajustes",
   "Could not export memory": "No se pudo exportar la memoria",
   "Could not load memory": "No se pudo cargar la memoria",
   "Memory changed elsewhere. Copy your draft before reloading.":
