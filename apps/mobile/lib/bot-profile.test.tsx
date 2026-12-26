@@ -531,6 +531,16 @@ it("loads archived identity with exact ID and keeps mutating destinations disabl
   expect(state.register).not.toHaveBeenCalled();
 });
 
+it("opens the bot's computer activity without starting a desktop", async () => {
+  await render();
+  await act(async () => button("Computer activity").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/computer-activity",
+    params: { botId: "bot-1" },
+  });
+  expect(state.rpc.mock.calls.some(([proc]) => proc === "computer/boot")).toBe(false);
+});
+
 it("opens shared skills for the bot's Space", async () => {
   await render();
   await act(async () => button("Shared skills").click());

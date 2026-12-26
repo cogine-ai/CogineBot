@@ -422,6 +422,10 @@ export const ComputerCommandSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
 });
 export type ComputerCommand = z.infer<typeof ComputerCommandSchema>;
+export const ComputerCommandHistorySchema = z.array(
+  ComputerCommandSchema.extend({ createdAt: z.string() }),
+);
+export type ComputerCommandHistory = z.infer<typeof ComputerCommandHistorySchema>;
 
 /**
  * Collapse running/done events into one entry per command, in start order. A finished

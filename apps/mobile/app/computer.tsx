@@ -28,6 +28,7 @@ import { ComputerSavedFiles } from "../components/computer-saved-files";
 import { ComputerStorageRow } from "../components/computer-storage";
 import { GlassIconButton } from "../components/glass-icon-button";
 import { NativeActionButton } from "../components/native-action-button";
+import { SettingsRow } from "../components/settings-group";
 import {
   ProtectedTeachingInput,
   RecordingLabel,
@@ -714,6 +715,17 @@ export default function Computer() {
           value={computer?.mode}
           disabled={!viewVisible || switching || powerUnavailable || !!recording || teaching.busy}
           onChange={(mode) => void setComputerMode(mode)}
+        />
+      ) : null}
+      {!composing && !recording && botId && viewVisible ? (
+        <SettingsRow
+          accessibilityRole="button"
+          title={t("Computer activity")}
+          chevron="right"
+          onPress={() => {
+            if (refreshController.isActive())
+              router.push({ pathname: "/computer-activity", params: { botId } });
+          }}
         />
       ) : null}
       {!composing && botId && viewVisible ? <ComputerStorageRow botId={botId} /> : null}
