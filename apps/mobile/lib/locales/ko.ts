@@ -1130,6 +1130,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Delete group": "그룹 삭제",
   "Delete memories too": "기억도 함께 삭제",
   "Delete space": "스페이스 삭제",
+  "Rename space": "스페이스 이름 변경",
+  "Could not rename space": "스페이스 이름을 변경할 수 없습니다",
   "Delete {name}?": "{name}을(를) 삭제할까요?",
   "Delete this group? Bots and their solo threads are kept.":
     "이 그룹을 삭제할까요? 봇과 개별 대화는 유지됩니다.",

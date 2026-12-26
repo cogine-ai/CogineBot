@@ -31,10 +31,10 @@ import { BotAvatar } from "../components/bot-avatar";
 import { GroupAvatar } from "../components/group-avatar";
 import { HomeErrorState } from "../components/home-error-state";
 import { InboxContextMenu } from "../components/inbox-context-menu";
+import { InboxNamePrompt } from "../components/inbox-name-prompt";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
-import { SectionNamePrompt } from "../components/section-name-prompt";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkingIndicator } from "../components/WorkingIndicator";
 import { adoptDeviceTimezone } from "../lib/account-timezone";
@@ -72,7 +72,9 @@ import {
   chatOrganizationActions,
   reconcileInboxOrganization,
   reorderedSectionIds,
+  sectionNameValidationError,
   sectionOrganizationActions,
+  spaceNameValidationError,
 } from "../lib/inbox-organization";
 import { retainInboxValue } from "../lib/inbox-retention";
 import type { InboxSpace, InboxSpaceItem } from "../lib/inbox-spaces";
@@ -118,6 +120,7 @@ import { readPendingCount } from "../lib/workbench";
 const FALLBACK_COLOR = botColors[3];
 
 type InboxItem = InboxSpaceItem;
+type SpaceRename = { owner: MobileScope; id: string; name: string };
 type SectionPrompt = {
   scope: string;
   spaceId: string;
@@ -159,6 +162,7 @@ function Home() {
   const [ready, setReady] = useState(false);
   const [hasSession, setHasSession] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [spaceRename, setSpaceRename] = useState<SpaceRename | null>(null);
   const [sectionPrompt, setSectionPrompt] = useState<SectionPrompt | null>(null);
   const [deletedSection, setDeletedSection] = useState<{
     scope: string;
@@ -243,6 +247,7 @@ function Home() {
   const [collapsedSidebarSections, setCollapsedSidebarSections] = useState(() => new Set<string>());
   useEffect(() => {
     setSectionPrompt(null);
+    setSpaceRename(null);
     setDeletedSection(null);
     setOrganizationNotice(null);
   }, [organizationScope]);
@@ -813,6 +818,9 @@ function Home() {
         ...verified.rawInbox,
         current: {
           ...verified.rawInbox.current,
+          ...(change.type === "spaceName" && change.spaceId === verified.rawInbox.current.id
+            ? { name: change.name }
+            : {}),
           bots: next.bots,
           groups: next.groups,
           botSections: next.botSections,
@@ -851,6 +859,7 @@ function Home() {
       spaceId: string,
       request: () => Promise<T>,
       confirmed: (result: T) => void | Promise<void>,
+      failure = t("Could not update chat"),
     ) => {
       const owner = captureMobileScope();
       const current = () =>
@@ -868,7 +877,7 @@ function Home() {
         spaceActionRef.current.recoveryId ||
         !current()
       )
-        throw new Error(t("Could not update chat"));
+        throw new Error(failure);
       organizationBusyRef.current = true;
       inboxRequestId.current += 1;
       setOrganizationBusy(true);
@@ -1185,6 +1194,33 @@ function Home() {
     ],
   );
 
+  const renameInboxSpace = useCallback(
+    async (target: SpaceRename, name: string) => {
+      if (!me || !organizationScope || !isMobileScopeCurrent(target.owner)) return;
+      if (name === target.name.trim()) return;
+      const previous = verifiedInbox.current?.rawInbox.spaces.find(
+        (space) => space.id === target.id,
+      );
+      if (previous?.canRename !== true || previous.name !== target.name)
+        throw new Error(t("Settings changed. Review them before trying again."));
+
+      // Keep the selected space as the session guard even when editing another heading.
+      const failure = t("Could not rename space");
+      await saveOrganization(
+        organizationScope,
+        me.spaceId,
+        () => rpc<Pick<MobileSpace, "id" | "name">>("spaces/rename", { spaceId: target.id, name }),
+        (saved) => {
+          if (saved?.id !== target.id || typeof saved.name !== "string" || !saved.name.trim())
+            throw new Error(failure);
+          applyOrganization({ type: "spaceName", spaceId: saved.id, name: saved.name });
+        },
+        failure,
+      );
+    },
+    [applyOrganization, me, organizationScope, saveOrganization, t],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: InboxItem }) => {
       const owner = captureMobileScope();
@@ -1194,6 +1230,9 @@ function Home() {
             enabled={!spaceBusy && !spaceRecoveryId && !organizationBusy}
             actions={[
               { id: "settings", title: t("Settings"), image: "gearshape" },
+              ...(item.space.canRename === true
+                ? [{ id: "rename", title: t("Rename space"), image: "pencil" as const }]
+                : []),
               ...(canDeleteInboxSpace(item.space)
                 ? [
                     {
@@ -1222,6 +1261,8 @@ function Home() {
                   pathname: "/space-settings",
                   params: { spaceId: item.space.id, name: item.title },
                 });
+              else if (action === "rename" && item.space.canRename === true)
+                setSpaceRename({ owner, id: item.space.id, name: item.space.name });
               else if (action === "delete" && canDeleteInboxSpace(item.space))
                 confirmDeleteSpace(item.space);
             }}
@@ -1544,8 +1585,21 @@ function Home() {
           />
         </View>
       ) : null}
+      {spaceRename ? (
+        <InboxNamePrompt
+          key={spaceRename.id}
+          title={t("Rename space")}
+          initialName={spaceRename.name}
+          validate={spaceNameValidationError}
+          saveError={t("Could not rename space")}
+          onClose={() => setSpaceRename((current) => (current === spaceRename ? null : current))}
+          onSave={(name) => renameInboxSpace(spaceRename, name)}
+        />
+      ) : null}
       {sectionPrompt ? (
-        <SectionNamePrompt
+        <InboxNamePrompt
+          validate={sectionNameValidationError}
+          saveError={t("Could not save section")}
           key={sectionPrompt.kind === "rename" ? sectionPrompt.section.id : sectionPrompt.targetId}
           title={sectionPrompt.kind === "rename" ? t("Rename section") : t("Create section")}
           initialName={sectionPrompt.kind === "rename" ? sectionPrompt.section.name : undefined}

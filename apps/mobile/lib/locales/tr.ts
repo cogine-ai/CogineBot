@@ -1145,6 +1145,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Delete group": "Grubu sil",
   "Delete memories too": "Hafızayı da sil",
   "Delete space": "Alanı sil",
+  "Rename space": "Alanı yeniden adlandır",
+  "Could not rename space": "Alan yeniden adlandırılamadı",
   "Delete {name}?": "{name} silinsin mi?",
   "Delete this group? Bots and their solo threads are kept.":
     "Bu grup silinsin mi? Botlar ve bireysel sohbetleri korunur.",

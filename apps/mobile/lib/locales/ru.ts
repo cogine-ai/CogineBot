@@ -1200,6 +1200,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Delete account": "Удалить аккаунт",
   "Delete group": "Удалить группу",
   "Delete space": "Удалить пространство",
+  "Rename space": "Переименовать пространство",
+  "Could not rename space": "Не удалось переименовать пространство",
   "Delete memories too": "Удалить также память",
   "Delete {name}?": "Удалить {name}?",
   "Delete this group? Bots and their solo threads are kept.":
