@@ -302,3 +302,37 @@ test("group conversation keeps member avatars, settings and messages in one tran
   await page.waitForURL(/\/app\/(?!g\/)[^/]+$/);
   await expect(page.getByRole("combobox", { name: /Message/ })).toBeVisible();
 });
+
+test("a group handoff keeps its instructions behind a single expandable summary", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `group-handoff-${Date.now()}@example.test`, "password12", "Handoff");
+  await completeOnboarding(page);
+  const researcher = await createBot(page, "Researcher");
+  const writer = await createBot(page, "Writer");
+  const group = await rpc<{ id: string }>(page, "groups/create", {
+    name: "Editorial team",
+    botIds: [researcher, writer],
+  });
+  await page.goto(`/app/g/${group.id}`);
+  const composer = page.getByRole("combobox", { name: "Message Editorial team" });
+  await composer.fill("@Res");
+  await page.getByRole("option", { name: "@Researcher", exact: true }).click();
+  await composer.fill("hand this to Writer for the **launch brief**.");
+  await composer.press("Enter");
+
+  const summary = page.getByRole("button", { name: /Researcher messaged Writer/ });
+  const detail = page
+    .getByTestId("transcript")
+    .locator("strong")
+    .filter({ hasText: "launch brief" });
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(detail).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "group-handoff-collapsed");
+  await summary.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "true");
+  await expect(detail).toBeVisible();
+  await captureScreenshot(page, testInfo, "group-handoff-expanded");
+  await summary.press("Enter");
+  await expect(detail).toHaveCount(0);
+});

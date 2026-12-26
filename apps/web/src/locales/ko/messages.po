@@ -8870,3 +8870,7 @@ msgstr "OpenCode Go로 로그인"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode로 로그인"
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}이(가) {to}에게 메시지를 보냈습니다"

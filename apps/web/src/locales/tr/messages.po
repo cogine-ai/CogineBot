@@ -8870,3 +8870,7 @@ msgstr "OpenCode Go ile giriş yap"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode ile giriş yap"
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}, {to} kişisine mesaj gönderdi"

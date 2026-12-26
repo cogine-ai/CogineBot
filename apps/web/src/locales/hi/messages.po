@@ -8870,3 +8870,7 @@ msgstr "OpenCode Go के साथ साइन इन करें"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode के साथ साइन इन करें"
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} ने {to} को संदेश भेजा"

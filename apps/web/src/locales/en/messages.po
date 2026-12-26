@@ -9323,3 +9323,7 @@ msgstr "Sign in with OpenCode Go"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Sign in with OpenCode"
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} messaged {to}"

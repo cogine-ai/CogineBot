@@ -2903,7 +2903,7 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
                 kind,
                 fromBotId: "chief",
                 toBotId: "worker",
-                text: "Existing handoff text",
+                text: "**Existing handoff text**",
                 deliveryStatus,
               }
             : {
@@ -2967,6 +2967,16 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
           { botId: "chief", before: undefined, includePeerRuns: true },
           expect.anything(),
         );
+      } else if (kind === "handoff") {
+        expect(row!.textContent).not.toContain("Existing handoff text");
+        const toggle = row!.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!;
+        expect(toggle).toBeTruthy();
+        await click(toggle);
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        expect(row!.querySelector("strong")?.textContent).toBe("Existing handoff text");
+        await click(toggle);
+        expect(row!.textContent).not.toContain("Existing handoff text");
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
       } else if (kind === "child_bot") {
         await click(row!.querySelector("button")!);
         expect(
