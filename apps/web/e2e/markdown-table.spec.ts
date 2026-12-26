@@ -173,22 +173,31 @@ test("rich table cells stay associated through sorting and pagination", async ({
   );
 });
 
-test("expanded tables show long cell content without truncation", async ({ page }) => {
+test("inline and expanded tables wrap prose cells without ellipsis clipping", async ({
+  page,
+}, testInfo) => {
   await page.goto(`${fixture}?long=1`);
   const card = page.getByTestId("table-card");
   const inlineCell = card.locator(".rk-table-cell-text").filter({ hasText: longValue });
   const inlineMetrics = await inlineCell.evaluate((element) => {
     const style = getComputedStyle(element);
     return {
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
       clientWidth: element.clientWidth,
       scrollWidth: element.scrollWidth,
+      overflow: style.overflow,
+      overflowWrap: style.overflowWrap,
       textOverflow: style.textOverflow,
       whiteSpace: style.whiteSpace,
     };
   });
-  expect(inlineMetrics.whiteSpace).toBe("nowrap");
-  expect(inlineMetrics.textOverflow).toBe("ellipsis");
-  expect(inlineMetrics.scrollWidth).toBeGreaterThan(inlineMetrics.clientWidth);
+  expect(inlineMetrics.whiteSpace).toBe("normal");
+  expect(inlineMetrics.overflowWrap).toBe("anywhere");
+  expect(inlineMetrics.overflow).toBe("visible");
+  expect(inlineMetrics.textOverflow).toBe("clip");
+  expect(inlineMetrics.scrollHeight - inlineMetrics.clientHeight).toBeLessThanOrEqual(1);
+  expect(inlineMetrics.scrollWidth - inlineMetrics.clientWidth).toBeLessThanOrEqual(1);
 
   await card.getByRole("button", { name: "Expand table" }).click();
   const dialogCell = page
@@ -212,6 +221,39 @@ test("expanded tables show long cell content without truncation", async ({ page 
   expect(dialogMetrics.textOverflow).toBe("clip");
   expect(dialogMetrics.scrollHeight - dialogMetrics.clientHeight).toBeLessThanOrEqual(1);
   expect(dialogMetrics.scrollWidth - dialogMetrics.clientWidth).toBeLessThanOrEqual(1);
+
+  await page.keyboard.press("Escape");
+  await page.goto(`${fixture}?compare=1`);
+  const compareCard = page.getByTestId("table-card");
+  const scroll = compareCard.locator(":scope > .rk-table-scroll");
+  const scrollMetrics = await scroll.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(scrollMetrics.scrollWidth).toBeLessThanOrEqual(scrollMetrics.clientWidth + 1);
+
+  const proseCell = compareCard.locator("tbody td").nth(2).locator(".rk-table-cell-text");
+  const proseStyle = await proseCell.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      whiteSpace: style.whiteSpace,
+      overflow: style.overflow,
+      textOverflow: style.textOverflow,
+      overflowWrap: style.overflowWrap,
+    };
+  });
+  expect(proseStyle).toEqual({
+    whiteSpace: "normal",
+    overflow: "visible",
+    textOverflow: "clip",
+    overflowWrap: "anywhere",
+  });
+
+  const numericCell = compareCard.locator("tbody td.rk-align-right").first();
+  await expect(numericCell).toHaveCSS("white-space", "nowrap");
+  const headerCell = compareCard.locator("thead th").nth(2);
+  await expect(headerCell).toHaveCSS("white-space", "nowrap");
+  await captureScreenshot(page, testInfo, "markdown-table-prose-wrap");
 });
 
 test("nested table dialogs close independently", async ({ page }) => {

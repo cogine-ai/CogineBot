@@ -197,17 +197,29 @@ export function nextSort(
   return null;
 }
 
-// Matches the .rk-table-cell-text max-width so min-width never outgrows it.
-const MAX_WIDTH_CHARS = 60;
+// Cap inline min-width so narrow prose tables wrap inside the chat bubble
+// while wide multi-column tables still scroll at a readable column floor.
+const MAX_WIDTH_CHARS = 14;
+// Count common East Asian wide/fullwidth glyphs as ~2 monospace ch so short
+// CJK label columns keep phrases together instead of wrapping an orphan glyph.
+const WIDE_CHAR =
+  /[\u1100-\u115f\u2e80-\u303e\u3040-\u30ff\u3200-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/;
+
+function visualCharWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += WIDE_CHAR.test(ch) ? 2 : 1;
+  return width;
+}
 
 /** ch-based min-width per column from the longest cell, capped. */
 export function columnMinWidths(columns: string[], rows: string[][]): Record<number, string> {
   const widths: Record<number, string> = {};
   columns.forEach((column, i) => {
-    let maxChars = column.length;
+    let maxChars = visualCharWidth(column);
     for (const row of rows) {
-      const chars = (row[i] ?? "").length;
+      const chars = visualCharWidth(row[i] ?? "");
       if (chars > maxChars) maxChars = chars;
+      if (maxChars >= MAX_WIDTH_CHARS) break;
     }
     widths[i] = `calc(${Math.min(maxChars, MAX_WIDTH_CHARS)}ch + 1.5rem)`;
   });
