@@ -30,6 +30,7 @@ import {
   threadCardWidth,
 } from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
+import { textPreviewType } from "../../lib/text-artifact";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
 import { AppConnectCard } from "../AppConnectCard";
@@ -41,11 +42,11 @@ import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
 import { McpApprovalCard } from "../McpApprovalCard";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
 import { Chevron } from "../row-accessories";
+import type { TextArtifactPreviewTarget } from "../text-artifact-preview";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
@@ -86,7 +87,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  onPreviewTextArtifact: (target: TextArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -256,7 +257,7 @@ function MessagePart({
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewMarkdown,
+  onPreviewTextArtifact,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
@@ -832,24 +833,28 @@ function MessagePart({
             <Pressable
               {...actionProps}
               key={attachment.artifactId ?? `file-${index}`}
-              onPress={() =>
-                attachment.artifactId
-                  ? attachment.mimeType === "text/markdown"
-                    ? onPreviewMarkdown({
-                        artifactId: attachment.artifactId,
-                        name: attachment.name ?? t("Markdown file"),
-                        mimeType: attachment.mimeType,
-                      })
-                    : void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("File"),
-                        attachment.mimeType ?? "text/plain",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
-                      )
-                  : undefined
-              }
+              onPress={() => {
+                if (!attachment.artifactId) return;
+                const type = textPreviewType(attachment.name ?? "", attachment.mimeType);
+                const name =
+                  attachment.name ?? (type === "text/markdown" ? t("Markdown file") : t("File"));
+                if (type) {
+                  onPreviewTextArtifact({
+                    artifactId: attachment.artifactId,
+                    name,
+                    mimeType: type,
+                  });
+                  return;
+                }
+                void openMobileArtifact(
+                  artifactTarget,
+                  attachment.artifactId,
+                  name,
+                  attachment.mimeType ?? "text/plain",
+                ).catch((err) =>
+                  Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
+                );
+              }}
             >
               <Text
                 style={{

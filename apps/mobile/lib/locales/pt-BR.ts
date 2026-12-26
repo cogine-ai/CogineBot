@@ -448,6 +448,9 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "No files": "Nenhum arquivo",
   "Could not load files": "Não foi possível carregar os arquivos",
   "Could not download file": "Não foi possível baixar o arquivo",
+  "No complete rows to preview.": "Nenhuma linha completa para visualizar.",
+  "Empty table": "Tabela vazia",
+  "Partial preview": "Prévia parcial",
   "Download {name}": "Baixar {name}",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
     "Peça ao administrador para restaurar as configurações originais do provedor antes de tentar novamente.",

@@ -144,6 +144,7 @@ const EXTENSION_MIME_TYPES: Record<string, AttachmentMimeType> = {
   ".md": "text/markdown",
   ".markdown": "text/markdown",
   ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
   ".html": "text/html",
   ".htm": "text/html",
   ".json": "application/json",
@@ -161,6 +162,7 @@ const MIME_TYPE_EXTENSIONS: Record<AttachmentMimeType, string> = {
   "text/plain": ".txt",
   "text/markdown": ".md",
   "text/csv": ".csv",
+  "text/tab-separated-values": ".tsv",
   "text/html": ".html",
   "application/json": ".json",
   "application/zip": ".zip",
@@ -180,10 +182,16 @@ export function inferAttachmentMimeType(
     return "application/zip";
   const dot = name.lastIndexOf(".");
   const extensionType = dot < 0 ? undefined : EXTENSION_MIME_TYPES[name.slice(dot).toLowerCase()];
-  // Some browsers and native document pickers report Markdown as text/plain.
-  if (extensionType === "text/markdown" && (!reportedType || reportedType === "text/plain")) {
+  // Document pickers may label text files as plain text and CSV exports as Excel.
+  if (
+    reportedType === "text/plain" &&
+    (extensionType === "text/markdown" ||
+      extensionType === "text/csv" ||
+      extensionType === "text/tab-separated-values")
+  )
     return extensionType;
-  }
+  if (reportedType === "application/vnd.ms-excel" && extensionType === "text/csv")
+    return extensionType;
   if (reportedType && isAllowedAttachmentMimeType(reportedType)) return reportedType;
   return extensionType ?? null;
 }

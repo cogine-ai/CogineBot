@@ -420,6 +420,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "No files": "没有文件",
   "Could not load files": "无法加载文件",
   "Could not download file": "无法下载文件",
+  "No complete rows to preview.": "没有可预览的完整行。",
+  "Empty table": "空表格",
+  "Partial preview": "仅预览部分内容",
   "Download {name}": "下载 {name}",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
     "请联系部署管理员恢复原电脑服务商设置后重试。",

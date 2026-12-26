@@ -99,6 +99,7 @@ export * from "./speech-text.js";
 export * from "./stuck-work.js";
 export * from "./subagent-details.js";
 export * from "./t3-session-timeline.js";
+export * from "./table-preview.js";
 export * from "./teach-playbook.js";
 export * from "./teach-recording.js";
 export * from "./text-direction.js";

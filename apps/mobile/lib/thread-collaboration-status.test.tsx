@@ -327,7 +327,7 @@ vi.mock("../components/message-context-menu", () => ({
   ),
 }));
 vi.mock("../components/select-text-sheet", () => ({ SelectTextSheet: () => null }));
-vi.mock("../components/markdown-artifact-preview", () => ({ MarkdownArtifactPreview: () => null }));
+vi.mock("../components/text-artifact-preview", () => ({ TextArtifactPreview: () => null }));
 
 let root: Root;
 let container: HTMLDivElement;

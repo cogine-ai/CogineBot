@@ -452,6 +452,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "No files": "Keine Dateien",
   "Could not load files": "Dateien konnten nicht geladen werden",
   "Could not download file": "Datei konnte nicht heruntergeladen werden",
+  "No complete rows to preview.": "Keine vollständigen Zeilen für die Vorschau.",
+  "Empty table": "Leere Tabelle",
+  "Partial preview": "Teilvorschau",
   "Download {name}": "{name} herunterladen",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
     "Bitten Sie Ihre Deployment-Administration, die ursprünglichen Einstellungen des Computeranbieters wiederherzustellen, bevor Sie es erneut versuchen.",
@@ -1611,7 +1614,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Update failed": "Aktualisierung fehlgeschlagen",
   "Updating Team Computer": "Team-Computer wird aktualisiert",
   "Updating {name}’s Computer": "Computer von {name} wird aktualisiert",
-  // components/markdown-artifact-preview.tsx
+  // components/text-artifact-preview.tsx
   "Close preview": "Vorschau schließen",
   "Could not load this file.": "Datei konnte nicht geladen werden.",
   "Could not share file": "Datei konnte nicht geteilt werden",

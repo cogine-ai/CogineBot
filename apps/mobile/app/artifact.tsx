@@ -24,6 +24,7 @@ import {
 } from "react-native";
 import { NativeSymbol } from "../components/native-symbol";
 import { SandboxedHtmlPreview } from "../components/sandboxed-html-preview";
+import { TableArtifactPreview } from "../components/table-artifact-preview";
 import { formatActivityRelativeTime } from "../lib/activity";
 import { mobileTokens } from "../lib/appearance";
 import { shareLocalFile, writeArtifactCacheFile } from "../lib/artifact-open";
@@ -47,11 +48,13 @@ import {
 import { native, useResolvedAppearance, useThemedStyles } from "../lib/native";
 import { iosAtLeast } from "../lib/native-controls";
 import { spaceRequestContext } from "../lib/space-request-context";
+import type { TextPreview } from "../lib/text-artifact";
+import { readTextPreview, textPreviewType } from "../lib/text-artifact";
 import { errorText } from "../lib/user-error";
 
 type PreviewContent =
   | { kind: "html"; html: string }
-  | { kind: "markdown"; text: string }
+  | TextPreview
   | { kind: "image"; uri: string }
   | { kind: "unsupported" };
 
@@ -60,9 +63,10 @@ type ContentState =
   | { status: "error"; message: string }
   | { status: "ready"; artifact: MobileArtifactWithContent; file: File; preview: PreviewContent };
 
-async function computePreview(mimeType: string, file: File): Promise<PreviewContent> {
+async function computePreview(name: string, mimeType: string, file: File): Promise<PreviewContent> {
   if (mimeType === "text/html") return { kind: "html", html: await file.text() };
-  if (mimeType === "text/markdown") return { kind: "markdown", text: await file.text() };
+  const type = textPreviewType(name, mimeType);
+  if (type) return readTextPreview(file, type);
   if (isAttachmentImageMimeType(mimeType)) return { kind: "image", uri: file.uri };
   return { kind: "unsupported" };
 }
@@ -164,7 +168,7 @@ function ArtifactDetail({
         const artifact = await getArtifactById(selectedVersionId, context);
         if (!eligible()) return;
         const file = writeArtifactCacheFile(artifact.id, artifact.mimeType, artifact.contentBase64);
-        const preview = await computePreview(artifact.mimeType, file);
+        const preview = await computePreview(artifact.name, artifact.mimeType, file);
         if (!eligible()) return;
         setContent({ status: "ready", artifact, file, preview });
       })().catch((error: unknown) => {
@@ -388,6 +392,7 @@ function ArtifactPreview({
       </View>
     );
   }
+  if (preview.kind === "table") return <TableArtifactPreview table={preview.table} />;
   if (preview.kind === "markdown") {
     return (
       <ScrollView

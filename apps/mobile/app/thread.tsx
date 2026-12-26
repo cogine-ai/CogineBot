@@ -113,8 +113,6 @@ import { ComposerReplyPreview } from "../components/composer-reply-preview";
 import { FailedSendBubble } from "../components/failed-send-bubble";
 import { GlassSurface } from "../components/glass-surface";
 import { ImageInputChoice } from "../components/image-input-choice";
-import type { MarkdownArtifactPreviewTarget } from "../components/markdown-artifact-preview";
-import { MarkdownArtifactPreview } from "../components/markdown-artifact-preview";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { PagePreviewViewport, usePagePreviewViewport } from "../components/pages/page-card";
@@ -122,6 +120,8 @@ import { ReplyDismissButton } from "../components/reply-dismiss-button";
 import { ThreadErrorNotices } from "../components/run-error-notice";
 import { SelectTextSheet } from "../components/select-text-sheet";
 import { trailingHeaderOptions } from "../components/sheet-header";
+import type { TextArtifactPreviewTarget } from "../components/text-artifact-preview";
+import { TextArtifactPreview } from "../components/text-artifact-preview";
 import type { MessageRowActions } from "../components/thread/MessageRow";
 import { MessageRow } from "../components/thread/MessageRow";
 import { memberName, speakerColorFor } from "../components/thread/message-speaker";
@@ -959,7 +959,7 @@ function Thread({
     jumpScrollTarget.current ?? pinnedAroundRef.current?.messageId ?? threadKey;
   const previewViewport = usePagePreviewViewport(previewScope, previewWindowKey);
   const joinPinnedAfterLayout = useRef<number | null>(null);
-  const [markdownPreview, setMarkdownPreview] = useState<MarkdownArtifactPreviewTarget | null>(
+  const [textArtifactPreview, setTextArtifactPreview] = useState<TextArtifactPreviewTarget | null>(
     null,
   );
   const [dismissedChoiceQuestions, setDismissedChoiceQuestions] = useState<
@@ -3330,7 +3330,7 @@ function Thread({
     answer: answerMessage,
     openBot,
     openComputer,
-    previewMarkdown: setMarkdownPreview,
+    previewTextArtifact: setTextArtifactPreview,
     previewImage: ({ messageId, marks, ...target }) => {
       const previewKey = newClientNonce();
       const origin = activeThreadKey.current;
@@ -3397,7 +3397,7 @@ function Thread({
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
       openComputer: (id, name) => rowActionsRef.current.openComputer(id, name),
-      previewMarkdown: (target) => rowActionsRef.current.previewMarkdown(target),
+      previewTextArtifact: (target) => rowActionsRef.current.previewTextArtifact(target),
       previewImage: (target) => rowActionsRef.current.previewImage(target),
       jump: (id) => rowActionsRef.current.jump(id),
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
@@ -4051,11 +4051,11 @@ function Thread({
         </View>
       </Modal>
       <SelectTextSheet text={selectableText} onClose={() => setSelectableText(null)} />
-      {markdownPreview && artifactTarget ? (
-        <MarkdownArtifactPreview
+      {textArtifactPreview && artifactTarget ? (
+        <TextArtifactPreview
           threadTarget={artifactTarget}
-          target={markdownPreview}
-          onClose={() => setMarkdownPreview(null)}
+          target={textArtifactPreview}
+          onClose={() => setTextArtifactPreview(null)}
         />
       ) : null}
       {quoteTarget ? (

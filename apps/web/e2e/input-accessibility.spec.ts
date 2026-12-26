@@ -36,6 +36,15 @@ test("same-name attachments stay distinct and an external-link dialog restores i
   await expect(attachments).toHaveCount(2);
   await attachments.nth(1).getByRole("button").click();
   await attachments.nth(0).getByRole("button").click();
+  await files.setInputFiles([
+    { name: "orders.tsv", mimeType: "text/plain", buffer: Buffer.from("Item\tCount\nPears\t4") },
+    { name: "prices.csv", mimeType: "text/csv", buffer: Buffer.from("Item,Value\nPears,7") },
+  ]);
+  await expect(attachments.nth(0)).toContainText("TSV");
+  await expect(attachments.nth(1)).toContainText("CSV");
+  await captureScreenshot(page, testInfo, "table-attachments");
+  await attachments.nth(1).getByRole("button").click();
+  await attachments.nth(0).getByRole("button").click();
   await composer.fill("中文 é 👩‍👩‍👧‍👦 https://example.test/keyboard-link");
   await composer.press("Enter");
   const link = page

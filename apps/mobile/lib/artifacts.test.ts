@@ -8,6 +8,7 @@ describe("mimeBadgeLabel", () => {
   it("labels the well-known artifact mime types", () => {
     expect(mimeBadgeLabel("text/html")).toBe("HTML");
     expect(mimeBadgeLabel("text/markdown")).toBe("MD");
+    expect(mimeBadgeLabel("text/tab-separated-values")).toBe("TSV");
     expect(mimeBadgeLabel("application/pdf")).toBe("PDF");
   });
 

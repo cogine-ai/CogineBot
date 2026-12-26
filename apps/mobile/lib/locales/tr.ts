@@ -437,6 +437,9 @@ export const TR_MESSAGES: Record<string, string> = {
   "No files": "Dosya yok",
   "Could not load files": "Dosyalar yüklenemedi",
   "Could not download file": "Dosya indirilemedi",
+  "No complete rows to preview.": "Önizleme için tam satır yok.",
+  "Empty table": "Boş tablo",
+  "Partial preview": "Kısmi önizleme",
   "Download {name}": "{name} indir",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
     "Tekrar denemeden önce yöneticinizden özgün bilgisayar sağlayıcı ayarlarını geri yüklemesini isteyin.",

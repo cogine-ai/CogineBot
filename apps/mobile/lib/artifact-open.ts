@@ -14,6 +14,8 @@ import { t } from "./i18n";
 import type { ImageSize } from "./inline-image";
 import { createKeyedPromiseCache } from "./inline-image";
 import { currentSessionGeneration, loadSessionToken } from "./session";
+import type { TextPreview, TextPreviewType } from "./text-artifact";
+import { readTextPreview } from "./text-artifact";
 
 export { ARTIFACT_DOWNLOAD_TIMEOUT_MS };
 
@@ -143,13 +145,13 @@ async function cacheMobileArtifact(
   return file;
 }
 
-export async function readMobileArtifactText(
+export async function readMobileTextPreview(
   target: MobileArtifactTarget,
   artifactId: string,
-  mimeType: string,
-): Promise<string> {
+  mimeType: TextPreviewType,
+): Promise<TextPreview> {
   const file = await cacheMobileArtifact(target, artifactId, mimeType);
-  return file.text();
+  return readTextPreview(file, mimeType);
 }
 
 export async function openMobileArtifact(
