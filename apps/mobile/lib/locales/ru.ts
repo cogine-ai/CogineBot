@@ -916,6 +916,8 @@ export const RU_MESSAGES: Record<string, string> = {
   Disconnected: "Отключено",
   "Pending authorization": "Ожидание авторизации",
   "Authorize again": "Авторизовать заново",
+  "Test connection": "Проверить подключение",
+  Reachable: "Доступен",
   "Check status": "Проверить статус",
   Manage: "Управление",
   "By Cogine": "От Cogine",

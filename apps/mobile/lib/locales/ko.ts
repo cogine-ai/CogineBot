@@ -877,6 +877,8 @@ export const KO_MESSAGES: Record<string, string> = {
   Disconnected: "연결 해제됨",
   "Pending authorization": "권한 승인 대기 중",
   "Authorize again": "다시 승인",
+  "Test connection": "연결 테스트",
+  Reachable: "접속 가능",
   "Check status": "상태 확인",
   Manage: "관리",
   "By Cogine": "Cogine 제공",

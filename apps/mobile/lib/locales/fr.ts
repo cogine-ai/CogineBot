@@ -908,6 +908,8 @@ export const FR_MESSAGES: Record<string, string> = {
   Disconnected: "Déconnecté",
   "Pending authorization": "Autorisation en attente",
   "Authorize again": "Réautoriser",
+  "Test connection": "Tester la connexion",
+  Reachable: "Accessible",
   "Check status": "Vérifier le statut",
   Manage: "Gérer",
   "By Cogine": "Par Cogine",

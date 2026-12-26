@@ -904,6 +904,8 @@ export const ES_MESSAGES: Record<string, string> = {
   Disconnected: "Desconectado",
   "Pending authorization": "Autorización pendiente",
   "Authorize again": "Volver a autorizar",
+  "Test connection": "Probar conexión",
+  Reachable: "Accesible",
   "Check status": "Comprobar estado",
   Manage: "Gestionar",
   "By Cogine": "De Cogine",

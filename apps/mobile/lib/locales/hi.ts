@@ -866,6 +866,8 @@ export const HI_MESSAGES: Record<string, string> = {
   Disconnected: "डिस्कनेक्ट किया गया",
   "Pending authorization": "अनुमति की प्रतीक्षा",
   "Authorize again": "फिर से अनुमति दें",
+  "Test connection": "कनेक्शन जाँचें",
+  Reachable: "संपर्क हो गया",
   "Check status": "स्थिति जाँचें",
   Manage: "प्रबंधित करें",
   "By Cogine": "Cogine द्वारा",
