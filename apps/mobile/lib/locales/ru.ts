@@ -1667,6 +1667,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Call: "Позвонить",
   Settings: "Настройки",
   Transcript: "Расшифровка",
+  "Add instruction": "Добавить инструкцию",
   Mute: "Выключить микрофон",
   Unmute: "Включить микрофон",
   "Hang up": "Завершить",

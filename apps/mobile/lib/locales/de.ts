@@ -1718,6 +1718,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Settings: "Einstellungen",
   "Show transcript": "Transkript anzeigen",
   Transcript: "Transkript",
+  "Add instruction": "Anweisung ergänzen",
   Unmute: "Stummschaltung aufheben",
   "Voice chat": "Sprachchat",
   "Call sounds": "Anruftöne",

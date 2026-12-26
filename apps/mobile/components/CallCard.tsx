@@ -8,12 +8,20 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MobileMe } from "../lib/api";
 import { rpc } from "../lib/api";
 import type { CallPhase } from "../lib/call-session";
-import { endCall, toggleMute, toggleTranscript, useCallSession } from "../lib/call-session";
+import {
+  addCallInstruction,
+  canAddCallInstruction,
+  endCall,
+  toggleMute,
+  toggleTranscript,
+  useCallSession,
+} from "../lib/call-session";
 import { useI18n } from "../lib/i18n";
 import { useMobileTokens } from "../lib/native";
 import { BotAvatar } from "./bot-avatar";
 import { GlassIconButton } from "./glass-icon-button";
 import { GlassSurface } from "./glass-surface";
+import { NativeActionButton } from "./native-action-button";
 import type { NativeSymbol } from "./native-symbol";
 
 const BARS = [9, 15, 21, 15, 9];
@@ -120,6 +128,14 @@ export function CallCard() {
           onPress={endCall}
         />
       </View>
+      {canAddCallInstruction(call) ? (
+        <NativeActionButton
+          label={t("Add instruction")}
+          prominence="plain"
+          onPress={() => addCallInstruction(call)}
+          style={styles.instruction}
+        />
+      ) : null}
       {call.transcriptOpen ? (
         <View style={[styles.transcript, { borderTopColor: tokens.border }]}>
           {call.exchanges.slice(-TRANSCRIPT_LINES).map((exchange, index) => (
@@ -134,7 +150,7 @@ export function CallCard() {
               {exchange.text}
             </Text>
           ))}
-          {call.caption || call.heard ? (
+          {call.caption || (call.heard && call.phase !== "thinking") ? (
             <Text numberOfLines={1} style={[styles.line, { color: tokens.mutedForeground }]}>
               {call.caption || call.heard}
             </Text>
@@ -261,6 +277,7 @@ const styles = StyleSheet.create({
   },
   initialText: { fontSize: 13, fontWeight: "600" },
   actions: { flexDirection: "row", justifyContent: "center", gap: 12, marginTop: 12 },
+  instruction: { alignSelf: "center", marginTop: 8 },
   buttonFallback: { borderWidth: StyleSheet.hairlineWidth },
   transcript: { marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, gap: 5 },
   line: { fontSize: 13, writingDirection: "auto" },

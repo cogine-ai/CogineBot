@@ -2,10 +2,25 @@ import type { ThreadMessage } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   groupVoiceChats,
+  isCallRunWorking,
   latestCallReply,
   voiceChatDuration,
   voiceChatSummary,
 } from "./voice-chat-groups.js";
+
+it("uses call follow-ups only during scheduled or executing work", () => {
+  for (const status of ["queued", "leased", "running"]) expect(isCallRunWorking(status)).toBe(true);
+  for (const status of [
+    "waiting_input",
+    "waiting_takeover",
+    "waiting_limit",
+    "completed",
+    "failed",
+    "cancelled",
+    undefined,
+  ])
+    expect(isCallRunWorking(status)).toBe(false);
+});
 
 let seq = 0;
 function message(fields: Partial<ThreadMessage> & { role: ThreadMessage["role"] }): ThreadMessage {

@@ -1653,6 +1653,7 @@ export const FR_MESSAGES: Record<string, string> = {
   Call: "Appeler",
   Settings: "Paramètres",
   Transcript: "Transcription",
+  "Add instruction": "Ajouter une consigne",
   Mute: "Couper le micro",
   Unmute: "Réactiver le micro",
   "Hang up": "Raccrocher",

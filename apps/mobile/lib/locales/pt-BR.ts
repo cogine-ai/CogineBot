@@ -1636,6 +1636,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   Call: "Ligar",
   Settings: "Configurações",
   Transcript: "Transcrição",
+  "Add instruction": "Adicionar instrução",
   Mute: "Silenciar",
   Unmute: "Reativar som",
   "Hang up": "Desligar",

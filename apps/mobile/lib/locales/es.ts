@@ -1644,6 +1644,7 @@ export const ES_MESSAGES: Record<string, string> = {
   Call: "Llamar",
   Settings: "Configuración",
   Transcript: "Transcripción",
+  "Add instruction": "Añadir instrucción",
   Mute: "Silenciar",
   Unmute: "Activar el sonido",
   "Hang up": "Colgar",

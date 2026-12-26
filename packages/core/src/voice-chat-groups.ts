@@ -1,6 +1,11 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { speechFromBlocks } from "./speech-text.js";
 
+/** A waiting run needs its own interaction, never a new spoken follow-up. */
+export function isCallRunWorking(status: string | undefined): boolean {
+  return status === "queued" || status === "leased" || status === "running";
+}
+
 /** The fields grouping reads; web `ThreadMessage` and mobile `MobileMessage` both satisfy it. */
 export type VoiceChatMessage = {
   id: string;

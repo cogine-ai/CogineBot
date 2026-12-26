@@ -2,6 +2,8 @@ import { AiConsentBlocked, callIdFromClientNonce, INTERIM_BARGE_IN_MS } from "@r
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallClip, CallDeps, CallEnded, DictationHandlers } from "./call-session";
 import {
+  addCallInstruction,
+  canAddCallInstruction,
   endCall,
   getSnapshot,
   setCallProviderTranscribe,
@@ -15,7 +17,6 @@ vi.mock("./voice", () => ({ speakText: vi.fn(), stopSpeaking: vi.fn() }));
 vi.mock("./call-sounds", () => ({ playCallCue: vi.fn() }));
 vi.mock("./api", () => ({
   applyMobileThreadEvent: vi.fn(),
-  blockText: vi.fn(),
   captureApiRequestContext: vi.fn(),
   noteSubscriptionRequired: vi.fn(),
   rpc: vi.fn(),
@@ -660,6 +661,41 @@ describe("mobile call session", () => {
     ]);
   });
 
+  it("keeps the recorder open when a prior result lands while adding an instruction", async () => {
+    const fake = fakes();
+    let setWorking!: (working: boolean) => void;
+    const watched = fake.deps.watch;
+    startCall(
+      { botId: "bot-1", botName: "Ada" },
+      {
+        ...fake.deps,
+        watch: (...args) => {
+          setWorking = args[3];
+          return watched(...args);
+        },
+      },
+    );
+    await flush();
+    fake.say("check the report");
+    await flush();
+    setWorking(true);
+    addCallInstruction(getSnapshot()!);
+    await flush();
+    expect(fake.recordings).toHaveLength(2);
+    setWorking(false);
+    fake.replyWith("earlier", "First result", "run-1");
+    expect(fake.signals.at(-1)?.aborted).toBe(false);
+    expect(fake.spoken).toEqual([]);
+    fake.say("compare with August");
+    await flush();
+    expect(fake.send).toHaveBeenCalledTimes(2);
+    expect(getSnapshot()?.exchanges.map((entry) => entry.text)).toEqual([
+      "check the report",
+      "First result",
+      "compare with August",
+    ]);
+  });
+
   it("leaves a reply from another run out of the call", async () => {
     const fake = fakes();
     startCall({ botId: "bot-1", botName: "Ada" }, fake.deps);
@@ -860,6 +896,193 @@ describe("mobile call session on a timer", () => {
     expect(vi.mocked(subscribeThread).mock.calls[0]?.[1]).toBe(3);
     vi.mocked(rpc).mockReset();
     vi.mocked(subscribeThread).mockReset();
+  });
+
+  it("routes an extra instruction only while the call is working, using the same call and a fresh nonce", async () => {
+    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
+    const fake = fakes({ onDevice: true });
+    const { watch: _watch, send: _send, ...deps } = fake.deps;
+    const initial = deferred<{ runId: string }>();
+    vi.mocked(rpc)
+      .mockResolvedValueOnce({ cursor: 0, messages: [], run: null })
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValueOnce({ ok: true });
+    vi.mocked(subscribeThread).mockResolvedValue(undefined);
+    try {
+      const id = startCall({ botId: "bot-1", botName: "Ada", transcribe: false }, deps);
+      await tick();
+      fake.hear("prepare the report");
+      await tick();
+      const receive = vi.mocked(subscribeThread).mock.calls[0]![2];
+      const update = (status: string, seq: number) => {
+        vi.mocked(applyMobileThreadEvent).mockReturnValueOnce({
+          messages: [],
+          run: { id: "task", status },
+        } as never);
+        receive({ type: "run.started", seq });
+      };
+      update("running", 1);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      initial.resolve({ runId: "task" });
+      await tick();
+      const ready = getSnapshot()!;
+      expect(canAddCallInstruction(ready)).toBe(true);
+      toggleMute();
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      addCallInstruction(ready);
+      expect(fake.signals).toHaveLength(1);
+      toggleMute();
+      const current = getSnapshot()!;
+      addCallInstruction(current);
+      addCallInstruction(current);
+      await tick();
+      expect(fake.signals).toHaveLength(2);
+      expect(getSnapshot()?.phase).toBe("listening");
+      fake.hear("include the totals");
+      await tick();
+      const writes = vi.mocked(rpc).mock.calls.filter(([path]) => path !== "threads/get");
+      expect(writes.map(([path]) => path)).toEqual(["threads/send", "threads/followUp"]);
+      expect(writes[1]?.[1]).toMatchObject({ botId: "bot-1", text: "include the totals" });
+      const nonces = writes.map(([, body]) => (body as { clientNonce: string }).clientNonce);
+      expect(nonces.map(callIdFromClientNonce)).toEqual([id, id]);
+      expect(new Set(nonces).size).toBe(2);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(true);
+      update("waiting_input", 2);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      update("completed", 3);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      endCall();
+      startCall({ botId: "bot-1", botName: "Ada", transcribe: false }, fake.deps);
+      await tick();
+      update("running", 4);
+      addCallInstruction(ready);
+      expect(getSnapshot()?.exchanges).toEqual([]);
+      expect(fake.signals).toHaveLength(3);
+    } finally {
+      vi.mocked(rpc).mockReset();
+      vi.mocked(subscribeThread).mockReset();
+      vi.mocked(applyMobileThreadEvent).mockReset();
+    }
+  });
+
+  it("tracks the call run behind another task and accepts a finished follow-up before its receipt", async () => {
+    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
+    const fake = fakes({ onDevice: true });
+    const { watch: _watch, send: _send, ...deps } = fake.deps;
+    const followUp = deferred<{ ok: boolean }>();
+    vi.mocked(rpc)
+      .mockResolvedValueOnce({ cursor: 0, messages: [], run: null })
+      .mockResolvedValueOnce({ runId: "first" })
+      .mockReturnValueOnce(followUp.promise);
+    vi.mocked(subscribeThread).mockResolvedValue(undefined);
+    try {
+      const id = startCall({ botId: "bot-1", botName: "Ada", transcribe: false }, deps);
+      await tick();
+      fake.hear("report");
+      await tick();
+      const receive = vi.mocked(subscribeThread).mock.calls[0]![2];
+      const user = (runId: string) => ({ id: runId, role: "user", callId: id, runId, blocks: [] });
+      const run = { id: "typed", status: "running" };
+      const first = { id: "first", status: "running" };
+      const second = { id: "second", status: "running" };
+      const messages = [user("first")];
+      const emit = (seq: number, activeRuns: (typeof first)[], history: unknown[]) => {
+        vi.mocked(applyMobileThreadEvent).mockReturnValueOnce({
+          run,
+          activeRuns: [run, ...activeRuns],
+          messages: history,
+        } as never);
+        receive({ type: "thread.message.created", seq });
+      };
+      emit(1, [], messages);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      emit(2, [first], messages);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(true);
+      addCallInstruction(getSnapshot()!);
+      await tick();
+      fake.hear("add colors");
+      await tick();
+      expect(vi.mocked(rpc).mock.lastCall?.[0]).toBe("threads/followUp");
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      const steps = {
+        id: "work",
+        role: "bot",
+        runId: "first",
+        blocks: [{ kind: "steps", steps: [{ label: "list_files", count: 1 }] }],
+      };
+      emit(3, [second], [...messages, user("second"), steps]);
+      emit(
+        4,
+        [second],
+        [
+          ...messages,
+          user("second"),
+          { ...steps, blocks: [{ kind: "text", text: "Older report" }] },
+        ],
+      );
+      emit(5, [], [...messages, user("second"), { ...steps, runId: "second" }]);
+      expect(fake.spoken).toEqual([]);
+      const reply = [
+        ...messages,
+        user("second"),
+        {
+          id: "answer",
+          role: "bot",
+          runId: "second",
+          blocks: [{ kind: "text", text: "Complete report" }],
+        },
+      ];
+      emit(6, [first, second], reply);
+      expect(fake.spoken).toEqual([]);
+      emit(7, [first], reply);
+      expect(fake.spoken).toEqual(["Complete report"]);
+      followUp.resolve({ ok: true });
+      await tick();
+      expect(getSnapshot()?.phase).toBe("speaking");
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+      emit(8, [first], [...reply, steps]);
+      emit(9, [first], reply);
+      expect(fake.spoken).toHaveLength(1);
+    } finally {
+      vi.mocked(rpc).mockReset();
+      vi.mocked(subscribeThread).mockReset();
+      vi.mocked(applyMobileThreadEvent).mockReset();
+    }
+  });
+
+  it("does not read partial output as a successful follow-up after the run fails", async () => {
+    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
+    const fake = fakes({ onDevice: true });
+    const { watch: _watch, ...deps } = fake.deps;
+    vi.mocked(rpc).mockResolvedValueOnce({ messages: [], cursor: 0, run: null });
+    vi.mocked(subscribeThread).mockResolvedValue(undefined);
+    try {
+      const id = startCall({ botId: "bot-1", botName: "Ada" }, deps);
+      await tick();
+      fake.hear("write the file");
+      await tick();
+      vi.mocked(applyMobileThreadEvent).mockReturnValue({
+        messages: [
+          { id: "request", role: "user", callId: id, runId: "run-1", blocks: [] },
+          {
+            id: "partial",
+            role: "bot",
+            runId: "run-1",
+            blocks: [{ kind: "text", text: "On it." }],
+          },
+        ],
+        run: { id: "run-1", status: "failed", error: "Computer is busy." },
+      } as never);
+      const receive = vi.mocked(subscribeThread).mock.calls[0]![2];
+      receive({ type: "run.failed", seq: 1 });
+      receive({ type: "thread.message.created", seq: 2 });
+      expect(fake.spoken).toEqual(["Could not complete this request."]);
+      expect(canAddCallInstruction(getSnapshot()!)).toBe(false);
+    } finally {
+      vi.mocked(rpc).mockReset();
+      vi.mocked(subscribeThread).mockReset();
+      vi.mocked(applyMobileThreadEvent).mockReset();
+    }
   });
 
   it("directs the caller to chat when the call's own visual approval starts waiting", async () => {

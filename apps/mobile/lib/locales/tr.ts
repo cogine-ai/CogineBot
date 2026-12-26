@@ -1623,6 +1623,7 @@ export const TR_MESSAGES: Record<string, string> = {
   Call: "Ara",
   Settings: "Ayarlar",
   Transcript: "Döküm",
+  "Add instruction": "Talimat ekle",
   Mute: "Sesi kapat",
   Unmute: "Sesi aç",
   "Hang up": "Aramayı sonlandır",
