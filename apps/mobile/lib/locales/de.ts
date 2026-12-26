@@ -1570,6 +1570,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "Höchstens 60 Zeichen",
   "Could not save section": "Abschnitt konnte nicht gespeichert werden",
   "Mark as read": "Als gelesen markieren",
+  Duplicate: "Duplizieren",
   "Mark as unread": "Als ungelesen markieren",
   Unpinned: "Nicht mehr angeheftet",
   "New section": "Neuer Abschnitt",

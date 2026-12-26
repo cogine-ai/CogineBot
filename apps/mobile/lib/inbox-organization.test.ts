@@ -62,6 +62,16 @@ describe("native inbox organization", () => {
     expect(chatOrganizationActions(target, [])[0]?.title).toBe("分组");
   });
 
+  it("offers one localized duplicate action with or without sections", () => {
+    activateUiLocale("zh-CN");
+    for (const list of [[], sections]) {
+      const actions = chatOrganizationActions(target, list);
+      expect(actions.filter((action) => action.id === "duplicate")).toEqual([
+        expect.objectContaining({ title: "创建副本" }),
+      ]);
+    }
+  });
+
   it("offers actual native destination subactions once a section exists", () => {
     const move = chatOrganizationActions(
       { ...target, pinned: true, sectionId: "work" },

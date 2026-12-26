@@ -1270,6 +1270,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "60 या कम अक्षर इस्तेमाल करें",
   "Could not save section": "अनुभाग सहेजा नहीं गया",
   "Mark as read": "पढ़ा हुआ चिह्नित करें",
+  Duplicate: "डुप्लीकेट बनाएँ",
   "Mark as unread": "अपठित चिह्नित करें",
   Unpinned: "पिन हटाया गया",
   Name: "नाम",

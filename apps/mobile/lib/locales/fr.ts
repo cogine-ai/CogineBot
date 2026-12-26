@@ -1321,6 +1321,7 @@ export const FR_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "Utilisez au plus 60 caractères",
   "Could not save section": "Impossible d’enregistrer la section",
   "Mark as read": "Marquer comme lu",
+  Duplicate: "Dupliquer",
   "Mark as unread": "Marquer comme non lu",
   Unpinned: "Désépinglé",
   Name: "Nom",

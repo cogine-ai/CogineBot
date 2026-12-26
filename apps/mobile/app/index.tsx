@@ -980,6 +980,47 @@ function Home() {
     ) => {
       if (!organizationScope || !me) return;
       const spaceId = chat.spaceId ?? me.spaceId;
+      if (action === "duplicate") {
+        if (
+          spaceId !== me.spaceId ||
+          ("chatAccess" in chat && chat.chatAccess?.kind === "member") ||
+          organizationBusyRef.current ||
+          !navigation.isFocused()
+        )
+          return;
+        const owner = captureMobileScope();
+        const current = () =>
+          mounted.current && isMobileScopeCurrent(owner) && navigation.isFocused();
+        void saveOrganization(
+          organizationScope,
+          spaceId,
+          async () => {
+            const requestContext = await spaceRequestContext(owner, current, spaceId);
+            if (!current() || requestContext.headers["x-rakazo-space-id"] !== spaceId)
+              throw new Error(t("Could not update chat"));
+            return rpc<MobileBot | MobileGroup>(
+              `${kind}s/duplicate`,
+              { [`${kind}Id`]: chat.id },
+              { requestContext },
+            );
+          },
+          (copy) => {
+            if (!current()) return;
+            if (!copy?.id || copy.id === chat.id || copy.spaceId !== spaceId || !copy.name)
+              throw new Error(t("Could not update chat"));
+            if (kind === "bot")
+              router.push({ pathname: "/thread", params: { botId: copy.id, name: copy.name } });
+            else
+              router.push({
+                pathname: "/group-thread",
+                params: { groupId: copy.id, name: copy.name },
+              });
+          },
+        ).catch((cause) => {
+          if (current()) reportOrganizationError(cause);
+        });
+        return;
+      }
       if (action === "create-section") {
         setSectionPrompt({
           kind: "create",
@@ -1101,8 +1142,10 @@ function Home() {
     [
       applyOrganization,
       me,
+      navigation,
       organizationScope,
       reportOrganizationError,
+      router,
       saveOrganization,
       showNotificationPermission,
       t,

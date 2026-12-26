@@ -1353,6 +1353,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "Не более 60 символов",
   "Could not save section": "Не удалось сохранить раздел",
   "Mark as read": "Отметить прочитанным",
+  Duplicate: "Создать копию",
   "Mark as unread": "Отметить непрочитанным",
   Unpinned: "Откреплено",
   Name: "Имя",

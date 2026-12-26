@@ -159,6 +159,7 @@ export function chatOrganizationActions(
           },
         ]
       : []),
+    { id: "duplicate", title: t("Duplicate"), image: "doc.on.doc" },
   ];
 }
 

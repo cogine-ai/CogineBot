@@ -1282,6 +1282,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "60자 이하로 입력하세요",
   "Could not save section": "섹션을 저장할 수 없습니다",
   "Mark as read": "읽음으로 표시",
+  Duplicate: "복제",
   "Mark as unread": "읽지 않음으로 표시",
   Unpinned: "고정 해제됨",
   Name: "이름",

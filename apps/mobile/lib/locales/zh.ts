@@ -1299,6 +1299,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "名称最多 60 个字符",
   "Could not save section": "无法保存分组",
   "Mark as read": "标为已读",
+  Duplicate: "创建副本",
   "Mark as unread": "标为未读",
   Unpinned: "已取消置顶",
   Name: "名称",
