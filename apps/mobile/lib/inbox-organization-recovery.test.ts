@@ -245,6 +245,8 @@ function home() {
     setSectionPrompt: vi.fn(),
     setOrganizationNotice: vi.fn(),
     reportOrganizationError: vi.fn(),
+    router: { push: vi.fn() },
+    homeNav: { isFocused: vi.fn(() => true) },
     reorderedSectionIds: () => null,
     loadSessionToken: vi.fn<() => Promise<string | null>>(async () => {
       throw new Error("Notification refresh failed");
@@ -279,7 +281,10 @@ function home() {
     ),
   );
   const handleSectionAction = callback("handleSectionAction", "renderItem", actions);
-  const handleChatAction = callback("handleChatAction", "handleSectionAction", actions);
+  const handleChatAction = callback("handleChatAction", "handleSectionAction", {
+    ...actions,
+    navigation: actions.homeNav,
+  });
   return {
     live,
     navigation,
@@ -468,6 +473,69 @@ describe("confirmed mobile organization recovery", () => {
       state.rpc.mock.calls.filter(([procedure]) => procedure === "botSections/remove"),
     ).toHaveLength(1);
   });
+
+  it.each(["bot", "group"] as const)(
+    "duplicates the selected %s once and opens its own new thread",
+    async (kind) => {
+      const state = home();
+      const source = { id: "source", spaceId: state.me.spaceId };
+      state.rpc.mockResolvedValueOnce({ id: "copy", name: "Copy", spaceId: state.me.spaceId });
+      state.handleChatAction(kind, source, "duplicate");
+      state.handleChatAction(kind, source, "duplicate");
+      await state.trackedSave.mock.results[0]!.value;
+      expect(state.rpc.mock.calls.filter(([method]) => method.endsWith("/duplicate"))).toEqual([
+        [
+          `${kind}s/duplicate`,
+          { [`${kind}Id`]: source.id },
+          {
+            requestContext: expect.objectContaining({
+              headers: expect.objectContaining({ "x-rakazo-space-id": state.me.spaceId }),
+            }),
+          },
+        ],
+      ]);
+      expect(state.router.push).toHaveBeenCalledExactlyOnceWith({
+        pathname: kind === "bot" ? "/thread" : "/group-thread",
+        params: { [`${kind}Id`]: "copy", name: "Copy" },
+      });
+      expect(state.rpc.mock.calls.some(([method]) => method === "spaces/list")).toBe(true);
+      expect(state.reportOrganizationError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not duplicate a member chat or a chat outside the selected Space", () => {
+    const state = home();
+    state.handleChatAction("bot", { id: "member", chatAccess: { kind: "member" } }, "duplicate");
+    state.handleChatAction("group", { id: "foreign", spaceId: "other" }, "duplicate");
+    expect(state.trackedSave).not.toHaveBeenCalled();
+  });
+
+  it.each(["session", "background", "wrong-space", "same-id", "rejected"])(
+    "does not navigate on a %s duplicate result",
+    async (reason) => {
+      const state = home();
+      const request = deferred<unknown>();
+      state.rpc.mockImplementationOnce(() => request.promise);
+      state.handleChatAction("bot", { id: "source" }, "duplicate");
+      await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledOnce());
+      if (reason === "session") state.live.generation++;
+      if (reason === "background") state.homeNav.isFocused.mockReturnValue(false);
+      request.resolve(
+        reason === "rejected"
+          ? null
+          : {
+              id: reason === "same-id" ? "source" : "copy",
+              name: "Copy",
+              spaceId: reason === "wrong-space" ? "other" : state.me.spaceId,
+            },
+      );
+      await state.trackedSave.mock.results[0]!.value.catch(() => undefined);
+      expect(state.router.push).not.toHaveBeenCalled();
+      if (reason === "session" || reason === "background")
+        expect(state.reportOrganizationError).not.toHaveBeenCalled();
+      else expect(state.reportOrganizationError).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps a confirmed pin change when an optional notification refresh also fails", async () => {
     const state = home();

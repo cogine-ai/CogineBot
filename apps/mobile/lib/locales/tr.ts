@@ -1258,6 +1258,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Use 60 characters or fewer": "En fazla 60 karakter kullanın",
   "Could not save section": "Bölüm kaydedilemedi",
   "Mark as read": "Okundu olarak işaretle",
+  Duplicate: "Çoğalt",
   "Mark as unread": "Okunmadı olarak işaretle",
   Unpinned: "Sabitleme kaldırıldı",
   Name: "Ad",
