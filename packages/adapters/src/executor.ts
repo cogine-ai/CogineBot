@@ -3440,23 +3440,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 message.role === "bot" &&
                 Boolean(message.runId) &&
                 confidentialHistoryRunIds.has(message.runId!);
-              const blocks = Array.isArray(message.blocks)
-                ? (message.blocks as MessageBlock[]).map((block) => {
-                    if (
-                      block.kind === "bot_message_received" ||
-                      block.kind === "bot_message_sent"
-                    ) {
-                      return { ...block, text: redactSecrets(block.text, runSecrets) };
-                    }
-                    if (omitConfidentialBotReply && block.kind === "text") {
-                      return {
-                        ...block,
-                        text: "[confidential peer turn reply omitted from later history]",
-                      };
-                    }
-                    return block;
-                  })
-                : message.blocks;
+              const blocks = omitConfidentialBotReply
+                ? ([
+                    {
+                      kind: "text",
+                      text: "[confidential peer turn reply omitted from later history]",
+                    },
+                  ] as MessageBlock[])
+                : Array.isArray(message.blocks)
+                  ? (message.blocks as MessageBlock[]).map((block) => {
+                      if (
+                        block.kind === "bot_message_received" ||
+                        block.kind === "bot_message_sent"
+                      ) {
+                        return { ...block, text: redactSecrets(block.text, runSecrets) };
+                      }
+                      return block;
+                    })
+                  : message.blocks;
               const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
                 message.role === "user"
@@ -4781,7 +4782,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const nonce = userProgressClientNonce(run.id, midTurnUserTexts.length);
           context.signal.throwIfAborted();
-          if (await publishMessage(deps, run, "bot", [{ kind: "text", text }], undefined, nonce)) {
+          const narrationBlock: MessageBlock = (await hasConfidentialPeerContext())
+            ? { kind: "text", text, confidential: true }
+            : { kind: "text", text };
+          if (await publishMessage(deps, run, "bot", [narrationBlock], undefined, nonce)) {
             recordPublishedProgress(text, nonce);
           }
         };
@@ -11382,10 +11386,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               let published = false;
+              const userMessageBlock: MessageBlock = (await hasConfidentialPeerContext())
+                ? { kind: "text", text, confidential: true }
+                : { kind: "text", text };
               try {
                 if (isSteeringContinuation && lastScriptedState) {
                   published = await publishDurableScriptedOutput(
-                    [{ kind: "text", text }],
+                    [userMessageBlock],
                     true,
                     "message_user",
                     snapshotScriptedOutput(),
@@ -11393,7 +11400,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if (published) recordPublishedProgress(text);
                 } else {
                   published = Boolean(
-                    await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
+                    await publishMessage(deps, run, "bot", [userMessageBlock], true, nonce, {
                       allowBackgroundText: run.trigger === "tickets",
                     }),
                   );
@@ -11638,6 +11645,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(result);
           }
           if (name === "message_agent") {
+            if (await hasConfidentialPeerContext()) {
+              return finish({
+                error:
+                  "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+              });
+            }
             const result = await messageConnectedAgent(
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
@@ -13339,10 +13352,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
               if (event.status === "completed" || event.status === "failed") {
                 publishedTerminalSubagent ||= !subagentMarksUnread(run.trigger, event.status);
+                const confidentialSubagent = await hasConfidentialPeerContext();
                 const blocks: MessageBlock[] = [
                   {
                     kind: "subagent",
                     agentId: event.agentId,
+                    ...(confidentialSubagent ? { confidential: true as const } : {}),
                     name: event.name,
                     task: safeTask,
                     status: event.status,

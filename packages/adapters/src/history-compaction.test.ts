@@ -1784,7 +1784,16 @@ describe("compaction resolver denials", () => {
           id: "msg-next-batch-reply",
           role: "bot",
           runId: "run-prior-batch-conf",
-          blocks: [{ kind: "text", text: "Confidential reply echoing secret 7777" }],
+          blocks: [
+            { kind: "text", text: "Confidential reply echoing secret 7777" },
+            {
+              kind: "ask",
+              askId: "ask-conf",
+              text: "Approve secret budget 7777?",
+              status: "answered",
+              answer: "yes",
+            },
+          ],
         };
       }
       return rows;
@@ -1795,6 +1804,7 @@ describe("compaction resolver denials", () => {
     const prompt = harness.runtime.run.mock.calls[0]![0].prompt as string;
     expect(prompt).not.toContain("7777");
     expect(prompt).not.toContain("Confidential reply echoing secret");
+    expect(prompt).not.toContain("Approve secret budget");
     expect(prompt).toContain("confidential peer turn reply omitted from history");
   });
 });

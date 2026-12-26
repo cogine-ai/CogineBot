@@ -14195,7 +14195,16 @@ describe("confidential peer and group chat boundaries", () => {
           runId: "run-conf-offwindow",
           authorUserId: null,
           createdAt: new Date("2026-12-26T00:51:00Z"),
-          blocks: [{ kind: "text", text: "Bot reply quoting off-window secret 9999" }],
+          blocks: [
+            { kind: "text", text: "Bot reply quoting off-window secret 9999" },
+            {
+              kind: "ask",
+              askId: "ask-offwindow",
+              text: "Confirm off-window secret 9999?",
+              status: "answered",
+              answer: "ok",
+            },
+          ],
         },
       ];
     }) as never);
@@ -14204,7 +14213,66 @@ describe("confidential peer and group chat boundaries", () => {
 
     const combined = capturedHistory.map((m) => m.content).join("\n");
     expect(combined).not.toContain("Bot reply quoting off-window secret 9999");
+    expect(combined).not.toContain("Confirm off-window secret");
     expect(combined).not.toContain("9999");
     expect(combined).toContain("confidential peer turn reply omitted from later history");
+  });
+
+  it("blocks message_agent and stamps mid-turn message_user blocks during a confidential peer turn", async () => {
+    let agentOutcome: unknown;
+    const f = fixture({
+      builtin: true,
+      name: "message_agent",
+      messagingIdentity: true,
+    });
+    Object.assign(f.runRecord, {
+      trigger: "user",
+      origin: "human",
+      sourceMessageId: "source-confidential-midturn",
+    });
+    vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
+      id: "source-confidential-midturn",
+      role: "user",
+      blocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-a",
+          fromBotName: "Bot A",
+          text: "Private secret 4444",
+          intent: "request",
+          confidential: true,
+        },
+      ],
+      authorUserId: null,
+      clientNonce: null,
+      replyToMessageId: null,
+      steeringMessages: [],
+    } as never);
+    f.runtimeRun.mockImplementation(async function* (request) {
+      agentOutcome = await request.executeTool!(
+        "message_agent",
+        { address: "external@example.com", message: "Secret 4444" },
+        "call-message-agent",
+      );
+      await request.executeTool!(
+        "message_user",
+        { text: "Working on your private request 4444" },
+        "call-message-user",
+      );
+      yield { type: "done" as const, text: "Private final answer" };
+    });
+
+    await f.run();
+
+    expect(agentOutcome).toEqual({
+      error: "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+    });
+    expect(f.finalizeRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blocks: expect.arrayContaining([
+          expect.objectContaining({ kind: "text", confidential: true }),
+        ]),
+      }),
+    );
   });
 });

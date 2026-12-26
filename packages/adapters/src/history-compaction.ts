@@ -323,15 +323,12 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   let length = 0;
   for (const message of batch) {
     const rawBlocks = message.blocks as MessageBlock[];
-    const blocks =
-      message.role === "bot" && message.runId && confidentialRunIds.has(message.runId)
-        ? rawBlocks.map((block) =>
-            block.kind === "text"
-              ? { ...block, text: "[confidential peer turn reply omitted from history]" }
-              : block,
-          )
-        : rawBlocks;
-    if (!blocks.some((block) => block.kind === "text" && block.subagentReply)) {
+    const omitConfidentialMessage =
+      message.role === "bot" && Boolean(message.runId) && confidentialRunIds.has(message.runId!);
+    const blocks: MessageBlock[] = omitConfidentialMessage
+      ? [{ kind: "text", text: "[confidential peer turn reply omitted from history]" }]
+      : rawBlocks;
+    if (!rawBlocks.some((block) => block.kind === "text" && block.subagentReply)) {
       const part = `${message.role}: ${blocksToAgentHistoryText(blocks)}`;
       length += (parts.length ? 2 : 0) + part.length;
       if (length > MAX_TRANSCRIPT_CHARS) {

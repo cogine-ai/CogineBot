@@ -249,6 +249,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     kind: z.literal("subagent"),
     agentId: z.string(),
     acceptsReplies: z.literal(true).optional(),
+    /** The subagent ran during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
     status: z.enum(["running", "completed", "failed"]),
