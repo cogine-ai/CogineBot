@@ -889,6 +889,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   Disconnected: "已断开",
   "Pending authorization": "等待授权",
   "Authorize again": "重新授权",
+  "Test connection": "测试连接",
+  Reachable: "服务可达",
   "Check status": "检查状态",
   Manage: "管理",
   "By Cogine": "Cogine 出品",

@@ -527,6 +527,7 @@ it("discovers tools on demand and preserves selections that are missing from dis
   expect(node.textContent).not.toContain("hidden");
   state.rpc.mockResolvedValueOnce(catalog());
   await press("View tools");
+  expect(node.textContent).not.toContain("Test connection");
   await press("search");
   await press("Allow server instructions & workflows");
   await press("Save tool access");
@@ -661,6 +662,109 @@ it("never opens an unsafe authorization URL or displays provider diagnostics", a
   expect(node.textContent).not.toContain("private diagnostic");
   expect(node.textContent).toContain("Authorization failed.");
 });
+const unchecked = {
+  status: "unknown",
+  message: null,
+  toolCount: null,
+  code: null,
+  checkedAt: null,
+} as const;
+
+it("only contacts an enabled server after a tap and reads back the saved health", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+  const probe = { ...unchecked, status: "ok" as const, toolCount: 2 };
+  state.rpc.mockImplementationOnce(async () => {
+    server = { ...server, health: probe };
+    return probe;
+  });
+  await press("Test connection");
+  const [, input, options] = calls("mcp/servers/check")[0]!;
+  expect(input).toEqual({ id: "one" });
+  expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(options.timeoutMs).toBeGreaterThan(20_000);
+  expect(calls("mcp/servers/list")).toHaveLength(2);
+  expect(node.textContent).toContain("Reachable");
+  expect(node.textContent).toContain("2 tools");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+});
+
+it.each([
+  ["ok", 0, "0 tools"],
+  ["ok", 1, "1 tool"],
+  ["ok", null, "Reachable"],
+  ["installing", null, "Installing…"],
+  ["error", null, "Could not connect"],
+] as const)(
+  "shows saved %s health (%s) independently of sign-in, without remote diagnostics",
+  async (status, toolCount, label) => {
+    server = {
+      ...server,
+      oauthStatus: "connected",
+      health: { ...unchecked, status, toolCount, message: "private details" },
+    };
+    await render();
+    expect(node.textContent).toContain(label);
+    expect(node.textContent).toContain("OAuth connected");
+    expect(node.textContent).not.toContain("private details");
+    expect(calls("mcp/servers/check")).toHaveLength(0);
+  },
+);
+
+it("refreshes saved health after discovering tools without a second connection", async () => {
+  server = { ...server, health: { ...unchecked, status: "error" } };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Could not connect");
+  state.rpc.mockResolvedValueOnce(catalog());
+  await press("View tools");
+  expect(node.textContent).toContain("Reachable");
+  expect(node.textContent).toContain("2 tools");
+  expect(node.textContent).not.toContain("Could not connect");
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+});
+
+it("keeps refresh passive for legacy or disabled servers", async () => {
+  await render({ serverId: "one" });
+  expect(node.textContent).not.toContain("Test connection");
+  server = { ...server, enabled: false, health: { ...unchecked, status: "ok", toolCount: 3 } };
+  await press("Check status");
+  expect(node.textContent).not.toContain("Test connection");
+  expect(node.textContent).not.toContain("Reachable");
+  expect(node.textContent).toContain("Disabled");
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+});
+
+it("allows retry after a transport error and blocks checks after a concurrent server change", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  state.rpc.mockRejectedValueOnce(new Error("private details"));
+  await press("Test connection");
+  expect(node.textContent).toContain("Could not check connection");
+  expect(node.textContent).not.toContain("private details");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("conflict"), { status: 409 }));
+  await press("Test connection");
+  expect(node.textContent).toContain("Server changed.");
+  expect(node.textContent).not.toContain("Test connection");
+  expect(calls("mcp/servers/check")).toHaveLength(2);
+});
+
+it("does not start overlapping checks or refresh the wrong Space", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  let finish!: () => void;
+  state.rpc.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = () => resolve(unchecked))),
+  );
+  await press("Test connection");
+  await press("Test connection");
+  expect(calls("mcp/servers/check")).toHaveLength(1);
+  await switchAccount();
+  await act(async () => finish());
+  expect(calls("mcp/servers/list")).toHaveLength(1);
+});
+
 it("checks unknown status and handles a server without OAuth", async () => {
   server = { ...server, oauthStatus: "unknown", hasSecret: true };
   await render({ serverId: "one" });

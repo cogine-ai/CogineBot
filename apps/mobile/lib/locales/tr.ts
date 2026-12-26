@@ -889,6 +889,8 @@ export const TR_MESSAGES: Record<string, string> = {
   Disconnected: "Bağlantı kesildi",
   "Pending authorization": "Yetkilendirme bekleniyor",
   "Authorize again": "Yeniden yetkilendir",
+  "Test connection": "Bağlantıyı test et",
+  Reachable: "Erişilebilir",
   "Check status": "Durumu kontrol et",
   Manage: "Yönet",
   "By Cogine": "Cogine tarafından",

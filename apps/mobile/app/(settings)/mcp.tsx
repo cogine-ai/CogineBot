@@ -72,6 +72,21 @@ function transportLabel(server: McpServer) {
 }
 
 function statusText(server: McpServer) {
+  if (!server.enabled) return t("Disabled");
+  const parts = [connectionText(server.health), authorizationText(server)].filter(Boolean);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+function connectionText(health: McpServer["health"]) {
+  if (health?.status === "error") return t("Could not connect");
+  if (health?.status === "installing") return t("Installing…");
+  if (health?.status !== "ok") return;
+  const count = health.toolCount;
+  if (count === null) return t("Reachable");
+  return [t("Reachable"), count === 1 ? t("1 tool") : t("{count} tools", { count })].join(" · ");
+}
+
+function authorizationText(server: McpServer) {
   if (server.oauthStatus === "unknown") return t("Connection status unavailable.");
   if (server.oauthStatus === "connected") return t("OAuth connected");
   if (server.oauthStatus === "reconnect") return t("OAuth expired");
@@ -132,6 +147,13 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
       if (isCurrent()) setBusy(false);
     }
   }
+  function checkConnection(row: McpServer) {
+    void run(async () => {
+      // The server can spend 20 seconds discovering tools. Re-read its current revision afterwards.
+      await rpc("mcp/servers/check", { id: row.id }, { timeoutMs: 30_000 });
+      if (isCurrent()) await load();
+    }, t("Could not check connection"));
+  }
   function refresh() {
     void run(load, t("Could not load MCP servers"));
   }
@@ -184,6 +206,11 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
         return;
       }
       setCatalog(next);
+      setRows((current) =>
+        current?.map((item) =>
+          item.id === row.id && item.health ? { ...item, health: next.health } : item,
+        ),
+      );
       if (next.health.status !== "ok")
         setNotice(
           next.health.status === "installing" ? t("Installing…") : t("Could not load tools"),
@@ -254,7 +281,6 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
                   detail={statusText(row)}
                   value={transportLabel(row)}
                   accessibilityRole="button"
-                  accessibilityLabel={row.name}
                   chevron="right"
                   disabled={busy}
                   onPress={() =>
@@ -306,7 +332,12 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
               (server.oauthStatus === "connected" || server.oauthStatus === "reconnect")
                 ? button(t("Disconnect OAuth"), () => confirm(server, "disconnect"), true)
                 : null}
-              {button(t("Check status"), refresh)}
+              {server.enabled && server.health && !stale
+                ? button(t("Test connection"), () => checkConnection(server))
+                : null}
+              {!server.enabled || !server.health || server.oauthStatus === "unknown"
+                ? button(t("Check status"), refresh)
+                : null}
             </SettingsGroup>
             {stale ? (
               <SettingsGroup label={t("Server changed. Reload settings to review it.")}>
