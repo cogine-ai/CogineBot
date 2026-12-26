@@ -87,6 +87,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    useWindowDimensions: () => ({ fontScale: 1 }),
     Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
@@ -218,6 +219,154 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  describe("bot role", () => {
+    const click = async (label: string) =>
+      act(async () => {
+        const item = [...container.querySelectorAll("button")].find((b) => b.textContent === label);
+        expect(item, label).toBeDefined();
+        item!.click();
+      });
+    const roleMenu = () => container.querySelector('[data-menu="Role"]');
+    const writes = () => mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/update");
+
+    function provideBot(role: string | undefined, managed = false) {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const bot = {
+        id: "bot-fixture",
+        spaceId: "studio",
+        name: "Fixture",
+        title: "",
+        description: "Support",
+        instructions: "Keep the instructions.",
+        color: "gray",
+        role,
+        computerMode: "team",
+        autoSpeak: false,
+        chatAccess: { kind: "creator", shared: managed, managed, revision: "r1" },
+      };
+      mocks.rpc.mockImplementation(async (proc: string, input) => {
+        if (proc === "bots/get") return bot;
+        if (proc === "bots/update") return { ...bot, ...input };
+        return normal(proc, input);
+      });
+      return bot;
+    }
+
+    it("checks the current role and only saves a deliberate change", async () => {
+      provideBot("coding");
+      await render();
+      expect(roleMenu()).toBeNull();
+      await click("Advanced");
+      expect(roleMenu()).not.toBeNull();
+      const choices = [...roleMenu()!.querySelectorAll("button")];
+      expect(choices.map((item) => item.textContent)).toEqual([
+        "General",
+        "Product",
+        "Coding",
+        "Review",
+        "Testing",
+      ]);
+      expect(choices.filter((item) => item.dataset.state === "on")).toEqual([choices[2]]);
+      await click("Product");
+      expect(writes()).toEqual([]);
+      await click("Save");
+      expect(writes()).toEqual([
+        ["bots/update", { botId: "bot-fixture", role: "product", requirePrivate: true }],
+      ]);
+    });
+
+    it("does not send a role after reverting to the saved value", async () => {
+      provideBot("review");
+      await render();
+      await click("Advanced");
+      await click("General");
+      await click("Review");
+      await click("Save");
+      expect(writes()).toEqual([]);
+    });
+
+    it.each([false, true])(
+      "checks the reviewed role before sharing (changed elsewhere: %s)",
+      async (stale) => {
+        const bot = provideBot("general");
+        const normal = mocks.rpc.getMockImplementation()!;
+        let changedElsewhere = false;
+        mocks.rpc.mockImplementation(async (proc: string, input) => {
+          if (proc === "bots/get" && changedElsewhere) return { ...bot, role: "review" };
+          if (proc === "bots/audience") {
+            changedElsewhere = stale;
+            return {
+              audience: "personal",
+              profile: { ...bot, role: stale ? "review" : "testing" },
+              revision: "r2",
+            };
+          }
+          return normal(proc, input);
+        });
+        await render();
+        await click("Advanced");
+        await click("Testing");
+        await click("Everyone in Space");
+        await click("Save");
+        expect(mocks.alert.mock.calls[0]?.[1]).toContain("Role · Testing");
+        expect(writes()).toEqual([]);
+        await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+        const shares = mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/changeAudience");
+        if (stale) {
+          expect(shares).toEqual([]);
+          expect(container.textContent).toContain("Bot settings changed. Review them again.");
+          expect(roleMenu()?.querySelector('[data-state="on"]')?.textContent).toBe("Review");
+          await click("Save");
+          expect(mocks.alert.mock.calls[1]?.[1]).toContain("Role · Review");
+          expect(writes()).toHaveLength(1);
+        } else {
+          expect(shares).toEqual([
+            [
+              "bots/changeAudience",
+              {
+                botId: bot.id,
+                spaceId: bot.spaceId,
+                revision: "r2",
+                change: { kind: "audience", audience: "everyone" },
+              },
+            ],
+          ]);
+        }
+      },
+    );
+
+    it.each([undefined, "unknown"])("preserves an unsupported role (%s)", async (role) => {
+      provideBot(role);
+      await render();
+      await click("Advanced");
+      expect(roleMenu()).toBeNull();
+      await click("Save");
+      expect(writes()).toEqual([]);
+    });
+
+    it("retains the role for retry after a failed save", async () => {
+      provideBot("testing");
+      await render();
+      await click("Advanced");
+      await click("General");
+      mocks.rpc.mockRejectedValueOnce(new Error("Save failed"));
+      await click("Save");
+      expect(roleMenu()?.querySelector('[data-state="on"]')?.textContent).toBe("General");
+      await click("Save");
+      expect(writes()).toHaveLength(2);
+      expect(writes()[1]).toEqual(writes()[0]);
+      expect(writes()[1]?.[1]).toMatchObject({ role: "general" });
+    });
+
+    it("keeps a managed role in the team definition editor", async () => {
+      provideBot("testing", true);
+      await render();
+      await click("Advanced");
+      expect(container.querySelector("[data-team-access]")).not.toBeNull();
+      expect(roleMenu()).toBeNull();
+    });
+  });
 
   it("stages team access until the creator reviews and confirms the current definition", async () => {
     const normal = mocks.rpc.getMockImplementation()!;
