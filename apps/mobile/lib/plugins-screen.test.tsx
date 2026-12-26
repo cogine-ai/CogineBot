@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   rpc: vi.fn(),
   context: vi.fn(),
-  openURL: vi.fn(),
+  openAuth: vi.fn(),
   navigate: vi.fn(),
   focusCleanup: undefined as undefined | (() => void),
   space: "space-a" as string | null,
@@ -47,8 +47,8 @@ vi.mock("expo-router", () => ({
     }, [callback]),
   useRouter: () => ({ push: api.navigate }),
 }));
+vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: api.openAuth }));
 vi.mock("react-native", () => ({
-  Linking: { openURL: api.openURL },
   Pressable: ({
     children,
     onPress,
@@ -130,7 +130,6 @@ vi.mock("./native", () => ({ native: {}, useThemedStyles: <T,>(factory: () => T)
 vi.mock("./appearance", () => ({ mobileTokens: () => ({ destructive: "red" }) }));
 
 import Plugins from "../app/(settings)/plugins";
-import { authorizeMobilePluginMcp } from "../components/plugin-setup";
 
 function listing(
   owned: PluginInstallReceipt[] = [],
@@ -184,7 +183,7 @@ let root: Root;
 let node: HTMLDivElement;
 beforeEach(async () => {
   vi.clearAllMocks();
-  api.openURL.mockResolvedValue(undefined);
+  api.openAuth.mockReset();
   api.space = "space-a";
   api.session = 1;
   api.generation = 1;
@@ -641,7 +640,7 @@ it("opens a discovered entry in the pinned native review without installing or e
     ),
   ).toHaveLength(0);
 });
-it("uses native credential entry and a web-app handoff with explicit status readback", async () => {
+it("keeps credential editing separate and checks OAuth for the installed server", async () => {
   const normal = api.rpc.getMockImplementation()!;
   let current: McpServer = setupServer;
   api.rpc.mockImplementation(async (procedure, input, options) => {
@@ -664,13 +663,7 @@ it("uses native credential entry and a web-app handoff with explicit status read
       current = { ...current, enabled: input.connection.enabled, revision: current.revision + 1 };
       return current;
     }
-    if (procedure === "integrationSetup/get")
-      return {
-        canConfigure: true,
-        needsSetup: false,
-        providers: [],
-        webUrl: "https://web.example.test/integrations/setup",
-      };
+    if (procedure === "mcp/oauth/begin") return { status: "authorization_not_requested" };
     return normal(procedure, input, options);
   });
   await click("Refresh");
@@ -691,100 +684,138 @@ it("uses native credential entry and a web-app handoff with explicit status read
     },
   });
   expect(node.querySelector('input[aria-label="Authorization"]')).toBeNull();
-  expect(node.textContent).toContain("Finish MCP authorization in the web app.");
-  await click("Open web app");
-  expect(api.openURL).toHaveBeenCalledExactlyOnceWith("https://web.example.test/app");
-  expect(api.rpc.mock.calls.filter((call) => call[0] === "mcp/oauth/begin")).toHaveLength(0);
-  const setup = api.rpc.mock.calls.find((call) => call[0] === "integrationSetup/get")!;
-  expect(setup[2]).toMatchObject({
-    skipSpaceAuthRecovery: true,
-    requestContext: { headers: { "x-rakazo-space-id": "space-a" } },
-  });
-  expect(node.textContent).toContain("Could not confirm sign-in.");
+  expect(node.textContent).not.toContain("Open web app");
+  await click("Connect OAuth");
+  expect(node.textContent).toContain("Browser authorization was not requested.");
   expect(node.textContent).not.toContain("Connected");
-  current = { ...current, oauthStatus: "connected" };
-  await click("Check status");
-  expect(node.textContent).toContain("Connected");
+  expect(api.openAuth).not.toHaveBeenCalled();
+  expect(button("Connect OAuth").disabled).toBe(false);
+  expect(node.textContent?.split(setupServer.endpoint)).toHaveLength(2);
   await click("Tool access");
-  expect(api.navigate).toHaveBeenCalledWith("/mcp");
+  expect(api.navigate).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: setupServer.id },
+  });
 });
 
-it.each([null, "not a URL", "javascript:alert(1)", "https://user:password@web.example.test/setup"])(
-  "rejects an unavailable or unsafe web-app URL (%s) without starting authorization",
-  async (webUrl) => {
-    const request = vi.fn().mockResolvedValue({ webUrl });
-    await expect(
-      authorizeMobilePluginMcp({ request, isCurrent: () => true }, new AbortController().signal),
-    ).rejects.toThrow();
-    expect(request.mock.calls.map((call) => call[0])).toEqual(["integrationSetup/get"]);
-    expect(api.openURL).not.toHaveBeenCalled();
-  },
-);
+const sessionId = "mobile-84fd1327-598c-4616-9120-1ca81f1dffbc";
+const authorization = {
+  status: "authorization_required",
+  sessionId,
+  authorizationUrl: `https://service.example.test/oauth?state=${sessionId}`,
+};
+const callback = {
+  type: "success",
+  url: `coginebot://mcp-oauth#state=${sessionId}&code=example`,
+};
+const calls = (name: string) => api.rpc.mock.calls.filter(([procedure]) => procedure === name);
 
-it.each(["scope", "abort"] as const)(
-  "does not open a web app after %s changes while reading its address",
-  async (change) => {
-    let resolve!: (value: { webUrl: string }) => void;
-    let current = true;
-    const controller = new AbortController();
-    const request = vi.fn().mockImplementation(() => new Promise((done) => (resolve = done)));
-    const pending = authorizeMobilePluginMcp(
-      { request, isCurrent: () => current },
-      controller.signal,
-    );
-    if (change === "scope") current = false;
-    else controller.abort();
-    resolve({ webUrl: "https://web.example.test/integrations/setup" });
-    await expect(pending).resolves.toBe("cancelled");
-    expect(request.mock.calls.map((call) => call[0])).toEqual(["integrationSetup/get"]);
-    expect(api.openURL).not.toHaveBeenCalled();
-  },
-);
-
-it.each([
-  [
-    "https://web.example.test/integrations/setup?session=fake#private",
-    "https://web.example.test/app",
-  ],
-  ["http://127.0.0.1:3000/integrations/setup", "http://127.0.0.1:3000/app"],
-])("hands off only the web-app address for %s", async (webUrl, expected) => {
-  const request = vi.fn().mockResolvedValue({ webUrl });
-  await expect(
-    authorizeMobilePluginMcp({ request, isCurrent: () => true }, new AbortController().signal),
-  ).resolves.toBe("pending");
-  expect(api.openURL).toHaveBeenCalledExactlyOnceWith(expected);
-  expect(request.mock.calls.map((call) => call[0])).toEqual(["integrationSetup/get"]);
-});
-
-it("discards a handoff receipt after the native request scope is cancelled", async () => {
-  const controller = new AbortController();
-  const request = vi.fn().mockResolvedValue({ webUrl: "https://web.example.test/setup" });
-  api.openURL.mockImplementationOnce(async () => controller.abort());
-  await expect(
-    authorizeMobilePluginMcp({ request, isCurrent: () => true }, controller.signal),
-  ).resolves.toBe("cancelled");
-  expect(request.mock.calls.map((call) => call[0])).toEqual(["integrationSetup/get"]);
-});
-
-it("retains unconfirmed status when the native browser handoff fails", async () => {
+async function openConnection(begin = async () => authorization) {
   const normal = api.rpc.getMockImplementation()!;
-  const current = { ...setupServer, enabled: true };
+  const current: McpServer = { ...setupServer, enabled: true, oauthStatus: "reconnect" };
   api.rpc.mockImplementation(async (procedure, input, options) => {
-    if (procedure === "plugins/list") return listing([{ ...receipt, mcpServers: [current] }]);
-    if (procedure === "mcp/servers/list") return [current];
-    if (procedure === "integrationSetup/get")
-      return { webUrl: "https://web.example.test/integrations/setup" };
+    if (procedure === "plugins/list") return listing([{ ...receipt, mcpServers: [setupServer] }]);
+    if (procedure === "mcp/servers/list") return [{ ...current }];
+    if (procedure === "mcp/oauth/begin") return begin();
+    if (procedure === "mcp/oauth/complete" || procedure === "mcp/oauth/cancel") return { ok: true };
     return normal(procedure, input, options);
   });
-  api.openURL.mockRejectedValueOnce(new Error("No browser available"));
   await click("Refresh");
   await click("Set up connections");
-  await click("Open web app");
+  return current;
+}
+
+it("uses the installed server and original Space, and only trusts a refreshed connection", async () => {
+  api.openAuth.mockResolvedValue(callback);
+  const server = await openConnection();
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  await click("Reconnect OAuth");
+  expect(calls("integrationSetup/get")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")[0]?.[1]).toEqual({ serverId: setupServer.id, mobile: true });
+  expect(api.openAuth).toHaveBeenCalledExactlyOnceWith(
+    authorization.authorizationUrl,
+    "coginebot://mcp-oauth",
+  );
+  expect(calls("mcp/oauth/complete")[0]?.[1]).toEqual({
+    sessionId,
+    state: sessionId,
+    code: "example",
+  });
+  for (const name of ["mcp/oauth/begin", "mcp/oauth/complete"]) {
+    expect(calls(name)[0]?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-a");
+  }
+  expect(calls("mcp/oauth/cancel")).toHaveLength(0);
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
   expect(node.textContent).not.toContain("Connected");
   expect(node.textContent).toContain("Could not confirm sign-in.");
-  expect(api.rpc.mock.calls.filter((call) => call[0] === "mcp/oauth/begin")).toHaveLength(0);
-  expect(button("Check status").disabled).toBe(false);
+  server.oauthStatus = "connected";
+  await click("Check status");
+  expect(node.textContent).toContain("Connected");
+  expect(node.textContent).not.toContain("Reconnect OAuth");
 });
+
+it.each(["blur", "space", "collapse"])("discards a late authorization on %s", async (end) => {
+  let finish!: (result: typeof authorization) => void;
+  await openConnection(() => new Promise((resolve) => (finish = resolve)));
+  await click("Reconnect OAuth");
+  expect(calls("mcp/oauth/begin")).toHaveLength(1);
+  if (end === "collapse") await click("Set up connections");
+  else
+    await act(async () => {
+      if (end === "blur") api.focusCleanup?.();
+      else {
+        api.space = "space-b";
+        api.generation++;
+        for (const listener of api.listeners) listener();
+      }
+    });
+  await act(async () => finish(authorization));
+  expect(api.openAuth).not.toHaveBeenCalled();
+  expect(calls("mcp/oauth/complete")).toHaveLength(0);
+  const cancellations = calls("mcp/oauth/cancel");
+  expect(cancellations).toHaveLength(1);
+  expect(cancellations[0]?.[1]).toEqual({ sessionId });
+  const context = cancellations[0]?.[2].requestContext;
+  expect(context.headers["x-rakazo-space-id"]).toBe("space-a");
+  expect(context.isCurrent?.()).not.toBe(false);
+});
+
+it("ignores the provider return after the connection panel has closed", async () => {
+  let finish!: (result: typeof callback) => void;
+  api.openAuth.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+  await openConnection();
+  await click("Reconnect OAuth");
+  expect(button("Tool access").disabled).toBe(true);
+  await click("Set up connections");
+  expect(calls("mcp/oauth/cancel")).toHaveLength(1);
+  await act(async () => finish(callback));
+  expect(calls("mcp/oauth/complete")).toHaveLength(0);
+  expect(calls("mcp/oauth/cancel")).toHaveLength(1);
+});
+
+it.each(["cancel", "mismatch", "browser-failure"])(
+  "requires fresh status after %s",
+  async (reason) => {
+    if (reason === "browser-failure")
+      api.openAuth.mockRejectedValueOnce(new Error("private details"));
+    else
+      api.openAuth.mockResolvedValueOnce(
+        reason === "cancel"
+          ? { type: "cancel" }
+          : { ...callback, url: "coginebot://mcp-oauth#state=other&code=example" },
+      );
+    await openConnection();
+    await click("Reconnect OAuth");
+    expect(calls("mcp/oauth/complete")).toHaveLength(0);
+    expect(calls("mcp/oauth/cancel")).toHaveLength(1);
+    expect(node.textContent).not.toContain("Connected");
+    expect(node.textContent).not.toContain("private details");
+    expect(button("Check status").disabled).toBe(false);
+    await click("Check status");
+    expect(button("Reconnect OAuth").disabled).toBe(false);
+  },
+);
+
 it("does not expose managed member connection credentials on the native route", async () => {
   const normal = api.rpc.getMockImplementation()!;
   api.rpc.mockImplementation(async (procedure, input, options) =>

@@ -1,5 +1,8 @@
-import type { IntegrationSetupState } from "@rakazo/contracts";
-import type { PluginDiscoveryState, PluginServerSetupState } from "@rakazo/core";
+import type {
+  PluginDiscoveryState,
+  PluginServerAuthorizationResult,
+  PluginServerSetupState,
+} from "@rakazo/core";
 import {
   createPluginDiscovery,
   createPluginServerSetup,
@@ -7,7 +10,7 @@ import {
   initialPluginServerSetup,
 } from "@rakazo/core";
 import { useEffect, useRef, useState } from "react";
-import { Linking, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
 import { mobileTokens } from "../lib/appearance";
 import { useI18n } from "../lib/i18n";
 import { native, useThemedStyles } from "../lib/native";
@@ -16,6 +19,7 @@ import { NativeActionButton } from "./native-action-button";
 export type PluginRequests = {
   request<T>(procedure: string, input: unknown, signal: AbortSignal): Promise<T>;
   isCurrent(): boolean;
+  authorize(serverId: string, signal: AbortSignal): Promise<PluginServerAuthorizationResult>;
 };
 
 export function PluginDiscovery({
@@ -120,19 +124,6 @@ export function PluginDiscovery({
   );
 }
 
-export async function authorizeMobilePluginMcp(client: PluginRequests, signal: AbortSignal) {
-  const setup = await client.request<IntegrationSetupState>("integrationSetup/get", {}, signal);
-  if (signal.aborted || !client.isCurrent()) return "cancelled" as const;
-  if (!setup.webUrl) throw new Error("Could not open sign-in.");
-  const webUrl = new URL(setup.webUrl);
-  if (!["https:", "http:"].includes(webUrl.protocol) || webUrl.username || webUrl.password)
-    throw new Error("Could not open sign-in.");
-  // The system browser has its own session. Start and finish authorization in the web app.
-  await Linking.openURL(new URL("/app", webUrl).toString());
-  if (signal.aborted || !client.isCurrent()) return "cancelled" as const;
-  return "pending" as const;
-}
-
 export function PluginServerSetup({
   client,
   serverId,
@@ -164,7 +155,7 @@ export function PluginServerSetup({
       serverId,
       list: (signal) => client.request("mcp/servers/list", {}, signal),
       save: (input, signal) => client.request("mcp/servers/update", input, signal),
-      authorize: (_id, signal) => authorizeMobilePluginMcp(client, signal),
+      authorize: client.authorize,
       isCurrent: client.isCurrent,
       changed: setState,
     });
@@ -300,17 +291,20 @@ export function PluginServerSetup({
           {server.enabled &&
           server.oauthStatus !== "connected" &&
           server.oauthStatus !== "unknown" ? (
-            <>
-              <Text style={styles.secondary}>{t("Finish MCP authorization in the web app.")}</Text>
-              <NativeActionButton
-                label={t("Open web app")}
-                disabled={locked}
-                prominence="secondary"
-                onPress={() => void manager.current?.connectOAuth()}
-              />
-            </>
+            <NativeActionButton
+              label={server.oauthStatus === "reconnect" ? t("Reconnect OAuth") : t("Connect OAuth")}
+              disabled={locked}
+              busy={state.phase === "authorizing"}
+              fill={false}
+              onPress={() => void manager.current?.connectOAuth()}
+            />
           ) : null}
-          <NativeActionButton label={t("Tool access")} prominence="quiet" onPress={onToolAccess} />
+          <NativeActionButton
+            label={t("Tool access")}
+            disabled={disabled || busy}
+            prominence="quiet"
+            onPress={onToolAccess}
+          />
         </>
       ) : null}
       {state.authorizationResult === "authorization_not_requested" ? (
