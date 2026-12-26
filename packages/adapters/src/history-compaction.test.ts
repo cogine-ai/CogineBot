@@ -1728,4 +1728,73 @@ describe("compaction resolver denials", () => {
     expect(harness.thread).toEqual(original);
     expect(harness.runtime.run).not.toHaveBeenCalled();
   });
+
+  it("omits confidential-turn bot replies even when the confidential inbound message ended the prior batch", async () => {
+    const harness = compactionHarness({
+      resolveModel: async () => ({
+        provider: "openrouter",
+        id: "fixture-model",
+        apiKey: "fake-owned-key",
+        modelCredentialId: "owned-credential",
+      }),
+    });
+    const baseFindMany = harness.deps.prisma.message.findMany as unknown as (
+      args?: unknown,
+    ) => Promise<unknown>;
+    Object.assign(harness.deps.prisma, {
+      run: {
+        findMany: vi.fn(async () => [
+          {
+            id: "run-prior-batch-conf",
+            sourceMessageId: "msg-prior-batch-conf",
+            receivedOutsideMessage: false,
+          },
+        ]),
+      },
+    });
+    harness.deps.prisma.message.findMany = vi.fn(async (args?: unknown) => {
+      const ids = (args as { where?: { id?: { in?: string[] } } } | undefined)?.where?.id?.in;
+      if (ids?.includes("msg-prior-batch-conf")) {
+        return [
+          {
+            id: "msg-prior-batch-conf",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-a",
+                fromBotName: "Bot A",
+                text: "Prior batch secret 7777",
+                intent: "request",
+                confidential: true,
+              },
+            ],
+          },
+        ] as never;
+      }
+      const rows = (await baseFindMany(args)) as Array<{
+        id?: string;
+        runId?: string | null;
+        seq: number;
+        role: string;
+        blocks: unknown;
+      }>;
+      if (rows.length > 0) {
+        rows[0] = {
+          ...rows[0]!,
+          id: "msg-next-batch-reply",
+          role: "bot",
+          runId: "run-prior-batch-conf",
+          blocks: [{ kind: "text", text: "Confidential reply echoing secret 7777" }],
+        };
+      }
+      return rows;
+    }) as never;
+
+    await compactHistory(harness.deps, "thread-1");
+
+    const prompt = harness.runtime.run.mock.calls[0]![0].prompt as string;
+    expect(prompt).not.toContain("7777");
+    expect(prompt).not.toContain("Confidential reply echoing secret");
+    expect(prompt).toContain("confidential peer turn reply omitted from history");
+  });
 });

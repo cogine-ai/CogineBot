@@ -14139,4 +14139,72 @@ describe("confidential peer and group chat boundaries", () => {
     expect(combined).toContain("confidential teammate message omitted from history");
     expect(combined).toContain("confidential peer turn reply omitted from later history");
   });
+
+  it("omits confidential-turn bot replies even when the confidential inbound message fell outside the loaded history window", async () => {
+    let capturedHistory: Array<{ role: string; content: string }> = [];
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedHistory = request.history;
+      yield { type: "done" as const, text: "Done" };
+    });
+    Object.assign(f.prisma.run, {
+      findMany: vi.fn(async () => [
+        {
+          id: "run-conf-offwindow",
+          sourceMessageId: "msg-conf-offwindow",
+          receivedOutsideMessage: false,
+        },
+      ]),
+    });
+    f.prisma.message.findMany.mockImplementation((async (query?: unknown) => {
+      const ids = (query as { where?: { id?: { in?: string[] } } } | undefined)?.where?.id?.in;
+      if (ids?.includes("msg-conf-offwindow")) {
+        return [
+          {
+            id: "msg-conf-offwindow",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-a",
+                fromBotName: "Bot A",
+                text: "Off-window confidential secret 9999",
+                intent: "request",
+                confidential: true,
+              },
+            ],
+          },
+        ];
+      }
+      return [
+        {
+          id: "msg-current-owner",
+          seq: 52,
+          role: "user",
+          runId: f.runRecord.id,
+          authorUserId: f.runRecord.userId,
+          createdAt: new Date("2026-12-26T00:52:00Z"),
+          blocks: [{ kind: "text", text: "What else?" }],
+        },
+        {
+          id: "msg-conf-reply-in-window",
+          seq: 51,
+          role: "bot",
+          runId: "run-conf-offwindow",
+          authorUserId: null,
+          createdAt: new Date("2026-12-26T00:51:00Z"),
+          blocks: [{ kind: "text", text: "Bot reply quoting off-window secret 9999" }],
+        },
+      ];
+    }) as never);
+
+    await f.run();
+
+    const combined = capturedHistory.map((m) => m.content).join("\n");
+    expect(combined).not.toContain("Bot reply quoting off-window secret 9999");
+    expect(combined).not.toContain("9999");
+    expect(combined).toContain("confidential peer turn reply omitted from later history");
+  });
 });

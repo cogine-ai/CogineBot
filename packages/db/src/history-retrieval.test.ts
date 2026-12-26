@@ -59,7 +59,7 @@ describe("local history retrieval", () => {
     const { mock, prisma } = db();
     mock.$queryRaw.mockResolvedValue([]);
     await searchHistory(prisma, scope, { query: "secret" });
-    expect(sql(mock).sql).toContain("@.confidential == true");
+    expect(sql(mock).sql).toContain('"confidential":true');
   });
   it("retains an original before its linked outcomes when citations fill the card", () => {
     const reference = (messageId: string) => ({ threadId: "thread", messageId });

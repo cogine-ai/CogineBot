@@ -292,6 +292,119 @@ export async function loadPeerSourceContexts(prisma: Pick<PrismaClient, "message
   return context ? [context] : [];
 }
 
+function hasConfidentialPeerInbound(blocks: unknown): boolean {
+  if (!Array.isArray(blocks)) return false;
+  return (blocks as MessageBlock[]).some(
+    (block) => block.kind === "bot_message_received" && block.confidential === true,
+  );
+}
+
+/**
+ * Identify historical bot runs that processed confidential peer input, independent of
+ * whether the confidential inbound message still sits inside the current history window
+ * or compaction batch.
+ */
+export async function findConfidentialBotRunIds(
+  prisma: Pick<PrismaClient, "run" | "message">,
+  threadId: string,
+  messages: ReadonlyArray<{
+    id?: string;
+    role: string;
+    runId?: string | null;
+    blocks: unknown;
+  }>,
+  excludeRunId?: string,
+): Promise<Set<string>> {
+  const confidentialRunIds = new Set<string>();
+  const botRunIds = new Set<string>();
+  const inWindowConfidentialMessageIds: string[] = [];
+
+  for (const message of messages) {
+    if (message.role === "bot" && message.runId && message.runId !== excludeRunId) {
+      botRunIds.add(message.runId);
+    }
+    if (hasConfidentialPeerInbound(message.blocks)) {
+      if (message.runId && message.runId !== excludeRunId) {
+        confidentialRunIds.add(message.runId);
+      }
+      if (message.id) inWindowConfidentialMessageIds.push(message.id);
+    }
+  }
+
+  const candidateRunIds = [...botRunIds].filter((id) => !confidentialRunIds.has(id));
+  if (candidateRunIds.length === 0 || typeof prisma.run?.findMany !== "function") {
+    return confidentialRunIds;
+  }
+
+  const candidateRuns = await prisma.run.findMany({
+    where: { id: { in: candidateRunIds } },
+    select: { id: true, sourceMessageId: true, receivedOutsideMessage: true },
+  });
+  if (!Array.isArray(candidateRuns) || candidateRuns.length === 0) {
+    return confidentialRunIds;
+  }
+
+  const inWindowSet = new Set(inWindowConfidentialMessageIds);
+  const missingSourceIds = new Set<string>();
+  const sourceIdToRunIds = new Map<string, string[]>();
+  const outsideRunIds: string[] = [];
+
+  for (const candidate of candidateRuns) {
+    if (!candidate?.id || candidate.id === excludeRunId) continue;
+    if (candidate.sourceMessageId) {
+      if (inWindowSet.has(candidate.sourceMessageId)) {
+        confidentialRunIds.add(candidate.id);
+        continue;
+      }
+      missingSourceIds.add(candidate.sourceMessageId);
+      const list = sourceIdToRunIds.get(candidate.sourceMessageId) ?? [];
+      list.push(candidate.id);
+      sourceIdToRunIds.set(candidate.sourceMessageId, list);
+    }
+    if (candidate.receivedOutsideMessage) {
+      outsideRunIds.push(candidate.id);
+    }
+  }
+
+  if (missingSourceIds.size > 0 && typeof prisma.message?.findMany === "function") {
+    const sourceMessages = await prisma.message.findMany({
+      where: { id: { in: [...missingSourceIds] } },
+      select: { id: true, blocks: true },
+    });
+    if (Array.isArray(sourceMessages)) {
+      for (const source of sourceMessages) {
+        if (source?.id && hasConfidentialPeerInbound(source.blocks)) {
+          for (const runId of sourceIdToRunIds.get(source.id) ?? []) {
+            confidentialRunIds.add(runId);
+          }
+        }
+      }
+    }
+  }
+
+  const remainingOutsideRunIds = outsideRunIds.filter((id) => !confidentialRunIds.has(id));
+  if (remainingOutsideRunIds.length > 0 && typeof prisma.message?.findMany === "function") {
+    const absorbedMessages = await prisma.message.findMany({
+      where: {
+        threadId,
+        runId: { in: remainingOutsideRunIds },
+        role: "user",
+        authorUserId: null,
+      },
+      select: { runId: true, blocks: true },
+    });
+    if (Array.isArray(absorbedMessages)) {
+      for (const absorbed of absorbedMessages) {
+        if (absorbed?.runId && hasConfidentialPeerInbound(absorbed.blocks)) {
+          confidentialRunIds.add(absorbed.runId);
+        }
+      }
+    }
+  }
+
+  return confidentialRunIds;
+}
+
 async function loadBotMessageContext(
   prisma: Pick<PrismaClient, "message">,
   sourceMessageId: string | null | undefined,

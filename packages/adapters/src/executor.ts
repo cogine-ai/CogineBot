@@ -295,6 +295,7 @@ import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.j
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
 import {
   absorbedPeerInboxPrompt,
+  findConfidentialBotRunIds,
   loadPeerInbox,
   loadPeerSourceContexts,
   loadWhileYouWaitedSummary,
@@ -3424,45 +3425,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const discoveredPromise = lazyDiscovery ? Promise.resolve<ConnectorTool[]>([]) : discover();
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
-        const confidentialInboundMessageIds = messages
-          .filter(
-            (message) =>
-              message.id !== run.sourceMessageId &&
-              message.runId !== runId &&
-              Array.isArray(message.blocks) &&
-              (message.blocks as MessageBlock[]).some(
-                (block) => block.kind === "bot_message_received" && block.confidential === true,
-              ),
-          )
-          .map((message) => message.id);
-        const confidentialHistoryRunIds = new Set<string>();
-        for (const message of messages) {
-          if (
-            message.runId &&
-            message.runId !== runId &&
-            Array.isArray(message.blocks) &&
-            (message.blocks as MessageBlock[]).some(
-              (block) => block.kind === "bot_message_received" && block.confidential === true,
-            )
-          ) {
-            confidentialHistoryRunIds.add(message.runId);
-          }
-        }
-        if (
-          confidentialInboundMessageIds.length > 0 &&
-          typeof deps.prisma.run?.findMany === "function"
-        ) {
-          const wokenConfidentialRuns = await deps.prisma.run.findMany({
-            where: {
-              threadId: thread.id,
-              sourceMessageId: { in: confidentialInboundMessageIds },
-            },
-            select: { id: true },
-          });
-          for (const woken of wokenConfidentialRuns) {
-            if (woken.id !== runId) confidentialHistoryRunIds.add(woken.id);
-          }
-        }
+        const confidentialHistoryRunIds = await findConfidentialBotRunIds(
+          deps.prisma,
+          thread.id,
+          messages,
+          runId,
+        );
         const pageHistoryIds = new Set<string>();
         const threadContext = threadContextForRun(
           run.trigger,

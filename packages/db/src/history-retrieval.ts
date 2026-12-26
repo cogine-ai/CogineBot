@@ -297,23 +297,27 @@ function visible(scope: HistoryScope, myChats = false, threadId?: string): Prism
   return Prisma.sql`
     ${myChats ? visibleOwnedChat(scope, threadId) : visibleThread(scope)}
     AND NOT (m.blocks @> '[{"subagentReply": {}}]'::jsonb)
-    AND NOT jsonb_path_exists(m.blocks, '$[*] ? ((@.kind == "bot_message_received" || @.kind == "bot_message_sent") && @.confidential == true)')
+    AND NOT (m.blocks @> '[{"kind":"bot_message_received","confidential":true}]'::jsonb)
+    AND NOT (m.blocks @> '[{"kind":"bot_message_sent","confidential":true}]'::jsonb)
     AND (
       m.role <> 'bot'
       OR m."runId" IS NULL
-      OR (
-        NOT EXISTS (
-          SELECT 1 FROM runs r
-          JOIN messages src ON src.id = r."sourceMessageId"
-          WHERE r.id = m."runId"
-            AND jsonb_path_exists(src.blocks, '$[*] ? (@.kind == "bot_message_received" && @.confidential == true)')
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM messages peer_in
-          WHERE peer_in."runId" = m."runId"
-            AND peer_in."threadId" = m."threadId"
-            AND jsonb_path_exists(peer_in.blocks, '$[*] ? (@.kind == "bot_message_received" && @.confidential == true)')
-        )
+      OR NOT EXISTS (
+        SELECT 1 FROM runs r
+        LEFT JOIN messages src ON src.id = r."sourceMessageId"
+        WHERE r.id = m."runId"
+          AND (
+            (src.id IS NOT NULL AND src.blocks @> '[{"kind":"bot_message_received","confidential":true}]'::jsonb)
+            OR (
+              r."receivedOutsideMessage" = true
+              AND EXISTS (
+                SELECT 1 FROM messages peer_in
+                WHERE peer_in."runId" = r.id
+                  AND peer_in."threadId" = m."threadId"
+                  AND peer_in.blocks @> '[{"kind":"bot_message_received","confidential":true}]'::jsonb
+              )
+            )
+          )
       )
     )
     AND NOT (

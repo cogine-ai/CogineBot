@@ -6,6 +6,7 @@ import { blocksToAgentHistoryText, PlatformModelForbiddenError } from "@rakazo/c
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { recordUsage, runAsSystem } from "@rakazo/db";
 import { getLogger, unwrapJobPayload } from "@rakazo/logging";
+import { findConfidentialBotRunIds } from "./bot-messages.js";
 import { formatCurrentTimeInstruction } from "./current-time.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import type {
@@ -313,24 +314,7 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
   if (batch.length === 0) return;
 
-  const confidentialInboundIds: string[] = [];
-  const confidentialRunIds = new Set<string>();
-  for (const message of batch) {
-    const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
-    if (
-      blocks.some((block) => block.kind === "bot_message_received" && block.confidential === true)
-    ) {
-      if (message.id) confidentialInboundIds.push(message.id);
-      if (message.runId) confidentialRunIds.add(message.runId);
-    }
-  }
-  if (confidentialInboundIds.length > 0 && typeof deps.prisma.run?.findMany === "function") {
-    const wokenRuns = await deps.prisma.run.findMany({
-      where: { threadId, sourceMessageId: { in: confidentialInboundIds } },
-      select: { id: true },
-    });
-    for (const woken of wokenRuns) confidentialRunIds.add(woken.id);
-  }
+  const confidentialRunIds = await findConfidentialBotRunIds(deps.prisma, threadId, batch);
 
   // Validate coverage on physical rows first. Only parent-visible turns consume transcript
   // space. A skipped row advances the cursor, but a message beyond the size limit must not.
