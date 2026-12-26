@@ -14219,60 +14219,74 @@ describe("confidential peer and group chat boundaries", () => {
   });
 
   it("blocks message_agent and stamps mid-turn message_user blocks during a confidential peer turn", async () => {
-    let agentOutcome: unknown;
-    const f = fixture({
-      builtin: true,
-      name: "message_agent",
-      messagingIdentity: true,
-    });
-    Object.assign(f.runRecord, {
-      trigger: "user",
-      origin: "human",
-      sourceMessageId: "source-confidential-midturn",
-    });
-    vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
-      id: "source-confidential-midturn",
-      role: "user",
-      blocks: [
-        {
-          kind: "bot_message_received",
-          fromBotId: "bot-a",
-          fromBotName: "Bot A",
-          text: "Private secret 4444",
-          intent: "request",
-          confidential: true,
-        },
-      ],
-      authorUserId: null,
-      clientNonce: null,
-      replyToMessageId: null,
-      steeringMessages: [],
-    } as never);
-    f.runtimeRun.mockImplementation(async function* (request) {
-      agentOutcome = await request.executeTool!(
-        "message_agent",
-        { address: "external@example.com", message: "Secret 4444" },
-        "call-message-agent",
-      );
-      await request.executeTool!(
-        "message_user",
-        { text: "Working on your private request 4444" },
-        "call-message-user",
-      );
-      yield { type: "done" as const, text: "Private final answer" };
-    });
+    const published = vi
+      .spyOn(RunMessagesModule, "publishMessage")
+      .mockResolvedValue({ id: "posted" } as Awaited<
+        ReturnType<typeof RunMessagesModule.publishMessage>
+      >);
+    try {
+      let agentOutcome: unknown;
+      const f = fixture({
+        builtin: true,
+        name: "message_agent",
+        messagingIdentity: true,
+        startedAt: new Date(),
+      });
+      Object.assign(f.runRecord, {
+        trigger: "user",
+        origin: "human",
+        sourceMessageId: "source-confidential-midturn",
+      });
+      vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
+        id: "source-confidential-midturn",
+        role: "user",
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-a",
+            fromBotName: "Bot A",
+            text: "Private secret 4444",
+            intent: "request",
+            confidential: true,
+          },
+        ],
+        authorUserId: null,
+        clientNonce: null,
+        replyToMessageId: null,
+        steeringMessages: [],
+      } as never);
+      f.runtimeRun.mockImplementation(async function* (request) {
+        agentOutcome = await request.executeTool!(
+          "message_agent",
+          { address: "external@example.com", message: "Secret 4444" },
+          "call-message-agent",
+        );
+        await request.executeTool!(
+          "message_user",
+          { message: "Working on your private request 4444" },
+          "call-message-user",
+        );
+        yield { type: "done" as const, text: "Private final answer" };
+      });
 
-    await f.run();
+      await f.run();
 
-    expect(agentOutcome).toEqual({
-      error: "Blocked: confidential teammate context cannot be sent to a connected external agent.",
-    });
-    expect(f.finalizeRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        blocks: expect.arrayContaining([
-          expect.objectContaining({ kind: "text", confidential: true }),
-        ]),
-      }),
-    );
+      expect(agentOutcome).toEqual({
+        error:
+          "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+      });
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "Working on your private request 4444", confidential: true }],
+      ]);
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          blocks: expect.arrayContaining([
+            expect.objectContaining({ kind: "text", confidential: true }),
+          ]),
+        }),
+      );
+    } finally {
+      published.mockRestore();
+    }
   });
 });

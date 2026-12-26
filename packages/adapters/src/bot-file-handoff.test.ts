@@ -463,4 +463,63 @@ describe("sending files to another bot", () => {
     expect(mocks.saveWorkspaceFile).not.toHaveBeenCalled();
     expect(mocks.messageBot).not.toHaveBeenCalled();
   });
+
+  it("pins the verified confidential recipient ID so a subsequent name lookup cannot redirect file copies", async () => {
+    const { ctx, findMany } = context("computer-servo");
+    Object.assign(ctx.run, { sourceMessageId: "msg-conf-source" });
+    Object.assign(ctx.deps.prisma, {
+      message: {
+        findUnique: vi.fn(async () => ({
+          blocks: [
+            {
+              kind: "bot_message_received",
+              fromBotId: "bot-origin",
+              fromBotName: "Origin",
+              text: "Secret 1200",
+              confidential: true,
+            },
+          ],
+        })),
+        findMany: vi.fn(async () => []),
+      },
+    });
+    findMany
+      .mockResolvedValueOnce([
+        {
+          id: "bot-origin",
+          name: "Origin",
+          computerId: "computer-origin",
+          computerSwitching: false,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "bot-origin",
+          name: "Origin",
+          computerId: "computer-origin",
+          computerSwitching: false,
+        },
+        { id: "bot-other", name: "Origin", computerId: "computer-other", computerSwitching: false },
+      ]);
+
+    await messagingTools.message_bot(
+      ctx,
+      callWith("message_bot", {
+        bot_id: undefined,
+        confirm_name: "Origin",
+        files: ["site.zip"],
+      }),
+    );
+
+    expect(mocks.saveWorkspaceFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ botId: "bot-origin" }),
+    );
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ bot_id: "bot-origin", confirm_name: undefined }),
+    );
+  });
 });

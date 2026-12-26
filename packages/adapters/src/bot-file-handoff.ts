@@ -279,6 +279,7 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
   const invalid = messageError(ctx, args.message);
   if (invalid) return { ok: false as const, error: invalid };
   const confidentialSenders = await activeConfidentialSenders(ctx);
+  let pinnedRecipientId: string | undefined;
   if (confidentialSenders.size > 0) {
     if (args.handoff === true || confidentialSenders.size > 1) {
       return {
@@ -305,16 +306,19 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
           "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
       };
     }
+    // Pin the verified recipient ID so prepareSentFiles and messageBot cannot resolve a renamed bot.
+    pinnedRecipientId = target.id;
   }
   const stored = await prepareSentFiles(ctx, call, {
-    botId: args.bot_id ? String(args.bot_id) : undefined,
-    name: args.confirm_name ? String(args.confirm_name) : undefined,
+    botId: pinnedRecipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
+    name: pinnedRecipientId ? undefined : args.confirm_name ? String(args.confirm_name) : undefined,
   });
   if ("error" in stored) return { ok: false as const, error: stored.error };
   const sender = { id: bot.id, name: bot.name };
+  const resolvedRecipientId = pinnedRecipientId ?? stored.recipientId;
   const input: Parameters<typeof messageBot>[3] = {
-    bot_id: stored.recipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
-    confirm_name: stored.recipientId
+    bot_id: resolvedRecipientId ?? (args.bot_id ? String(args.bot_id) : undefined),
+    confirm_name: resolvedRecipientId
       ? undefined
       : args.confirm_name
         ? String(args.confirm_name)
