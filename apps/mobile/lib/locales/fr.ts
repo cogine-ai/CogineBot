@@ -779,6 +779,7 @@ export const FR_MESSAGES: Record<string, string> = {
   "Tool access saved.": "Accès aux outils enregistré.",
   "Save tool access": "Enregistrer l’accès aux outils",
   "Could not save tool access": "Impossible d’enregistrer l’accès aux outils",
+  "Built-in tools": "Outils intégrés",
   "Tool names, one per line": "Noms des outils, un par ligne",
   "Share all tools with this space": "Partager tous les outils avec cet espace",
   "Could not load MCP servers": "Impossible de charger les serveurs MCP",

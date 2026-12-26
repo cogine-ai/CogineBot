@@ -744,6 +744,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Tool access saved.": "टूल पहुँच सहेजी गई।",
   "Save tool access": "टूल की अनुमति सहेजें",
   "Could not save tool access": "टूल की अनुमति सहेजी नहीं जा सकी",
+  "Built-in tools": "बिल्ट-इन टूल",
   "Tool names, one per line": "टूल के नाम, हर पंक्ति में एक",
   "Share all tools with this space": "इस स्पेस में सभी टूल साझा करें",
   "Could not load MCP servers": "MCP सर्वर लोड नहीं हो सके",

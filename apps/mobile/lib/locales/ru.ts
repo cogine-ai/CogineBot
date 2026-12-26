@@ -789,6 +789,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Tool access saved.": "Доступ к инструментам сохранён.",
   "Save tool access": "Сохранить доступ к инструментам",
   "Could not save tool access": "Не удалось сохранить доступ к инструментам",
+  "Built-in tools": "Встроенные инструменты",
   "Tool names, one per line": "Названия инструментов, по одному в строке",
   "Share all tools with this space": "Предоставить все инструменты этому пространству",
   "Could not load MCP servers": "Не удалось загрузить серверы MCP",
