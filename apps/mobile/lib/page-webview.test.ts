@@ -24,9 +24,11 @@ function shell(key: string | null = "gesture") {
       | undefined
       | {
           mount(id: string, html: string, key: string | null): void;
+          capturePrintPosition(): Promise<boolean | null> | null;
           preparePrint(): Promise<number[] | null> | null;
         },
   };
+  const paper = { matches: true };
   let receive!: (event: object) => void;
   const script = NATIVE_PAGE_SHELL.match(/<script>([\s\S]*?)<\/script>/)![1]!;
   new Function(
@@ -43,7 +45,7 @@ function shell(key: string | null = "gesture") {
     (_type: string, listener: typeof receive) => {
       receive = listener;
     },
-    () => ({ matches: true }),
+    () => paper,
     Channel,
     (fn: () => void) => fn(),
   );
@@ -51,6 +53,8 @@ function shell(key: string | null = "gesture") {
   return {
     frame,
     port,
+    paper,
+    capturePrintPosition: host.coginePage!.capturePrintPosition,
     preparePrint: host.coginePage!.preparePrint,
     messages,
     setProperty,
@@ -60,6 +64,28 @@ function shell(key: string | null = "gesture") {
 }
 
 const height = (value: unknown) => ({ type: "rakazo-page:height", height: value });
+
+it("requires an acknowledgement from the screen layout before enabling print media", async () => {
+  const view = shell();
+  view.send(height(900));
+  expect(view.capturePrintPosition()).toBeNull();
+  view.paper.matches = false;
+  expect(view.preparePrint()).toBeNull();
+  const pending = view.capturePrintPosition();
+  expect(view.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(
+    "rakazo-page:capture",
+    "*",
+    [expect.anything()],
+  );
+  view.port.onmessage!({ data: true });
+  expect(await pending).toBe(true);
+  expect(view.port.close).toHaveBeenCalledOnce();
+  expect(view.setProperty).not.toHaveBeenCalled();
+  const stale = view.capturePrintPosition();
+  view.paper.matches = true;
+  view.port.onmessage!({ data: true });
+  expect(await stale).toBe(false);
+});
 
 it("opens a one-use print channel and uses the settled size, independent of later resize messages", async () => {
   const view = shell();
@@ -122,14 +148,14 @@ it("waits for a stable print layout at the original viewport and restores both r
   const html: string = mount.mock.calls[0]![1];
   const setup = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
   const viewport = {
-    scrollX: 74,
-    scrollY: 845,
+    scrollX: 0,
+    scrollY: 0,
     innerWidth: 390,
     innerHeight: 700,
     scrollTo: vi.fn(),
   };
   const root = {
-    scrollHeight: 800,
+    scrollHeight: 4000,
     scrollWidth: 780,
     style: { setProperty: vi.fn(), removeProperty: vi.fn() },
   };
@@ -137,7 +163,7 @@ it("waits for a stable print layout at the original viewport and restores both r
   const parent = { postMessage: vi.fn() };
   const events = new Map<string, (event?: object) => void>();
   const add = (name: string, listen: (event?: object) => void) => events.set(name, listen);
-  const paper = { matches: true, addEventListener: add };
+  const paper = { matches: false, addEventListener: add };
   const ticks: Array<() => void> = [];
   new Function(
     "window",
@@ -159,6 +185,22 @@ it("waits for a stable print layout at the original viewport and restores both r
   const event = { source: parent, data: "rakazo-page:print", ports: [port] };
   events.get("message")?.({ ...event, source: {} });
   expect(ticks).toHaveLength(0);
+  Object.assign(viewport, { scrollX: 74, scrollY: 3300 });
+  events.get("scroll")?.();
+  const capturePort = { postMessage: vi.fn() };
+  const capture = { source: parent, data: "rakazo-page:capture", ports: [capturePort] };
+  events.get("message")?.({ ...capture, source: {} });
+  expect(capturePort.postMessage).not.toHaveBeenCalled();
+  events.get("message")?.(capture);
+  expect(capturePort.postMessage).toHaveBeenCalledExactlyOnceWith(true);
+  // The shorter print layout clamps both offsets before the first measurement.
+  root.scrollHeight = 3800;
+  Object.assign(viewport, { scrollX: 20, scrollY: 3100 });
+  events.get("scroll")?.();
+  paper.matches = true;
+  events.get("change")!();
+  events.get("message")?.(capture);
+  expect(capturePort.postMessage).toHaveBeenLastCalledWith(false);
   events.get("message")?.(event);
   ticks.shift()!();
   root.scrollHeight = 4200;
@@ -171,9 +213,24 @@ it("waits for a stable print layout at the original viewport and restores both r
     "scale(0.5,0.16666666666666666)",
   );
   expect(html).toContain("transition:none!important");
+  Object.assign(viewport, { scrollX: 0, scrollY: 0 });
+  events.get("scroll")?.();
+  root.scrollHeight = 4000;
+  paper.matches = false;
+  events.get("scroll")?.();
+  events.get("change")!();
+  expect(viewport.scrollTo).toHaveBeenLastCalledWith(74, 3300);
+  // Cancelling the next export before measurement still restores the latest screen position.
+  Object.assign(viewport, { scrollX: 5, scrollY: 975 });
+  events.get("message")?.(capture);
+  expect(capturePort.postMessage).toHaveBeenLastCalledWith(true);
+  paper.matches = true;
+  events.get("change")!();
+  viewport.scrollY = 400;
+  events.get("scroll")?.();
   paper.matches = false;
   events.get("change")!();
-  expect(viewport.scrollTo).toHaveBeenLastCalledWith(74, 845);
+  expect(viewport.scrollTo).toHaveBeenLastCalledWith(5, 975);
   expect(root.style.removeProperty).toHaveBeenCalledWith("--page-scale");
 });
 
