@@ -348,6 +348,21 @@ function AccountSettings() {
             title={me?.name || t("Your account")}
           />
           {focus !== "usage" ? usageBlock : null}
+          {settingsSpaceId && me?.billingEnabled && !me.isDeploymentOwner ? (
+            <SettingsRow
+              title={t("Subscription")}
+              accessibilityRole="button"
+              chevron="right"
+              disabled={pending}
+              onPress={() => {
+                if (isMobileScopeCurrent(accountScope))
+                  router.push({
+                    pathname: "/billing",
+                    params: { spaceId: settingsSpaceId },
+                  });
+              }}
+            />
+          ) : null}
         </SettingsGroup>
 
         <AccountTimezone

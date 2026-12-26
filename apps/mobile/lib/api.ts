@@ -1309,7 +1309,7 @@ export type MobileBot = Pick<
 
 export type MobileBotSection = BotSection;
 
-export type MobileMe = Partial<Pick<Me, "ticketBoardEnabled">> &
+export type MobileMe = Partial<Pick<Me, "ticketBoardEnabled" | "billingEnabled">> &
   Pick<
     Me,
     | "canCreateTeamBots"
