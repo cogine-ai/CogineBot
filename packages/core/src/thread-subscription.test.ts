@@ -956,4 +956,171 @@ describe("thread subscription recovery", () => {
     await running;
     expect(onStatus.mock.calls).toEqual([["loading"]]);
   });
+
+  it("clears recovering promptly on a quiet resubscribe after a transport drop and advances cursor when untracked", async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    let rejectNext!: (error: unknown) => void;
+    const firstChannel: AsyncIterable<ProductEvent> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () =>
+            new Promise<IteratorResult<ProductEvent>>((_resolve, reject) => {
+              rejectNext = reject;
+            }),
+        };
+      },
+    };
+    const quietChannel = stream();
+    const state: { committed: typeof head | null } = { committed: head };
+    let messages = ["before-drop"];
+    const callbacks = {
+      signal: abort.signal,
+      loadInitial: vi.fn(async () => head as typeof head | null),
+      loadHead: vi.fn(async () => head as typeof head | null),
+      refresh: vi.fn(async () => {
+        state.committed = { ...head, cursor: 15 };
+        messages = ["before-drop", "reply-during-drop"];
+      }),
+      currentSnapshot: () => state.committed,
+      subscribe: vi.fn(async (_cursor: number) =>
+        callbacks.subscribe.mock.calls.length === 1 ? firstChannel : quietChannel.events,
+      ),
+      applyEvent: vi.fn(),
+      onEvent: vi.fn(),
+    };
+    const onStatus = vi.fn();
+    const running = runThreadSubscription({ ...callbacks, onStatus });
+    await vi.advanceTimersByTimeAsync(0);
+    rejectNext(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callbacks.refresh).toHaveBeenCalledTimes(1);
+    expect(messages).toEqual(["before-drop", "reply-during-drop"]);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(TypeError));
+    // Resubscribe resolves cleanly on an idle stream with no heartbeat for 20s.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(callbacks.subscribe.mock.calls.map(([cursor]) => cursor)).toEqual([10, 15]);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    // Half-open detection remains active if the quiet stream never delivers a frame.
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering");
+    abort.abort();
+    quietChannel.end();
+    await running;
+  });
+
+  it("keeps waiting for a frame after an idle timeout even if a reconnect subscribe throws once", async () => {
+    vi.useFakeTimers();
+    const { abort, channel, callbacks } = setup();
+    const onStatus = vi.fn();
+    const running = runThreadSubscription({ ...callbacks, onStatus });
+    await vi.advanceTimersByTimeAsync(0);
+    channel.send(heartbeat());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering");
+    callbacks.subscribe.mockRejectedValueOnce(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(TypeError));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(TypeError));
+    channel.send(heartbeat());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    abort.abort();
+    channel.end();
+    await running;
+  });
+
+  it("does not clear recovering on resubscribe after an applyEvent callback failure", async () => {
+    vi.useFakeTimers();
+    const { abort, channel, callbacks } = setup();
+    callbacks.applyEvent.mockImplementationOnce(() => {
+      throw new Error("temporary projection failure");
+    });
+    const onStatus = vi.fn();
+    const running = runThreadSubscription({ ...callbacks, resume: head, onStatus });
+    await vi.advanceTimersByTimeAsync(0);
+    channel.send(event(11));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(Error));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(callbacks.subscribe.mock.calls.map(([cursor]) => cursor)).toEqual([10, 10]);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(Error));
+    channel.send(event(11));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    abort.abort();
+    channel.end();
+    await running;
+  });
+
+  it("clears recovering on a quiet resubscribe after a transport drop when tracking cursor without skipping resume replay", async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    let rejectNext!: (error: unknown) => void;
+    const firstChannel: AsyncIterable<ProductEvent> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () =>
+            new Promise<IteratorResult<ProductEvent>>((_resolve, reject) => {
+              rejectNext = reject;
+            }),
+        };
+      },
+    };
+    const quietChannel = stream();
+    const state: { committed: typeof head | null } = { committed: head };
+    const callbacks = {
+      signal: abort.signal,
+      loadInitial: vi.fn(async () => head as typeof head | null),
+      loadHead: vi.fn(async () => head as typeof head | null),
+      refresh: vi.fn(async () => {
+        state.committed = { ...head, cursor: 15 };
+      }),
+      currentSnapshot: () => state.committed,
+      subscribe: vi.fn(async (_cursor: number) =>
+        callbacks.subscribe.mock.calls.length === 1 ? firstChannel : quietChannel.events,
+      ),
+      applyEvent: vi.fn(),
+      onEvent: vi.fn(),
+    };
+    const onStatus = vi.fn();
+    const onCursor = vi.fn();
+    const running = runThreadSubscription({ ...callbacks, onCursor, onStatus });
+    await vi.advanceTimersByTimeAsync(0);
+    rejectNext(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(callbacks.subscribe.mock.calls.map(([cursor]) => cursor)).toEqual([10, 10]);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    expect(onCursor).toHaveBeenCalledExactlyOnceWith(head);
+    abort.abort();
+    quietChannel.end();
+    await running;
+  });
+
+  it("keeps recovering when subscribe resolves after a drop until refreshSnapshot succeeds", async () => {
+    vi.useFakeTimers();
+    const { abort, channel, callbacks } = setup();
+    let finishSnapshot!: () => void;
+    callbacks.subscribe.mockRejectedValueOnce(new TypeError("network error"));
+    callbacks.refresh.mockRejectedValueOnce(new Error("refresh offline")).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSnapshot = resolve;
+        }),
+    );
+    const onStatus = vi.fn();
+    const running = runThreadSubscription({ ...callbacks, onStatus });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(callbacks.subscribe).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(Error));
+    finishSnapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    abort.abort();
+    channel.end();
+    await running;
+  });
 });
