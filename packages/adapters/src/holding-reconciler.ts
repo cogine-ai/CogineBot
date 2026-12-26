@@ -124,6 +124,13 @@ type ProcessOutcome = {
   };
 };
 
+const SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS = [
+  "holding_update",
+  "holding_close",
+  "scratchpad_update",
+  "scratchpad_complete",
+] as const;
+
 async function wasSilentTimerWakeRun(
   tx: Prisma.TransactionClient,
   input: { spaceId: string; threadId: string; runId: string },
@@ -138,7 +145,12 @@ async function wasSilentTimerWakeRun(
       select: { id: true },
     }),
     tx.externalEffect.findFirst({
-      where: { spaceId: input.spaceId, runId: input.runId },
+      where: {
+        spaceId: input.spaceId,
+        runId: input.runId,
+        status: "completed",
+        kind: { notIn: [...SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS] },
+      },
       select: { id: true },
     }),
     tx.t3ThreadBinding.findFirst({

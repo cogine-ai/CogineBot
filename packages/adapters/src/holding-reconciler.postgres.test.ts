@@ -535,6 +535,28 @@ describePostgres(
 
         const updateAt = new Date(at.getTime() + 15_000);
         if (rearm) {
+          // Mirror executor.ts recording a completed externalEffect for holding_update
+          // (and also verify failed non-bookkeeping effects do not falsely reset the streak).
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "holding_update",
+              idempotencyKey: `holding-update:${wakeRunId}`,
+              status: "completed",
+              request: { id: holdingId, next: { afterMinutes: 10, quietIfNothingNew: true } },
+            },
+          });
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "shell",
+              idempotencyKey: `shell-failed:${wakeRunId}`,
+              status: "failed",
+              request: { command: "check status" },
+            },
+          });
           const updated = await updateHoldingFromTool(
             { prisma, now: () => updateAt },
             {
@@ -658,6 +680,37 @@ describePostgres(
       });
       expect(afterProd.consecutiveSilentWakes).toBe(0);
       expect(c1.wakeRunId).not.toBe(prodRunId);
+
+      // A completed non-bookkeeping external effect (e.g. write_file) also resets the streak.
+      const effectWakeAt = new Date(productiveAt.getTime() + 60 * 60_000);
+      await prisma.scratchpadItem.update({
+        where: { id: holdingId },
+        data: { consecutiveSilentWakes: 3, nextWakeAt: effectWakeAt },
+      });
+      expect(await processHoldingWake(guardedDeps, holdingId, effectWakeAt)).toBe("acted");
+      const effItem = await prisma.scratchpadItem.findUniqueOrThrow({ where: { id: holdingId } });
+      const effRunId = effItem.wakeRunId!;
+      await prisma.externalEffect.create({
+        data: {
+          spaceId: t.spaceId,
+          runId: effRunId,
+          kind: "write_file",
+          idempotencyKey: `write-file:${effRunId}`,
+          status: "completed",
+          request: { path: "shared/report.md" },
+        },
+      });
+      await prisma.run.update({
+        where: { id: effRunId },
+        data: { status: "completed", completedAt: new Date(effectWakeAt.getTime() + 5_000) },
+      });
+      expect(
+        await processHoldingWake(guardedDeps, holdingId, new Date(effectWakeAt.getTime() + 10_000)),
+      ).toBe("acted");
+      const afterEff = await prisma.scratchpadItem.findUniqueOrThrow({
+        where: { id: holdingId },
+      });
+      expect(afterEff.consecutiveSilentWakes).toBe(0);
     });
 
     it("does not mark stuck when a bot stops re-polling on the final silent wake", async () => {
