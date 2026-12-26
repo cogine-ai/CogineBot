@@ -11,6 +11,7 @@ import { namedAgentTools, partitionRuntimeTools } from "./pi-runtime.js";
 import {
   claimTurnEffectOccurrence,
   createRunTurnCheckpointState,
+  persistCompletedStep,
   persistRunTurnCheckpoint,
 } from "./run-turn-state.js";
 import type { TurnCheckpoint } from "./turn-checkpoint.js";
@@ -100,6 +101,45 @@ function storage() {
 }
 
 describe("run turn checkpoint state", () => {
+  it("resumes a saved batch with no pending action and keeps the next effect occurrence", async () => {
+    const f = storage();
+    const current = state();
+    expect(claimTurnEffectOccurrence(current, run.id, "write_file", args, execution("first"))).toBe(
+      0,
+    );
+    const transcript = JSON.stringify(
+      checkpoint({
+        pendingToolCallId: null,
+        messages: [assistant([call("first")]), completed("first", "write_file")],
+      }),
+    );
+    const step = {
+      reply: {
+        assembled: "Saved.",
+        currentTextSegment: "Saved.",
+        messageSegments: [],
+        pendingToolNames: ["write_file"],
+        publishedTerminalSubagent: false,
+        lastToolOrdinal: 0,
+        toolCalls: [{ label: "Write file", executionId: execution("first") }],
+      },
+    };
+    const save = (secrets: string[]) =>
+      persistCompletedStep(f.prisma, run, "worker", 1, current, transcript, step, secrets);
+    await save(["Exact body"]);
+    expect(f.client.externalEffect.upsert).not.toHaveBeenCalled();
+    await save([]);
+    const blob = f.client.externalEffect.upsert.mock.calls[0]![0].create.result;
+    const restored = state(blob);
+    expect(restored.pendingExecutionId).toBeUndefined();
+    expect(restored.restoredPending).toBeUndefined();
+    expect(restored.step).toEqual(step);
+    expect(
+      claimTurnEffectOccurrence(restored, run.id, "write_file", args, execution("first")),
+    ).toBe(1);
+    expect(() => state(JSON.stringify({ ...JSON.parse(blob), step: { reply: {} } }))).toThrow();
+  });
+
   it.each([false, true])(
     "keeps a protected login username out of checkpoint JSON (wrapped: %s)",
     async (wrapped) => {

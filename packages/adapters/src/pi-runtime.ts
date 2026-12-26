@@ -81,6 +81,7 @@ import type { RuntimeContextDecision } from "./runtime-context.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
 import {
+  completedToolBatch,
   restoreTurnCheckpoint,
   serializeTurnCheckpoint,
   unresolvedTurnCheckpointCalls,
@@ -361,11 +362,14 @@ export class PiAgentRuntime implements AgentRuntime {
             : undefined;
         if (
           restored &&
+          restored.pendingToolCallId !== null &&
           !unresolvedTurnCheckpointCalls(restored.messages).some(
             (call) => call.id === restored.pendingToolCallId,
           )
         )
           throw new Error("Unsupported turn checkpoint");
+        if (restored?.toolCallCount !== undefined)
+          trackedBudget.count = Math.max(trackedBudget.count, restored.toolCallCount);
         for (const saved of restored?.mcpResultRoutes ?? []) {
           const result = restored!.messages[saved.messageIndex];
           if (result?.role !== "toolResult") throw new Error("Unsupported turn checkpoint");
@@ -681,14 +685,49 @@ export class PiAgentRuntime implements AgentRuntime {
         // Pi publishes parallel results into state only after the entire batch.
         // Retain completed siblings separately so a pause can include them now.
         const finishedCalls = new Map<string, Message>();
-        host.captureCheckpoint = async (toolCallId, executionId) => {
-          if (!request.onCheckpoint) return;
-          const messages = sentContext
+        const checkpointMessages = () =>
+          (sentContext
             ? [
                 ...sentContext.context.messages,
                 ...agent.state.messages.slice(sentContext.sourceLength),
               ]
-            : [...agent.state.messages];
+            : [...agent.state.messages]) as Message[];
+        const saveCompletedStep = async () => {
+          if (
+            !request.onCompletedStep ||
+            signal.aborted ||
+            host.pausePending ||
+            host.pendingShells.length ||
+            host.toolCallBudget.exceeded ||
+            "error" in host.controlFailure
+          )
+            return;
+          // Drain narration and tool receipts before the executor snapshots the visible reply.
+          await queue.waitForConsumer(signal);
+          if (signal.aborted) return;
+          const messages = checkpointMessages();
+          if (!completedToolBatch(messages)) return;
+          try {
+            await request.onCompletedStep(
+              serializeTurnCheckpoint({
+                version: 1,
+                provider: activeStreamTarget.model.provider,
+                model: activeStreamTarget.model.id,
+                systemPrompt,
+                pendingToolCallId: null,
+                toolCallCount: host.toolCallBudget.count,
+                messages,
+                historyMessageIds: [...representedHistoryIds],
+              }),
+            );
+          } catch {
+            // An optional save must not turn a healthy live run into a retry.
+            getLogger().warn("Could not save a completed tool batch", { runId: request.runId });
+          }
+        };
+        host.captureCheckpoint = async (toolCallId, executionId) => {
+          if (!request.onCheckpoint) return;
+          const messages = checkpointMessages();
           const assistant = messages.findLast((message) => message.role === "assistant");
           const sequential =
             restoringCalls ||
@@ -851,6 +890,7 @@ export class PiAgentRuntime implements AgentRuntime {
               toolWorkPendingFinal = true;
               silentToolContinuations = 0;
               streamedBeforePendingFinal = streamed.length;
+              if (request.onCompletedStep) await saveCompletedStep();
             } else if (toolWorkPendingFinal && !hasToolCalls && !hasToolResults) {
               const streamedFinal = streamed.slice(streamedBeforePendingFinal).trim();
               if (messageText.trim() || streamedFinal) {
@@ -1093,6 +1133,7 @@ export class PiAgentRuntime implements AgentRuntime {
             }
             restoringCalls = false;
             if (!host.pausePending) {
+              if (restored.pendingToolCallId !== null) await saveCompletedStep();
               const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
                 (message) => message.id && !representedHistoryIds.has(message.id),
               );

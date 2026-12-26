@@ -33,6 +33,36 @@ const checkpoint = {
 };
 
 describe("turn checkpoint", () => {
+  it("only accepts a completed checkpoint with every matching result", () => {
+    const result = {
+      role: "toolResult",
+      toolCallId: "pending",
+      toolName: "write_file",
+      content: [{ type: "text", text: "saved" }],
+      details: {},
+      isError: false,
+      timestamp: 1,
+    } as const;
+    const restore = (...tail: unknown[]) =>
+      restoreTurnCheckpoint(
+        JSON.stringify({
+          ...checkpoint,
+          pendingToolCallId: null,
+          messages: [...checkpoint.messages, ...tail],
+        }),
+        { provider: "fixture", id: "first" },
+      );
+    expect(restore(result).pendingToolCallId).toBeNull();
+    expect(() => restore()).toThrow("Unsupported turn checkpoint");
+    expect(() => restore({ ...result, toolName: "read_file" })).toThrow(
+      "Unsupported turn checkpoint",
+    );
+    expect(() => restore({ ...result, toolCallId: "other" })).toThrow(
+      "Unsupported turn checkpoint",
+    );
+    expect(() => restore(result, result)).toThrow("Unsupported turn checkpoint");
+    expect(() => restore(result, assistant)).toThrow("Unsupported turn checkpoint");
+  });
   it("round trips deterministically and preserves its original prefix", () => {
     const blob = serializeTurnCheckpoint(checkpoint);
     const first = restoreTurnCheckpoint(blob, { provider: "fixture", id: "first" });

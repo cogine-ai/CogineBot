@@ -643,6 +643,8 @@ export interface AgentRunRequest {
   turnCheckpoint?: string;
   /** Server-verified receipts for checkpoint calls that must not execute again. */
   recoveredMemoryToolResults?: Readonly<Record<string, { value: unknown; isError: boolean }>>;
+  /** Wait for a durable save attempt between complete tool batches and the next model call. */
+  onCompletedStep?: (transcript: string) => Promise<void>;
   /** Captures are persisted only when the matching execution actually pauses. */
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */

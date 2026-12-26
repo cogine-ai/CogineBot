@@ -498,7 +498,7 @@ import {
   loginGenerationEffectArgs,
   readLoginEffectRequest,
 } from "./generated-login-request.js";
-import { loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
+import { groupHandoffNonce, loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
 import type { CompactedHistoryMessage } from "./history-compaction.js";
 import {
   COMPACTION_BATCH_SIZE,
@@ -727,6 +727,7 @@ import {
   claimTurnEffectOccurrence,
   createRunTurnCheckpointState,
   isLegacyCatalogToolName,
+  persistCompletedStep,
   persistRunTurnCheckpoint,
 } from "./run-turn-state.js";
 import {
@@ -762,7 +763,7 @@ import {
   verifyScriptedFileReceipt,
 } from "./scripted-file.js";
 import { inferScript } from "./scripted-runtime.js";
-import type { ScriptedOutputState, StoredScriptedState } from "./scripted-state.js";
+import type { RunOutputState, StoredScriptedState } from "./scripted-state.js";
 import {
   ScriptedStateError,
   ScriptedStateInvalidError,
@@ -1004,9 +1005,19 @@ export function voiceCallInstruction(disabled?: ReadonlySet<string>): string {
 }
 
 /** Avoid an expensive remote workspace export when a turn never touched the computer. */
-export function createRunWorkspaceCheckpoint(checkpoint: () => Promise<unknown>) {
+export function createRunWorkspaceCheckpoint(checkpoint: (target?: string) => Promise<unknown>) {
   let dirty = false;
+  let restoredTarget: string | undefined;
   return {
+    get dirty() {
+      return dirty;
+    },
+    get restoredTarget() {
+      return restoredTarget;
+    },
+    resume(target: string) {
+      restoredTarget = target;
+    },
     markDirty() {
       dirty = true;
     },
@@ -1014,13 +1025,16 @@ export function createRunWorkspaceCheckpoint(checkpoint: () => Promise<unknown>)
       if (files.length > 0) dirty = true;
     },
     async flush() {
-      if (!dirty) return false;
+      if (!dirty && !restoredTarget) return false;
+      const target = dirty ? undefined : restoredTarget;
       dirty = false;
+      restoredTarget = undefined;
       try {
-        await checkpoint();
+        await checkpoint(target);
         return true;
       } catch (error) {
-        dirty = true;
+        if (target) restoredTarget = target;
+        else dirty = true;
         throw error;
       }
     },
@@ -1889,7 +1903,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const fence = nextFence(run.leaseFence);
       const now = new Date();
       const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
-      const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
+      const claimAndStart = async (db: Pick<PrismaClient, "run" | "attempt">): Promise<boolean> => {
         if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
           where: {
@@ -1942,6 +1956,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           },
         });
         if (leased.count !== 1) return false;
+        // A process that died before cleanup cannot close its own attempt.
+        if (run.status === "running" || run.status === "leased") {
+          await db.attempt.updateMany({
+            where: { runId, fence: { lt: fence }, status: "running" },
+            data: { status: "interrupted", finishedAt: now },
+          });
+        }
 
         const current = await db.run.findUniqueOrThrow({
           where: { id: runId },
@@ -4023,9 +4044,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           },
         );
-        const workspaceCheckpoint = createRunWorkspaceCheckpoint(async () => {
-          if (!runComputer.ready) return;
-          await checkpointRunComputerWorkspace(deps, storedComputer, runComputer.ready, {
+        const workspaceTarget = (computer: ComputerRef) =>
+          JSON.stringify([
+            storedComputer.id,
+            computer.kind,
+            computer.providerRef,
+            computer.providerAuthority,
+          ]);
+        const workspaceCheckpoint = createRunWorkspaceCheckpoint(async (pendingWorkspace) => {
+          let computer = runComputer.ready;
+          // The replacement may finish with text alone. Save only the original live guest
+          // under the new fence, without starting a computer just to export it.
+          if (!computer && pendingWorkspace) {
+            await ensureRunComputerExecutionLease();
+            const live = await deps.prisma.computer.findUnique({
+              where: { id: storedComputer.id },
+            });
+            if (live?.state !== "running" || !live.providerRef) return;
+            computer = toComputerRef(live);
+          }
+          if (!computer || (pendingWorkspace && workspaceTarget(computer) !== pendingWorkspace))
+            return;
+          await checkpointRunComputerWorkspace(deps, storedComputer, computer, {
             ...context,
             signal: ownerSignal,
           });
@@ -4536,7 +4576,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
 
         const restoredOutput = scriptedResume.stored
-          ? redactScriptedOutput(scriptedResume.stored.output, runSecrets)
+          ? redactRunOutput(scriptedResume.stored.output, runSecrets)
           : undefined;
         let assembled = restoredOutput?.assembled ?? "";
         let currentTextSegment = restoredOutput?.currentTextSegment ?? "";
@@ -4551,6 +4591,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Durable chat messages posted mid-turn (message_user / promoted narration).
         // Rehydrate from this run's prior progress rows so a resume after ask/takeover
         // still knows progress was already published (skip hollow finals; status outcome).
+        let handedOff = false;
         let publishedMidTurnUserMessage = false;
         let discardedMidTurnNarration = false;
         let assistantTurnBreakPending = false;
@@ -4565,6 +4606,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { blocks: true, clientNonce: true },
           });
           for (const message of priorProgress) {
+            // The handoff commits before the step checkpoint. Its recipient already owns the stage.
+            if (thread.groupId && message.clientNonce === groupHandoffNonce(run.id))
+              handedOff = true;
             if (!message.clientNonce || !isUserProgressClientNonce(message.clientNonce)) continue;
             progressNonces.add(message.clientNonce);
             const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
@@ -4622,7 +4666,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (consumeShellResult(completion.result) ||
                 consumeShellResult((completion.result as { details?: unknown } | null)?.details)),
           );
-        const priorCompletedToolCount = scriptedResume.stored?.state.cursor.ordinal ?? 0;
+        let priorCompletedToolCount = scriptedResume.stored?.state.cursor.ordinal ?? 0;
         const withReplyToolOutcomes = (segments: MessageBlock[], unfinished?: ToolStepOutcome) =>
           withToolStepOutcomes(
             segments,
@@ -4658,7 +4702,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let unchangedVisualStreak: UnchangedVisualStreak = { count: 0 };
         let terminalCheckpointComplete = false;
         let approvalPausePending = false;
-        let handedOff = false;
         const progressContextTail = (text: string): string => {
           const length = Math.max(0, ...runSecrets.map((secret) => secret.length));
           return length > 0 ? text.slice(-length) : "";
@@ -4909,6 +4952,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
             recoveredMemoryApprovals,
             unavailableMemoryTools,
           });
+          if (turnState.step) {
+            const output = redactRunOutput(turnState.step.reply, runSecrets);
+            ({
+              assembled,
+              currentTextSegment,
+              messageSegments,
+              pendingToolNames,
+              publishedTerminalSubagent,
+            } = output);
+            for (const { label, executionId, outcome } of output.toolCalls ?? []) {
+              toolCalls.push({ label, executionId });
+              if (outcome) toolOutcomes.set(executionId, outcome);
+            }
+            priorCompletedToolCount = toolCalls.length;
+            if (turnState.step.workspace) workspaceCheckpoint.resume(turnState.step.workspace);
+          }
           if (!turnState.blob && turnState.sharedPageApproval) {
             markerOnlyPageEffect = await loadRestoredSharedPageEffect(
               deps.prisma,
@@ -5081,8 +5140,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
         const consumedEffectIds = new Set<string>(scriptedResume.stored?.consumedEffectIds);
         let lastScriptedState = scriptedResume.stored;
-        const snapshotScriptedOutput = (): ScriptedOutputState =>
-          redactScriptedOutput(
+        const snapshotRunOutput = (): RunOutputState =>
+          redactRunOutput(
             {
               assembled,
               currentTextSegment,
@@ -5101,7 +5160,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           blocks: MessageBlock[],
           markUnread: boolean | undefined,
           kind: string,
-          output: ScriptedOutputState,
+          output: RunOutputState,
         ) => {
           if (!isSteeringContinuation || !lastScriptedState) throw new ScriptedStateInvalidError();
           blocks = redactScriptedDeliveryBlocks(blocks, runSecrets);
@@ -5112,7 +5171,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ...body,
             attemptId: attempt.id,
             fence,
-            output: redactScriptedOutput(output, runSecrets),
+            output: redactRunOutput(output, runSecrets),
           });
           try {
             context.signal.throwIfAborted();
@@ -5250,7 +5309,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               attemptId: attempt.id,
               fence,
               state,
-              output: snapshotScriptedOutput(),
+              output: snapshotRunOutput(),
               effectOccurrences: [...mutatingEffectOccurrences],
               consumedEffectIds: [...consumedEffectIds],
               ...(samePending ? { pendingEffect: lastScriptedState!.pendingEffect } : {}),
@@ -5351,7 +5410,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               attemptId: attempt.id,
               fence,
               state: lastScriptedState.state,
-              output: snapshotScriptedOutput(),
+              output: snapshotRunOutput(),
               effectOccurrences: lastScriptedState.effectOccurrences,
               consumedEffectIds: lastScriptedState.consumedEffectIds,
               pendingEffect,
@@ -11395,7 +11454,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     [userMessageBlock],
                     true,
                     "message_user",
-                    snapshotScriptedOutput(),
+                    snapshotRunOutput(),
                   );
                   if (published) recordPublishedProgress(text);
                 } else {
@@ -12817,6 +12876,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     turnState.pendingToolName === "request_takeover"
                       ? { resumeUnreleasedTakeoverExecutionId: turnState.pendingExecutionId }
                       : {}),
+                    onCompletedStep: async (transcript: string) => {
+                      if (
+                        !leaseValid ||
+                        context.signal.aborted ||
+                        approvalPausePending ||
+                        runComputer.failed ||
+                        reportedComputerBusy
+                      )
+                        return;
+                      let workspace = workspaceCheckpoint.restoredTarget;
+                      if (workspaceCheckpoint.dirty) {
+                        if (!runComputer.ready) return;
+                        workspace = workspaceTarget(runComputer.ready);
+                      }
+                      const reply = snapshotRunOutput();
+                      reply.lastToolOrdinal = toolCalls.length - 1;
+                      await persistCompletedStep(
+                        deps.prisma,
+                        run,
+                        workerId,
+                        fence,
+                        turnState,
+                        transcript,
+                        { reply, workspace },
+                        runSecrets,
+                      );
+                    },
                     onCheckpoint: (capture: () => string, executionId: string) => {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
@@ -13370,7 +13456,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     blocks,
                     subagentMarksUnread(run.trigger, event.status),
                     `subagent:${event.agentId}:${event.status}`,
-                    snapshotScriptedOutput(),
+                    snapshotRunOutput(),
                   );
                 } else {
                   await publishMessage(
@@ -14300,7 +14386,7 @@ function redactScriptedDeliveryBlocks(blocks: MessageBlock[], secrets: string[])
   });
 }
 
-function redactScriptedOutput(output: ScriptedOutputState, secrets: string[]): ScriptedOutputState {
+function redactRunOutput(output: RunOutputState, secrets: string[]): RunOutputState {
   return {
     ...output,
     assembled: redactSecrets(output.assembled, secrets),
