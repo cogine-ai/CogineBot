@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   back: vi.fn(),
   alert: vi.fn(),
   write: vi.fn(),
+  copy: vi.fn(),
   share: vi.fn(),
   scrollTo: vi.fn(),
   dateLocaleForUi: vi.fn(() => "en-US"),
@@ -56,6 +57,8 @@ vi.mock("./mobile-scope", () => ({
     return () => state.listeners.delete(fn);
   },
 }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: state.copy }));
+vi.mock("expo-file-system", () => ({ FileMode: { ReadOnly: "r" } }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: state.push, back: state.back }),
   useLocalSearchParams: () => state.params,
@@ -92,6 +95,7 @@ vi.mock("react-native", () => {
   );
   return {
     View,
+    Modal: View,
     ScrollView,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     ActivityIndicator: () => <progress />,
@@ -148,7 +152,7 @@ vi.mock("react-native", () => {
       refreshControl,
     }: {
       data: unknown[];
-      renderItem: (value: { item: never }) => ReactNode;
+      renderItem: (value: { item: never; index: number }) => ReactNode;
       ListHeaderComponent?: ReactNode;
       ListEmptyComponent?: ReactNode;
       ListFooterComponent?: ReactNode;
@@ -159,7 +163,9 @@ vi.mock("react-native", () => {
         {refreshControl}
         {ListHeaderComponent}
         {data.length
-          ? data.map((item, i) => <div key={i}>{renderItem({ item: item as never })}</div>)
+          ? data.map((item, i) => (
+              <div key={i}>{renderItem({ item: item as never, index: i })}</div>
+            ))
           : ListEmptyComponent}
         {ListFooterComponent}
         <button type="button" onClick={onEndReached}>
@@ -173,6 +179,7 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("./native", () => ({
   native: {},
   useResolvedAppearance: () => "light",
+  useMobileTokens: () => ({}),
   useThemedStyles: (factory: () => unknown) => factory(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
@@ -203,6 +210,9 @@ vi.mock("../components/menu-picker", () => ({
         {choice.label}
       </button>
     )),
+}));
+vi.mock("../components/glass-surface", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
@@ -278,6 +288,7 @@ beforeEach(() => {
     if (p === "artifacts/remove") return {};
     throw new Error(p);
   });
+  state.copy.mockReset().mockResolvedValue(true);
   state.write
     .mockReset()
     .mockReturnValue({ text: async () => "Visible notes", uri: "file:///synthetic-notes.md" });
@@ -513,6 +524,29 @@ it("opens the profile Bot filter, reveals its chip and carries readonly through 
     pathname: "/artifact",
     params: { artifactId: "file-1", readOnly: "1" },
   });
+});
+
+it.each([
+  ["orders.csv", "text/csv", ","],
+  ["orders.tsv", "text/tab-separated-values", "\t"],
+])("opens %s and copies a full cell from the preview", async (name, mimeType, delimiter) => {
+  state.params = { artifactId: artifact.id, readOnly: "1" };
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((p: string) =>
+    p === "artifacts/getById" ? { ...artifact, name, mimeType } : normal(p),
+  );
+  const value = `First line\n${"x".repeat(130)}${delimiter}last`;
+  const bytes = new TextEncoder().encode(`ID${delimiter}Notes\n001${delimiter}"${value}"`);
+  state.write.mockReturnValue({ open: () => ({ readBytes: () => bytes, close: vi.fn() }) });
+  await render(true);
+  expect(button("A2, 001")).toBeTruthy();
+  await act(async () => button("First line").click());
+  expect(container.textContent).toContain(value);
+  await act(async () => button("Copy").click());
+  expect(state.copy).toHaveBeenCalledExactlyOnceWith(value);
+  expect(button("Copied")).toBeTruthy();
+  await act(async () => button("Close").click());
+  expect(container.textContent).not.toContain(value);
 });
 
 it.each([true, false])(
