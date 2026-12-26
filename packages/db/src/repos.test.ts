@@ -546,11 +546,11 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
 
 describe("createRepos.reorderBots", () => {
   function reorderRepos(ids: string[]) {
-    const update = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue(ids.length);
     const tx = {
+      $executeRaw: update,
       bot: {
         findMany: vi.fn().mockResolvedValue(ids.map((id) => ({ id }))),
-        update,
       },
     };
     const prisma = {
@@ -559,23 +559,34 @@ describe("createRepos.reorderBots", () => {
     return { repos: createRepos(prisma as unknown as PrismaClient), update };
   }
 
-  it("writes each owned bot's requested position", async () => {
+  it("writes only positions in a single scoped statement, leaving chat timestamps alone", async () => {
     const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
-    await repos.reorderBots(actor, ["bot-2", "bot-1"]);
-    expect(update).toHaveBeenNthCalledWith(1, {
-      where: { id: "bot-2" },
-      data: { position: 0 },
-    });
-    expect(update).toHaveBeenNthCalledWith(2, {
-      where: { id: "bot-1" },
-      data: { position: 1 },
-    });
+    const ids = ["bot-2", "bot-1"];
+    await repos.reorderBots(actor, ids);
+    expect(update).toHaveBeenCalledOnce();
+    const [statement, ...values] = update.mock.calls[0]!;
+    const sql = statement.join("?").replace(/\s+/g, " ");
+    expect(sql).toContain("SET position =");
+    expect(sql).not.toContain("updatedAt");
+    expect(sql).toContain("WITH ORDINALITY");
+    expect(values).toEqual([ids, actor.spaceId, actor.userId]);
+  });
+
+  it("rolls back if a bot no longer belongs to the active roster", async () => {
+    const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
+    update.mockResolvedValueOnce(1);
+    await expect(repos.reorderBots(actor, ["bot-2", "bot-1"])).rejects.toBeInstanceOf(
+      IsolationError,
+    );
   });
 
   it("rejects partial or foreign bot lists before writing", async () => {
     const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
     await expect(repos.reorderBots(actor, ["bot-1"])).rejects.toBeInstanceOf(IsolationError);
     await expect(repos.reorderBots(actor, ["bot-1", "foreign"])).rejects.toBeInstanceOf(
+      IsolationError,
+    );
+    await expect(repos.reorderBots(actor, ["bot-1", "bot-1"])).rejects.toBeInstanceOf(
       IsolationError,
     );
     expect(update).not.toHaveBeenCalled();
