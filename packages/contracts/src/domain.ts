@@ -1272,6 +1272,8 @@ export type ComputerReleaseReason = z.infer<typeof ComputerReleaseReasonSchema>;
 
 export const MessagingLinkedIdentitySchema = z.object({
   id: Id,
+  /** Keeps existing chats manageable even when their Bot is archived. */
+  spaceId: Id.optional(),
   provider: z.string(),
   address: z.string(),
   botId: Id,
@@ -1336,6 +1338,10 @@ export const AgentConnectionRequestVersionSchema = z.number().int().positive().m
 
 export const MessagingAgentConnectionSchema = z.object({
   id: Id,
+  /** The caller's Bot. Clients can omit unscoped rows from older servers. */
+  botId: Id.optional(),
+  /** Only present when the caller also owns the requesting Bot. */
+  ownedRequesterBotId: Id.optional(),
   requestVersion: AgentConnectionRequestVersionSchema,
   peerBotName: z.string(),
   peerOwnerLabel: z.string(),

@@ -2561,7 +2561,7 @@ async function messagingIdentitiesFor(
 
 async function messagingIdentityDto(
   prisma: PrismaClient,
-  identity: { id: string; provider: string; address: string; botId: string },
+  identity: { id: string; provider: string; address: string; botId: string; spaceId: string },
 ) {
   const bot = await runAsSystem("resolve the bot label for an owned messaging identity", () =>
     prisma.bot.findUnique({
@@ -2574,6 +2574,7 @@ async function messagingIdentityDto(
     provider: identity.provider,
     address: identity.address,
     botId: identity.botId,
+    spaceId: identity.spaceId,
     botName: bot?.name ?? "Assistant",
   };
 }
@@ -2610,10 +2611,12 @@ async function messagingConnectionDto(
   },
 ) {
   const incoming = myBotIds.has(connection.targetBotId);
+  const botId = incoming ? connection.targetBotId : connection.requesterBotId;
   // The target's identity stays opaque until they approve (mirrors connect_agent).
   if (!incoming && connection.status !== "approved") {
     return {
       id: connection.id,
+      botId,
       requestVersion: connection.requestVersion,
       peerBotName: "agent",
       peerOwnerLabel: "owner",
@@ -2646,6 +2649,10 @@ async function messagingConnectionDto(
     : null;
   return {
     id: connection.id,
+    botId,
+    ...(incoming && myBotIds.has(connection.requesterBotId)
+      ? { ownedRequesterBotId: connection.requesterBotId }
+      : {}),
     requestVersion: connection.requestVersion,
     peerBotName: peerBot?.name ?? "agent",
     peerOwnerLabel: peerOwner?.name.trim().split(/\s+/)[0] || "owner",
