@@ -308,7 +308,8 @@ test("a group handoff keeps its instructions behind a single expandable summary"
 }, testInfo) => {
   await signup(page, `group-handoff-${Date.now()}@example.test`, "password12", "Handoff");
   await completeOnboarding(page);
-  const researcher = await createBot(page, "Researcher");
+  const sender = "ResearchAndEditorialOperations";
+  const researcher = await createBot(page, sender);
   const writer = await createBot(page, "Writer");
   const group = await rpc<{ id: string }>(page, "groups/create", {
     name: "Editorial team",
@@ -317,11 +318,12 @@ test("a group handoff keeps its instructions behind a single expandable summary"
   await page.goto(`/app/g/${group.id}`);
   const composer = page.getByRole("combobox", { name: "Message Editorial team" });
   await composer.fill("@Res");
-  await page.getByRole("option", { name: "@Researcher", exact: true }).click();
+  await page.getByRole("option", { name: `@${sender}`, exact: true }).click();
   await composer.fill("hand this to Writer for the **launch brief**.");
   await composer.press("Enter");
 
-  const summary = page.getByRole("button", { name: /Researcher messaged Writer/ });
+  const participants = `${sender} messaged Writer`;
+  const summary = page.getByRole("button", { name: participants });
   const detail = page
     .getByTestId("transcript")
     .locator("strong")
@@ -335,4 +337,10 @@ test("a group handoff keeps its instructions behind a single expandable summary"
   await captureScreenshot(page, testInfo, "group-handoff-expanded");
   await summary.press("Enter");
   await expect(detail).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 760 });
+  const label = summary.getByText(participants, { exact: true });
+  await expect(label).toBeVisible();
+  expect(await label.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await captureScreenshot(page, testInfo, "group-handoff-narrow");
 });

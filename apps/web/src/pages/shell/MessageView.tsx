@@ -352,7 +352,7 @@ function HandoffSummary({ label, status, text }: { label: string; status?: strin
         onClick={() => setExpanded((value) => !value)}
         className="flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <span className="truncate" dir="auto">
+        <span className="min-w-0 py-1 text-balance wrap-anywhere" dir="auto">
           {label}
         </span>
         {status && <span className="shrink-0">· {status}</span>}
