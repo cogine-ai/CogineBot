@@ -1636,7 +1636,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Update failed": "Aktualisierung fehlgeschlagen",
   "Updating Team Computer": "Team-Computer wird aktualisiert",
   "Updating {name}’s Computer": "Computer von {name} wird aktualisiert",
-  // components/text-artifact-preview.tsx
+  // components/document-artifact-preview.tsx
   "Close preview": "Vorschau schließen",
   "Could not load this file.": "Datei konnte nicht geladen werden.",
   "Could not share file": "Datei konnte nicht geteilt werden",

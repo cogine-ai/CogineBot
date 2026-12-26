@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   push: vi.fn(),
   back: vi.fn(),
   alert: vi.fn(),
+  pdfView: vi.fn(),
   write: vi.fn(),
   copy: vi.fn(),
   share: vi.fn(),
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
     selectionSeq: 0,
   },
   listeners: new Set<() => void>(),
+  platform: { OS: "ios" },
   ios26: true,
   focused: true,
   options: {} as {
@@ -100,7 +102,7 @@ vi.mock("react-native", () => {
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     ActivityIndicator: () => <progress />,
     Image: () => null,
-    Platform: { OS: "ios" },
+    Platform: state.platform,
     AppState: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (styles: unknown) => styles },
     Alert: { alert: state.alert },
@@ -216,6 +218,16 @@ vi.mock("../components/glass-surface", () => ({
 }));
 vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("react-native-webview", () => ({
+  WebView: ({ source, onError, ...props }: { source: { uri: string }; onError: () => void }) => {
+    state.pdfView({ source, ...props });
+    return (
+      <button type="button" onClick={onError}>
+        {source.uri}
+      </button>
+    );
+  },
+}));
 vi.mock("../components/sandboxed-html-preview", () => ({ SandboxedHtmlPreview: () => null }));
 
 const artifact = {
@@ -277,6 +289,8 @@ beforeEach(() => {
     selectionSeq: 0,
   };
   state.ios26 = true;
+  state.platform.OS = "ios";
+  state.pdfView.mockReset();
   state.focused = true;
   state.options = {};
   state.rpc.mockReset().mockImplementation(async (p: string) => {
@@ -587,6 +601,75 @@ it.each([true, false])(
     expect(state.back).not.toHaveBeenCalled();
   },
 );
+
+function mockPdf(bytes = "%PDF-1.7\nexample\n%%EOF", uri = "file:///cache/file-1.pdf") {
+  const handle = {
+    size: bytes.length,
+    offset: 0,
+    close: vi.fn(),
+    readBytes(count: number) {
+      const result = bytes.slice(this.offset, this.offset + count);
+      this.offset += result.length;
+      return new TextEncoder().encode(result);
+    },
+  };
+  const file = { uri, open: vi.fn(() => handle) };
+  state.params = { artifactId: "file-1", readOnly: "1" };
+  state.write.mockReturnValue(file);
+  state.rpc
+    .mockResolvedValueOnce([{ id: "file-1", version: 1, createdAt: artifact.createdAt }])
+    .mockResolvedValueOnce({ ...artifact, mimeType: "application/pdf", name: "Notes.pdf" });
+  return { handle, file };
+}
+
+it("previews only the downloaded PDF on iOS and preserves sharing on renderer errors", async () => {
+  const { handle, file } = mockPdf();
+  await render(true);
+  expect(state.pdfView).toHaveBeenCalled();
+  const props = state.pdfView.mock.lastCall?.[0];
+  expect(props.source).toEqual({ uri: file.uri });
+  expect(props.allowingReadAccessToURL).toBe(file.uri);
+  expect(props.javaScriptEnabled).toBe(false);
+  expect(props.incognito).toBe(true);
+  expect(props.sharedCookiesEnabled).toBe(false);
+  expect(props.onShouldStartLoadWithRequest({ url: file.uri })).toBe(true);
+  for (const url of [
+    "https://example.test/",
+    "file:///cache/other.pdf",
+    "mailto:example",
+    "about:blank",
+  ]) {
+    expect(props.onShouldStartLoadWithRequest({ url })).toBe(false);
+  }
+  expect(handle.close).toHaveBeenCalledTimes(1);
+  await act(async () => button(file.uri).click());
+  expect(container.textContent).toContain("Could not load this file.");
+  const items = state.options.unstable_headerRightItems?.();
+  expect(items?.map((item) => item.label)).toEqual(["Share"]);
+  await act(async () => items?.[0]?.onPress());
+  expect(state.share).toHaveBeenCalled();
+});
+
+it.each([
+  ["wrong type", "<html>sample</html>", "file:///cache/file-1.pdf"],
+  ["incomplete", "%PDF-1.7\npartial", "file:///cache/file-1.pdf"],
+  ["remote", "%PDF-1.7\n%%EOF", "https://example.test/file.pdf"],
+])("keeps %s content out of the local PDF viewer", async (_reason, bytes, uri) => {
+  mockPdf(bytes, uri);
+  await render(true);
+  expect(state.pdfView).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Could not load this file.");
+  expect(state.options.unstable_headerRightItems?.().map((item) => item.label)).toEqual(["Share"]);
+});
+
+it("retains the existing Android share action without embedding a PDF viewer", async () => {
+  state.platform.OS = "android";
+  mockPdf();
+  await render(true);
+  expect(state.pdfView).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("No preview for this file type.");
+  expect(state.options.unstable_headerRightItems?.().map((item) => item.label)).toEqual(["Share"]);
+});
 
 it("does not write old preview bytes after a pending same-ID Space selection invalidates the owner", async () => {
   state.params = { artifactId: "file-1" };

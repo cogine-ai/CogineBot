@@ -3,16 +3,26 @@ import { parseTablePreview, TABLE_PREVIEW_BYTES, tableAttachmentType } from "@ra
 import type { File } from "expo-file-system";
 import { FileMode } from "expo-file-system";
 
-export type TextPreviewType = "text/markdown" | TableMimeType;
-export type TextPreview =
+export type DocumentPreviewType = "application/pdf" | "text/markdown" | TableMimeType;
+export type DocumentPreview =
+  | { kind: "pdf"; file: File }
   | { kind: "markdown"; text: string }
   | { kind: "table"; table: TablePreview };
 
-export function textPreviewType(name: string, mimeType?: string): TextPreviewType | undefined {
+export function documentPreviewType(
+  name: string,
+  mimeType: string | undefined,
+  platform: string,
+): DocumentPreviewType | undefined {
+  if (mimeType === "application/pdf") return platform === "ios" ? mimeType : undefined;
   return mimeType === "text/markdown" ? mimeType : tableAttachmentType(name, mimeType);
 }
 
-export async function readTextPreview(file: File, type: TextPreviewType): Promise<TextPreview> {
+export async function readDocumentPreview(
+  file: File,
+  type: DocumentPreviewType,
+): Promise<DocumentPreview> {
+  if (type === "application/pdf") return { kind: "pdf", file };
   if (type === "text/markdown") return { kind: "markdown", text: await file.text() };
   const handle = file.open(FileMode.ReadOnly);
   try {

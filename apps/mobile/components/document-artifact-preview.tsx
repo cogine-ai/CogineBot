@@ -6,29 +6,30 @@ import { mobileTokens } from "../lib/appearance";
 import {
   type MobileArtifactTarget,
   openMobileArtifact,
-  readMobileTextPreview,
+  readMobileDocumentPreview,
 } from "../lib/artifact-open";
+import type { DocumentPreview, DocumentPreviewType } from "../lib/document-artifact";
 import { useI18n } from "../lib/i18n";
 import { useResolvedAppearance } from "../lib/native";
 import { iosAtLeast } from "../lib/native-controls";
-import type { TextPreview, TextPreviewType } from "../lib/text-artifact";
 import { errorText } from "../lib/user-error";
 import { GlassIconButton } from "./glass-icon-button";
+import { PdfArtifactPreview } from "./pdf-artifact-preview";
 import { TableArtifactPreview } from "./table-artifact-preview";
 
-export type TextArtifactPreviewTarget = {
+export type DocumentArtifactPreviewTarget = {
   artifactId: string;
   name: string;
-  mimeType: TextPreviewType;
+  mimeType: DocumentPreviewType;
 };
 
-export function TextArtifactPreview({
+export function DocumentArtifactPreview({
   threadTarget,
   target,
   onClose,
 }: {
   threadTarget: MobileArtifactTarget;
-  target: TextArtifactPreviewTarget;
+  target: DocumentArtifactPreviewTarget;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -36,7 +37,7 @@ export function TextArtifactPreview({
   const tokens = mobileTokens();
   const [state, setState] = useState<
     | { status: "loading" }
-    | { status: "ready"; preview: TextPreview }
+    | { status: "ready"; preview: DocumentPreview }
     | { status: "error"; message: string }
   >({ status: "loading" });
   const targetBotId = "botId" in threadTarget ? threadTarget.botId : undefined;
@@ -47,7 +48,7 @@ export function TextArtifactPreview({
     const requestTarget: MobileArtifactTarget =
       targetBotId !== undefined ? { botId: targetBotId } : { groupId: targetGroupId! };
     setState({ status: "loading" });
-    void readMobileTextPreview(requestTarget, target.artifactId, target.mimeType)
+    void readMobileDocumentPreview(requestTarget, target.artifactId, target.mimeType)
       .then((preview) => {
         if (!cancelled) setState({ status: "ready", preview });
       })
@@ -64,7 +65,7 @@ export function TextArtifactPreview({
   }, [targetBotId, targetGroupId, target.artifactId, target.mimeType]);
 
   return (
-    <Modal animationType="fade" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <Modal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onClose}>
       <SafeAreaProvider>
         <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
           <View
@@ -107,7 +108,9 @@ export function TextArtifactPreview({
               />
             </View>
           </View>
-          {state.status === "ready" && state.preview.kind === "table" ? (
+          {state.status === "ready" && state.preview.kind === "pdf" ? (
+            <PdfArtifactPreview file={state.preview.file} label={target.name} />
+          ) : state.status === "ready" && state.preview.kind === "table" ? (
             <View style={{ flex: 1, margin: 12 }}>
               <TableArtifactPreview table={state.preview.table} />
             </View>

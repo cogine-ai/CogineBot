@@ -15,13 +15,23 @@ import {
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import { Alert, Button, Linking, Pressable, Text, useWindowDimensions, View } from "react-native";
+import {
+  Alert,
+  Button,
+  Linking,
+  Platform,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
+import { documentPreviewType } from "../../lib/document-artifact";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import {
@@ -30,7 +40,6 @@ import {
   threadCardWidth,
 } from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
-import { textPreviewType } from "../../lib/text-artifact";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
 import { AppConnectCard } from "../AppConnectCard";
@@ -38,6 +47,7 @@ import { BotAvatar } from "../bot-avatar";
 import { BotSettingsCard } from "../bot-settings-card";
 import { ChoiceCard } from "../ChoiceCard";
 import { ComputerCard } from "../ComputerCard";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
@@ -46,7 +56,6 @@ import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
 import { Chevron } from "../row-accessories";
-import type { TextArtifactPreviewTarget } from "../text-artifact-preview";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
@@ -89,7 +98,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewTextArtifact: (target: TextArtifactPreviewTarget) => void;
+  onPreviewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -284,7 +293,7 @@ function MessagePart({
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewTextArtifact,
+  onPreviewDocumentArtifact,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
@@ -862,11 +871,15 @@ function MessagePart({
               key={attachment.artifactId ?? `file-${index}`}
               onPress={() => {
                 if (!attachment.artifactId) return;
-                const type = textPreviewType(attachment.name ?? "", attachment.mimeType);
+                const type = documentPreviewType(
+                  attachment.name ?? "",
+                  attachment.mimeType,
+                  Platform.OS,
+                );
                 const name =
                   attachment.name ?? (type === "text/markdown" ? t("Markdown file") : t("File"));
                 if (type) {
-                  onPreviewTextArtifact({
+                  onPreviewDocumentArtifact({
                     artifactId: attachment.artifactId,
                     name,
                     mimeType: type,
