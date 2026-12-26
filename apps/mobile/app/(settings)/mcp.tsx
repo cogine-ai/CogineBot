@@ -182,6 +182,7 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   }
   function discover(row: McpServer) {
     void run(async () => {
+      setCatalog(undefined);
       const next = McpServerToolCatalogSchema.parse(
         await rpc("mcp/servers/listTools", { id: row.id }),
       );
@@ -212,6 +213,15 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
         setStale(true);
         return;
       }
+      if (
+        selection.allowServerGuidance !== undefined &&
+        (next.allowServerGuidance !== selection.allowServerGuidance ||
+          (selection.allowServerGuidance && next.guidanceChanged))
+      ) {
+        setStale(true);
+        return;
+      }
+      setCatalog(undefined);
       // setTools does not re-read the STDIO OAuth client or the tool catalog.
       setRows([{ ...row, ...next }]);
       setNotice(t("Tool access saved."));

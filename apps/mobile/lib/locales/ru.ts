@@ -1335,10 +1335,15 @@ export const RU_MESSAGES: Record<string, string> = {
   "Keep memories": "Сохранить память",
   "Keep tool results whole": "Сохранять результаты инструментов целиком",
   "Allow server instructions & workflows": "Разрешить инструкции и сценарии сервера",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "Инструкции и сценарии сервера выключены. Откройте веб-приложение для просмотра и включения.",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "Инструкции или сценарии сервера изменились, чтение приостановлено. Откройте веб-приложение для проверки и повторного подтверждения или отключите их и сохраните.",
+  "Review server guidance": "Проверить указания сервера",
+  "Guidance preview": "Предпросмотр указаний",
+  "Allow this version": "Разрешить эту версию",
+  "Save to apply.": "Сохраните, чтобы применить.",
+  "Server instructions or workflows changed. Reading is paused.":
+    "Инструкции или процессы сервера изменились. Чтение приостановлено.",
+  "No guidance to review.": "Нет указаний для проверки.",
+  "Prompts ({count})": "Промпты ({count})",
+  "Resources ({count})": "Ресурсы ({count})",
   "Visible to": "Доступ",
   "Selected bots": "Выбранные боты",
   "No bots can use this server.": "Ни один бот не сможет использовать этот сервер.",

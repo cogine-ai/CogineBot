@@ -1278,10 +1278,15 @@ export const TR_MESSAGES: Record<string, string> = {
   "Keep memories": "Hafızayı koru",
   "Keep tool results whole": "Araç sonuçlarını eksiksiz koru",
   "Allow server instructions & workflows": "Sunucu talimatlarına ve iş akışlarına izin ver",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "Sunucu talimatları ve iş akışları kapalı. Önizlemek ve etkinleştirmek için web uygulamasını açın.",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "Sunucu talimatları veya iş akışları değiştiği için okuma duraklatıldı. Web uygulamasında inceleyip yeniden onaylayın ya da sunucu yönlendirmesini kapatıp kaydedin.",
+  "Review server guidance": "Sunucu yönergelerini incele",
+  "Guidance preview": "Yönerge önizlemesi",
+  "Allow this version": "Bu sürüme izin ver",
+  "Save to apply.": "Uygulamak için kaydedin.",
+  "Server instructions or workflows changed. Reading is paused.":
+    "Sunucu talimatları veya iş akışları değişti. Okuma duraklatıldı.",
+  "No guidance to review.": "İncelenecek yönerge yok.",
+  "Prompts ({count})": "İstemler ({count})",
+  "Resources ({count})": "Kaynaklar ({count})",
   "Visible to": "Görünürlük",
   "Selected bots": "Seçilen botlar",
   "No bots can use this server.": "Hiçbir bot bu sunucuyu kullanamaz.",
