@@ -1831,6 +1831,12 @@ export const KO_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "봇 패키지 또는 Grok JSON",
   "Cancel import": "가져오기 취소",
   "Check imported skills": "가져온 스킬 확인",
+  "Memory notes not selected: {count}.": "선택하지 않은 메모리 노트: {count}개.",
+  "Choose backup folder": "백업 폴더 선택",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "폴더 전체를 읽을 수 없습니다. 대신 압축된 백업 파일을 선택하세요.",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "폴더를 가져올 수 없습니다. 대신 압축된 백업 파일을 선택하세요.",
   "Choose package file": "패키지 파일 선택",
   "This connection needs manual setup.": "이 연결은 수동 설정이 필요합니다.",
   "This connection's tool restrictions cannot be carried over.":

@@ -1877,6 +1877,12 @@ export const ES_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "Paquete de bot o JSON de Grok",
   "Cancel import": "Cancelar importación",
   "Check imported skills": "Comprobar habilidades importadas",
+  "Memory notes not selected: {count}.": "Notas de memoria sin seleccionar: {count}.",
+  "Choose backup folder": "Elegir carpeta de copia de seguridad",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "No se pudo leer toda la carpeta. Elige una copia de seguridad comprimida.",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "No se pueden importar carpetas. Elige una copia de seguridad comprimida.",
   "Choose package file": "Elegir archivo de paquete",
   "This connection needs manual setup.": "Esta conexión necesita configuración manual.",
   "This connection's tool restrictions cannot be carried over.":

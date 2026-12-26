@@ -9,6 +9,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   request: vi.fn(),
   pick: vi.fn(),
+  pickFolder: vi.fn(),
+  folderAvailable: true,
+  words: {} as Record<string, string>,
   share: vi.fn(),
   current: true,
   generation: 1,
@@ -23,6 +26,10 @@ vi.mock("./bot-package-client", () => ({
       request: (procedure: string, input: unknown) => api.request(procedure, input),
     };
   },
+}));
+vi.mock("./bot-backup-folder", () => ({
+  pickBotBackupFolder: api.pickFolder,
+  canPickBackupFolder: () => api.folderAvailable,
 }));
 vi.mock("./bot-package-file", () => ({
   pickBotPackageFile: api.pick,
@@ -135,7 +142,9 @@ vi.mock("./native", () => ({ native: {} }));
 vi.mock("./i18n", () => ({
   useI18n: () => ({
     t: (key: string, values?: Record<string, string | number>) =>
-      key.replace(/\{(\w+)\}/g, (match, name: string) => String(values?.[name] ?? match)),
+      (api.words[key] ?? key).replace(/\{(\w+)\}/g, (match, name: string) =>
+        String(values?.[name] ?? match),
+      ),
   }),
 }));
 
@@ -215,6 +224,9 @@ beforeEach(() => {
   api.focusCleanup = undefined;
   receipt = structuredClone(baseReceipt);
   api.pick.mockResolvedValue(null);
+  api.pickFolder.mockResolvedValue(null);
+  api.folderAvailable = true;
+  api.words = {};
   api.share.mockResolvedValue(undefined);
   api.request.mockImplementation(async (procedure, input) => {
     if (procedure === "botPackages/preview")
@@ -408,6 +420,8 @@ it("previews only explicitly chosen backup schedules", async () => {
   expect((field("Morning review · 0 9 * * * · UTC") as HTMLInputElement).checked).toBe(false);
   await click("Preview");
   expect(api.request.mock.lastCall?.[1].backupRoutines).toBeUndefined();
+  expect(button("Choose backup content").getAttribute("aria-expanded")).toBe("false");
+  await click("Choose backup content");
   await act(async () => field("Morning review · 0 9 * * * · UTC").click());
   expect(button("Import as new bot")).toBeUndefined();
   await click("Preview");
@@ -643,4 +657,137 @@ it("reviews native export omissions before OS handoff and invalidates choices be
   expect(api.share).toHaveBeenCalledOnce();
   expect(api.request.mock.calls.filter(([name]) => name === "botPackages/export")).toHaveLength(2);
   expect(button("Share package")).toBeUndefined();
+});
+
+it("imports a selected folder only after preview and confirmation, then releases access", async () => {
+  const dispose = vi.fn();
+  const source = JSON.stringify({
+    format: "agent-backup/v1",
+    source: "openclaw",
+    files: [{ path: "SOUL.md", content: "Synthetic folder instructions." }],
+  });
+  api.pickFolder.mockResolvedValue({ source, readKey: vi.fn(), dispose });
+  await mountImport();
+  await click("Choose backup folder");
+  expect(imports()).toHaveLength(0);
+  await click("Preview");
+  expect(imports()).toHaveLength(0);
+  expect(
+    api.request.mock.calls.find(([name]) => name === "botPackages/preview")![1].source,
+  ).toContain("Synthetic folder instructions.");
+  await click("Import as new bot");
+  expect(imports()).toHaveLength(1);
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it.each(["cancel", "permission", "incomplete", "unreadable", "limit", "folder_changed"])(
+  "preserves the original draft on folder %s and allows archive recovery",
+  async (failure) => {
+    if (failure !== "cancel") api.pickFolder.mockRejectedValueOnce(new Error(failure));
+    await mountImport();
+    await fill("Bot package or Grok JSON", "original draft");
+    await click("Choose backup folder");
+    expect(field("Bot package or Grok JSON").value).toBe("original draft");
+    expect(imports()).toHaveLength(0);
+    expect(
+      node.textContent?.includes(
+        "Could not read the complete folder. Choose a backup archive instead.",
+      ),
+    ).toBe(failure !== "cancel");
+    api.pick.mockResolvedValueOnce("archive recovery");
+    await click("Choose package file");
+    expect(field("Bot package or Grok JSON").value).toBe("archive recovery");
+  },
+);
+
+it.each(["edit", "space", "blur"])(
+  "discards and releases a late folder after %s",
+  async (change) => {
+    let finish!: (value: unknown) => void;
+    api.pickFolder.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const dispose = vi.fn();
+    await mountImport();
+    await click("Choose backup folder");
+    if (change === "edit") await fill("Bot package or Grok JSON", "new draft");
+    if (change === "space") api.generation++;
+    if (change === "blur") await act(async () => api.focusCleanup?.());
+    await act(async () => finish({ source: "late folder", readKey: vi.fn(), dispose }));
+    expect(node.textContent).not.toContain("late folder");
+    if (change === "edit") expect(field("Bot package or Grok JSON").value).toBe("new draft");
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(imports()).toHaveLength(0);
+  },
+);
+
+it("offers archives without opening a folder picker on unsupported devices", async () => {
+  api.folderAvailable = false;
+  await mountImport();
+  expect(button("Choose backup folder")).toBeUndefined();
+  expect(node.textContent).toContain(
+    "Folder import is unavailable. Choose a backup archive instead.",
+  );
+  api.pick.mockResolvedValueOnce("a supported archive");
+  await click("Choose package file");
+  expect(field("Bot package or Grok JSON").value).toBe("a supported archive");
+  expect(api.pickFolder).not.toHaveBeenCalled();
+});
+
+it("retains the reviewed folder on cancellation and releases it when replaced", async () => {
+  const dispose = vi.fn();
+  api.pickFolder.mockResolvedValueOnce({
+    source: JSON.stringify({
+      format: "agent-backup/v1",
+      source: "hermes",
+      files: [{ path: "SOUL.md", content: "Previous folder." }],
+    }),
+    readKey: vi.fn(),
+    dispose,
+  });
+  await mountImport();
+  await click("Choose backup folder");
+  await click("Preview");
+  await click("Choose backup folder");
+  expect(dispose).not.toHaveBeenCalled();
+  expect(button("Import as new bot")).toBeDefined();
+  api.pick.mockResolvedValueOnce("replacement");
+  await click("Choose package file");
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(button("Import as new bot")).toBeUndefined();
+  expect(field("Bot package or Grok JSON").value).toBe("replacement");
+});
+
+it("localizes recognized backup omissions without changing file names or unknown reasons", async () => {
+  api.words = {
+    Memory: "Erinnerungen",
+    "Memory notes not selected: {count}.": "Nicht ausgewählte Erinnerungen: {count}.",
+    "This Skill needs additional files.": "Diese Skill-Dateien fehlen.",
+  };
+  const request = api.request.getMockImplementation()!;
+  api.request.mockImplementation(async (procedure, input) => {
+    if (procedure !== "botPackages/preview") return request(procedure, input);
+    return {
+      ...preview,
+      leftOut: [
+        {
+          kind: "skill",
+          name: "skills/check/SKILL.md",
+          reason: "This Skill needs additional files.",
+        },
+        { kind: "memory", name: "memory", reason: "Memory notes not selected: 3." },
+        { kind: "unsupported", name: "Memory", reason: "Other backup note." },
+      ],
+    };
+  });
+  await mountImport();
+  await fill("Bot package or Grok JSON", "{}");
+  await click("Preview");
+  expect(node.textContent).toContain("skills/check/SKILL.md");
+  expect(node.textContent).toContain("Diese Skill-Dateien fehlen.");
+  expect(node.textContent).toContain("Nicht ausgewählte Erinnerungen: 3.");
+  expect(node.textContent).toContain("MemoryOther backup note.");
 });

@@ -1868,6 +1868,12 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "Bot 包或 Grok JSON",
   "Cancel import": "取消导入",
   "Check imported skills": "检查导入的技能",
+  "Memory notes not selected: {count}.": "有 {count} 条记忆未勾选。",
+  "Choose backup folder": "选择备份文件夹",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "无法完整读取文件夹，请改用备份压缩包。",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "此设备不支持导入文件夹，请选择备份压缩包。",
   "Choose package file": "选择包文件",
   "This connection needs manual setup.": "此连接需要手动设置。",
   "This connection's tool restrictions cannot be carried over.": "无法保留此连接的工具限制。",

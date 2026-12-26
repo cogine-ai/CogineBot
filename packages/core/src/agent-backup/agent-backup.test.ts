@@ -1714,3 +1714,45 @@ it.each(["\n", "\r\n"])("renames quoted and multiline Skills with valid YAML (%j
     expect(renamed.endsWith([description, "---", "Body", ""].join(newline))).toBe(true);
   }
 });
+
+it.each(["openclaw", "hermes"])(
+  "matches %s archive content, selections and dependency warnings",
+  async (agent) => {
+    const root = `.${agent}`;
+    const files = {
+      [`${root}/SOUL.md`]: "Review synthetic reports.",
+      [`${root}/${agent === "hermes" ? "memories/" : ""}MEMORY.md`]: "A synthetic note.",
+      [`${root}/skills/report/SKILL.md`]:
+        "---\nname: report\ndescription: Review reports.\n---\nRead the rows.",
+      [`${root}/skills/report/.dependency`]: "A hidden companion.",
+      [`${root}/skills/standalone/SKILL.md`]:
+        "---\nname: standalone\ndescription: Review text.\n---\nRead text.",
+      [`${root}/.env`]: "FAKE_KEY=fixture-only",
+    };
+    const folder = await encodeAgentBackupFolder(
+      Object.entries(files).map(([path, text]) => folderEntry(path, text)),
+      () => true,
+    );
+    const bytes = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]));
+    const archive = encodeAgentBackup(zipSync(bytes));
+    expect(agentBackupFileGroups(folder)).toEqual(agentBackupFileGroups(archive));
+    expect(agentBackupFileGroups(folder)?.unavailable).toContainEqual({
+      path: "skills/report/SKILL.md",
+      reason: "missingSkillFiles",
+    });
+    for (const memory of [true, false]) {
+      const folderPreview = agentBackupPreview(folder, memory);
+      const archivePreview = agentBackupPreview(archive, memory);
+      expect(folderPreview.backupOmissions).toEqual(archivePreview.backupOmissions);
+      // ZIP record order is not semantic; folder inventories are sorted by path.
+      const canonical = (source: string) => {
+        const value = JSON.parse(source);
+        value.files.sort((a: { path: string }, b: { path: string }) =>
+          a.path.localeCompare(b.path),
+        );
+        return value;
+      };
+      expect(canonical(folderPreview.source)).toEqual(canonical(archivePreview.source));
+    }
+  },
+);

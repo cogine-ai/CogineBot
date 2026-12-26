@@ -1812,6 +1812,12 @@ export const HI_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "बॉट पैकेज या Grok JSON",
   "Cancel import": "आयात रद्द करें",
   "Check imported skills": "आयातित कौशल जाँचें",
+  "Memory notes not selected: {count}.": "न चुने गए मेमोरी नोट: {count}।",
+  "Choose backup folder": "बैकअप फ़ोल्डर चुनें",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "पूरा फ़ोल्डर नहीं पढ़ा जा सका। इसकी जगह बैकअप आर्काइव चुनें।",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "फ़ोल्डर इंपोर्ट करने की सुविधा उपलब्ध नहीं है। बैकअप आर्काइव चुनें।",
   "Choose package file": "पैकेज फ़ाइल चुनें",
   "This connection needs manual setup.": "इस कनेक्शन को मैनुअल सेटअप चाहिए।",
   "This connection's tool restrictions cannot be carried over.":

@@ -1931,6 +1931,12 @@ export const RU_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "Пакет бота или JSON Grok",
   "Cancel import": "Отменить импорт",
   "Check imported skills": "Проверить импортированные навыки",
+  "Memory notes not selected: {count}.": "Не выбрано заметок памяти: {count}.",
+  "Choose backup folder": "Выбрать папку резервной копии",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "Не удалось прочитать папку целиком. Выберите архив резервной копии.",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "Импорт папок недоступен. Выберите архив резервной копии.",
   "Choose package file": "Выбрать файл пакета",
   "This connection needs manual setup.": "Это подключение нужно настроить вручную.",
   "This connection's tool restrictions cannot be carried over.":

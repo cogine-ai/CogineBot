@@ -88,3 +88,23 @@ it("checks cancellation before any package request", async () => {
   ).rejects.toThrow();
   expect(state.rpc).toHaveBeenCalledTimes(1);
 });
+
+it("previews with a React Native signal and ignores a reply after cancellation", async () => {
+  const client = await mobileBotPackageClient(scope, () => true);
+  const controller = new AbortController();
+  Object.defineProperty(controller.signal, "throwIfAborted", { value: undefined });
+  const request = () => client.request("botPackages/preview", { source: "{}" }, controller.signal);
+
+  await expect(request()).resolves.toEqual({ receipt: true });
+  state.rpc.mockImplementationOnce(async () => {
+    controller.abort();
+    return { receipt: true };
+  });
+  await expect(request()).rejects.toThrow();
+  await expect(request()).rejects.toThrow();
+  expect(state.rpc.mock.calls.map(([path]) => path)).toEqual([
+    "me",
+    "botPackages/preview",
+    "botPackages/preview",
+  ]);
+});
