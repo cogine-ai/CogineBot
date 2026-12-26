@@ -26,15 +26,12 @@ public final class RakazoPagePdfModule: Module {
 
     page.mediaType = "print"
     defer { page.mediaType = nil }
-    // Only measure the local shell. The authored document stays in its
-    // original sandbox and is never read, serialized or executed again.
-    let size = try await page.evaluateJavaScript("""
-      (() => {
-        const frame = document.getElementById("preview");
-        if (!frame || !matchMedia("print").matches) return null;
-        return [frame.clientWidth, frame.clientHeight];
-      })()
-      """, in: nil, contentWorld: .defaultClient)
+    // Wait for the shell to measure print content at the original viewport.
+    // The document stays in its opaque frame throughout the export.
+    let size = try await page.callAsyncJavaScript(
+      "return await window.coginePage.preparePrint()",
+      arguments: [:], in: nil, contentWorld: .page
+    )
     guard let bounds = size as? [Double], bounds.count == 2,
       bounds[0] > 0, bounds[0] <= 4096, bounds[1] > 0, bounds[1] <= 200_000,
       bounds[0] * bounds[1] <= 64_000_000,

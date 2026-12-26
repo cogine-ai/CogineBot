@@ -88,6 +88,11 @@ export default function PageScreen() {
   const [printable, setPrintable] = useState<symbol | null>(null);
   const pdfRequest = useRef<symbol | null>(null);
   const [exporting, setExporting] = useState(false);
+  const cancelPdfExport = useCallback(() => {
+    if (!pdfRequest.current) return;
+    pdfRequest.current = null;
+    setExporting(false);
+  }, []);
   const autoShared = useRef<string | null>(null);
   const openSharing = useCallback(
     (view: Extract<Loaded, { status: "ready" }>) => {
@@ -130,11 +135,12 @@ export default function PageScreen() {
     currentPage.current = loaded;
     return () => {
       currentPage.current = null;
+      cancelPdfExport();
       drawnPage.current = null;
       routineRequest.current = null;
       pendingSave.current = false;
     };
-  }, [loaded]);
+  }, [loaded, cancelPdfExport]);
   // iOS keeps the native glass button as it is; Android's bordered button becomes a card circle.
   const round =
     Platform.OS === "ios" ? undefined : [styles.round, { backgroundColor: tokens.card }];
@@ -240,12 +246,6 @@ export default function PageScreen() {
     scope === pageScopeKey() &&
     navigation.isFocused() &&
     AppState.currentState === "active";
-
-  function cancelPdfExport() {
-    if (!pdfRequest.current) return;
-    pdfRequest.current = null;
-    setExporting(false);
-  }
 
   async function exportPdf() {
     if (
