@@ -4,6 +4,7 @@ import {
   callClientNonce,
   INTERIM_BARGE_IN_MS,
   isCallBargeIn,
+  isCallRunWorking,
   isFarewell,
   isInterimCallBargeIn,
   isSecretAskBlock,
@@ -35,7 +36,6 @@ export interface CallState {
   exchanges: CallExchange[];
 }
 
-const RUN_ACTIVE = ["running", "queued", "leased"];
 /** How long a goodbye waits for a reply that may never come before hanging up anyway. */
 const FAREWELL_TIMEOUT = 20_000;
 /**
@@ -498,11 +498,11 @@ function replyFinished(message: ThreadMessage) {
   const run = thread?.run;
   if (!run) return true;
   if (message.runId && message.runId !== run.id) return true;
-  return !RUN_ACTIVE.includes(run.status);
+  return !isCallRunWorking(run.status);
 }
 
 function runActive(snapshot: ThreadSnapshot | null) {
-  return Boolean(snapshot?.run && RUN_ACTIVE.includes(snapshot.run.status));
+  return isCallRunWorking(snapshot?.run?.status);
 }
 
 function reviewInChatPrompt() {

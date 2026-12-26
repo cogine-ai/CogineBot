@@ -41,6 +41,7 @@ import {
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  callIdFromClientNonce,
   isBackgroundInputBlock,
   isBackgroundRunTrigger,
   isConversationalRun,
@@ -1812,6 +1813,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             prompt: input.text,
             trigger: "follow_up",
             allowParallelRun: true,
+            // Reloaded call transcripts need the same run link as the live message event.
+            linkMessageToRun: Boolean(callIdFromClientNonce(input.clientNonce)),
             clientNonce: input.clientNonce,
           });
           if (sent.taskId && sent.runId) {

@@ -1656,6 +1656,7 @@ export const KO_MESSAGES: Record<string, string> = {
   Call: "전화",
   Settings: "설정",
   Transcript: "대화 기록",
+  "Add instruction": "지시 추가",
   Mute: "음소거",
   Unmute: "음소거 해제",
   "Hang up": "통화 종료",
