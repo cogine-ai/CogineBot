@@ -554,4 +554,48 @@ describe("inline peer chat", () => {
     expect(container.textContent).toContain("Newer reply");
     expect(vi.mocked(rpc.threads.messages).mock.calls).toHaveLength(historyReads);
   });
+
+  it("shows a Private badge only on confidential peer messages", async () => {
+    const confidentialSent: ThreadMessage = {
+      id: "c-sent",
+      threadId: "direct",
+      seq: 1,
+      role: "bot",
+      botId: "chief",
+      createdAt: "2026-10-11T09:01:00Z",
+      blocks: [
+        {
+          kind: "bot_message_sent",
+          toBotId: "peer",
+          toBotName: "Researcher",
+          text: "Confidential request",
+          confidential: true,
+        },
+      ],
+    };
+    const publicReply = receipt("p-reply", 2, "Ordinary reply", "received");
+    const confidentialReply: ThreadMessage = {
+      id: "c-reply",
+      threadId: "direct",
+      seq: 3,
+      role: "user",
+      createdAt: "2026-10-11T09:03:00Z",
+      blocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "peer",
+          fromBotName: "Researcher",
+          text: "Confidential reply",
+          confidential: true,
+        },
+      ],
+    };
+    await render({ ...props, messages: [confidentialSent, publicReply, confidentialReply] });
+
+    const rendered = rows();
+    expect(rendered).toHaveLength(3);
+    expect(rendered[0]?.querySelector('[data-testid="peer-confidential-badge"]')).not.toBeNull();
+    expect(rendered[1]?.querySelector('[data-testid="peer-confidential-badge"]')).toBeNull();
+    expect(rendered[2]?.querySelector('[data-testid="peer-confidential-badge"]')).not.toBeNull();
+  });
 });

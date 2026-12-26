@@ -355,6 +355,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     requestReceiptId: Id.optional(),
     /** The sender's list item a request was sent for; its result wakes the sender about it. */
     holdingId: Id.optional(),
@@ -368,6 +369,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     /** Sender-thread echo this delivery answers, when applicable. */
     returnToMessageId: Id.optional(),
     /** Links in a bot-started chain; absent when a person started it. */

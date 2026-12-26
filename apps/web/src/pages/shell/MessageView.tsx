@@ -606,6 +606,8 @@ export const MessageView = memo(function MessageView({
         key={index}
         ariaLabel={sent ? t`Messaged ${peer}` : t`Message from ${peer}`}
         status={status}
+        confidential={block.confidential}
+        confidentialLabel={t({ message: "Private", context: "peer confidential" })}
         selected={selectedPeerReceiptId === receiptId}
         color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
         identity={peerBotId}

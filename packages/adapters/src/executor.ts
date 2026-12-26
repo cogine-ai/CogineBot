@@ -106,6 +106,7 @@ import {
   COMPUTER_UNAVAILABLE_ERROR,
   CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
+  confidentialPeerSenders,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
   connectorToolRequiresApproval,
@@ -295,6 +296,7 @@ import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.j
 import {
   absorbedPeerInboxPrompt,
   loadPeerInbox,
+  loadPeerSourceContexts,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
   peerInboxPrompt,
@@ -2755,6 +2757,42 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const sourceMessagePeerContexts = Array.isArray(sourceMessage?.blocks)
+          ? (sourceMessage.blocks as MessageBlock[]).filter(
+              (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
+                block.kind === "bot_message_received",
+            )
+          : [];
+        let confidentialPeerActive =
+          confidentialPeerSenders([
+            ...peerInbox.map(({ context }) => context),
+            ...sourceMessagePeerContexts,
+          ]).size > 0;
+        const hasConfidentialPeerContext = async () => {
+          if (confidentialPeerActive) return true;
+          const refreshed =
+            isDirectPeerRun(run) || run.receivedOutsideMessage
+              ? run
+              : await deps.prisma.run.findUnique({
+                  where: { id: run.id },
+                  select: {
+                    id: true,
+                    peerRequestRunId: true,
+                    threadId: true,
+                    sourceMessageId: true,
+                    trigger: true,
+                    origin: true,
+                    receivedOutsideMessage: true,
+                  },
+                });
+          const latestRun = refreshed?.id && refreshed?.threadId ? refreshed : run;
+          const latestContexts = await loadPeerSourceContexts(deps.prisma, latestRun);
+          if (confidentialPeerSenders(latestContexts).size > 0) {
+            confidentialPeerActive = true;
+            return true;
+          }
+          return false;
+        };
         const peerWaitSet =
           run.origin === "peer_return"
             ? await loadPeerWaitSet(
@@ -3521,7 +3559,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 return loadAgentMemoryDocuments(deps.memory, bot.id, context).finally(() => stop());
               })(),
           // A turn about one item opens with that item's record instead of the list.
-          messagingChannelRun || scopedTask || taskHoldingId
+          // Group runs never inject private 1-on-1 Holdings.
+          messagingChannelRun || thread.groupId || scopedTask || taskHoldingId
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
@@ -6028,6 +6067,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
             pageMode = prepared.mode;
           }
           const viaConnector = !BUILTIN_AGENT_TOOL_NAMES.has(name);
+          if (
+            !viaConnector &&
+            (MEMORY_MUTATION_TOOL_NAMES.has(name) || SEMANTIC_MEMORY_MUTATION_TOOLS.has(name)) &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to durable memory.",
+            };
+          }
+          if (
+            !connectorCall.route &&
+            (name === "holding_add" ||
+              name === "holding_update" ||
+              name === "scratchpad_add" ||
+              name === "scratchpad_update") &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to holdings.",
+            };
+          }
           // Declared effect of the operation this call dispatches (installed API method and
           // flag). Install config is immutable per route resource, so it cannot drift before
           // execute; a catalog call uses the tool it was just resolved to.
@@ -12437,7 +12497,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               messagingContext,
               redactedMemoryContext:
                 [
-                  renderAgentMemoryContext(memoryDocuments, runSecrets),
+                  renderAgentMemoryContext(memoryDocuments, runSecrets, undefined, undefined, {
+                    groupChat: Boolean(thread.groupId),
+                  }),
                   thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
                     ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
                     : "",

@@ -277,6 +277,7 @@ export async function messageBotWithFiles(ctx: BotFileContext, call: BotFileCall
     message: stored.message,
     intent: args.intent as BotMessageIntent | undefined,
     handoff: args.handoff === true,
+    ...(args.confidential === true ? { confidential: true } : {}),
     deliveryKey: effectKey,
     files: stored.files,
     ...(stored.attachmentFingerprints

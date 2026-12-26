@@ -10,6 +10,7 @@ import {
   botMessageHopExhausted,
   buildBotMessageBatchWakePrompt,
   buildBotMessageWakePrompt,
+  confidentialPeerSenders,
   nextBotMessageHop,
   redactSecrets,
   resolveBotAddress,
@@ -92,6 +93,7 @@ export function peerInboxPrompt(
     messageId: id,
     intent: context.intent,
     handoff: context.handoff,
+    ...(context.confidential ? { confidential: true } : {}),
   }));
   return messages.length === 1
     ? buildBotMessageWakePrompt(messages[0]!)
@@ -161,6 +163,7 @@ export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
         text: context.text,
         intent: context.intent,
         handoff: context.handoff,
+        ...(context.confidential ? { confidential: true } : {}),
       })),
       { repliesViaTool: true },
     ),
@@ -360,6 +363,7 @@ export async function messageBot(
     message: string;
     intent?: BotMessageIntent;
     handoff?: boolean;
+    confidential?: boolean;
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
     attachmentFingerprints?: string[];
@@ -396,6 +400,7 @@ export async function messageBot(
     served && served.id !== run.id
       ? await loadPeerSourceContexts(deps.prisma, served)
       : sourceContexts;
+  const confidentialSenders = confidentialPeerSenders([...sourceContexts, ...requestContexts]);
   const hop = nextBotMessageHop(Math.max(highestHop(sourceContexts), highestHop(requestContexts)));
 
   const candidates = await deps.prisma.bot.findMany({
@@ -410,6 +415,13 @@ export async function messageBot(
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
+  if (confidentialSenders.size > 0 && (handoff || !confidentialSenders.has(target.id))) {
+    return {
+      ok: false as const,
+      error:
+        "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+    };
+  }
   const request = requestContexts.find(
     (context) =>
       context.fromBotId === target.id &&
@@ -567,10 +579,39 @@ export async function messageBot(
             origin: true,
             status: true,
             peerOutcomeText: true,
+            sourceMessageId: true,
+            receivedOutsideMessage: true,
+            peerRequestRunId: true,
           },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
+        // Re-check inside the transaction so a peer message absorbed after the initial read
+        // cannot bypass the confidentiality boundary.
+        const txSourceContexts = await loadPeerSourceContexts(tx, {
+          id: senderStillRunning.id,
+          threadId: run.threadId,
+          sourceMessageId: senderStillRunning.sourceMessageId ?? run.sourceMessageId,
+          origin: senderStillRunning.origin ?? run.origin,
+          trigger: senderStillRunning.trigger ?? run.trigger,
+          receivedOutsideMessage:
+            senderStillRunning.receivedOutsideMessage ?? run.receivedOutsideMessage,
+          peerRequestRunId: senderStillRunning.peerRequestRunId ?? run.peerRequestRunId,
+        });
+        const txConfidentialSenders = confidentialPeerSenders([
+          ...sourceContexts,
+          ...requestContexts,
+          ...txSourceContexts,
+        ]);
+        if (txConfidentialSenders.size > 0 && (handoff || !txConfidentialSenders.has(target.id))) {
+          return {
+            ok: false as const,
+            error:
+              "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+          };
+        }
+        const effectiveConfidential =
+          input.confidential === true || txConfidentialSenders.has(target.id);
 
         // A late registration either links a report or records an unknown outcome.
         // Decide both under the same Space lock that claims the delivery key.
@@ -659,6 +700,7 @@ export async function messageBot(
           text: delivered,
           intent: deliveredIntent,
           ...(handoff ? { handoff } : {}),
+          ...(effectiveConfidential ? { confidential: true } : {}),
           ...((intent === "result" || intent === "status") && request?.returnToMessageId
             ? { requestReceiptId: request.returnToMessageId }
             : {}),
@@ -685,6 +727,7 @@ export async function messageBot(
           hop,
           intent: deliveredIntent,
           ...(handoff ? { handoff } : {}),
+          ...(effectiveConfidential ? { confidential: true } : {}),
           returnToMessageId: outbound.id,
         };
         const inbound = await createThreadMessageInTransaction(tx, {
@@ -738,6 +781,7 @@ export async function messageBot(
               text: delivered,
               intent: deliveredIntent,
               handoff,
+              ...(effectiveConfidential ? { confidential: true } : {}),
               messageId: inbound.id,
             }),
             status: "queued",

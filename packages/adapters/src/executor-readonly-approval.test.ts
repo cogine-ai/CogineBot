@@ -13864,3 +13864,204 @@ describe("GitHub companion read-only URLs and unattended same-thread toolResultI
     }
   });
 });
+
+describe("confidential peer and group chat boundaries", () => {
+  it("blocks durable memory and holding writes when confidential peer context is active", async () => {
+    const confidentialBlocks = [
+      {
+        kind: "bot_message_received",
+        fromBotId: "bot-origin",
+        fromBotName: "Origin",
+        text: "Private constraint",
+        confidential: true,
+      },
+    ];
+    const semanticSave = vi.fn();
+    const semanticForget = vi.fn();
+    const holdingCreate = vi.fn();
+    const results: Array<{ name: string; result: unknown }> = [];
+
+    const f = fixture({
+      builtin: true,
+      name: "remember",
+      trigger: "bot_message",
+      existingBotMemory: "Existing private note",
+      semanticMemory: {
+        describe: () => ({
+          id: "mem-test",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: {
+            recall: true,
+            save: true,
+            forget: true,
+            purgeHistory: true,
+            sharedScope: true,
+          },
+        }),
+        save: semanticSave,
+        forget: semanticForget,
+        recall: vi.fn(async () => ({ ok: true, value: [] })),
+      } as never,
+    });
+    Object.assign(f.runRecord, { sourceMessageId: "source-confidential" });
+    vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
+      id: "source-confidential",
+      role: "user",
+      blocks: confidentialBlocks,
+      authorUserId: null,
+      clientNonce: null,
+      replyToMessageId: null,
+      steeringMessages: [],
+    } as never);
+    Object.assign(f.prisma.scratchpadItem, { create: holdingCreate });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      for (const [name, args] of [
+        ["remember", { content: "secret fact" }],
+        ["save_shared_memory", { path: "MEMORY.md", content: "secret fact" }],
+        ["save_memory", { content: "secret fact" }],
+        ["forget_memory", { id: "mem-1" }],
+        ["holding_add", { title: "secret item" }],
+        ["holding_update", { id: "h-1", title: "secret update" }],
+        ["scratchpad_add", { title: "secret legacy item" }],
+        ["scratchpad_update", { itemId: "h-1", title: "secret legacy update" }],
+      ] as const) {
+        results.push({
+          name,
+          result: await request.executeTool!(name, { ...args }, `call-${name}`),
+        });
+      }
+      yield { type: "done" as const, text: "Done" };
+    });
+
+    await f.run();
+
+    for (const memoryTool of ["remember", "save_shared_memory", "save_memory", "forget_memory"]) {
+      expect(results.find((entry) => entry.name === memoryTool)?.result).toEqual({
+        error: "Blocked: confidential teammate context cannot be saved to durable memory.",
+      });
+    }
+    for (const holdingTool of [
+      "holding_add",
+      "holding_update",
+      "scratchpad_add",
+      "scratchpad_update",
+    ]) {
+      expect(results.find((entry) => entry.name === holdingTool)?.result).toEqual({
+        error: "Blocked: confidential teammate context cannot be saved to holdings.",
+      });
+    }
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(semanticSave).not.toHaveBeenCalled();
+    expect(semanticForget).not.toHaveBeenCalled();
+    expect(holdingCreate).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+  });
+
+  it("re-checks for confidential peer messages absorbed mid-run before mutating holdings", async () => {
+    let absorbed = false;
+    let outcome: unknown;
+    const f = fixture({ builtin: true, name: "holding_add" });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      absorbed = true;
+      outcome = await request.executeTool!(
+        "holding_add",
+        { title: "Should be blocked after absorption" },
+        "call-holding-add",
+      );
+      yield { type: "done" as const, text: "Done" };
+    });
+    vi.mocked(f.prisma.run.findUnique).mockImplementation(
+      async () =>
+        ({
+          ...f.runRecord,
+          receivedOutsideMessage: absorbed,
+        }) as never,
+    );
+    vi.mocked(f.prisma.message.findMany).mockImplementation(async () =>
+      absorbed
+        ? ([
+            {
+              id: "absorbed-confidential",
+              blocks: [
+                {
+                  kind: "bot_message_received",
+                  fromBotId: "bot-origin",
+                  fromBotName: "Origin",
+                  text: "Absorbed secret",
+                  confidential: true,
+                },
+              ],
+            },
+          ] as never)
+        : ([] as never),
+    );
+
+    await f.run();
+
+    expect(outcome).toEqual({
+      error: "Blocked: confidential teammate context cannot be saved to holdings.",
+    });
+  });
+
+  it("omits private DM holdings and adds the shared-audience memory preamble in group runs", async () => {
+    let capturedInstructions = "";
+    let capturedVolatile = "";
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+      groupId: "group-1",
+      existingBotMemory: "Private user constraint",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedInstructions = request.instructions;
+      capturedVolatile = request.volatileContext ?? "";
+      yield { type: "done" as const, text: "Done" };
+    });
+    vi.mocked(f.prisma.scratchpadItem.findMany).mockResolvedValue([
+      {
+        id: "holding-private",
+        title: "Private DM secret holding",
+        status: "open",
+        notes: "Do not leak into group",
+        stageNote: null,
+        forBotId: null,
+        pullRequestUrl: null,
+        nextWakeAt: null,
+        nextWakeNote: null,
+        quietIfNothingNew: false,
+        requestIds: [],
+        t3ThreadIds: [],
+        updatedAt: new Date("2026-12-26T00:00:00Z"),
+        createdAt: new Date("2026-12-26T00:00:00Z"),
+      },
+    ] as never);
+    Object.assign(f.prisma, {
+      chatGroup: {
+        findUnique: vi.fn(async () => ({
+          id: "group-1",
+          name: "Launch Group",
+          members: [{ bot: { id: "bot-a", name: "Bot A", title: null, description: null } }],
+        })),
+      },
+    });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue({
+      id: f.runRecord.threadId,
+      groupId: "group-1",
+      userId: f.runRecord.userId,
+    } as never);
+    const ownedBot = await f.prisma.bot.findUniqueOrThrow();
+    f.prisma.bot.findUniqueOrThrow.mockResolvedValue({
+      ...ownedBot,
+      userId: f.runRecord.userId,
+    } as never);
+
+    await f.run();
+
+    expect(f.prisma.scratchpadItem.findMany).not.toHaveBeenCalled();
+    expect(capturedVolatile).not.toContain("Private DM secret holding");
+    expect(capturedInstructions).toContain("private 1-on-1 context");
+    expect(capturedInstructions).toContain("do NOT quote, reveal, or hint");
+    expect(capturedInstructions).toContain("shared group thread");
+  });
+});

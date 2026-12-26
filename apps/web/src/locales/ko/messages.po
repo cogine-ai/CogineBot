@@ -8870,3 +8870,9 @@ msgstr "OpenCode Go로 로그인"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode로 로그인"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "비공개"

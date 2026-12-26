@@ -227,4 +227,29 @@ describe("group handoff ownership", () => {
     ).resolves.toEqual({ error: "cannot verify the group handoff chain" });
     expect(runCreate).not.toHaveBeenCalled();
   });
+
+  it("blocks handing off into a group when the source message carries confidential peer context", async () => {
+    const { deps, messageCreate, runCreate, eventCreate } = harness([
+      {
+        kind: "bot_message_received",
+        fromBotId: "bot-origin",
+        fromBotName: "Origin",
+        text: "Private constraint",
+        confidential: true,
+      },
+    ]);
+
+    await expect(
+      handoffToGroupBot(deps as never, run, "group-1", {
+        bot_id: "bot-b",
+        message: "Sharing with group",
+      }),
+    ).resolves.toEqual({
+      error:
+        "This turn carries confidential teammate context and cannot hand off into a group chat.",
+    });
+    expect(messageCreate).not.toHaveBeenCalled();
+    expect(runCreate).not.toHaveBeenCalled();
+    expect(eventCreate).not.toHaveBeenCalled();
+  });
 });

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BOT_MESSAGE_SPACE_UNATTENDED_BUDGET } from "./bot-message-guardrails.js";
-import { loadWhileYouWaitedSummary, messageBot } from "./bot-messages.js";
+import { loadWhileYouWaitedSummary, messageBot, returnBotMessageOutcome } from "./bot-messages.js";
+import { handoffToGroupBot } from "./group-handoff.js";
 import {
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   NotifyOwnerDeduper,
@@ -396,5 +397,170 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
       { bot_id: peers[2]!.bot.id, message: "Allowed after recovery", intent: "fyi" },
     );
     expect(recovered.ok).toBe(true);
+  });
+
+  it("enforces confidential peer boundaries end-to-end in PostgreSQL", async () => {
+    const s = await seed();
+    const botB = await db.prisma.bot.create({
+      data: { spaceId: s.spaceId, userId: s.userId, name: "Bot B", color: "green" },
+    });
+    const threadB = await db.prisma.thread.create({
+      data: { spaceId: s.spaceId, userId: s.userId, botId: botB.id },
+    });
+    const botC = await db.prisma.bot.create({
+      data: { spaceId: s.spaceId, userId: s.userId, name: "Bot C", color: "red" },
+    });
+    await db.prisma.thread.create({
+      data: { spaceId: s.spaceId, userId: s.userId, botId: botC.id },
+    });
+    const group = await db.prisma.chatGroup.create({
+      data: { spaceId: s.spaceId, userId: s.userId, name: "Shared Group" },
+    });
+    const groupThread = await db.prisma.thread.create({
+      data: { spaceId: s.spaceId, userId: s.userId, groupId: group.id },
+    });
+    await db.prisma.chatGroupMember.createMany({
+      data: [
+        { groupId: group.id, botId: s.botId },
+        { groupId: group.id, botId: botB.id },
+        { groupId: group.id, botId: botC.id },
+      ],
+    });
+    const taskA = await db.prisma.task.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: s.botId,
+        threadId: s.threadX.id,
+        status: "running",
+        prompt: "Ask Bot B privately",
+      },
+    });
+    const runA = await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        userId: s.userId,
+        botId: s.botId,
+        threadId: s.threadX.id,
+        taskId: taskA.id,
+        status: "running",
+        trigger: "user",
+        origin: "human",
+      },
+    });
+    const peerDeps = {
+      prisma: db.prisma,
+      events: { notify: vi.fn(async () => undefined) },
+      jobs: { enqueue: vi.fn(async () => undefined) },
+    };
+
+    const sent = await messageBot(
+      peerDeps,
+      runA,
+      { id: s.botId, name: "Bot A" },
+      {
+        bot_id: botB.id,
+        message: "Confidential constraint from owner",
+        intent: "request",
+        confidential: true,
+      },
+    );
+    expect(sent.ok).toBe(true);
+
+    const outboundA = await db.prisma.message.findFirstOrThrow({
+      where: { threadId: s.threadX.id, role: "bot" },
+    });
+    const inboundB = await db.prisma.message.findFirstOrThrow({
+      where: { threadId: threadB.id, role: "user" },
+    });
+    expect(outboundA.blocks).toEqual([
+      expect.objectContaining({ kind: "bot_message_sent", confidential: true }),
+    ]);
+    expect(inboundB.blocks).toEqual([
+      expect.objectContaining({ kind: "bot_message_received", confidential: true }),
+    ]);
+
+    const runB = await db.prisma.run.findUniqueOrThrow({ where: { id: inboundB.runId! } });
+    await db.prisma.run.update({ where: { id: runB.id }, data: { status: "running" } });
+    const activeRunB = { ...runB, status: "running" as const };
+
+    const relayToC = await messageBot(
+      peerDeps,
+      activeRunB,
+      { id: botB.id, name: "Bot B" },
+      { bot_id: botC.id, message: "Forwarding confidential constraint", intent: "fyi" },
+    );
+    expect(relayToC.ok).toBe(false);
+    if (!relayToC.ok) expect(relayToC.error).toContain("confidential teammate context");
+
+    const handoffToGroup = await handoffToGroupBot(peerDeps, activeRunB, group.id, {
+      bot_id: botC.id,
+      message: "Posting confidential constraint into group",
+    });
+    expect(handoffToGroup).toEqual({
+      error:
+        "This turn carries confidential teammate context and cannot hand off into a group chat.",
+    });
+    expect(await db.prisma.message.count({ where: { threadId: groupThread.id } })).toBe(0);
+
+    // Sticky inheritance on explicit reply without confidential flag.
+    const replyToA = await messageBot(
+      peerDeps,
+      activeRunB,
+      { id: botB.id, name: "Bot B" },
+      { bot_id: s.botId, message: "Private answer back to A", intent: "result" },
+    );
+    expect(replyToA.ok).toBe(true);
+    const replyInboundA = await db.prisma.message.findFirstOrThrow({
+      where: { threadId: s.threadX.id, role: "user" },
+      orderBy: { seq: "desc" },
+    });
+    expect(replyInboundA.blocks).toEqual([
+      expect.objectContaining({
+        kind: "bot_message_received",
+        fromBotId: botB.id,
+        confidential: true,
+      }),
+    ]);
+
+    // Sticky inheritance on automatic outcome return after a second confidential ask completes.
+    const sent2 = await messageBot(
+      peerDeps,
+      runA,
+      { id: s.botId, name: "Bot A" },
+      {
+        bot_id: botB.id,
+        message: "Second confidential ask",
+        intent: "request",
+        confidential: true,
+      },
+    );
+    expect(sent2.ok).toBe(true);
+    const inboundB2 = await db.prisma.message.findFirstOrThrow({
+      where: { threadId: threadB.id, role: "user" },
+      orderBy: { seq: "desc" },
+    });
+    const runB2 = await db.prisma.run.update({
+      where: { id: inboundB2.runId! },
+      data: { status: "completed" },
+    });
+    const autoReturn = await returnBotMessageOutcome(
+      peerDeps,
+      runB2,
+      { id: botB.id, name: "Bot B" },
+      "Auto-returned private answer",
+    );
+    expect(autoReturn).toBe(true);
+    const sentBackFromB = await db.prisma.message.findFirstOrThrow({
+      where: { threadId: threadB.id, runId: runB2.id, role: "bot" },
+      orderBy: { seq: "desc" },
+    });
+    expect(sentBackFromB.blocks).toEqual([
+      expect.objectContaining({
+        kind: "bot_message_sent",
+        toBotId: s.botId,
+        confidential: true,
+      }),
+    ]);
   });
 });

@@ -303,6 +303,26 @@ describe("sending files to another bot", () => {
     );
   });
 
+  it("forwards confidential only when explicitly boolean true", async () => {
+    const { ctx } = context("computer-team");
+    await messagingTools.message_bot!(
+      ctx,
+      callWith("message_bot", { confidential: true, files: [] }),
+    );
+    expect(mocks.messageBot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ confidential: true }),
+    );
+
+    await messagingTools.message_bot!(
+      ctx,
+      callWith("message_bot", { confidential: "true", files: [] }),
+    );
+    expect(mocks.messageBot.mock.calls.at(-1)?.[3]).not.toHaveProperty("confidential");
+  });
+
   it("reports an unreachable computer instead of failing the call", async () => {
     const { ctx } = context("computer-team");
     vi.mocked(ctx.computer.get).mockRejectedValueOnce(new Error("boot failed"));
