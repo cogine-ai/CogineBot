@@ -458,6 +458,13 @@ export const DE_MESSAGES: Record<string, string> = {
   "The workspace could not be stored.": "Der Arbeitsbereich konnte nicht gespeichert werden.",
   "View files": "Dateien anzeigen",
   Files: "Dateien",
+  "Choose files": "Dateien auswählen",
+  Upload: "Hochladen",
+  Replace: "Ersetzen",
+  "Could not upload file": "Datei konnte nicht hochgeladen werden",
+  "File is too large to upload.": "Die Datei ist zu groß zum Hochladen.",
+  "Not enough storage to upload this file.":
+    "Nicht genug Speicherplatz zum Hochladen dieser Datei.",
   "No files": "Keine Dateien",
   "Could not load files": "Dateien konnten nicht geladen werden",
   "Could not download file": "Datei konnte nicht heruntergeladen werden",
