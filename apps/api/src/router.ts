@@ -32,6 +32,7 @@ import type {
 } from "@rakazo/contracts";
 import {
   appContract,
+  GROUP_MEMBER_MIN,
   IDENTITY_CONFIRMATION_REQUIRED,
   UsagePricingSnapshotSchema,
 } from "@rakazo/contracts";
@@ -78,6 +79,7 @@ import {
   SpaceNotEmptyError,
   SpaceNotFoundError,
   selectSpaceVoicePreference,
+  sharingPending,
   spaceMembers,
   updateReadAloud,
   updateSpaceCollaborationForMember,
@@ -580,41 +582,49 @@ export function createRouter(deps: RouterDeps) {
       ),
     },
     bootstrap: authed.bootstrap.handler(async ({ context, input }) => {
-      const actor = context.actor;
-      const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
-        meDto(deps, actor),
-        spaceNavigationDto(deps, actor, repos, groupRepos),
-        repos.listBots(actor, { archived: true }),
-        groupRepos.listGroups(actor, { archived: true }),
-      ]);
-      const { bots, groups, botSections } = navigation.current;
-      const active = bots.find((bot) => bot.id === input.botId) ?? bots[0];
-      const [thread, routines] = active
-        ? await Promise.all([
-            resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: "any" }).then(
-              (target) =>
+      const actor = await resolveBootstrapActor(deps.prisma, context.actor, input);
+      return runAsTenant(actor, async () => {
+        const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
+          meDto(deps, actor),
+          spaceNavigationDto(deps, actor, repos, groupRepos),
+          repos.listBots(actor, { archived: true }),
+          groupRepos.listGroups(actor, { archived: true }),
+        ]);
+        const { bots, groups, botSections } = navigation.current;
+        const active = input.groupId
+          ? undefined
+          : (bots.find((bot) => bot.id === input.botId) ?? bots[0]);
+        const [thread, routines] = active
+          ? await Promise.all([
+              resolveChatTarget(
+                deps.prisma,
+                actor,
+                { botId: active.id },
+                { openMember: "any" },
+              ).then((target) =>
                 threadSnapshot(deps, target, { includeRunActivity: input.includeRunActivity }),
-            ),
-            active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
-          ])
-        : [null, []];
-      if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
-        active.threadId = thread.threadId;
-        active.chatAccess.grant = thread.memberGrant;
-      }
-      return {
-        me,
-        bots,
-        groups,
-        botSections,
-        archivedBots,
-        archivedGroups,
-        thread: thread
-          ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
-          : null,
-        routines,
-        spaces: navigation.spaces,
-      };
+              ),
+              active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
+            ])
+          : [null, []];
+        if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
+          active.threadId = thread.threadId;
+          active.chatAccess.grant = thread.memberGrant;
+        }
+        return {
+          me,
+          bots,
+          groups,
+          botSections,
+          archivedBots,
+          archivedGroups,
+          thread: thread
+            ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
+            : null,
+          routines,
+          spaces: navigation.spaces,
+        };
+      });
     }),
     deployment: {
       get: authed.deployment.get.handler(async ({ context }) => {
@@ -2319,6 +2329,123 @@ async function asMemberOf<T>(
   return runAsTenant({ spaceId, userId: actor.userId }, fn);
 }
 
+function visibleSpaceMemberships<
+  T extends {
+    spaceId: string;
+    organizationId: string;
+    member: { role: string };
+    space: { isDefault: boolean; createdByUserId: string | null };
+  },
+>(joined: T[], currentSpaceId: string, userId: string): T[] {
+  const currentMembership = joined.find((membership) => membership.spaceId === currentSpaceId);
+  if (!currentMembership) throw new IsolationError();
+  // Invited guests can switch back home. Other organizations keep their own navigation.
+  const home = joined.find(({ space }) => space.isDefault && space.createdByUserId === userId);
+  const includeGuests =
+    currentMembership.member.role === "guest" ||
+    currentMembership.organizationId === home?.organizationId;
+  return joined.filter(
+    ({ organizationId, member }) =>
+      organizationId === currentMembership.organizationId ||
+      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
+  );
+}
+
+/**
+ * Switch bootstrap to another Space the caller already belongs to when a deep
+ * link targets an accessible active bot or group there. Unauthorized, archived,
+ * and missing IDs stay on the caller's current Space without revealing existence.
+ */
+async function resolveBootstrapActor(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: { botId?: string; groupId?: string },
+): Promise<Actor> {
+  if (!input.botId && !input.groupId) return actor;
+  return runAsSystem("resolve accessible Space for bootstrap deep link", async () => {
+    const joined = await prisma.spaceMember.findMany({
+      where: { userId: actor.userId },
+      select: {
+        spaceId: true,
+        organizationId: true,
+        role: true,
+        member: { select: { role: true } },
+        space: { select: { isDefault: true, createdByUserId: true } },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    const memberships = visibleSpaceMemberships(joined, actor.spaceId, actor.userId);
+    if (memberships.length <= 1) return actor;
+    const spaceIds = memberships.map((membership) => membership.spaceId);
+    if (input.groupId) {
+      const group = await prisma.chatGroup.findFirst({
+        where: {
+          id: input.groupId,
+          userId: actor.userId,
+          archivedAt: null,
+          spaceId: { in: spaceIds },
+        },
+        select: {
+          spaceId: true,
+          thread: { select: { id: true } },
+          members: {
+            where: { bot: { archivedAt: null } },
+            select: { botId: true },
+          },
+        },
+      });
+      if (
+        group &&
+        group.spaceId !== actor.spaceId &&
+        group.thread !== null &&
+        group.members.length >= GROUP_MEMBER_MIN
+      ) {
+        return { ...actor, spaceId: group.spaceId };
+      }
+      return actor;
+    }
+    const bot = await prisma.bot.findFirst({
+      where: {
+        id: input.botId,
+        archivedAt: null,
+        spaceId: { in: spaceIds },
+      },
+      select: {
+        spaceId: true,
+        userId: true,
+        sharedChat: true,
+        teamAccessKey: true,
+        teamMaintainerId: true,
+        teamRestricted: true,
+        teamMemberIds: true,
+        deletionPending: true,
+        thread: { select: { id: true } },
+      },
+    });
+    if (!bot || bot.spaceId === actor.spaceId) return actor;
+    const isSharedTeamChat = bot.sharedChat && bot.teamAccessKey !== null;
+    if (bot.userId === actor.userId && !isSharedTeamChat) {
+      return bot.thread ? { ...actor, spaceId: bot.spaceId } : actor;
+    }
+    if (
+      !bot.teamAccessKey ||
+      bot.deletionPending ||
+      (bot.userId === actor.userId && !bot.sharedChat) ||
+      (await sharingPending(prisma))
+    ) {
+      return actor;
+    }
+    const membership = memberships.find((entry) => entry.spaceId === bot.spaceId);
+    if (!membership) return actor;
+    const allowed =
+      membership.role === "owner" ||
+      !bot.teamRestricted ||
+      bot.teamMaintainerId === actor.userId ||
+      bot.teamMemberIds.includes(actor.userId);
+    return allowed ? { ...actor, spaceId: bot.spaceId } : actor;
+  });
+}
+
 function spaceNavigationDto(
   ...args: Parameters<typeof memberSpaceNavigation>
 ): Promise<SpaceNavigation> {
@@ -2355,20 +2482,9 @@ async function memberSpaceNavigation(
     },
     orderBy: { createdAt: "asc" },
   });
-  const currentMembership = joined.find((membership) => membership.spaceId === actor.spaceId);
+  const memberships = visibleSpaceMemberships(joined, actor.spaceId, actor.userId);
+  const currentMembership = memberships.find((membership) => membership.spaceId === actor.spaceId);
   if (!currentMembership) throw new IsolationError();
-  // Invited guests can switch back home. Other organizations keep their own navigation.
-  const home = joined.find(
-    ({ space }) => space.isDefault && space.createdByUserId === actor.userId,
-  );
-  const includeGuests =
-    currentMembership.member.role === "guest" ||
-    currentMembership.organizationId === home?.organizationId;
-  const memberships = joined.filter(
-    ({ organizationId, member }) =>
-      organizationId === currentMembership.organizationId ||
-      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
-  );
   const spaceIds = memberships.map((membership) => membership.spaceId);
   const inactiveSpaceIds = spaceIds.filter((spaceId) => spaceId !== actor.spaceId);
   const [

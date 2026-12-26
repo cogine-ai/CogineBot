@@ -33,19 +33,23 @@ export function subscribeTicketBoardEnabled(listener: () => void) {
   };
 }
 
-let primedBootstrap: { botId?: string; promise: Promise<AppBootstrap> } | null = null;
+let primedBootstrap: {
+  botId?: string;
+  groupId?: string;
+  promise: Promise<AppBootstrap>;
+} | null = null;
 
 const initialTarget = initialBootstrapTarget(
   window.location.pathname,
   Boolean(window.rakazoDesktop),
 );
 if (initialTarget) {
-  const { botId } = initialTarget;
-  const promise = requestBootstrap(botId);
+  const { botId, groupId } = initialTarget;
+  const promise = requestBootstrap(botId, groupId);
   // Authentication can redirect before Shell consumes this speculative request.
   // Register a rejection handler immediately while preserving rejection for a consumer.
   void promise.catch(() => undefined);
-  primedBootstrap = { botId, promise };
+  primedBootstrap = { botId, groupId, promise };
 }
 
 /** The speculative first-load bootstrap, left in place for the shell to take. */
@@ -53,14 +57,14 @@ export function peekInitialBootstrap(): Promise<AppBootstrap> | undefined {
   return primedBootstrap?.promise;
 }
 
-export function takeInitialBootstrap(botId?: string) {
+export function takeInitialBootstrap(botId?: string, groupId?: string) {
   const primed = primedBootstrap;
   primedBootstrap = null;
-  if (primed && primed.botId === botId) return primed.promise;
-  return requestBootstrap(botId);
+  if (primed && primed.botId === botId && primed.groupId === groupId) return primed.promise;
+  return requestBootstrap(botId, groupId);
 }
 
-async function requestBootstrap(botId?: string) {
+async function requestBootstrap(botId?: string, groupId?: string) {
   markOnce("rk:renderer:bootstrap-request-start");
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -74,7 +78,11 @@ async function requestBootstrap(botId?: string) {
   try {
     const bootstrap = await Promise.race([
       rpc.bootstrap(
-        { ...(botId ? { botId } : {}), includeRunActivity: true },
+        {
+          ...(botId ? { botId } : {}),
+          ...(groupId ? { groupId } : {}),
+          includeRunActivity: true,
+        },
         { signal: controller.signal },
       ),
       deadline,

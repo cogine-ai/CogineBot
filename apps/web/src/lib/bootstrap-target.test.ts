@@ -7,13 +7,21 @@ describe("initial bootstrap target", () => {
     expect(initialBootstrapTarget("/", false)).toBeNull();
   });
 
-  it("primes browser app routes and decodes their selected bot", () => {
+  it("primes browser app routes and decodes their selected bot or group", () => {
     expect(initialBootstrapTarget("/app/board", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app", false)).toEqual({ botId: undefined });
     expect(initialBootstrapTarget("/app/research%20bot", false)).toEqual({
       botId: "research bot",
     });
-    expect(initialBootstrapTarget("/app/g/group-1", false)).toEqual({ botId: undefined });
+    expect(initialBootstrapTarget("/app/g/group-1", false)).toEqual({
+      botId: undefined,
+      groupId: "group-1",
+    });
+    expect(initialBootstrapTarget("/app/g/group%201", false)).toEqual({
+      botId: undefined,
+      groupId: "group 1",
+    });
+    expect(initialBootstrapTarget("/app/g/", false)).toEqual({ botId: undefined });
   });
 
   it("does not prime unrelated routes", () => {

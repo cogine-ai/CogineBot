@@ -5,7 +5,12 @@ import type { AppBootstrap } from "@rakazo/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const bootstrapRequest = vi.hoisted(() =>
-  vi.fn<(input: { botId?: string }, options?: { signal?: AbortSignal }) => Promise<AppBootstrap>>(),
+  vi.fn<
+    (
+      input: { botId?: string; groupId?: string; includeRunActivity?: boolean },
+      options?: { signal?: AbortSignal },
+    ) => Promise<AppBootstrap>
+  >(),
 );
 vi.mock("./rpc", () => ({ rpc: { bootstrap: bootstrapRequest } }));
 vi.mock("./performance", () => ({ markOnce: () => {} }));
@@ -193,4 +198,28 @@ it("handles an expired speculative request before Shell consumes it", async () =
   await expect(bootstrap.takeInitialBootstrap()).resolves.toEqual(bootstrapWithCapability(true));
   expect(bootstrap.getTicketBoardEnabled()).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("primes and consumes a group deep-link target", async () => {
+  window.history.replaceState({}, "", "/app/g/group%20b");
+  bootstrapRequest.mockResolvedValueOnce(bootstrapWithCapability(true));
+  const bootstrap = await import("./bootstrap");
+  expect(bootstrapRequest).toHaveBeenCalledOnce();
+  expect(bootstrapRequest.mock.calls[0]?.[0]).toEqual({
+    groupId: "group b",
+    includeRunActivity: true,
+  });
+
+  await expect(bootstrap.takeInitialBootstrap(undefined, "group b")).resolves.toEqual(
+    bootstrapWithCapability(true),
+  );
+  expect(bootstrapRequest).toHaveBeenCalledOnce();
+
+  bootstrapRequest.mockResolvedValueOnce(bootstrapWithCapability(false));
+  await bootstrap.takeInitialBootstrap(undefined, "group c");
+  expect(bootstrapRequest).toHaveBeenCalledTimes(2);
+  expect(bootstrapRequest.mock.calls[1]?.[0]).toEqual({
+    groupId: "group c",
+    includeRunActivity: true,
+  });
 });

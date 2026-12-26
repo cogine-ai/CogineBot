@@ -2430,10 +2430,43 @@ export function ShellPage() {
       const requestedSpaceId = selectedSpaceId();
       const requestedSessionGeneration = currentRpcSessionGeneration();
       const requestedSelectionGeneration = currentSpaceSelectionGeneration();
+      let retryAfterFinish = false;
       try {
-        const bootstrap = await takeInitialBootstrap(requestedBotId);
+        const bootstrap = await takeInitialBootstrap(requestedBotId, requestedGroupId);
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
         if (bootstrap.me.userId !== userId) throw new Error(t`Could not load this chat.`);
+        const navigationChanged =
+          routeBotId.current !== requestedBotId ||
+          routeGroupId.current !== requestedGroupId ||
+          inNewChatRef.current;
+        const switchedSpace =
+          requestedSpaceId !== null &&
+          bootstrap.me.spaceId !== requestedSpaceId &&
+          !navigationChanged &&
+          Boolean(requestedBotId || requestedGroupId) &&
+          hasThreadRoute(bootstrap.bots, bootstrap.groups, requestedBotId, requestedGroupId);
+        if (switchedSpace) {
+          if (!selectSpace(bootstrap.me.spaceId)) {
+            bootstrapBlocked = true;
+            setBootstrapLoad({
+              pending: false,
+              error: new Error(t`Could not load this chat.`),
+            });
+            return;
+          }
+          botsRefreshEpoch.current += 1;
+        } else if (requestedSpaceId !== null && bootstrap.me.spaceId !== requestedSpaceId) {
+          if (navigationChanged) {
+            retryAfterFinish = true;
+            return;
+          }
+          bootstrapBlocked = true;
+          setBootstrapLoad({
+            pending: false,
+            error: new Error(t`Could not load this chat.`),
+          });
+          return;
+        }
         bootstrapReady = true;
         bootstrapBlocked = false;
         poll?.reschedule();
@@ -2446,7 +2479,7 @@ export function ShellPage() {
         setBootstrapMe(bootstrap.me);
         setBootstrapLoad({ pending: false, error: null });
         // List refreshes and saves own newer roster data. Context can still recover.
-        if (appliedAtStart !== botsRefreshApplied.current) return;
+        if (!switchedSpace && appliedAtStart !== botsRefreshApplied.current) return;
         const groupList = bootstrap.groups;
         setBots(bootstrap.bots);
         setBotSections(bootstrap.botSections);
@@ -2457,12 +2490,7 @@ export function ShellPage() {
         setInitialBotsLoaded(true);
         void refreshHoldingSummaries();
         // A user can navigate while initialization is pending; never restore the old target.
-        if (
-          routeBotId.current !== requestedBotId ||
-          routeGroupId.current !== requestedGroupId ||
-          inNewChatRef.current
-        )
-          return;
+        if (navigationChanged) return;
         if (!requestedGroupId && bootstrap.thread) {
           bootstrappedThread.current = bootstrap.thread;
           commitSnapshot(bootstrap.thread);
@@ -2509,6 +2537,7 @@ export function ShellPage() {
         }
       } finally {
         bootstrapInFlight = false;
+        if (retryAfterFinish && !cancelled) void initialize();
       }
     };
     retryBootstrap.current = () => void initialize();
