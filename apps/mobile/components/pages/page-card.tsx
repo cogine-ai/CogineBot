@@ -74,6 +74,13 @@ export const PagePreviewViewport = createContext<ReturnType<
 export const PagePreviewRowBounds = createContext<PageRowBounds | null>(null);
 const noViewportSubscription = () => () => {};
 
+export function useNearThreadViewport() {
+  const viewport = useContext(PagePreviewViewport);
+  const rowBounds = useContext(PagePreviewRowBounds);
+  const near = () => !viewport || viewport.near(rowBounds);
+  return useSyncExternalStore(viewport?.subscribe ?? noViewportSubscription, near, near);
+}
+
 /**
  * The page's top, drawn live at desktop width and scaled into the card. A page or viewer that
  * could not load says so in its place; the card still opens the page, which can try again.
@@ -172,14 +179,7 @@ export function PageCard({ block, messageId }: { block: PageBlock; messageId: st
   const tokens = useMobileTokens();
   const [width, setWidth] = useState(0);
   const newest = useContext(NewestPageCards);
-  const viewport = useContext(PagePreviewViewport);
-  const rowBounds = useContext(PagePreviewRowBounds);
-  const near = () => !viewport || viewport.near(rowBounds);
-  const previewNear = useSyncExternalStore(
-    viewport?.subscribe ?? noViewportSubscription,
-    near,
-    near,
-  );
+  const previewNear = useNearThreadViewport();
   const updated = pageCardSuperseded(newest, messageId, block);
   const detail = usePageCardDetail(block, updated);
   const state = pageCardState(block, detail.current);

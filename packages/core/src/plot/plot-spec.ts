@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import * as Plot from "@observablehq/plot";
 import { MAX_CHART_DATA_ROWS } from "@rakazo/contracts/chart-limits";
-import { autoType, csvParse, tsvParse } from "d3-dsv";
+import { autoType, csvParseRows, tsvParseRows } from "d3-dsv";
 
 /**
  * Declarative, JSON-only surface over Observable Plot for the render_plot
@@ -254,8 +254,18 @@ function buildMark(
 }
 
 export function parsePlotData(name: string, content: string): unknown[] {
-  if (/\.csv$/i.test(name)) return csvParse(content, autoType);
-  if (/\.tsv$/i.test(name)) return tsvParse(content, autoType);
+  // d3's object parsers compile the header with Function, blocked in sandboxed viewers.
+  const parseRows = /\.csv$/i.test(name)
+    ? csvParseRows
+    : /\.tsv$/i.test(name)
+      ? tsvParseRows
+      : null;
+  if (parseRows) {
+    const [keys = [], ...rows] = parseRows(content);
+    return rows.map((row) =>
+      autoType(Object.fromEntries(keys.map((key, i) => [key, row[i] ?? ""]))),
+    );
+  }
   const parsed = JSON.parse(content) as unknown;
   if (!Array.isArray(parsed))
     throw new Error("JSON data files must contain a top-level array of rows");

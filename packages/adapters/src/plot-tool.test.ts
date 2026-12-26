@@ -1,5 +1,5 @@
 import { JSDOM } from "jsdom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildPlotParts,
   CHART_CATALOG,
@@ -286,6 +286,25 @@ describe("render_plot", () => {
 
     expect(svg).toContain("007");
     expect(svg).toContain("1e5");
+  });
+
+  it("parses quoted chart cells without dynamic code in sandboxed viewers", () => {
+    vi.stubGlobal("Function", function blocked() {
+      throw new EvalError("Dynamic compilation disabled");
+    });
+    let rows: unknown[];
+    try {
+      rows = parsePlotData(
+        "data.csv",
+        'city,count,enabled,extra\n"East, west",42,true\nNorth,9,false,yes',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(rows).toEqual([
+      { city: "East, west", count: 42, enabled: true, extra: null },
+      { city: "North", count: 9, enabled: false, extra: "yes" },
+    ]);
   });
 
   it("parses data given as CSV text lines", () => {
