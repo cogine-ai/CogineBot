@@ -184,6 +184,64 @@ const rendered = () => container.querySelector('[data-testid="page-frame"]');
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
 
+it.each([false, true])(
+  "previews a previous version with no live controls and guards restore on a space switch (%s)",
+  async (switchBeforeConfirm) => {
+    const head = { currentVersion: 2, title: "Plan", sharedByLink: true, shareRevision: 3 };
+    let currentVersion = 2;
+    host.rpc.mockImplementation(async (proc: string, input: { version?: number }) => {
+      if (proc === "pages/get")
+        return detail({
+          version: input.version ?? currentVersion,
+          currentVersion,
+          code: input.version ? "old report" : "current report",
+        });
+      if (proc === "bots/list") return [{ id: "bot-1" }];
+      if (proc === "pages/versions")
+        return {
+          head,
+          items: [{ version: 1, title: "First report", createdAt: "2026-01-01T00:00:00.000Z" }],
+          nextCursor: null,
+        };
+      if (proc === "pages/restoreVersion") {
+        currentVersion++;
+        return { currentVersion };
+      }
+      throw new Error(proc);
+    });
+    const choose = async (prefix: string) => {
+      const buttons = host.alert.mock.lastCall?.[2] as { text: string; onPress: () => void }[];
+      await act(async () => buttons.find((choice) => choice.text.startsWith(prefix))!.onPress());
+    };
+    await show();
+    await act(async () => frame().onDrawnChange?.(true));
+    await act(async () => button("Version history")!.click());
+    await choose("v1");
+    expect(frame().onReply).toBeUndefined();
+    expect(frame().onRoutine).toBeUndefined();
+    expect(button("Share")).toBeNull();
+    expect(button("Restore")).toBeNull();
+    await act(async () => frame().onDrawnChange?.(true));
+    await act(async () => button("Restore")!.click());
+    expect(host.alert.mock.lastCall?.[1]).toBe("Anyone with the link will see this version.");
+    if (switchBeforeConfirm) await act(async () => switchSpace("space-b"));
+    await choose("Restore");
+    const restores = host.rpc.mock.calls.filter(([name]) => name === "pages/restoreVersion");
+    if (switchBeforeConfirm) expect(restores).toHaveLength(0);
+    else {
+      expect(restores).toEqual([
+        [
+          "pages/restoreVersion",
+          { pageId: "page-1", version: 1, expected: head },
+          expect.anything(),
+        ],
+      ]);
+      expect(frame().onReply).toBeTypeOf("function");
+      expect(currentVersion).toBe(3);
+    }
+  },
+);
+
 it("confirms saved instructions natively, ignores a stale dialog and opens the right chat", async () => {
   const revision = "d".repeat(64);
   host.rpc.mockImplementation(async (proc: string) => {

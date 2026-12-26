@@ -28,10 +28,12 @@ import { prepareTeamChatInboundContent } from "../../../apps/api/src/messaging-i
 import {
   getPage,
   listPages,
+  listPageVersions,
   PageListCursorError,
   pinPage,
   removePage,
   renamePage,
+  restorePageVersion,
 } from "../../../apps/api/src/pages.js";
 import { createReplyPage } from "../../../apps/api/src/reply-page.js";
 import { TeamChatBridge } from "../../../apps/api/src/team-chat-bridge.js";
@@ -1895,6 +1897,99 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(tenant(() => removePage(client(), actor, a.id))).resolves.toEqual({ ok: true });
     expect(await admin().pageVersion.count(foreignVersions)).toBe(0);
+  });
+
+  it("lists only earlier versions for the owner and appends one copy under racing restores", async () => {
+    const { actor, seed, tenant } = await setup();
+    const stranger = await setup();
+    const { id: pageId } = await seed("Original");
+    const history = (before?: number) =>
+      tenant(() => listPageVersions(client(), actor, { pageId, before }));
+    expect((await history()).items).toHaveLength(0);
+    await admin().page.update({
+      where: { id: pageId },
+      data: {
+        currentVersion: 53,
+        title: "Revised",
+        pinnedAt: new Date(),
+        versions: {
+          create: Array.from({ length: 52 }, (_, i) => ({
+            version: i + 2,
+            title: "Revised",
+            source: source("Latest"),
+            code: `v${i + 2}`,
+          })),
+        },
+      },
+    });
+    const { items, nextCursor, head } = await history();
+    expect(items[0]?.version).toBe(52);
+    expect(nextCursor).toBe(items.at(-1)?.version);
+    const last = await history(nextCursor!);
+    expect([...items, ...last.items].map((row) => row.version)).toEqual(
+      Array.from({ length: 52 }, (_, i) => 52 - i),
+    );
+    expect(last.nextCursor).toBeNull();
+    expect(last.items.at(-1)).toEqual({
+      version: 1,
+      title: "Original",
+      createdAt: expect.any(String),
+    });
+    const input = { pageId, version: 1, expected: head };
+    await expect(
+      stranger.tenant(() => listPageVersions(client(), stranger.actor, { pageId })),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      stranger.tenant(() => restorePageVersion(client(), stranger.actor, input)),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      tenant(() => restorePageVersion(client(), actor, { ...input, version: 53 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const restore = () => tenant(() => restorePageVersion(client(), actor, input));
+    const results = await Promise.allSettled([restore(), restore()]);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        {
+          status: "fulfilled",
+          value: expect.objectContaining({ currentVersion: 54, title: "Original", pinned: true }),
+        },
+        { status: "rejected", reason: expect.objectContaining({ code: "CONFLICT" }) },
+      ]),
+    );
+    const rows = await admin().pageVersion.findMany({
+      where: { pageId },
+      orderBy: { version: "asc" },
+      select: { title: true, source: true, code: true },
+    });
+    expect(rows).toHaveLength(54);
+    expect(rows[53]).toEqual(rows[0]);
+    expect(rows[52]?.code).toBe("v53");
+  });
+
+  it("requires a fresh preview after a rename or a link change before restoring", async () => {
+    const { actor, seed, tenant } = await setup();
+    const { id: pageId } = await seed("Private");
+    await admin().page.update({
+      where: { id: pageId },
+      data: {
+        currentVersion: 2,
+        versions: { create: { version: 2, title: "Private", source: source("New"), code: "v2" } },
+      },
+    });
+    const snapshot = async () =>
+      (await tenant(() => listPageVersions(client(), actor, { pageId }))).head;
+    const restore = (expected: Awaited<ReturnType<typeof snapshot>>) =>
+      tenant(() => restorePageVersion(client(), actor, { pageId, version: 1, expected }));
+    const original = await snapshot();
+    await tenant(() => renamePage(client(), actor, pageId, "Renamed"));
+    await expect(restore(original)).rejects.toMatchObject({ code: "CONFLICT" });
+    const renamed = await snapshot();
+    const page = await admin().page.findUniqueOrThrow({ where: { id: pageId } });
+    await tenant(() => swapPageShare(client(), actor, pageId, preparedShare(page)));
+    await expect(restore(renamed)).rejects.toMatchObject({ code: "CONFLICT" });
+    const shared = await snapshot();
+    expect(shared.sharedByLink).toBe(true);
+    await expect(restore(shared)).resolves.toMatchObject({ currentVersion: 3, sharedByLink: true });
   });
 
   it("commits one of two concurrent owner links, rotates the exact old link, and revokes it", async () => {

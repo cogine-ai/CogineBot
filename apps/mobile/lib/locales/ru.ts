@@ -1,4 +1,13 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "Version history": "История версий",
+  "Restore this version?": "Восстановить эту версию?",
+  "Anyone with the link will see this version.": "Все, у кого есть ссылка, увидят эту версию.",
+  "The current version will stay in history.": "Текущая версия останется в истории.",
+  "The page changed. Reopen version history.":
+    "Страница изменилась. Откройте историю версий заново.",
+  "Could not restore this version. Try again.":
+    "Не удалось восстановить версию. Повторите попытку.",
+  "Could not load version history.": "Не удалось загрузить историю версий.",
   "Set up routine": "Настроить расписание",
   "Could not check teaching status": "Не удалось проверить статус записи",
   "Input not confirmed. Check the screen.": "Ввод не подтверждён. Проверьте экран.",

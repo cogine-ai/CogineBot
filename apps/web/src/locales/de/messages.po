@@ -8726,3 +8726,27 @@ msgstr "Diese Routine wurde geändert oder ist nicht mehr verfügbar."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Routine einrichten"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Versionsverlauf"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Diese Version wiederherstellen?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Alle mit dem Link sehen dann diese Version."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Die aktuelle Version bleibt im Verlauf erhalten."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Die Seite wurde geändert. Öffne den Versionsverlauf erneut."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut."

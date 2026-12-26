@@ -105,6 +105,33 @@ export type PageTextContext = z.infer<typeof PageTextContextSchema>;
 
 export const PageVersionSchema = z.number().int().min(1).max(2_147_483_647);
 
+const PageHistoryHeadSchema = z.strictObject({
+  currentVersion: PageVersionSchema,
+  title: z.string().max(PAGE_TITLE_MAX_LENGTH),
+  sharedByLink: z.boolean(),
+  shareRevision: z.number().int().nonnegative(),
+});
+
+export const PageHistorySchema = z.strictObject({
+  head: PageHistoryHeadSchema,
+  items: z.array(
+    z.strictObject({
+      version: PageVersionSchema,
+      title: z.string().max(PAGE_TITLE_MAX_LENGTH),
+      createdAt: IsoDate,
+    }),
+  ),
+  nextCursor: PageVersionSchema.nullable(),
+});
+export type PageHistory = z.infer<typeof PageHistorySchema>;
+
+export const PageRestoreInputSchema = z.strictObject({
+  pageId: PageInputIdSchema,
+  version: PageVersionSchema,
+  expected: PageHistoryHeadSchema,
+});
+export type PageRestoreInput = z.infer<typeof PageRestoreInputSchema>;
+
 /** The host supplies the Page and version. Authored code can name only a saved routine. */
 export const PageRoutineRefSchema = z.strictObject({
   pageId: PageInputIdSchema.max(128),

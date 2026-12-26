@@ -250,8 +250,10 @@ import {
   PAGE_LIST_MAX_LIMIT,
   PAGE_LIST_QUERY_MAX_LENGTH,
   PageDetailSchema,
+  PageHistorySchema,
   PageInputIdSchema,
   PageReplyContextSchema,
+  PageRestoreInputSchema,
   PageRoutinePreviewSchema,
   PageRoutineRefSchema,
   PageRoutineRunSchema,
@@ -1742,6 +1744,10 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
+    versions: oc
+      .input(z.strictObject({ pageId: PageInputIdSchema, before: PageVersionSchema.optional() }))
+      .output(PageHistorySchema),
+    restoreVersion: oc.input(PageRestoreInputSchema).output(PageSummarySchema),
     getShare: oc.input(z.strictObject({ pageId: PageInputIdSchema })).output(PageShareStateSchema),
     setShare: oc.input(PageShareInputSchema).output(PageShareStateSchema),
     rename: oc
