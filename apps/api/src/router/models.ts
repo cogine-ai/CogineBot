@@ -21,6 +21,7 @@ import {
   enabledOpenAiCompatibleModelIds,
   isCatalogModelChoice,
   isLegacyConfiguredOpenRouterModel,
+  isOpenCodeOAuthProvider,
   listAvailablePiCatalog,
   listImageModelOptionsForCredentials,
   listPiCatalog,
@@ -36,6 +37,7 @@ import {
   providerCatalogModel,
   readChatGPTPlanModels,
   readCodexLiveModels,
+  revokeOpenCodeOAuthToken,
   SUBSCRIPTION_SIGN_IN_PROVIDERS,
   scriptedCatalogEntry,
   serializeModelSecret,
@@ -1652,10 +1654,56 @@ export function createModelRoutes({
       if (input.provider === OPENAI_COMPATIBLE_PROVIDER_ID && !input.credentialId)
         throw new ORPCError("BAD_REQUEST", { message: "Choose a model connection." });
       const slot = { userId: context.actor.userId, provider: input.provider };
+      const openCodeRevokeCandidates = new Map<
+        string,
+        {
+          secretId: string;
+          credential: Extract<ReturnType<typeof parseModelSecret>, { kind: "oauth" }>["credential"];
+        }
+      >();
+      if (isOpenCodeOAuthProvider(input.provider)) {
+        const candidates = await deps.prisma.userModelCredential.findMany({
+          where: {
+            userId: context.actor.userId,
+            provider: input.provider,
+            ...(input.credentialId ? { id: input.credentialId } : {}),
+          },
+          select: { id: true, secretId: true },
+        });
+        if (candidates.length > 0) {
+          const secrets = await deps.prisma.secret.findMany({
+            where: {
+              userId: context.actor.userId,
+              spaceId: null,
+              id: { in: candidates.map((row) => row.secretId) },
+            },
+            select: { id: true, ciphertext: true },
+          });
+          const ciphertextById = new Map(secrets.map((row) => [row.id, row.ciphertext]));
+          for (const candidate of candidates) {
+            const ciphertext = ciphertextById.get(candidate.secretId);
+            if (!ciphertext) continue;
+            try {
+              const parsed = parseModelSecret(
+                await deps.secrets.load(ciphertext, candidate.secretId),
+              );
+              if (parsed.kind === "oauth") {
+                openCodeRevokeCandidates.set(candidate.id, {
+                  secretId: candidate.secretId,
+                  credential: parsed.credential,
+                });
+              }
+            } catch {
+              // Best-effort revocation must never block local disconnect.
+            }
+          }
+        }
+      }
       let prepared:
         | Awaited<ReturnType<typeof deps.prisma.userModelCredential.findMany>>
         | undefined;
       let removedIds: string[] = [];
+      let removedSecrets: Array<{ id: string; secretId: string }> = [];
       const validateRemoval = async (tx: Prisma.TransactionClient) => {
         const subscription = Object.hasOwn(SUBSCRIPTION_SIGN_IN_PROVIDERS, input.provider);
         if (subscription) await lockModelOAuthProvider(tx, slot);
@@ -1731,6 +1779,10 @@ export function createModelRoutes({
         });
         // Only attribute a bulk deletion to known IDs when its receipt covers the full set.
         removedIds = removed.count === ids.length ? ids : [];
+        removedSecrets =
+          removed.count === ids.length
+            ? existing.map((row) => ({ id: row.id, secretId: row.secretId }))
+            : [];
         for (const row of existing)
           await deleteUnreferencedCredentialSecret(tx, {
             credentialKind: "model",
@@ -1767,6 +1819,22 @@ export function createModelRoutes({
             ),
           context.signal,
         );
+      }
+      if (openCodeRevokeCandidates.size > 0 && removedSecrets.length > 0) {
+        const toRevoke = removedSecrets.flatMap((removed) => {
+          const candidate = openCodeRevokeCandidates.get(removed.id);
+          return candidate && candidate.secretId === removed.secretId ? [candidate.credential] : [];
+        });
+        if (toRevoke.length > 0) {
+          await Promise.allSettled(
+            toRevoke.map((credential) =>
+              revokeOpenCodeOAuthToken(credential, {
+                fetch: deps.opencodeOAuthFetch,
+                signal: context.signal,
+              }),
+            ),
+          );
+        }
       }
       await recordCredentialAudit(
         deps.prisma,

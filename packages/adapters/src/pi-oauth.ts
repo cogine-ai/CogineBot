@@ -42,6 +42,12 @@ import {
 import { withChatGPTPlanCredentialLock } from "./chatgpt-plan-credential-lock.js";
 import { CHATGPT_PLAN_PROVIDER_ID } from "./chatgpt-plan-provider.js";
 import { createManualAnthropicOAuthLogin } from "./pi-anthropic-oauth.js";
+import {
+  createOpenCodeOAuthAuth,
+  isOpenCodeOAuthProvider,
+  OPENCODE_GO_OAUTH_PROVIDER,
+  OPENCODE_OAUTH_PROVIDER,
+} from "./pi-opencode-oauth.js";
 import { REFRESH_REQUEST_TIMEOUT_MS, withRefreshLock } from "./refresh-lock.js";
 import { deferSecretNotifications } from "./secret-store-factory.js";
 
@@ -49,6 +55,7 @@ export const CHATGPT_OAUTH_PROVIDER = "openai-codex";
 export const COPILOT_OAUTH_PROVIDER = "github-copilot";
 export const XAI_OAUTH_PROVIDER = "xai";
 export const ANTHROPIC_OAUTH_PROVIDER = "anthropic";
+export { OPENCODE_GO_OAUTH_PROVIDER, OPENCODE_OAUTH_PROVIDER };
 
 export const SUBSCRIPTION_SIGN_IN_PROVIDERS: Record<
   string,
@@ -90,6 +97,18 @@ export const SUBSCRIPTION_SIGN_IN_PROVIDERS: Record<
     loginLabel: "Sign in with Claude Pro/Max",
     hint: "Claude Pro/Max / key",
     // Button + "Or paste an API key" already explain the choices; no extra paragraph.
+    billing: "",
+  },
+  [OPENCODE_GO_OAUTH_PROVIDER]: {
+    mode: "device-code",
+    loginLabel: "Sign in with OpenCode Go",
+    hint: "OpenCode Go / key",
+    billing: "",
+  },
+  [OPENCODE_OAUTH_PROVIDER]: {
+    mode: "device-code",
+    loginLabel: "Sign in with OpenCode",
+    hint: "OpenCode / key",
     billing: "",
   },
 };
@@ -689,6 +708,7 @@ export function codexComputeResidency(accessToken: string | undefined): string |
 
 export function loadProviderOAuth(providerId: string): OAuthAuth | undefined {
   if (providerId === CHATGPT_PLAN_PROVIDER_ID) return createChatGPTPlanOAuthAuth();
+  if (isOpenCodeOAuthProvider(providerId)) return createOpenCodeOAuthAuth(providerId);
   return providerCatalog().getProvider(providerId)?.auth.oauth;
 }
 
@@ -1180,7 +1200,7 @@ export class PiOAuthLogins {
   }): Promise<PiOAuthBegin> {
     if (!SUBSCRIPTION_SIGN_IN_PROVIDERS[input.provider]) {
       throw new Error(
-        "In-app subscription sign-in is only available for ChatGPT Plus/Pro, Claude Pro/Max, GitHub Copilot, and SuperGrok.",
+        "In-app subscription sign-in is only available for ChatGPT Plus/Pro, Claude Pro/Max, GitHub Copilot, SuperGrok, OpenCode, and OpenCode Go.",
       );
     }
     if (input.signal?.aborted) {
@@ -1555,6 +1575,12 @@ function defaultLogin(
 ): Promise<Credential> {
   if (providerId === ANTHROPIC_OAUTH_PROVIDER) {
     return createManualAnthropicOAuthLogin()(interaction);
+  }
+  if (isOpenCodeOAuthProvider(providerId)) {
+    return createOpenCodeOAuthAuth(providerId).login({
+      ...interaction,
+      signal: interaction.signal ?? new AbortController().signal,
+    });
   }
   return builtinModels().login(providerId, type, interaction);
 }

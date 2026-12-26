@@ -25,6 +25,7 @@ import {
   probeOpenAiCompatibleModels,
   registerOpenAiCompatibleCatalog,
 } from "./pi-openai-compatible-provider.js";
+import { withOpenCodeOAuth } from "./pi-opencode-oauth.js";
 
 export type PiCatalogAuth = "api-key" | "oauth" | "both";
 
@@ -132,7 +133,7 @@ let cachedCatalog: PiCatalogEntry[] | undefined;
 function buildPiCatalog(): PiCatalogEntry[] {
   catalogProbeBaseUrls.clear();
   const models = registerOpenAiCompatibleCatalog(
-    registerLocalProvider(supplementPiModels(builtinModels())),
+    registerLocalProvider(withOpenCodeOAuth(supplementPiModels(builtinModels()))),
   );
   const chatGPTPlanOAuth = loadProviderOAuth(CHATGPT_PLAN_PROVIDER_ID);
   registerChatGPTPlanCatalog(models, chatGPTPlanOAuth ? { oauth: chatGPTPlanOAuth } : undefined);

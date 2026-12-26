@@ -10,6 +10,8 @@ import {
   kickModelCredentialRefresh,
   matchesFailedOAuthSecret,
   OAUTH_ACCOUNT_CHANGED_ERROR,
+  OPENCODE_GO_OAUTH_PROVIDER,
+  OPENCODE_OAUTH_PROVIDER,
   oauthCredentialAccountId,
   PiOAuthLogins,
   parseModelSecret,
@@ -1337,7 +1339,9 @@ describe("PiOAuthLogins", () => {
     const logins = new PiOAuthLogins();
     await expect(
       logins.begin({ userId: "u", spaceId: "w", provider: "openrouter" }),
-    ).rejects.toThrow(/ChatGPT Plus\/Pro, Claude Pro\/Max, GitHub Copilot, and SuperGrok/);
+    ).rejects.toThrow(
+      /ChatGPT Plus\/Pro, Claude Pro\/Max, GitHub Copilot, SuperGrok, OpenCode, and OpenCode Go/,
+    );
   });
 
   it("runs the anthropic auth-url flow via submitted code", async () => {
@@ -2023,6 +2027,37 @@ describe("PiOAuthLogins", () => {
     expect(deviceCodeResult(started).userCode).toBe("XAI-CODE");
     logins.abortAll();
   });
+
+  it.each([OPENCODE_GO_OAUTH_PROVIDER, OPENCODE_OAUTH_PROVIDER] as const)(
+    "starts device-code sign-in for %s independently",
+    async (providerId) => {
+      const logins = new PiOAuthLogins(async (provider, _type, interaction) => {
+        expect(provider).toBe(providerId);
+        interaction.notify({
+          type: "device_code",
+          userCode: "OC-CODE",
+          verificationUri: "https://opencode.ai/console/device?user_code=OC-CODE",
+          expiresInSeconds: 600,
+        });
+        await new Promise<never>((_, reject) => {
+          interaction.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+        throw new Error("unreachable");
+      });
+      const started = await logins.begin({
+        userId: "u",
+        spaceId: "w",
+        provider: providerId,
+      });
+      expect(deviceCodeResult(started)).toMatchObject({
+        provider: providerId,
+        mode: "device-code",
+        userCode: "OC-CODE",
+        verificationUri: "https://opencode.ai/console/device?user_code=OC-CODE",
+      });
+      logins.abortAll();
+    },
+  );
 
   describe("session timers", () => {
     afterEach(() => {

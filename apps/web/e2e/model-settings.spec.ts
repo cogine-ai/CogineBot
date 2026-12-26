@@ -3685,3 +3685,70 @@ test("redesigned model settings save account and Space choices and provider limi
   await expect(main.getByTestId("model-provider-amazon-bedrock")).toBeVisible();
   await expect(main.getByTestId("model-provider-scripted")).toHaveCount(0);
 });
+
+test("settings offers OpenCode Go device-code subscription sign-in alongside API key", async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+  await page.route("**/rpc/models/beginOAuth", (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          provider: "opencode-go",
+          loginId: "fixture-opencode-go-login",
+          mode: "device-code",
+          verificationUri:
+            "https://opencode.ai/console/device?user_code=FAKE-OCGO&client_id=opencode-cli",
+          userCode: "FAKE-OCGO",
+          expiresInSeconds: 600,
+        },
+      },
+    }),
+  );
+  await page.route("**/rpc/models/completeOAuth", (route) =>
+    route.fulfill({ json: { json: { status: "pending" } } }),
+  );
+  await page.route("**/rpc/models/cancelOAuth", (route) =>
+    route.fulfill({ json: { json: { ok: true } } }),
+  );
+
+  await signup(
+    page,
+    `opencode-go-oauth-${Date.now()}@example.test`,
+    "password12",
+    "OpenCode Go fixture",
+  );
+  await completeOnboarding(page);
+  const settings = await openUserSettings(page, "models");
+  await searchProviderCatalog(settings, "OpenCode Go");
+  const goRow = settings.getByTestId("model-provider-opencode-go");
+  await expect(goRow).toBeVisible();
+  await expect(goRow).toContainText("Sign in");
+  await goRow.click();
+
+  const signInButton = settings.getByRole("button", {
+    name: "Sign in with OpenCode Go",
+    exact: true,
+  });
+  await expect(signInButton).toBeVisible();
+  await expect(settings.getByLabel("Or connect an API key", { exact: true })).toBeVisible();
+
+  const started = page.waitForRequest("**/rpc/models/beginOAuth");
+  await signInButton.click();
+  expect((await started).postDataJSON().json).toMatchObject({ provider: "opencode-go" });
+
+  await expect(settings.getByText("FAKE-OCGO", { exact: true })).toBeVisible();
+  await expect(
+    settings.locator(
+      'a[href="https://opencode.ai/console/device?user_code=FAKE-OCGO&client_id=opencode-cli"]',
+    ),
+  ).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "a1-opencode-go-oauth-device-code");
+
+  await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(signInButton).toBeVisible();
+});

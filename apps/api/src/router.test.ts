@@ -4998,6 +4998,8 @@ describe("model credential persistence", () => {
     ["github-copilot", "GitHub Copilot"],
     ["openai-codex", "OpenAI Codex (legacy)"],
     ["anthropic", "Anthropic"],
+    ["opencode-go", "OpenCode Go"],
+    ["opencode", "OpenCode Zen"],
   ])("labels a %s subscription sign-in with its own provider name", async (provider, label) => {
     const { begin, deps, handler, claim } = persistDeps();
     begin.mockImplementation(async (input, persist) => {
@@ -5026,6 +5028,134 @@ describe("model credential persistence", () => {
         data: expect.objectContaining({ provider, label }),
       }),
     );
+  });
+
+  it.each([
+    {
+      name: "revokes an OpenCode Go OAuth refresh token best-effort on disconnect",
+      plaintext: JSON.stringify({
+        type: "oauth",
+        access: "fake-oc-access",
+        refresh: "fake-oc-refresh",
+        expires: Date.now() + 60_000,
+        serverUrl: "https://console.opencode.ai",
+      }),
+      revokeFails: false,
+      expectRevoke: true,
+    },
+    {
+      name: "still succeeds locally when OpenCode remote revocation fails",
+      plaintext: JSON.stringify({
+        type: "oauth",
+        access: "fake-oc-access",
+        refresh: "fake-oc-refresh",
+        expires: Date.now() + 60_000,
+      }),
+      revokeFails: true,
+      expectRevoke: true,
+    },
+    {
+      name: "does not call remote OAuth revocation when disconnecting an OpenCode API key",
+      plaintext: "oc_sk_fake_key_9999",
+      revokeFails: false,
+      expectRevoke: false,
+    },
+  ])("$name", async ({ plaintext, revokeFails, expectRevoke }) => {
+    const opencodeOAuthFetch = vi.fn<typeof globalThis.fetch>(async () => {
+      if (revokeFails) throw new Error("network unreachable");
+      return new Response(null, { status: 200 });
+    });
+    const credentialRow = {
+      id: "cred-oc",
+      userId: actor.userId,
+      provider: "opencode-go",
+      secretId: "sec-oc",
+      connectionRevision: 1,
+    };
+    const emptyMany = vi.fn().mockResolvedValue([]);
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(0),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      userModelCredential: {
+        findMany: vi.fn().mockResolvedValue([credentialRow]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      userVoiceCredential: {
+        count: vi.fn().mockResolvedValue(0),
+      },
+      spaceModelPreference: {
+        findMany: emptyMany,
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      spaceMember: {
+        findMany: emptyMany,
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      bot: { findMany: emptyMany },
+      routine: { findMany: emptyMany },
+      run: { findMany: emptyMany },
+      steeringMessage: { findMany: emptyMany },
+      spaceBackupModel: { findMany: emptyMany },
+      secret: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      integrationConnection: { count: vi.fn().mockResolvedValue(0) },
+      botSecret: { count: vi.fn().mockResolvedValue(0) },
+      connectorInstallation: { count: vi.fn().mockResolvedValue(0) },
+      auditEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+      [Symbol.for("prisma.client.transaction.scope_context")]: { txId: "tx-disconnect" },
+    };
+    const rawPrisma = {
+      userModelCredential: {
+        findMany: vi.fn().mockResolvedValue([credentialRow]),
+      },
+      secret: {
+        findMany: vi.fn().mockResolvedValue([{ id: "sec-oc", ciphertext: "cipher-oc" }]),
+      },
+      auditEvent: tx.auditEvent,
+      $extends: () => rawPrisma,
+      $transaction: vi.fn(async (fn: (client: typeof tx) => unknown) => fn(tx)),
+    };
+    const deps = {
+      prisma: withTransactionContext(rawPrisma as unknown as PrismaClient),
+      secrets: {
+        load: vi.fn().mockResolvedValue(plaintext),
+      },
+      oauthLogins: {
+        sessions: { cancelBeforeSave: vi.fn().mockResolvedValue(undefined) },
+      },
+      opencodeOAuthFetch,
+      env: {
+        defaultProvider: "openrouter",
+        defaultModel: "openai/gpt-5.6-luna",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+        agentRuntime: "pi",
+      },
+    } as unknown as RouterDeps;
+    const handler = new RPCHandler(createRouter(deps));
+
+    const response = await call(handler, "models/disconnect", {
+      provider: "opencode-go",
+      credentialId: "cred-oc",
+      expectedRevision: 1,
+    });
+
+    expect(response.status).toBe(200);
+    if (expectRevoke) {
+      expect(opencodeOAuthFetch).toHaveBeenCalledOnce();
+      const [url, init] = opencodeOAuthFetch.mock.calls[0]!;
+      expect(String(url)).toBe("https://opencode.ai/console/auth/oauth/revoke");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        token: "fake-oc-refresh",
+        token_type_hint: "refresh_token",
+        client_id: "opencode-cli",
+      });
+    } else {
+      expect(opencodeOAuthFetch).not.toHaveBeenCalled();
+    }
   });
 });
 

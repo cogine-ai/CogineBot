@@ -10250,3 +10250,11 @@ msgstr "页面已变更，请重新打开版本历史。"
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "无法恢复此版本，请重试。"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "使用 OpenCode Go 登录"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "使用 OpenCode 登录"

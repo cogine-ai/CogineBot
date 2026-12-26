@@ -8746,3 +8746,11 @@ msgstr "페이지가 변경되었습니다. 버전 기록을 다시 여세요."
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "이 버전을 복원하지 못했습니다. 다시 시도하세요."
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "OpenCode Go로 로그인"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "OpenCode로 로그인"

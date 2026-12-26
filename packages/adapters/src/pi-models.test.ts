@@ -64,6 +64,24 @@ describe("Pi model catalog", () => {
       oauthLabel: "Sign in with Claude Pro/Max",
       billing: "",
     });
+    const opencodeGo = catalog.find((entry) => entry.provider === "opencode-go");
+    expect(opencodeGo).toMatchObject({
+      auth: "both",
+      signIn: "device-code",
+      subscription: true,
+      authHint: "OpenCode Go / key",
+      oauthLabel: "Sign in with OpenCode Go",
+      billing: "",
+    });
+    const opencode = catalog.find((entry) => entry.provider === "opencode");
+    expect(opencode).toMatchObject({
+      auth: "both",
+      signIn: "device-code",
+      subscription: false,
+      authHint: "OpenCode / key",
+      oauthLabel: "Sign in with OpenCode",
+      billing: "",
+    });
     expect(scriptedCatalogEntry.provider).toBe("scripted");
   });
 

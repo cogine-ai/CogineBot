@@ -577,7 +577,11 @@ export function ModelSettingsOverlay({
             ? t`Sign in with Claude Pro/Max`
             : provider === "xai"
               ? t`Sign in with SuperGrok or X Premium`
-              : t`Sign in`;
+              : provider === "opencode-go"
+                ? t`Sign in with OpenCode Go`
+                : provider === "opencode"
+                  ? t`Sign in with OpenCode`
+                  : t`Sign in`;
   const billingNote =
     provider === "chatgpt-plan"
       ? t`Uses your ChatGPT plan.`

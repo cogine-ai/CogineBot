@@ -9199,3 +9199,11 @@ msgstr "The page changed. Reopen version history."
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "Could not restore this version. Try again."
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "Sign in with OpenCode Go"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "Sign in with OpenCode"
