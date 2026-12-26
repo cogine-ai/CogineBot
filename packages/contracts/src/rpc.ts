@@ -189,7 +189,7 @@ import {
   validateModelPinInput,
 } from "./domain.js";
 import {
-  ComputerCommandSchema,
+  ComputerCommandHistorySchema,
   DelegatedApprovalAction,
   DelegatedApprovalSchema,
   MessageBlock,
@@ -1062,9 +1062,7 @@ export const appContract = {
       )
       .output(z.object({ ok: z.literal(true) })),
     terminalUrl: oc.input(botId).output(z.object({ url: z.string().nullable() })),
-    commands: oc
-      .input(botId)
-      .output(z.array(ComputerCommandSchema.extend({ createdAt: z.string() }))),
+    commands: oc.input(botId).output(ComputerCommandHistorySchema),
     screenUrl: oc.input(botId).output(z.object({ url: z.string().nullable() })),
     heartbeat: oc.input(botId).output(z.object({ ok: z.literal(true) })),
   },

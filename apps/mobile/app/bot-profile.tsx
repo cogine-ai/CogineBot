@@ -421,6 +421,16 @@ function Profile({
               }}
             />
           ) : null}
+          {!readOnly && !member ? (
+            <SettingsRow
+              accessibilityRole="button"
+              title={t("Computer activity")}
+              chevron="right"
+              onPress={() => {
+                if (current()) router.push({ pathname: "/computer-activity", params: { botId } });
+              }}
+            />
+          ) : null}
           {!readOnly && !member ? <ComputerStorageRow botId={botId} /> : null}
           {member?.canWithdraw ? (
             <SettingsRow

@@ -305,6 +305,10 @@ export default function Layout() {
                   />
                   <Stack.Screen name="computer" options={{ title: t("Computer") }} />
                   <Stack.Screen
+                    name="computer-activity"
+                    options={{ title: t("Computer activity") }}
+                  />
+                  <Stack.Screen
                     name="taught-skill"
                     options={glassHeaderOptions(t("Taught skill"))}
                   />

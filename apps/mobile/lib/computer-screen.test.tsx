@@ -400,6 +400,21 @@ describe("computer screen", () => {
     expect(calls("skills/list")).toHaveLength(0);
   });
 
+  it("opens computer activity without taking control", async () => {
+    respond(botWorking);
+    const view = await render();
+    const item = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Computer activity",
+    );
+    expect(item).toBeDefined();
+    await act(async () => item?.click());
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/computer-activity",
+      params: { botId: "bot-1" },
+    });
+    expect(calls("computer/takeover")).toEqual([]);
+  });
+
   it("opens the full window from the preview without taking control from the bot", async () => {
     respond(botWorking);
     const view = await render();
