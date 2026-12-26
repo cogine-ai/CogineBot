@@ -87,6 +87,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    useWindowDimensions: () => ({ fontScale: 1 }),
     Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
