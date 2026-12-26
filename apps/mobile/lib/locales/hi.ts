@@ -1357,6 +1357,9 @@ export const HI_MESSAGES: Record<string, string> = {
   "Resetting…": "रीसेट हो रहा है…",
   Restore: "बहाल करें",
   "Stream replies": "जवाब स्ट्रीम करें",
+  "Show tool activity": "टूल की गतिविधि दिखाएँ",
+  "Tool calls": "टूल कॉल",
+  "Earlier steps": "पहले के चरण",
   "Load web images automatically": "वेब छवियाँ अपने-आप लोड करें",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "अंतिम सहेजा कार्यक्षेत्र बहाल करें। कंप्यूटर का असहेजा कार्य खो जाएगा।",

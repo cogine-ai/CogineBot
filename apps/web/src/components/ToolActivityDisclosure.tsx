@@ -1,11 +1,10 @@
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { ThreadMessage } from "@rakazo/contracts";
-import { workToolLabel } from "@rakazo/core";
+import type { ToolStep } from "@rakazo/core";
+import { LIVE_TOOL_STEP_WINDOW, toolStepStatus, workToolLabel } from "@rakazo/core";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { formatToolActivityDuration, toolStepCount } from "../lib/tool-activity-view";
-
-type ToolStep = Extract<ThreadMessage["blocks"][number], { kind: "steps" }>["steps"][number];
 
 function useWorkToolLabel() {
   const { t } = useLingui();
@@ -45,8 +44,7 @@ function useWorkToolLabel() {
   };
 }
 
-/** While a run is live, only the most recent steps are listed so a long run does not push the chat down. */
-export const LIVE_TOOL_STEP_WINDOW = 6;
+export { LIVE_TOOL_STEP_WINDOW };
 
 export function ToolSteps({
   steps,
@@ -78,18 +76,9 @@ export function ToolSteps({
       {shown.map((step, offset) => {
         const label = displayLabel(step.label);
         const index = hidden + offset;
-        const outcomes = step.outcomes;
-        const outcome = outcomes?.failed
-          ? "failed"
-          : outcomes?.stopped
-            ? "stopped"
-            : outcomes?.succeeded === step.count
-              ? "succeeded"
-              : "unknown";
-        const settled =
-          (outcomes?.succeeded ?? 0) + (outcomes?.failed ?? 0) + (outcomes?.stopped ?? 0);
-        const isCurrent = index === currentIndex && (outcome === "unknown" || settled < step.count);
-        const presentation = presentations[isCurrent ? "working" : outcome];
+        const status = toolStepStatus(step, index === currentIndex);
+        const isCurrent = status === "working";
+        const presentation = presentations[status];
         return (
           <div key={index} className="flex min-w-0 items-center gap-2 leading-5">
             <span

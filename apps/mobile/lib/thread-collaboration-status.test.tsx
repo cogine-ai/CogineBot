@@ -7,11 +7,13 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ThreadRoute from "../app/thread";
+import { ToolActivity } from "../components/thread/ToolActivity";
 import type * as Api from "./api";
 import { ringOnArrival } from "./bot-switch";
 import * as calls from "./call-session";
 import { resetI18nForTests } from "./i18n";
 import type { MessageMenuEntry } from "./message-context-menu";
+import { setToolActivityEnabled } from "./tool-activity-preference";
 import * as voice from "./voice-call-entry";
 
 const state = vi.hoisted(() => ({
@@ -403,6 +405,61 @@ afterEach(() => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("reveals only stored tool summaries on request without sending a message", async () => {
+  state.block = { kind: "progress", activity: true, text: "Internal activity" };
+  state.files = [
+    {
+      kind: "steps",
+      steps: [
+        { label: "Read file", count: 2, outcomes: { succeeded: 2 } },
+        { label: "Save document", count: 1, outcomes: { failed: 1 } },
+      ],
+      durationMs: 1250,
+    },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  expect(container.textContent).not.toContain("Tool calls");
+  await act(() => setToolActivityEnabled(true));
+  const disclosure = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Tool calls · 3 · 1.3s"),
+  );
+  expect(disclosure).toBeDefined();
+  expect(container.textContent).not.toContain("Read file");
+  await act(async () => disclosure!.click());
+  expect(container.textContent).toContain("Read file ×2");
+  expect(container.textContent).toContain("Save document");
+  expect(container.textContent).not.toContain("Internal activity");
+  await act(async () => disclosure!.click());
+  expect(container.textContent).not.toContain("Save document");
+  expect(state.rpc.mock.calls.some(([name]) => name === "threads/send")).toBe(false);
+  await act(() => setToolActivityEnabled(false));
+  expect(container.textContent).not.toContain("Tool calls");
+});
+
+it("opens live steps at the latest six and respects manual collapse while working", async () => {
+  const block = {
+    kind: "steps",
+    steps: Array.from({ length: 8 }, (_, n) => ({ label: `Read report ${n + 1}`, count: 1 })),
+  } satisfies MessageBlock;
+  await act(async () => root.render(<ToolActivity block={block} live />));
+  expect(container.textContent).toContain("Working…");
+  expect(container.textContent).toContain("Earlier steps · 2");
+  expect(container.textContent).not.toContain("Read report 2");
+  expect(container.textContent).toContain("Read report 3");
+  expect(container.textContent).toContain("Read report 8");
+  await act(async () => container.querySelector("button")!.click());
+  await act(async () =>
+    root.render(
+      <ToolActivity
+        block={{ ...block, steps: [...block.steps, { label: "Finish", count: 1 }] }}
+        live
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Tool calls · 9");
+  expect(container.textContent).not.toContain("Finish");
 });
 
 it.each(["member", "creator"])(

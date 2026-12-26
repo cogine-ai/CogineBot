@@ -1385,6 +1385,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Resetting…": "正在重置…",
   Restore: "恢复",
   "Stream replies": "流式回复",
+  "Show tool activity": "显示工具调用",
+  "Tool calls": "工具调用",
+  "Earlier steps": "更早的步骤",
   "Load web images automatically": "自动加载网络图片",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "恢复上次保存的工作区。电脑上未保存的工作将会丢失。",

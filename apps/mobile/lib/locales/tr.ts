@@ -1386,6 +1386,9 @@ export const TR_MESSAGES: Record<string, string> = {
   "Resetting…": "Sıfırlanıyor…",
   Restore: "Geri yükle",
   "Stream replies": "Yanıtları akışla göster",
+  "Show tool activity": "Araç etkinliğini göster",
+  "Tool calls": "Araç çağrıları",
+  "Earlier steps": "Önceki adımlar",
   "Load web images automatically": "Web görsellerini otomatik yükle",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "Son kaydedilen çalışma alanını geri yükler. Bilgisayardaki kaydedilmemiş işler kaybolur.",

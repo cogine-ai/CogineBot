@@ -1396,6 +1396,9 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Resetting…": "Redefinindo…",
   Restore: "Restaurar",
   "Stream replies": "Transmitir respostas",
+  "Show tool activity": "Mostrar atividade das ferramentas",
+  "Tool calls": "Chamadas de ferramentas",
+  "Earlier steps": "Etapas anteriores",
   "Load web images automatically": "Carregar imagens da web automaticamente",
   "Restore the last saved workspace. Unsaved work on the computer is lost.":
     "Restaura a última área de trabalho salva. O trabalho não salvo no computador é perdido.",

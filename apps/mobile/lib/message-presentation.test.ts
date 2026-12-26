@@ -7,7 +7,7 @@ import {
   DISMISSED_CHOICE_ANSWER_ID,
   hasVisibleMessagePresentation,
   isCenteredAgentEvent,
-  messageChartSegments,
+  messageCardSegments,
   messagePresentationSegments,
   quotableMessageSegments,
   threadCardWidth,
@@ -25,8 +25,8 @@ describe("mobile message presentation", () => {
     const before = { kind: "text", text: "Monthly results" } satisfies MessageBlock;
     const after = { kind: "text", text: "Source: ledger" } satisfies MessageBlock;
     expect(hasVisibleMessagePresentation([chart])).toBe(true);
-    expect(messageChartSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
-    expect(messageChartSegments([before, chart, after, chart])).toEqual([
+    expect(messageCardSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
+    expect(messageCardSegments([before, chart, after, chart])).toEqual([
       { kind: "content", blocks: [before] },
       { kind: "chart", block: chart },
       { kind: "content", blocks: [after] },
@@ -48,7 +48,7 @@ describe("mobile message presentation", () => {
       version: 1,
       title: "Report",
     } satisfies MessageBlock;
-    expect(messageChartSegments([file, first, a, page, second, b])).toEqual([
+    expect(messageCardSegments([file, first, a, page, second, b])).toEqual([
       { kind: "content", blocks: [file, first] },
       { kind: "chart", block: a },
       { kind: "content", blocks: [page, second] },
@@ -179,6 +179,22 @@ describe("mobile message presentation", () => {
     ]);
   });
 
+  it("keeps a choice prompt from appearing twice when steps separate it from its card", () => {
+    const prompt = { kind: "text", text: choice.question } satisfies MessageBlock;
+    const tool = {
+      kind: "steps",
+      steps: [{ label: "Read file", count: 1 }],
+    } satisfies MessageBlock;
+    expect(messageCardSegments([prompt, tool, choice], true)).toEqual([
+      { kind: "steps", block: tool },
+      { kind: "content", blocks: [choice] },
+    ]);
+    expect(messageCardSegments([prompt, tool, choice], true, false)[0]).toEqual({
+      kind: "content",
+      blocks: [prompt],
+    });
+  });
+
   it("lists every choice option until one is picked, then only that one", () => {
     expect(choiceCardOptions(choice)).toEqual(choice.options);
     expect(choiceCardOptions({ ...choice, answerId: "inbox" })).toEqual([
@@ -306,4 +322,37 @@ describe("truncateQuoteExcerpt", () => {
     expect(truncated).toHaveLength(REPLY_QUOTE_MAX_LENGTH - 1);
     expect(truncated).toBe("x".repeat(REPLY_QUOTE_MAX_LENGTH - 1));
   });
+});
+
+it("preserves the order of visible tool steps between text and charts and hides raw activity", () => {
+  const before = { kind: "text", text: "Checking stock" } satisfies MessageBlock;
+  const activity = {
+    kind: "progress",
+    text: "Internal activity",
+    activity: true,
+  } satisfies MessageBlock;
+  const steps = {
+    kind: "steps",
+    steps: [{ label: "Read inventory", count: 1 }],
+  } satisfies MessageBlock;
+  const after = { kind: "text", text: "All set" } satisfies MessageBlock;
+  expect(hasVisibleMessagePresentation([steps])).toBe(false);
+  expect(hasVisibleMessagePresentation([steps], true)).toBe(true);
+  expect(hasVisibleMessagePresentation([activity], true)).toBe(false);
+  expect(hasVisibleMessagePresentation([{ kind: "steps", steps: [] }], true)).toBe(false);
+  expect(messageCardSegments([before, activity, steps, after])).toEqual([
+    { kind: "content", blocks: [before, after] },
+  ]);
+  const chart = {
+    kind: "chart",
+    name: "Stock",
+    spec: { marks: [{ type: "barY", options: { x: "item", y: "qty" } }] },
+    data: [{ item: "A", qty: 1 }],
+  } satisfies MessageBlock;
+  expect(messageCardSegments([before, activity, steps, chart, after], true)).toEqual([
+    { kind: "content", blocks: [before] },
+    { kind: "steps", block: steps },
+    { kind: "chart", block: chart },
+    { kind: "content", blocks: [after] },
+  ]);
 });

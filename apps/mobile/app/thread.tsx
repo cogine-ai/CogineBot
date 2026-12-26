@@ -244,6 +244,7 @@ import { ThreadJumpAnchor } from "../lib/thread-jump";
 import type { ThreadScrollAction, ThreadScrollState } from "../lib/thread-scroll";
 import { ThreadScrollBehavior } from "../lib/thread-scroll";
 import { reconcileVisibleThreadSnapshot } from "../lib/thread-snapshot";
+import { useToolActivity } from "../lib/tool-activity-preference";
 import { prepareUnsentSends } from "../lib/unsent-sends";
 import { useMessageSpeechAvailable } from "../lib/use-message-speech";
 import { useReplyAnnouncements } from "../lib/use-reply-announcements";
@@ -829,6 +830,7 @@ function Thread({
   const [showingSaved, setShowingSaved] = useState(false);
   const snapshotOrigin = useRef<SavedChatsScope | null>(null);
   const pendingSave = useRef<(() => void) | null>(null);
+  const showToolActivity = useToolActivity();
   const streamResponses = useSyncExternalStore(
     subscribeResponseStreaming,
     getCachedResponseStreamingEnabled,
@@ -979,9 +981,14 @@ function Thread({
             const blocks = applyLocalChoiceDismissals(message.blocks, dismissed);
             return blocks === message.blocks ? message : { ...message, blocks: [...blocks] };
           })
-          .filter((message) => hasVisibleMessagePresentation(message.blocks)),
+          .filter((message) =>
+            hasVisibleMessagePresentation(
+              message.blocks,
+              showToolActivity && message.role === "bot",
+            ),
+          ),
       ),
-    [dismissedChoiceQuestions, userMessages],
+    [dismissedChoiceQuestions, showToolActivity, userMessages],
   );
   const visibleMessages = reactionView.visibleMessages;
   const [selectedHelper, setSelectedHelper] = useState<SubagentSelection | null>(null);
@@ -3438,6 +3445,7 @@ function Thread({
           : mentionBots.find(({ id }) => id === message.botId);
       return (
         <MessageRow
+          showToolActivity={showToolActivity && message.role === "bot"}
           pageCards={pageCards}
           helperExpanded={!!activeHelper && message.blocks.includes(activeHelper)}
           onSelectHelper={setSelectedHelper}
@@ -3480,6 +3488,7 @@ function Thread({
     },
     [
       pageCards,
+      showToolActivity,
       activeHelper,
       messagesById,
       snap?.memberGrant,
