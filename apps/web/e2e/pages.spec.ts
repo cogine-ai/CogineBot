@@ -328,6 +328,91 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
   expect(copied?.sharedByLink).toBeFalsy();
 });
 
+test("a structured Markdown reply renders sections, tables, lists and callouts cleanly as a Page", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await signup(page, `reply-md-${Date.now()}@example.test`, "password12", "Page reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "季度业务复盘";
+  const reply = [
+    `# ${title}`,
+    "",
+    "本季度**核心指标**全面达成，详见 [数据说明](https://example.com/metrics)。",
+    "",
+    "## 核心指标",
+    "",
+    "### 渠道对比",
+    "",
+    "| 渠道 | 占比 | 同比 | 说明 |",
+    "| :--- | :---: | ---: | :--- |",
+    "| 搜索 | 48.5% | +14.2% | **主力增长**，支持 `a \\| b` 管道转义 |",
+    "| 社媒 | 31.0% | +6.8% | 稳定投放 |",
+    "",
+    "### 下一步计划",
+    "",
+    "- 扩充高转化关键词",
+    "- 优化落地页加载速度",
+    "",
+    "1. 完成归因校准",
+    "2. 同步周度看板",
+    "",
+    "> [!NOTE] 口径说明",
+    "> 统计周期截至本周末，不含测试账号流量。",
+    "",
+    "---",
+    "",
+    "```sql",
+    "SELECT channel, share FROM metrics;",
+    "```",
+  ].join("\n");
+  await seedPage(
+    page,
+    { botId },
+    {
+      title: "Seed page",
+      source: 'export default function App() { return <Page title="Seed page" />; }',
+      reply,
+    },
+  );
+  const row = page.locator("[data-message-id]").filter({ hasText: "主力增长" });
+  await row.hover();
+  await row.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Share as page" }).click();
+  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  await expect(page.getByText(`Share “${title}”`, { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const frame = pageFrame(page, title);
+  await expect(frame.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 2, name: "核心指标" })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 3, name: "渠道对比" })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 3, name: "下一步计划" })).toBeVisible();
+
+  const table = frame.locator("table.rk-table");
+  await expect(table).toBeVisible();
+  await expect(table.locator("th")).toHaveText(["渠道", "占比", "同比", "说明"]);
+  await expect(table).toContainText("48.5%");
+  await expect(table).toContainText("a | b");
+  await expect(table.locator("strong")).toHaveText("主力增长");
+
+  await expect(frame.locator("ul.rk-list")).toContainText("扩充高转化关键词");
+  await expect(frame.locator("ol.rk-list")).toContainText("完成归因校准");
+  await expect(frame.locator('[role="note"]')).toContainText("统计周期截至本周末");
+  await expect(frame.locator("hr.rk-divider")).toBeVisible();
+  await expect(frame.locator("pre code")).toHaveText("SELECT channel, share FROM metrics;");
+
+  const bodyText = await frame.locator("main.rk-page").innerText();
+  expect(bodyText).not.toContain("###");
+  expect(bodyText).not.toContain("## ");
+  expect(bodyText).not.toContain("|---");
+  expect(bodyText).not.toContain("|:---");
+  expect(bodyText).not.toContain("**核心指标**");
+
+  await captureScreenshot(page, testInfo, "reply-page-structured-markdown");
+});
+
 test("a Page reader annotates two passages and sends a single reviewed draft", async ({
   page,
 }, testInfo) => {
