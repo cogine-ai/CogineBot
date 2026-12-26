@@ -6470,12 +6470,10 @@ msgstr "ChatGPT-Konten konnten nicht geladen werden"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Lokal getrennt. Der entfernte Widerruf wurde nicht bestätigt; trenne die App in den ChatGPT-Einstellungen."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Das Nutzungslimit deines ChatGPT-Abos wurde erreicht. Prüfe deine Nutzungseinstellungen."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "Die Nutzung des ChatGPT-Abos ist nicht verfügbar. Prüfe deine Nutzungseinstellungen oder verbinde ChatGPT erneut."
@@ -8728,3 +8726,27 @@ msgstr "Diese Routine wurde geändert oder ist nicht mehr verfügbar."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Routine einrichten"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Versionsverlauf"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Diese Version wiederherstellen?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Alle mit dem Link sehen dann diese Version."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Die aktuelle Version bleibt im Verlauf erhalten."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Die Seite wurde geändert. Öffne den Versionsverlauf erneut."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut."

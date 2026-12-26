@@ -82,6 +82,7 @@ export function resolveSpaceComputerLimit(
 const DEFAULT_COMPUTER_MEMORY = "2g";
 const DEFAULT_COMPUTER_CPUS = "2";
 const DEFAULT_COMPUTER_PIDS_LIMIT = "2048";
+const DEFAULT_TEAM_COMPUTER_PIDS_LIMIT = "4096";
 /** The daemon refuses HostConfig.Memory below this at container creation. */
 const MIN_DOCKER_MEMORY_BYTES = 6 * 1024 ** 2;
 
@@ -146,7 +147,7 @@ function envOrDefault(name: string, fallback: string): string {
 }
 
 /** The host resource ceilings applied to every bot computer. */
-export function computerResourceLimits() {
+export function computerResourceLimits(scope: "dedicated" | "team" = "dedicated") {
   const memoryBytes = parseMemoryBytes(
     "RAKAZO_COMPUTER_MEMORY",
     envOrDefault("RAKAZO_COMPUTER_MEMORY", DEFAULT_COMPUTER_MEMORY),
@@ -157,7 +158,10 @@ export function computerResourceLimits() {
   );
   const pidsLimit = parsePidsLimit(
     "RAKAZO_COMPUTER_PIDS_LIMIT",
-    envOrDefault("RAKAZO_COMPUTER_PIDS_LIMIT", DEFAULT_COMPUTER_PIDS_LIMIT),
+    envOrDefault(
+      "RAKAZO_COMPUTER_PIDS_LIMIT",
+      scope === "team" ? DEFAULT_TEAM_COMPUTER_PIDS_LIMIT : DEFAULT_COMPUTER_PIDS_LIMIT,
+    ),
   );
   return {
     // Memory and MemorySwap are set together: leaving MemorySwap unset lets the
@@ -366,6 +370,7 @@ export interface ComputerCreateInput {
   image: string;
   botId: string;
   spaceId: string;
+  scope?: "dedicated" | "team";
   homePath: string;
   homeVolume?: { name: string; subpath: string };
   projectStorage?: ReturnType<typeof computerHomeStorage>;
@@ -433,6 +438,8 @@ export function containerCreateOptions(input: ComputerCreateInput) {
       "rakazo.managed": "true",
       "rakazo.botId": input.botId,
       "rakazo.spaceId": input.spaceId,
+      "rakazo.computerScope":
+        input.scope ?? (input.botId.startsWith("team-") ? "team" : "dedicated"),
     },
     ExposedPorts: ports.ExposedPorts,
     HostConfig: {
@@ -458,10 +465,11 @@ export function containerCreateOptions(input: ComputerCreateInput) {
             Mounts: projectMounts.length ? projectMounts : undefined,
           }),
       PortBindings: ports.PortBindings,
+      Init: true,
       ShmSize: 256 * 1024 * 1024,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
-      ...computerResourceLimits(),
+      ...computerResourceLimits(input.scope),
       ReadonlyPaths: ["/usr/share/novnc"],
       AutoRemove: false,
       NetworkMode: input.networkMode ?? "bridge",

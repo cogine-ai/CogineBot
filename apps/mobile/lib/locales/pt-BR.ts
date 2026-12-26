@@ -1,4 +1,13 @@
 export const PT_BR_MESSAGES: Record<string, string> = {
+  "Version history": "Histórico de versões",
+  "Restore this version?": "Restaurar esta versão?",
+  "Anyone with the link will see this version.": "Quem tiver o link verá esta versão.",
+  "The current version will stay in history.": "A versão atual ficará no histórico.",
+  "The page changed. Reopen version history.":
+    "A página mudou. Abra o histórico de versões novamente.",
+  "Could not restore this version. Try again.":
+    "Não foi possível restaurar esta versão. Tente novamente.",
+  "Could not load version history.": "Não foi possível carregar o histórico de versões.",
   "Set up routine": "Configurar rotina",
   "Could not check teaching status": "Não foi possível verificar o status do ensino",
   "Input not confirmed. Check the screen.": "Entrada não confirmada. Verifique a tela.",

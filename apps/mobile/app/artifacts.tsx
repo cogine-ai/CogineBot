@@ -1,3 +1,5 @@
+import type { ArtifactDateFilter } from "@rakazo/core";
+import { matchesArtifactDate } from "@rakazo/core";
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import {
@@ -23,6 +25,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BotAvatar } from "../components/bot-avatar";
+import { MenuPickerMenu } from "../components/menu-picker";
 import { NativeSymbol } from "../components/native-symbol";
 import { formatActivityRelativeTime } from "../lib/activity";
 import type { MobileBot } from "../lib/api";
@@ -44,7 +47,9 @@ import {
   subscribeMobileScope,
 } from "../lib/mobile-scope";
 import { native, useThemedStyles } from "../lib/native";
+import { iosAtLeast } from "../lib/native-controls";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { useLocalDay } from "../lib/use-local-day";
 import { errorText } from "../lib/user-error";
 
 const PAGE_SIZE = 30;
@@ -74,7 +79,7 @@ function Artifacts({
 }) {
   const navigation = useNavigation();
   const router = useRouter();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
 
@@ -110,27 +115,91 @@ function Artifacts({
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [dateFilter, setDateFilter] = useState<ArtifactDateFilter>("all");
+  const day = useLocalDay();
   const [searchPageFailed, setSearchPageFailed] = useState(false);
   const loadingMoreRef = useRef(false);
   const generationRef = useRef(0);
-  const autoFetchedCursorRef = useRef<string | null>(null);
+  const filterVersion = useRef(0);
+  const [loadingFirstPage, setLoadingFirstPage] = useState(false);
   const activeBotIdRef = useRef(activeBotId);
   const didFocusRef = useRef(false);
   activeBotIdRef.current = activeBotId;
 
+  const searchBar = useMemo(
+    () => ({
+      placeholder: t("Search artifacts…"),
+      hideWhenScrolling: false,
+      hideNavigationBar: false,
+      autoCapitalize: "none" as const,
+      onChangeText: (event: { nativeEvent: { text: string } }) => setQuery(event.nativeEvent.text),
+      onCancelButtonPress: () => setQuery(""),
+      onClose: () => setQuery(""),
+    }),
+    [t, locale],
+  );
+
   useLayoutEffect(() => {
+    const label = t("Filter by date");
+    const labels: Record<ArtifactDateFilter, string> = {
+      all: t("All dates"),
+      today: t("Today"),
+      week: t("This week"),
+      month: t("This month"),
+    };
+    const choices = (["all", "today", "week", "month"] as const).map((key) => ({
+      key,
+      label: labels[key],
+    }));
+    function select(key: string) {
+      const choice = choices.find((option) => option.key === key);
+      if (choice && current()) setDateFilter(choice.key);
+    }
     navigation.setOptions({
-      headerSearchBarOptions: {
-        placeholder: t("Search artifacts…"),
-        hideWhenScrolling: false,
-        autoCapitalize: "none",
-        onChangeText: (event: { nativeEvent: { text: string } }) =>
-          setQuery(event.nativeEvent.text),
-        onCancelButtonPress: () => setQuery(""),
-        onClose: () => setQuery(""),
-      },
+      headerSearchBarOptions: searchBar,
+      headerRight: () => (
+        <MenuPickerMenu choices={choices} label={label} value={dateFilter} onChange={select}>
+          <View
+            accessible
+            accessibilityLabel={label}
+            accessibilityRole="button"
+            accessibilityValue={{ text: labels[dateFilter] }}
+            style={styles.dateMenu}
+          >
+            {dateFilter === "all" ? (
+              <NativeSymbol ios="calendar" android="calendar-outline" size={20} />
+            ) : (
+              <Text numberOfLines={1} style={styles.dateLabel}>
+                {labels[dateFilter]}
+              </Text>
+            )}
+          </View>
+        </MenuPickerMenu>
+      ),
+      ...(iosAtLeast(26)
+        ? {
+            unstable_headerRightItems: () => [
+              {
+                type: "menu" as const,
+                accessibilityLabel: label,
+                ...(dateFilter === "all"
+                  ? { icon: { type: "sfSymbol" as const, name: "calendar" } }
+                  : { label: labels[dateFilter] }),
+                menu: {
+                  title: label,
+                  items: choices.map((choice) => ({
+                    type: "action" as const,
+                    label: choice.label,
+                    state: choice.key === dateFilter ? ("on" as const) : ("off" as const),
+                    onPress: () => select(choice.key),
+                  })),
+                },
+              },
+            ],
+          }
+        : {}),
     });
-  }, [navigation, t]);
+  }, [navigation, t, current, searchBar, dateFilter, styles]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -147,7 +216,7 @@ function Artifacts({
       const eligible = () => current() && generation === generationRef.current;
       loadingMoreRef.current = false;
       setLoadingMore(false);
-      autoFetchedCursorRef.current = null;
+      setLoadingFirstPage(true);
       setSearchPageFailed(false);
       setLoadError(null);
       if (mode === "replace") {
@@ -170,6 +239,8 @@ function Artifacts({
         if (mode === "replace") {
           setLoadError(errorText(error, t("Could not load artifacts.")));
         }
+      } finally {
+        if (eligible()) setLoadingFirstPage(false);
       }
     },
     [t, current, scope],
@@ -209,9 +280,12 @@ function Artifacts({
   );
 
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMoreRef.current || !current()) return;
+    if (!nextCursor || loadingFirstPage || loadingMoreRef.current || !current()) return;
+    const version = filterVersion.current;
     const generation = generationRef.current;
-    const eligible = () => current() && generation === generationRef.current;
+    const eligible = () =>
+      current() && generation === generationRef.current && activeBotIdRef.current === activeBotId;
+    setSearchPageFailed(false);
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
@@ -228,16 +302,15 @@ function Artifacts({
       if (!eligible()) return;
       setItems((current) => (current ?? []).concat(page.items));
       setNextCursor(page.nextCursor);
-      setSearchPageFailed(false);
     } catch {
-      if (eligible()) setSearchPageFailed(true);
+      if (eligible() && version === filterVersion.current) setSearchPageFailed(true);
     } finally {
       if (eligible()) {
         loadingMoreRef.current = false;
         setLoadingMore(false);
       }
     }
-  }, [activeBotId, nextCursor, current, scope]);
+  }, [activeBotId, nextCursor, loadingFirstPage, current, scope]);
 
   async function refresh() {
     if (!current()) return;
@@ -288,26 +361,26 @@ function Artifacts({
     );
   }
 
-  const queryActive = query.trim().length > 0;
+  const filterActive = query.trim().length > 0 || dateFilter !== "all";
   const filtered = useMemo(() => {
-    if (!items) return null;
-    if (!queryActive) return items;
-    return items.filter((item) => matchesArtifactQuery(item, query));
-  }, [items, query, queryActive]);
+    if (!items || !filterActive) return items;
+    const now = new Date(day);
+    return items.filter(
+      (item) =>
+        matchesArtifactDate(item.createdAt, dateFilter, now) && matchesArtifactQuery(item, query),
+    );
+  }, [items, query, dateFilter, day, filterActive]);
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
 
   useEffect(() => {
-    autoFetchedCursorRef.current = null;
+    filterVersion.current += 1;
     setSearchPageFailed(false);
-  }, [query, activeBotId]);
+  }, [query, dateFilter, day, activeBotId]);
 
   useEffect(() => {
-    if (searchPageFailed || !queryActive || !nextCursor || loadingMore || items === null) return;
-    if (filtered && filtered.length > 0) return;
-    if (autoFetchedCursorRef.current === nextCursor) return;
-    autoFetchedCursorRef.current = nextCursor;
+    if (!filterActive || filtered?.length !== 0 || loadingMore || searchPageFailed) return;
     void loadMore();
-  }, [filtered, items, loadMore, loadingMore, nextCursor, queryActive, searchPageFailed]);
+  }, [filtered, filterActive, loadMore, loadingMore, searchPageFailed]);
 
   useEffect(() => {
     void load(activeBotId, "replace");
@@ -375,7 +448,9 @@ function Artifacts({
           />
         }
         onEndReachedThreshold={0.4}
-        onEndReached={() => void loadMore()}
+        onEndReached={() => {
+          if (!searchPageFailed) void loadMore();
+        }}
         ListEmptyComponent={
           items === null ? (
             <View style={styles.centered}>
@@ -385,33 +460,29 @@ function Artifacts({
                 <ActivityIndicator color={native.secondaryLabel} />
               )}
             </View>
-          ) : queryActive && filtered?.length === 0 && nextCursor && searchPageFailed ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                autoFetchedCursorRef.current = null;
-                setSearchPageFailed(false);
-              }}
-              style={styles.centered}
-            >
-              <Text style={styles.empty}>{t("Could not load artifacts.")}</Text>
-              <Text style={styles.empty}>{t("Try again.")}</Text>
-            </Pressable>
-          ) : queryActive &&
-            filtered?.length === 0 &&
-            nextCursor &&
-            (loadingMore || autoFetchedCursorRef.current !== nextCursor) ? (
-            <View style={styles.centered}>
-              <ActivityIndicator color={native.secondaryLabel} />
-            </View>
+          ) : filterActive && nextCursor ? (
+            searchPageFailed ? null : (
+              <View style={styles.centered}>
+                <ActivityIndicator color={native.secondaryLabel} />
+              </View>
+            )
           ) : (
             <Text style={styles.empty}>
-              {queryActive ? t("No matching artifacts") : t("No artifacts yet")}
+              {filterActive ? t("No matching artifacts") : t("No artifacts yet")}
             </Text>
           )
         }
         ListFooterComponent={
-          loadingMore ? (
+          searchPageFailed && nextCursor ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void loadMore()}
+              style={styles.footer}
+            >
+              <Text style={styles.empty}>{t("Could not load artifacts.")}</Text>
+              <Text style={styles.empty}>{t("Try again.")}</Text>
+            </Pressable>
+          ) : loadingMore && filtered?.length ? (
             <View style={styles.footer}>
               <ActivityIndicator color={native.secondaryLabel} />
             </View>
@@ -529,6 +600,8 @@ function createStyles() {
   const tokens = mobileTokens();
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: native.page },
+    dateMenu: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
+    dateLabel: { color: native.label, fontSize: 15, fontWeight: "600" },
     centered: { alignItems: "center", justifyContent: "center", paddingTop: 40 },
     chipsScroll: { flexGrow: 0, flexShrink: 0 },
     chipsRow: {

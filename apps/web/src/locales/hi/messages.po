@@ -6470,12 +6470,10 @@ msgstr "ChatGPT खाते लोड नहीं हो सके"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "स्थानीय कनेक्शन हटा दिया गया। रिमोट अनुमति रद्द होने की पुष्टि नहीं हुई; ChatGPT सेटिंग में ऐप का कनेक्शन हटाएँ।"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "आपके ChatGPT प्लान की उपयोग सीमा पूरी हो गई है। अपनी उपयोग सेटिंग की समीक्षा करें।"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT प्लान का उपयोग उपलब्ध नहीं है। अपनी उपयोग सेटिंग की समीक्षा करें या ChatGPT को फिर से कनेक्ट करें।"
@@ -8672,3 +8670,27 @@ msgstr "यह रूटीन बदल गया है या अब उप�
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "रूटीन सेट करें"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "वर्शन इतिहास"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "यह वर्शन बहाल करें?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "लिंक वाले सभी लोगों को यह वर्शन दिखेगा।"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "मौजूदा वर्शन इतिहास में रहेगा।"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "पेज बदल गया है। वर्शन इतिहास फिर से खोलें।"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "यह वर्शन बहाल नहीं हो सका। फिर से कोशिश करें।"

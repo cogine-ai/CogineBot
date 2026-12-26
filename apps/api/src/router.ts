@@ -117,10 +117,12 @@ import { getPageShare, setPageShare } from "./page-shares.js";
 import {
   getPage,
   listPages,
+  listPageVersions,
   PageListCursorError,
   pinPage,
   removePage,
   renamePage,
+  restorePageVersion,
 } from "./pages.js";
 import { createReplyPage } from "./reply-page.js";
 import { createApprovalRoutes } from "./router/approvals.js";
@@ -768,10 +770,15 @@ export function createRouter(deps: RouterDeps) {
         persistMemoryProviderConfig(deps, context.actor, input),
       ),
       setDefaultScope: authed.memory.setDefaultScope.handler(async ({ context, input }) =>
-        updateMemoryProviderDefaultScope(deps, context.actor, input.defaultMemoryScope),
+        updateMemoryProviderDefaultScope(
+          deps,
+          context.actor,
+          input.defaultMemoryScope,
+          input.expectedUpdatedAt,
+        ),
       ),
-      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context }) =>
-        disconnectMemoryProvider(deps, context.actor),
+      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context, input }) =>
+        disconnectMemoryProvider(deps, context.actor, input?.expectedUpdatedAt),
       ),
     },
     routines: createRoutineRoutes(bindings),
@@ -1952,6 +1959,12 @@ export function createRouter(deps: RouterDeps) {
       get: authed.pages.get.handler(({ context, input }) =>
         getPage(deps.prisma, context.actor, input),
       ),
+      versions: authed.pages.versions.handler(({ context, input }) =>
+        listPageVersions(deps.prisma, context.actor, input),
+      ),
+      restoreVersion: authed.pages.restoreVersion.handler(({ context, input }) =>
+        restorePageVersion(deps.prisma, context.actor, input),
+      ),
       getShare: authed.pages.getShare.handler(({ context, input, signal }) =>
         getPageShare(deps, context.actor, input.pageId, signal),
       ),
@@ -2553,7 +2566,7 @@ async function messagingIdentitiesFor(
 
 async function messagingIdentityDto(
   prisma: PrismaClient,
-  identity: { id: string; provider: string; address: string; botId: string },
+  identity: { id: string; provider: string; address: string; botId: string; spaceId: string },
 ) {
   const bot = await runAsSystem("resolve the bot label for an owned messaging identity", () =>
     prisma.bot.findUnique({
@@ -2566,6 +2579,7 @@ async function messagingIdentityDto(
     provider: identity.provider,
     address: identity.address,
     botId: identity.botId,
+    spaceId: identity.spaceId,
     botName: bot?.name ?? "Assistant",
   };
 }
@@ -2602,10 +2616,12 @@ async function messagingConnectionDto(
   },
 ) {
   const incoming = myBotIds.has(connection.targetBotId);
+  const botId = incoming ? connection.targetBotId : connection.requesterBotId;
   // The target's identity stays opaque until they approve (mirrors connect_agent).
   if (!incoming && connection.status !== "approved") {
     return {
       id: connection.id,
+      botId,
       requestVersion: connection.requestVersion,
       peerBotName: "agent",
       peerOwnerLabel: "owner",
@@ -2638,6 +2654,10 @@ async function messagingConnectionDto(
     : null;
   return {
     id: connection.id,
+    botId,
+    ...(incoming && myBotIds.has(connection.requesterBotId)
+      ? { ownedRequesterBotId: connection.requesterBotId }
+      : {}),
     requestVersion: connection.requestVersion,
     peerBotName: peerBot?.name ?? "agent",
     peerOwnerLabel: peerOwner?.name.trim().split(/\s+/)[0] || "owner",

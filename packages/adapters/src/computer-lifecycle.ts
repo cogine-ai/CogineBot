@@ -538,6 +538,7 @@ export async function provisionComputer(
       {
         botId: existing.homeKey,
         homePath,
+        scope: existing.scope === "team" ? "team" : "dedicated",
         providerRef,
         providerKind: existing.kind as ComputerRef["kind"],
         isolateWorkspaceGeneration: true,
@@ -1181,7 +1182,7 @@ export async function replaceComputer(
   context: AdapterContext,
   controlHolder: "bot" | "none" = "none",
   onProgress?: ComputerUpdateProgress,
-  options?: { handBackIdleTakeover?: boolean },
+  options?: { handBackIdleTakeover?: boolean; allowActiveRunId?: string },
 ): Promise<ComputerRef> {
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
   if (existing.maintenanceId && existing.maintenanceId !== context.operationId)
@@ -1251,6 +1252,7 @@ export async function replaceComputer(
       where: {
         status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
         bot: { computerId },
+        ...(options?.allowActiveRunId ? { id: { not: options.allowActiveRunId } } : {}),
       },
       select: { id: true },
     });
@@ -1332,6 +1334,7 @@ export async function replaceComputer(
     where: {
       status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
       bot: { computerId },
+      ...(options?.allowActiveRunId ? { id: { not: options.allowActiveRunId } } : {}),
     },
     select: { id: true },
   });

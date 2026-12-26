@@ -225,6 +225,15 @@ describeWithDatabase("API authorization and resource isolation", () => {
       ],
       ["approvalRules/remove", { id: "missing-rule" }],
       ["artifacts/list", { botId: "missing-bot" }],
+      ["pages/versions", { pageId: "missing-page" }],
+      [
+        "pages/restoreVersion",
+        {
+          pageId: "missing-page",
+          version: 1,
+          expected: { currentVersion: 2, title: "Report", sharedByLink: false, shareRevision: 0 },
+        },
+      ],
       ["usage/list"],
       ["usage/summary"],
       ["export/bot", { botId: "missing-bot" }],

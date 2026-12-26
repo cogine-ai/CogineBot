@@ -89,6 +89,8 @@ function AccountSettings() {
   const router = useRouter();
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const [me, setMe] = useState<MobileMe | null>(null);
+  const accountScope = captureMobileScope();
+  const memorySpace = accountScope.spaceId ?? me?.spaceId;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [security, setSecurity] = useState<AccountSecurity | null>(null);
   const canChangePassword = security?.hasPassword && security.passwordChangeEnabled !== false;
@@ -452,6 +454,18 @@ function AccountSettings() {
             onPress={() => router.push("/models")}
             title={t("Models")}
           />
+          {memorySpace ? (
+            <SettingsRow
+              accessibilityRole="button"
+              chevron="right"
+              disabled={pending}
+              title={t("Semantic memory")}
+              onPress={() => {
+                if (isMobileScopeCurrent(accountScope))
+                  router.push({ pathname: "/semantic-memory", params: { spaceId: memorySpace } });
+              }}
+            />
+          ) : null}
           <SettingsRow
             accessibilityRole="button"
             chevron="right"

@@ -1,4 +1,11 @@
 export const HI_MESSAGES: Record<string, string> = {
+  "Version history": "वर्शन इतिहास",
+  "Restore this version?": "यह वर्शन बहाल करें?",
+  "Anyone with the link will see this version.": "लिंक वाले सभी लोगों को यह वर्शन दिखेगा।",
+  "The current version will stay in history.": "मौजूदा वर्शन इतिहास में रहेगा।",
+  "The page changed. Reopen version history.": "पेज बदल गया है। वर्शन इतिहास फिर से खोलें।",
+  "Could not restore this version. Try again.": "यह वर्शन बहाल नहीं हो सका। फिर से कोशिश करें।",
+  "Could not load version history.": "वर्शन इतिहास लोड नहीं किया जा सका।",
   "Set up routine": "रूटीन सेट करें",
   "Could not check teaching status": "सिखाने की स्थिति नहीं जाँची जा सकी",
   "Input not confirmed. Check the screen.": "इनपुट की पुष्टि नहीं हुई। स्क्रीन जाँचें।",

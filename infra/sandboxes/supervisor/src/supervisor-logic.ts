@@ -310,6 +310,7 @@ export interface ScreenAssignment {
   controlToken?: string;
   controlVersion?: number;
   working?: boolean;
+  lastOpenTabs?: number;
 }
 
 /** Forget screen assignments and their boot marker together on every cleanup path. */

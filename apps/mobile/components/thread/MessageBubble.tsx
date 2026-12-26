@@ -24,7 +24,11 @@ import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
-import { messagePresentationSegments, threadCardWidth } from "../../lib/message-presentation";
+import {
+  messageChartSegments,
+  messagePresentationSegments,
+  threadCardWidth,
+} from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
@@ -43,6 +47,7 @@ import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
 import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
+import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
@@ -211,7 +216,31 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
   );
 });
 
-function MessageBubbleContent({
+function MessageBubbleContent(props: MessageBubbleProps) {
+  const { message, actionProps } = props;
+  if (!message.blocks.some((block) => block.kind === "chart")) return <MessagePart {...props} />;
+  return (
+    <View style={{ gap: 8, width: "100%" }}>
+      {messageChartSegments(message.blocks).map((segment, index) =>
+        segment.kind === "chart" ? (
+          <ChartCard
+            key={`${message.id}-chart-${index}`}
+            block={segment.block}
+            actionProps={actionProps}
+          />
+        ) : (
+          <MessagePart
+            key={`${message.id}-part-${index}`}
+            {...props}
+            message={{ ...message, blocks: segment.blocks }}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+function MessagePart({
   helperExpanded,
   onSelectHelper,
   onReplySubagent,
@@ -381,7 +410,7 @@ function MessageBubbleContent({
     (block): block is Extract<MessageBlock, { kind: "channel_message" }> =>
       block.kind === "channel_message",
   );
-  if (channelMessage) {
+  if (channelMessage && !hasAttachments) {
     return (
       <Pressable
         {...actionProps}

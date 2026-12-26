@@ -250,8 +250,10 @@ import {
   PAGE_LIST_MAX_LIMIT,
   PAGE_LIST_QUERY_MAX_LENGTH,
   PageDetailSchema,
+  PageHistorySchema,
   PageInputIdSchema,
   PageReplyContextSchema,
+  PageRestoreInputSchema,
   PageRoutinePreviewSchema,
   PageRoutineRefSchema,
   PageRoutineRunSchema,
@@ -1077,13 +1079,22 @@ export const appContract = {
           settings: z.record(z.string(), z.string()),
           credentials: z.record(z.string(), z.string()),
           defaultMemoryScope: MemoryScopeSchema.default("isolated"),
+          // A new connection expects no provider. Older clients omit this precondition.
+          expectedUpdatedAt: z.iso.datetime().nullable().optional(),
         }),
       )
       .output(SpaceMemoryConfigSchema),
     setDefaultScope: oc
-      .input(z.object({ defaultMemoryScope: MemoryScopeSchema }))
+      .input(
+        z.object({
+          defaultMemoryScope: MemoryScopeSchema,
+          expectedUpdatedAt: z.iso.datetime().optional(),
+        }),
+      )
       .output(SpaceMemoryConfigSchema),
-    disconnectProvider: oc.output(z.object({ ok: z.literal(true) })),
+    disconnectProvider: oc
+      .input(z.object({ expectedUpdatedAt: z.iso.datetime().optional() }).nullish())
+      .output(z.object({ ok: z.literal(true) })),
   },
   routines: {
     list: oc.input(botId).output(z.array(RoutineSchema)),
@@ -1742,6 +1753,10 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
+    versions: oc
+      .input(z.strictObject({ pageId: PageInputIdSchema, before: PageVersionSchema.optional() }))
+      .output(PageHistorySchema),
+    restoreVersion: oc.input(PageRestoreInputSchema).output(PageSummarySchema),
     getShare: oc.input(z.strictObject({ pageId: PageInputIdSchema })).output(PageShareStateSchema),
     setShare: oc.input(PageShareInputSchema).output(PageShareStateSchema),
     rename: oc

@@ -6470,12 +6470,10 @@ msgstr "ChatGPT hesapları yüklenemedi"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Yerel bağlantı kesildi. Uzaktan yetki iptali doğrulanamadı; ChatGPT ayarlarından uygulamanın bağlantısını kesin."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "ChatGPT planınızın kullanım sınırına ulaşıldı. Kullanım ayarlarınızı gözden geçirin."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT planı kullanımı mevcut değil. Kullanım ayarlarınızı gözden geçirin veya ChatGPT bağlantısını yeniden kurun."
@@ -8672,3 +8670,27 @@ msgstr "Bu rutin değişti veya artık kullanılamıyor."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Rutini ayarla"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Sürüm geçmişi"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Bu sürüm geri yüklensin mi?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Bağlantıya sahip herkes bu sürümü görecek."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Mevcut sürüm geçmişte kalacak."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Sayfa değişti. Sürüm geçmişini yeniden açın."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Bu sürüm geri yüklenemedi. Tekrar deneyin."

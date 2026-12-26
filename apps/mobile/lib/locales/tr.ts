@@ -1,4 +1,11 @@
 export const TR_MESSAGES: Record<string, string> = {
+  "Version history": "Sürüm geçmişi",
+  "Restore this version?": "Bu sürüm geri yüklensin mi?",
+  "Anyone with the link will see this version.": "Bağlantıya sahip herkes bu sürümü görecek.",
+  "The current version will stay in history.": "Mevcut sürüm geçmişte kalacak.",
+  "The page changed. Reopen version history.": "Sayfa değişti. Sürüm geçmişini yeniden açın.",
+  "Could not restore this version. Try again.": "Bu sürüm geri yüklenemedi. Tekrar deneyin.",
+  "Could not load version history.": "Sürüm geçmişi yüklenemedi.",
   "Set up routine": "Rutini ayarla",
   "Could not check teaching status": "Öğretim durumu kontrol edilemedi",
   "Input not confirmed. Check the screen.": "Giriş doğrulanmadı. Ekranı kontrol edin.",

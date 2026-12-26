@@ -31,7 +31,12 @@ const state = vi.hoisted(() => ({
   focused: true,
   options: {} as {
     headerRight?: () => ReactNode;
-    unstable_headerRightItems?: () => Array<{ label: string; onPress: () => void }>;
+    headerSearchBarOptions?: { onChangeText: (event: { nativeEvent: { text: string } }) => void };
+    unstable_headerRightItems?: () => Array<{
+      label: string;
+      onPress: () => void;
+      menu?: { items: { label: string; onPress: () => void }[] };
+    }>;
   },
 }));
 vi.mock("./api", () => ({
@@ -92,6 +97,7 @@ vi.mock("react-native", () => {
     ActivityIndicator: () => <progress />,
     Image: () => null,
     Platform: { OS: "ios" },
+    AppState: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (styles: unknown) => styles },
     Alert: { alert: state.alert },
     RefreshControl: ({ refreshing, onRefresh }: { refreshing: boolean; onRefresh: () => void }) => (
@@ -137,6 +143,7 @@ vi.mock("react-native", () => {
       renderItem,
       ListHeaderComponent,
       ListEmptyComponent,
+      ListFooterComponent,
       onEndReached,
       refreshControl,
     }: {
@@ -144,6 +151,7 @@ vi.mock("react-native", () => {
       renderItem: (value: { item: never }) => ReactNode;
       ListHeaderComponent?: ReactNode;
       ListEmptyComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
       onEndReached: () => void;
       refreshControl?: ReactNode;
     }) => (
@@ -153,6 +161,7 @@ vi.mock("react-native", () => {
         {data.length
           ? data.map((item, i) => <div key={i}>{renderItem({ item: item as never })}</div>)
           : ListEmptyComponent}
+        {ListFooterComponent}
         <button type="button" onClick={onEndReached}>
           Next page
         </button>
@@ -180,6 +189,20 @@ vi.mock("./artifact-open", () => ({
 vi.mock("./message-action-sheet", () => ({ presentMessageActionSheet: vi.fn() }));
 vi.mock("@rakazo/chat-ui/native", () => ({
   ChatMarkdown: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../components/menu-picker", () => ({
+  MenuPickerMenu: ({
+    choices,
+    onChange,
+  }: {
+    choices: { key: string; label: string }[];
+    onChange: (key: string) => void;
+  }) =>
+    choices.map((choice) => (
+      <button key={choice.key} type="button" onClick={() => onChange(choice.key)}>
+        {choice.label}
+      </button>
+    )),
 }));
 vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
@@ -301,6 +324,169 @@ it.each([
           })
         : "{count}d ago",
     );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+async function chooseDate(label: string) {
+  if (state.ios26) {
+    const menu = state.options.unstable_headerRightItems?.()[0]?.menu;
+    const action = menu?.items.find((item) => item.label === label);
+    expect(action, label).toBeDefined();
+    await act(async () => action!.onPress());
+    return;
+  }
+  await act(async () => headerRoot.render(state.options.headerRight?.()));
+  await act(async () => button(label, header).click());
+}
+
+it.each([true, false])(
+  "combines the date menu, Bot filter and search across pages (native header %s)",
+  async (native) => {
+    state.ios26 = native;
+    const normal = state.rpc.getMockImplementation()!;
+    const current = new Date();
+    const before = new Date(current);
+    before.setDate(current.getDate() - 2);
+    state.rpc.mockImplementation(async (proc: string, input: { cursor?: string }) => {
+      if (proc !== "artifacts/listSpace") return normal(proc, input);
+      return input.cursor
+        ? {
+            items: [
+              {
+                ...artifact,
+                id: "new",
+                name: "New.md",
+                description: "report",
+                createdAt: current.toISOString(),
+              },
+            ],
+            nextCursor: null,
+          }
+        : {
+            items: [
+              { ...artifact, name: "Old report.md", createdAt: before.toISOString() },
+              { ...artifact, id: "other", name: "Unrelated.md", createdAt: current.toISOString() },
+            ],
+            nextCursor: "more",
+          };
+    });
+    await render();
+    await act(async () =>
+      state.options.headerSearchBarOptions!.onChangeText({ nativeEvent: { text: "REPORT" } }),
+    );
+    expect(container.textContent).toContain("Old report.md");
+    await chooseDate("Today");
+    expect(container.textContent).toContain("New.md");
+    expect(container.textContent).not.toContain("Old report.md");
+    expect(container.textContent).not.toContain("Unrelated.md");
+    expect(
+      state.rpc.mock.calls
+        .filter(([method]) => method === "artifacts/listSpace")
+        .map(([, input]) => input),
+    ).toEqual([
+      { botId: "bot-1", limit: 30 },
+      { botId: "bot-1", limit: 30, cursor: "more" },
+    ]);
+    await chooseDate("All dates");
+    expect(container.textContent).toContain("Old report.md");
+    expect(container.textContent).toContain("New.md");
+  },
+);
+
+it("keeps the calendar accessible during a native search", async () => {
+  await render();
+  expect(state.options.headerSearchBarOptions).toMatchObject({ hideNavigationBar: false });
+});
+
+it("discards a stale error and retries an outstanding cursor under the new filter", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const pending = deferred<void>();
+  let pages = 0;
+  state.rpc.mockImplementation(async (proc: string, input: { cursor?: string }) => {
+    if (proc !== "artifacts/listSpace") return normal(proc, input);
+    if (!input.cursor)
+      return {
+        items: [{ ...artifact, createdAt: "2001-01-01T12:00:00.000Z" }],
+        nextCursor: "more",
+      };
+    if (++pages === 1) {
+      await pending.promise;
+      throw new Error("Delayed failure");
+    }
+    return {
+      items: [
+        { ...artifact, id: "current", name: "Fresh.md", createdAt: new Date().toISOString() },
+      ],
+      nextCursor: null,
+    };
+  });
+  await render();
+  await chooseDate("Today");
+  expect(pages).toBe(1);
+  await chooseDate("This week");
+  await act(async () => pending.resolve());
+  expect(pages).toBe(2);
+  expect(container.textContent).toContain("Fresh.md");
+  expect(container.textContent).not.toContain("Try again.");
+});
+
+it("keeps existing matches and retries a failed page only on request", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  let reads = 0;
+  state.rpc.mockImplementation(async (proc: string, input: { cursor?: string }) => {
+    if (proc !== "artifacts/listSpace") return normal(proc, input);
+    const today = { ...artifact, createdAt: new Date().toISOString() };
+    if (!input.cursor) return { items: [today], nextCursor: "next" };
+    if (++reads === 1) throw new Error("Offline");
+    return { items: [{ ...today, id: "page-2", name: "More.md" }], nextCursor: null };
+  });
+  await render();
+  await chooseDate("Today");
+  await act(async () => button("Next page").click());
+  await act(async () => button("Next page").click());
+  expect(reads).toBe(1);
+  expect(container.textContent).toContain(artifact.name);
+  await act(async () => button("Try again.").click());
+  expect(container.textContent).toContain("More.md");
+  expect(container.textContent).not.toContain("Try again.");
+});
+
+it("offers a retry for a failed later page rather than claiming there are no matches", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  let reads = 0;
+  state.rpc.mockImplementation(async (proc: string, input: { cursor?: string }) => {
+    if (proc !== "artifacts/listSpace") return normal(proc, input);
+    if (!input.cursor)
+      return {
+        items: [{ ...artifact, createdAt: "2001-01-01T12:00:00.000Z" }],
+        nextCursor: "older",
+      };
+    if (++reads === 1) throw new Error("Offline");
+    return { items: [], nextCursor: null };
+  });
+  await render();
+  await chooseDate("This month");
+  expect(container.textContent).not.toContain("No matching artifacts");
+  await act(async () => button("Try again.").click());
+  expect(reads).toBe(2);
+  expect(container.textContent).toContain("No matching artifacts");
+});
+
+it("re-evaluates the visible date filter at local midnight", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(artifact.createdAt));
+    await render();
+    await chooseDate("Today");
+    expect(container.textContent).toContain(artifact.name);
+    const midnight = new Date(artifact.createdAt);
+    midnight.setHours(24, 0, 0, 0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(midnight.getTime() - Date.now() + 1);
+    });
+    expect(container.textContent).toContain("No matching artifacts");
   } finally {
     vi.useRealTimers();
   }

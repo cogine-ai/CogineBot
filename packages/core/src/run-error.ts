@@ -121,6 +121,9 @@ type RunErrorKind =
   | "plan"
   | "output";
 
+const COMPUTER_DIAGNOSTIC_RE =
+  /^(?:The computer (?:is unavailable\.|did not start\. Try again\.|needs recovery\b|changed while its files were being saved\. Try again\.)|The computer's stop could not be confirmed\.|Computer (?:is busy\.?|cannot start new processes:|memory limit exhausted\b|storage is full\b|container could not start a new process\.|provider changed while starting\b)|Could not (?:prepare Team Computer folders\b|reach the sandbox supervisor\b)|Not enough storage to write the workspace file\.|Isolated project execution unavailable\b|sandbox (?:[a-z0-9_-]+ is not running\b|(?:provision|observation|action|file (?:listing|read|write)|screen (?:mode|release)|terminal|input|stop|destroy|health check|resource reclaim) failed:)|OCI runtime exec failed:)/i;
+
 /** Keep provider diagnostics available without exposing them in the visible summary. */
 export function normalizeRunError(
   details: string,
@@ -128,7 +131,10 @@ export function normalizeRunError(
   locale = "en-US",
 ): { summary: string; details: string; kind?: RunErrorKind; action?: "chatgpt-usage" | "add_key" } {
   details = sanitizeRunErrorDetails(details);
-  if (details.startsWith(`${COMPUTER_UNAVAILABLE_ERROR}\n`)) {
+  if (
+    details === COMPUTER_UNAVAILABLE_ERROR ||
+    details.startsWith(`${COMPUTER_UNAVAILABLE_ERROR}\n`)
+  ) {
     return { summary: safeSummary(translate(COMPUTER_UNAVAILABLE_ERROR)), details };
   }
   // Only the controlled application token carries policy recovery advice.
@@ -195,6 +201,9 @@ export function normalizeRunError(
   // Preserve only known recovery advice: provider diagnostics can also be plain text.
   if (APP_RUN_ERRORS.has(details.trim())) {
     return { summary: safeSummary(details), details };
+  }
+  if (!prefix && Object.keys(record).length === 0 && COMPUTER_DIAGNOSTIC_RE.test(details.trim())) {
+    return { summary: safeSummary(translate(COMPUTER_UNAVAILABLE_ERROR)), details };
   }
   const error = asRecord(record.error);
   const payload = Object.keys(error).length ? error : record;

@@ -6470,12 +6470,10 @@ msgstr "Не удалось загрузить аккаунты ChatGPT"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Локальное подключение отключено. Отзыв доступа на сервере не подтверждён; отключите приложение в настройках ChatGPT."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Достигнут лимит использования вашего плана ChatGPT. Проверьте настройки использования."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "Использование плана ChatGPT недоступно. Проверьте настройки использования или подключите ChatGPT заново."
@@ -8728,3 +8726,27 @@ msgstr "Задача изменилась или больше недоступн
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Настроить расписание"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "История версий"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Восстановить эту версию?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Все, у кого есть ссылка, увидят эту версию."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Текущая версия останется в истории."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Страница изменилась. Откройте историю версий заново."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Не удалось восстановить версию. Повторите попытку."

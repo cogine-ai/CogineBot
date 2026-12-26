@@ -2191,11 +2191,13 @@ describe("computer event reduction", () => {
     expect(computerPanelNeedsScreen("suspended")).toBe(false);
   });
 
-  it("shows maintenance only for an errored computer that is not booting", () => {
+  it("shows maintenance for an errored computer or active screen error when not booting", () => {
     expect(computerPanelNeedsMaintenance("error", false)).toBe(true);
     expect(computerPanelNeedsMaintenance("stopped", false)).toBe(false);
     expect(computerPanelNeedsMaintenance("error", true)).toBe(false);
     expect(computerPanelNeedsMaintenance("running", false)).toBe(false);
+    expect(computerPanelNeedsMaintenance("running", false, true)).toBe(true);
+    expect(computerPanelNeedsMaintenance("running", true, true)).toBe(false);
     expect(computerPanelNeedsMaintenance(undefined, false)).toBe(false);
   });
 

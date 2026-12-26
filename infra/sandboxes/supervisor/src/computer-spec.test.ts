@@ -248,7 +248,18 @@ describe("graphical computer spec", () => {
     expect(options.User).toBe("1000:1000");
     expect(options.HostConfig.CapDrop).toEqual(["ALL"]);
     expect(options.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(options.HostConfig.Init).toBe(true);
     expect(options.HostConfig.PidsLimit).toBe(2048);
+    expect(
+      containerCreateOptions({
+        name: "rakazo-bot-team",
+        image: COMPUTER_IMAGE,
+        botId: "team-space",
+        spaceId: "ws",
+        scope: "team",
+        homePath: "/var/rakazo/homes/team-space",
+      }).HostConfig.PidsLimit,
+    ).toBe(4096);
     expect(options.HostConfig.ReadonlyPaths).toContain("/usr/share/novnc");
     expect(options.HostConfig.NetworkMode).toBe("rakazo_default");
   });

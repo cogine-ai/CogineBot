@@ -113,6 +113,7 @@ export function MemorySettingsOverlay({
         provider: registration.id,
         ...draft,
         defaultMemoryScope: defaultScope,
+        expectedUpdatedAt: config?.updatedAt ?? null,
       });
       if (!current()) return false;
       onConfigChange(next);
@@ -127,11 +128,11 @@ export function MemorySettingsOverlay({
   }
 
   async function disconnect() {
-    if (!current()) return;
+    if (!current() || !config) return;
     setError(null);
     setPending("disconnect");
     try {
-      await rpc.memory.disconnectProvider();
+      await rpc.memory.disconnectProvider({ expectedUpdatedAt: config.updatedAt });
       if (!current()) return;
       onConfigChange(null);
     } catch (err) {
@@ -143,11 +144,14 @@ export function MemorySettingsOverlay({
   }
 
   async function updateDefaultScope(scope: "isolated" | "shared") {
-    if (!current() || scope === defaultScope) return;
+    if (!current() || !config || scope === defaultScope) return;
     setError(null);
     setPending("scope");
     try {
-      const next = await rpc.memory.setDefaultScope({ defaultMemoryScope: scope });
+      const next = await rpc.memory.setDefaultScope({
+        defaultMemoryScope: scope,
+        expectedUpdatedAt: config.updatedAt,
+      });
       if (!current()) return;
       onConfigChange(next);
     } catch (err) {

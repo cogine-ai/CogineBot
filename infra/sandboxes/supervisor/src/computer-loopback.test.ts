@@ -169,7 +169,7 @@ describe("computer loopback provision lifecycle", () => {
     expect(container.exec).toHaveBeenCalledOnce();
   });
 
-  it("stops the computer after a failed checkpoint while reporting the failure", async () => {
+  it("degrades browser quiesce failures to a warning and still stops the container", async () => {
     const { supervisorApp } = await import("./index.js");
     const container = {
       inspect: vi.fn(async () => ({
@@ -178,10 +178,9 @@ describe("computer loopback provision lifecycle", () => {
         },
         State: { Running: true },
       })),
-      exec: vi.fn(async () => ({
-        start: async () => Readable.from([]),
-        inspect: async () => ({ ExitCode: 1 }),
-      })),
+      exec: vi.fn(async () => {
+        throw new Error("OCI runtime exec failed: procReady not received");
+      }),
       stop: vi.fn(async () => {}),
     };
     mocks.docker.getContainer.mockReturnValue(container);
@@ -193,7 +192,12 @@ describe("computer loopback provision lifecycle", () => {
         "x-rakazo-space-id": "space",
       },
     });
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      id: "failed-checkpoint",
+      ok: true,
+      powerState: "stopped",
+    });
     expect(container.stop).toHaveBeenCalledOnce();
   });
 
@@ -2631,6 +2635,304 @@ describe("computer network reclaim", () => {
       expect((await provision()).status).toBe(500);
       expect(existing.start).not.toHaveBeenCalled();
       expect(existing.remove).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("out-of-band resource failure classification on exec", () => {
+    it("emits resource_error when unmultiplexed OCI runtime exec failure lands on stdout", async () => {
+      const { PassThrough } = await import("node:stream");
+      const execStream = new PassThrough();
+      const container = {
+        id: "team-saturated",
+        inspect: vi.fn().mockResolvedValue({
+          Id: "team-saturated",
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": "team-space",
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 256, limit: 256 },
+          memory_stats: { usage: 512 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            queueMicrotask(() => {
+              execStream.end(
+                Buffer.from(
+                  "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\n",
+                ),
+              );
+            });
+            return execStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 126 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(container);
+
+      const { supervisorApp } = await import("./index.js");
+      const response = await supervisorApp.request("/computers/team-saturated/exec", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-space",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+        },
+        body: JSON.stringify({ argv: ["mkdir", "-p", "shared", "bots/bot-a"] }),
+      });
+
+      expect(response.status).toBe(200);
+      const events = (await response.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { type: string; kind?: string });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "resource_error",
+          kind: "threads_exhausted",
+        }),
+      );
+    });
+  });
+
+  describe("reclaim fallback session cleanup ordering", () => {
+    it("clears host session restore after fallback stop succeeds and preserves locks when shutdown fails", async () => {
+      const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+      const { PassThrough } = await import("node:stream");
+      const { browserProfilePathForScreen } = await import("@rakazo/core/node/desktop-runtime");
+
+      const homeBotId = "team-reclaim-fallback";
+      const screenId = "bot-fallback";
+      const relativeProfile = browserProfilePathForScreen(screenId).replace(
+        /^\/home\/rakazo\/?/,
+        "",
+      );
+      const profileDir = path.join(process.env.DATA_DIR!, "homes", homeBotId, relativeProfile);
+      const sessionsDir = path.join(profileDir, "Default", "Sessions");
+      const singletonLock = path.join(profileDir, "SingletonLock");
+      mkdirSync(sessionsDir, { recursive: true });
+      writeFileSync(path.join(sessionsDir, "Session_1"), "tabs-before");
+      writeFileSync(singletonLock, "live-lock");
+
+      // Case 1: both /v1/manage (no control token -> unreachable) and exec fallback fail -> live locks & sessions MUST stay intact.
+      const failingStream = new PassThrough();
+      const failingContainer = {
+        id: "reclaim-fail",
+        inspect: vi.fn().mockResolvedValue({
+          Id: "reclaim-fail",
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": homeBotId,
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 256, limit: 256 },
+          memory_stats: { usage: 512 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            queueMicrotask(() => failingStream.end(Buffer.from("OCI runtime exec failed\n")));
+            return failingStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 126 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(failingContainer);
+
+      const { supervisorApp } = await import("./index.js");
+      const failedRes = await supervisorApp.request("/computers/reclaim-fail/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": homeBotId,
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": screenId,
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(failedRes.status).toBe(200);
+      expect(await failedRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        clearedSessionRestore: false,
+        reason: "control_unreachable",
+      });
+      expect(existsSync(singletonLock)).toBe(true);
+      expect(existsSync(sessionsDir)).toBe(true);
+
+      // Case 2: fallback stop succeeds and writes a session file during shutdown -> host cleanup runs AFTER stop and removes it.
+      const okStream = new PassThrough();
+      const okContainer = {
+        ...failingContainer,
+        id: "reclaim-ok",
+        exec: vi.fn().mockResolvedValue({
+          start: vi.fn().mockImplementation(async () => {
+            // Simulate Chromium writing session restore state during graceful shutdown.
+            writeFileSync(path.join(sessionsDir, "Session_on_shutdown"), "rewritten-by-chromium");
+            queueMicrotask(() => okStream.end());
+            return okStream;
+          }),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 0 }),
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(okContainer);
+
+      const okRes = await supervisorApp.request("/computers/reclaim-ok/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": homeBotId,
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": screenId,
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toMatchObject({
+        ok: true,
+        reclaimed: true,
+        clearedSessionRestore: true,
+      });
+      expect(existsSync(sessionsDir)).toBe(false);
+      expect(existsSync(singletonLock)).toBe(false);
+    });
+
+    it("rejects malformed JSON on /reclaim with 400 without touching the container", async () => {
+      const { supervisorApp } = await import("./index.js");
+      mocks.docker.getContainer.mockClear();
+      const res = await supervisorApp.request("/computers/malformed-reclaim/reclaim", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "bot-1",
+          "x-rakazo-space-id": "space",
+        },
+        body: "{bad-json",
+      });
+      expect(res.status).toBe(400);
+      expect(mocks.docker.getContainer).not.toHaveBeenCalled();
+    });
+
+    it("rejects stale or missing screen leases before reclaiming a leased screen", async () => {
+      const { PassThrough } = await import("node:stream");
+      const containerId = "reclaim-lease-guard";
+      const makeStream = (stdout = "") => {
+        const stream = new PassThrough();
+        queueMicrotask(() => stream.end(Buffer.from(stdout)));
+        return stream;
+      };
+      const container = {
+        id: containerId,
+        inspect: vi.fn().mockResolvedValue({
+          Id: containerId,
+          State: { Running: true, StartedAt: "2026-01-01T00:00:00.000Z" },
+          Config: {
+            Labels: {
+              "rakazo.managed": "true",
+              "rakazo.botId": "team-lease",
+              "rakazo.spaceId": "space",
+              "rakazo.computerScope": "team",
+            },
+          },
+          HostConfig: { PidsLimit: 256, Memory: 2 * 1024 ** 3, NetworkMode: "bridge" },
+          NetworkSettings: { Networks: {}, Ports: {} },
+        }),
+        stats: vi.fn().mockResolvedValue({
+          pids_stats: { current: 100, limit: 256 },
+          memory_stats: { usage: 256 * 1024 ** 2, limit: 2 * 1024 ** 3 },
+        }),
+        exec: vi.fn().mockImplementation(async ({ Cmd }: { Cmd: string[] }) => ({
+          start: vi
+            .fn()
+            .mockImplementation(async () =>
+              makeStream(
+                Cmd[0] === "/usr/local/bin/rakazo-page-browser"
+                  ? JSON.stringify({ ok: true, capabilities: {} })
+                  : "",
+              ),
+            ),
+          inspect: vi.fn().mockResolvedValue({ Running: false, ExitCode: 0 }),
+        })),
+      };
+      mocks.docker.getContainer.mockReturnValue(container);
+
+      const { supervisorApp } = await import("./index.js");
+      // Establish a leased screen owned by run-2:2.
+      const setupRes = await supervisorApp.request(`/computers/${containerId}/browser`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+          "x-rakazo-screen-lease-id": "run-2:2",
+        },
+        body: JSON.stringify({ command: "capabilities" }),
+      });
+      expect(setupRes.status).toBe(200);
+      container.exec.mockClear();
+
+      // Older lease run-1:1 must be rejected without invoking exec or stopping the browser.
+      const staleRes = await supervisorApp.request(`/computers/${containerId}/reclaim`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+          "x-rakazo-screen-lease-id": "run-1:1",
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(staleRes.status).toBe(200);
+      expect(await staleRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        reason: "stale_screen_lease",
+      });
+      expect(container.exec).not.toHaveBeenCalled();
+
+      // Missing lease header on a leased slot must also be rejected.
+      const missingLeaseRes = await supervisorApp.request(`/computers/${containerId}/reclaim`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+          "content-type": "application/json",
+          "x-rakazo-bot-id": "team-lease",
+          "x-rakazo-space-id": "space",
+          "x-rakazo-screen-id": "bot-a",
+        },
+        body: JSON.stringify({ scope: "own_screen" }),
+      });
+      expect(missingLeaseRes.status).toBe(200);
+      expect(await missingLeaseRes.json()).toMatchObject({
+        ok: false,
+        reclaimed: false,
+        reason: "stale_screen_lease",
+      });
+      expect(container.exec).not.toHaveBeenCalled();
     });
   });
 });

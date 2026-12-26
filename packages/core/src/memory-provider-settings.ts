@@ -1,3 +1,29 @@
+export const MEMORY_PROVIDER_OPTIONS = {
+  supermemory: { id: "supermemory", name: "Supermemory" },
+  serenity: { id: "serenity", name: "Serenity" },
+} as const;
+
+export interface MemoryProviderConnectionDraft {
+  settings: Record<string, string>;
+  credentials: Record<string, string>;
+}
+
+export const DEFAULT_SUPERMEMORY_LOCAL_URL = "http://localhost:6767";
+
+export function supermemoryConnectionDraft(input: {
+  mode: "cloud" | "local";
+  baseUrl: string;
+  apiKey: string;
+}): MemoryProviderConnectionDraft {
+  return {
+    settings: {
+      mode: input.mode,
+      ...(input.mode === "local" ? { baseUrl: input.baseUrl.trim() } : {}),
+    },
+    credentials: { apiKey: input.apiKey.trim() },
+  };
+}
+
 /** Example for the empty endpoint field. Not a connection default. */
 export const SERENITY_ENDPOINT_PLACEHOLDER = "https://serenity.sire.run/mcp";
 
@@ -21,7 +47,7 @@ export function serenityConnectionDraft(input: {
 }):
   | {
       ok: true;
-      draft: { settings: Record<string, string>; credentials: Record<string, string> };
+      draft: MemoryProviderConnectionDraft;
     }
   | { ok: false; error: SerenityEndpointFieldError } {
   const error = serenityEndpointError(input.endpoint);

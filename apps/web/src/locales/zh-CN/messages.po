@@ -6430,7 +6430,6 @@ msgstr "请在 10 分钟内从聊天应用向该线路发送 <0>{0}</0>。关联
 msgid "Showing saved chats."
 msgstr "正在显示已保存的聊天。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
@@ -6524,12 +6523,10 @@ msgstr "无法加载 ChatGPT 账号"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "已在本地断开连接。尚未确认远程授权撤销；请在 ChatGPT 设置中断开此应用。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "已达到 ChatGPT 套餐用量上限。请查看用量设置。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT 套餐用量暂不可用。请查看用量设置或重新连接 ChatGPT。"
@@ -10177,3 +10174,27 @@ msgstr "正在连接直播…"
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "设置例行任务"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "版本历史"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "恢复此版本？"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "有链接的人都将看到这个版本。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "当前版本会保留在历史记录中。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "页面已变更，请重新打开版本历史。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "无法恢复此版本，请重试。"

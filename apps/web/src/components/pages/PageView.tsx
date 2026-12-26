@@ -3,7 +3,7 @@ import { PageIcon } from "@rakazo/chat-ui/web";
 import type { PageDetail } from "@rakazo/contracts";
 import { PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { Pencil, X } from "lucide-react";
+import { ArrowLeft, Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopBridge, windowChromeKind } from "../../lib/desktop";
@@ -36,6 +36,8 @@ export function PageView({
   compact = false,
   notice = null,
   share,
+  history,
+  preview = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,8 +58,11 @@ export function PageView({
   /** Said in place of the page when it could not be opened. */
   notice?: ReactNode;
   share?: (drawn: boolean) => ReactNode;
+  history?: ReactNode;
+  preview?: boolean;
 }) {
   const { t } = useLingui();
+  const CloseIcon = preview ? ArrowLeft : X;
   const nativeMacChrome = windowChromeKind(desktopBridge()) === "darwin";
   const closeButton = useRef<HTMLButtonElement>(null);
   // The frame stays hidden until the page inside reports it has drawn, so neither a blank
@@ -170,17 +175,21 @@ export function PageView({
             {nativeMacChrome ? <WindowChrome /> : null}
             <DialogClose
               ref={closeButton}
-              aria-label={t`Close page`}
+              aria-label={preview ? t`Back` : t`Close page`}
               className={`grid place-items-center rounded-full border border-foreground/[0.06] text-foreground/90 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring ${compact ? "size-11" : "size-9"}`}
             >
-              <X className={compact ? "size-6" : "size-[18px]"} strokeWidth={compact ? 2.2 : 1.7} />
+              <CloseIcon
+                className={compact ? "size-6" : "size-[18px]"}
+                strokeWidth={compact ? 2.2 : 1.7}
+              />
             </DialogClose>
+            {history}
           </div>
           <div
             className={`pointer-events-none z-10 flex min-w-0 justify-center print:hidden ${
               nativeMacChrome
                 ? "col-start-2 row-start-1 max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
-                : `absolute inset-x-0 ${compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
+                : `absolute inset-x-0 ${preview ? "top-[2px] pl-16 pr-36 sm:px-[144px]" : compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
             }`}
           >
             <div className="flex min-w-0 flex-col items-center gap-1">
@@ -204,7 +213,7 @@ export function PageView({
                 : `absolute ${compact ? "top-[6px] right-[6px]" : "top-[6.5px] right-3"}`
             }`}
           >
-            {drawn && !stalled && notice === null ? (
+            {!preview && drawn && !stalled && notice === null ? (
               <DownloadPdfButton
                 className={control}
                 iconClassName={compact ? "size-5" : "size-[18px]"}

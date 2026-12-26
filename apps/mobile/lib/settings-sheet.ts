@@ -10,6 +10,7 @@ const settingsScreens = new Set([
   "change-password",
   "integration-setup",
   "integrations",
+  "messaging",
   "slack-workspaces",
   "models",
   "approvals",
@@ -17,6 +18,7 @@ const settingsScreens = new Set([
   "space-credentials",
   "shared-skills",
   "space-settings",
+  "semantic-memory",
   "mcp",
   "voice",
 ]);

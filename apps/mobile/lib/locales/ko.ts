@@ -1,4 +1,11 @@
 export const KO_MESSAGES: Record<string, string> = {
+  "Version history": "버전 기록",
+  "Restore this version?": "이 버전을 복원할까요?",
+  "Anyone with the link will see this version.": "링크가 있는 모든 사람이 이 버전을 보게 됩니다.",
+  "The current version will stay in history.": "현재 버전은 기록에 남습니다.",
+  "The page changed. Reopen version history.": "페이지가 변경되었습니다. 버전 기록을 다시 여세요.",
+  "Could not restore this version. Try again.": "이 버전을 복원하지 못했습니다. 다시 시도하세요.",
+  "Could not load version history.": "버전 기록을 불러올 수 없습니다.",
   "Set up routine": "루틴 설정",
   "Could not check teaching status": "교육 상태를 확인할 수 없습니다",
   "Input not confirmed. Check the screen.": "입력이 확인되지 않았습니다. 화면을 확인하세요.",
