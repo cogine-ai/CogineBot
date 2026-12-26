@@ -36,7 +36,7 @@ import {
   registerOpenAiCompatibleCatalog,
   registerOpenAiCompatibleRuntime,
 } from "./pi-openai-compatible-provider.js";
-import { withOpenCodeOAuth } from "./pi-opencode-oauth.js";
+import { isOpenCodeOAuthProvider, withOpenCodeOAuth } from "./pi-opencode-oauth.js";
 import {
   operatorMaxTokens,
   REASONING_MODEL_MAX_TOKENS,
@@ -197,13 +197,12 @@ export function modelsForRequest(
     });
   }
   if (store) {
-    return registerOpenAiCompatibleCatalog(
+    const models = registerOpenAiCompatibleCatalog(
       registerLocalProvider(
-        applyPiModelCompatibility(
-          withOpenCodeOAuth(supplementPiModels(builtinModels({ credentials: store }))),
-        ),
+        applyPiModelCompatibility(supplementPiModels(builtinModels({ credentials: store }))),
       ),
     );
+    return isOpenCodeOAuthProvider(provider) ? withOpenCodeOAuth(models) : models;
   }
   if (
     provider === OPENAI_COMPATIBLE_PROVIDER_ID &&

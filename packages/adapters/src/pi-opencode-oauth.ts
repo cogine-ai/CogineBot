@@ -463,6 +463,9 @@ export function withOpenCodeOAuth(
   models: MutableModels,
   options: OpenCodeOAuthOptions = {},
 ): MutableModels {
+  if (typeof models.getProvider !== "function" || typeof models.setProvider !== "function") {
+    return models;
+  }
   for (const providerId of [OPENCODE_OAUTH_PROVIDER, OPENCODE_GO_OAUTH_PROVIDER]) {
     const provider = models.getProvider(providerId);
     if (!provider) continue;
