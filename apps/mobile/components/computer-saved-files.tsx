@@ -1,33 +1,57 @@
 import type { Directory } from "expo-file-system";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { captureApiRequestContext, rpc } from "../lib/api";
 import { ARTIFACT_DOWNLOAD_TIMEOUT_MS, artifactShareFileName } from "../lib/artifact-file";
+import type { ComputerUpload } from "../lib/computer-upload";
+import { chooseComputerFiles, readComputerUpload } from "../lib/computer-upload";
 import { useI18n } from "../lib/i18n";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { errorText } from "../lib/user-error";
 import { NativeActionButton } from "./native-action-button";
+import { SettingsGroup, SettingsRow } from "./settings-group";
 
 type Entry = { path: string; kind: "file" | "dir" };
 const MIME_TYPE = "application/octet-stream";
 
-export function ComputerSavedFiles({ botId, live = false }: { botId: string; live?: boolean }) {
+export function ComputerSavedFiles({
+  botId,
+  live,
+  open,
+  onOpenChange,
+  canUpload,
+  onTakeControl,
+}: {
+  botId: string;
+  live: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  canUpload: boolean;
+  onTakeControl?: () => void;
+}) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
-  const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState<ComputerUpload[]>([]);
+  const permission = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    permission.current = canUpload ? {} : null;
+    return () => {
+      permission.current = null;
+    };
+  }, [canUpload]);
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const active = useRef<{ controller: AbortController; downloading: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = useRef<{ controller: AbortController; busy: boolean } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    const session = { controller, downloading: false };
+    const session = { controller, busy: false };
     active.current = session;
-    setDownloading(false);
+    setBusy(false);
     const scope = captureMobileScope();
     const current = () => !controller.signal.aborted && isMobileScopeCurrent(scope);
     void (async () => {
@@ -53,17 +77,93 @@ export function ComputerSavedFiles({ botId, live = false }: { botId: string; liv
   function navigate(next: string) {
     setEntries(null);
     setError(null);
+    setSelection([]);
     setPath(next);
+  }
+
+  async function choose() {
+    const session = active.current;
+    if (!session || session.busy || !onTakeControl) return;
+    session.busy = true;
+    setBusy(true);
+    setError(null);
+    const scope = captureMobileScope();
+    const current = () => session === active.current && isMobileScopeCurrent(scope);
+    try {
+      const chosen = await chooseComputerFiles(path);
+      if (current()) setSelection(chosen);
+    } catch (cause) {
+      if (current()) setError(errorText(cause, t("Could not upload file")));
+    } finally {
+      session.busy = false;
+      if (current()) setBusy(false);
+    }
+  }
+
+  const existing = new Set(entries?.map((entry) => entry.path));
+  const replacing = selection.some((asset) => existing.has(asset.path));
+
+  async function upload() {
+    const session = active.current;
+    const control = permission.current;
+    if (!session || session.busy || !control || !selection.length || !live) return;
+    const scope = captureMobileScope();
+    const current = () => session === active.current && isMobileScopeCurrent(scope);
+    const allowed = () => current() && permission.current === control;
+    session.busy = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const requestContext = await captureApiRequestContext();
+      if (!allowed()) return;
+      const options = { requestContext, signal: session.controller.signal };
+      const list = () => rpc<Entry[]>("computer/files", { botId, path }, options);
+      // A file might have arrived while the system picker or confirmation was open.
+      const latest = await list();
+      if (!allowed()) return;
+      setEntries(latest);
+      const targets = new Set(selection.map((asset) => asset.path));
+      if (latest.some((entry) => targets.has(entry.path) && entry.kind === "dir"))
+        throw new Error(t("Could not upload file"));
+      if (latest.some((entry) => targets.has(entry.path) && !existing.has(entry.path))) return;
+      for (const [index, asset] of selection.entries()) {
+        const contentBase64 = await readComputerUpload(asset);
+        if (!allowed()) return;
+        await rpc(
+          "computer/uploadFile",
+          { botId, path: asset.path, contentBase64 },
+          { ...options, timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS },
+        );
+        if (!current()) return;
+        setSelection(selection.slice(index + 1));
+        if (!allowed()) return;
+      }
+      const files = await list();
+      if (current()) setEntries(files);
+    } catch (cause) {
+      if (!current()) return;
+      setError(
+        cause &&
+          typeof cause === "object" &&
+          "code" in cause &&
+          cause.code === "COMPUTER_STORAGE_FULL"
+          ? t("Not enough storage to upload this file.")
+          : errorText(cause, t("Could not upload file")),
+      );
+    } finally {
+      session.busy = false;
+      if (current()) setBusy(false);
+    }
   }
 
   async function download(entry: Entry) {
     const session = active.current;
-    if (!session || session.downloading) return;
-    session.downloading = true;
+    if (!session || session.busy) return;
+    session.busy = true;
     const { controller } = session;
     const scope = captureMobileScope();
     const current = () => !controller.signal.aborted && isMobileScopeCurrent(scope);
-    setDownloading(true);
+    setBusy(true);
     setError(null);
     let directory: Directory | undefined;
     try {
@@ -98,57 +198,124 @@ export function ComputerSavedFiles({ botId, live = false }: { botId: string; liv
       } catch (cause) {
         if (current()) setError(errorText(cause, t("Could not download file")));
       }
-      session.downloading = false;
-      if (current()) setDownloading(false);
+      session.busy = false;
+      if (current()) setBusy(false);
     }
   }
 
   return (
     <View style={{ marginTop: 16, gap: 8 }}>
-      <NativeActionButton
-        label={live ? t("View files") : t("Files")}
-        prominence="secondary"
-        selected={open}
-        disabled={downloading}
-        onPress={() => {
-          navigate("");
-          setOpen(!open);
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
         }}
-      />
+      >
+        <NativeActionButton
+          label={live ? t("View files") : t("Files")}
+          prominence="secondary"
+          selected={open}
+          disabled={busy}
+          onPress={() => {
+            navigate("");
+            onOpenChange(!open);
+          }}
+        />
+        {open && entries && onTakeControl && !selection.length ? (
+          <NativeActionButton
+            label={t("Choose files")}
+            prominence="plain"
+            icon={{ ios: "arrow.up.doc", android: "cloud-upload-outline" }}
+            disabled={busy}
+            onPress={() => void choose()}
+          />
+        ) : null}
+      </View>
       {open ? (
         <>
           {path ? (
-            <NativeActionButton
-              label={t("Back")}
-              prominence="plain"
-              disabled={downloading}
-              onPress={() => navigate(path.split("/").slice(0, -1).join("/"))}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <NativeActionButton
+                accessibilityLabel={t("Back")}
+                icon={{ ios: "chevron.left", android: "chevron-back" }}
+                prominence="plain"
+                disabled={busy}
+                onPress={() => navigate(path.split("/").slice(0, -1).join("/"))}
+              />
+              <Text numberOfLines={2} style={{ flex: 1, color: tokens.foreground }}>
+                {path}
+              </Text>
+            </View>
+          ) : null}
+          {selection.length ? (
+            <>
+              <SettingsGroup>
+                {selection.map((asset) => (
+                  <SettingsRow
+                    key={asset.path}
+                    title={asset.name}
+                    numberOfLines={2}
+                    value={existing.has(asset.path) ? t("Replace") : undefined}
+                  />
+                ))}
+              </SettingsGroup>
+              {canUpload ? (
+                <NativeActionButton
+                  label={replacing ? t("Replace") : t("Upload")}
+                  prominence={replacing ? "destructive" : "primary"}
+                  busy={busy}
+                  onPress={() => void upload()}
+                />
+              ) : onTakeControl ? (
+                <NativeActionButton
+                  label={t("Take control")}
+                  disabled={busy}
+                  onPress={onTakeControl}
+                />
+              ) : null}
+              <NativeActionButton
+                label={t("Cancel")}
+                prominence="plain"
+                disabled={busy}
+                onPress={() => {
+                  setSelection([]);
+                  setError(null);
+                }}
+              />
+            </>
           ) : null}
           {error ? (
             <Text style={{ color: tokens.mutedForeground }}>{error}</Text>
           ) : !entries ? (
             <Text style={{ color: tokens.mutedForeground }}>{t("Loading…")}</Text>
-          ) : entries.length === 0 ? (
+          ) : entries.length === 0 && !selection.length ? (
             <Text style={{ color: tokens.mutedForeground }}>{t("No files")}</Text>
           ) : null}
-          {entries?.map((entry) => (
-            <NativeActionButton
-              key={entry.path}
-              label={entryName(entry.path)}
-              accessibilityLabel={
-                entry.kind === "file"
-                  ? t("Download {name}", { name: entryName(entry.path) })
-                  : entryName(entry.path)
-              }
-              prominence="plain"
-              disabled={downloading}
-              onPress={() => {
-                if (entry.kind === "dir") navigate(entry.path);
-                else void download(entry);
-              }}
-            />
-          ))}
+          {entries?.length && !selection.length ? (
+            <SettingsGroup>
+              {entries.map((entry) => (
+                <SettingsRow
+                  key={entry.path}
+                  accessibilityRole="button"
+                  title={entryName(entry.path)}
+                  chevron={entry.kind === "dir" ? "right" : undefined}
+                  accessibilityLabel={
+                    entry.kind === "file"
+                      ? t("Download {name}", { name: entryName(entry.path) })
+                      : entryName(entry.path)
+                  }
+                  disabled={busy}
+                  onPress={() => {
+                    if (entry.kind === "dir") navigate(entry.path);
+                    else void download(entry);
+                  }}
+                />
+              ))}
+            </SettingsGroup>
+          ) : null}
         </>
       ) : null}
     </View>
