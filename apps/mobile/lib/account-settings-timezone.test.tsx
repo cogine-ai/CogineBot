@@ -5,10 +5,18 @@ import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import Account from "../app/(settings)/account";
+import { signOut } from "./api";
+import { replaceWithSignIn } from "./auth-routing";
 import { setUiLocale } from "./i18n";
 import { UI_LOCALE_LABELS, UI_LOCALES } from "./ui-locale";
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn(), capture: vi.fn(), push: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  capture: vi.fn(),
+  push: vi.fn(),
+  scope: "api-session-with-revoked-space",
+  listeners: new Set<() => void>(),
+}));
 vi.mock("./api", () => ({
   rpc: mocks.rpc,
   captureApiRequestContext: mocks.capture,
@@ -24,8 +32,11 @@ vi.mock("./app-active", () => ({ useAppActive: () => true }));
 vi.mock("./mobile-scope", () => ({
   captureMobileScope: () => ({}),
   isMobileScopeCurrent: () => true,
-  mobileScopeKey: () => "api-session-with-revoked-space",
-  subscribeMobileScope: () => () => {},
+  mobileScopeKey: () => mocks.scope,
+  subscribeMobileScope: (refresh: () => void) => {
+    mocks.listeners.add(refresh);
+    return () => mocks.listeners.delete(refresh);
+  },
 }));
 vi.mock("../components/group-avatar", () => ({ GroupAvatar: () => null }));
 vi.mock("expo-router", () => ({
@@ -83,7 +94,17 @@ vi.mock("../components/menu-picker", () => ({
       choices.map(({ key, label }) => createElement("option", { key, value: key }, label)),
     ),
 }));
-vi.mock("../components/native-action-button", () => ({ NativeActionButton: () => null }));
+vi.mock("../components/native-action-button", () => ({
+  NativeActionButton: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled: boolean;
+  }) => createElement("button", { type: "button", onClick: onPress, disabled }, label),
+}));
 vi.mock("../components/native-segmented-control", () => ({ NativeSegmentedControl: () => null }));
 vi.mock("../components/app-mark", () => ({ AppMark: () => null }));
 vi.mock("./native", () => ({
@@ -94,7 +115,7 @@ vi.mock("./native", () => ({
 }));
 vi.mock("./appearance", () => ({
   getCachedAppearancePreference: () => "system",
-  mobileTokens: {},
+  mobileTokens: () => ({}),
   setAppearancePreference: vi.fn(),
 }));
 vi.mock("./i18n", () => {
@@ -139,6 +160,7 @@ vi.mock("./sso", () => ({ continueWithSso: vi.fn() }));
 let cleanup = () => {};
 afterEach(() => {
   cleanup();
+  mocks.scope = "api-session-with-revoked-space";
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -206,6 +228,47 @@ it.each([true, false])(
     expect(container.textContent).not.toContain("Check for updates");
   },
 );
+
+it("leaves the settings sheet without fetching account data for the cleared scope", async () => {
+  const container = await renderAccount();
+  const button = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Sign out",
+  );
+  expect(button).toBeDefined();
+  let finish!: (value: boolean) => void;
+  vi.mocked(signOut).mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () => button!.click());
+  mocks.rpc.mockClear();
+  await act(async () => {
+    mocks.scope = "session-cleared";
+    for (const refresh of mocks.listeners) refresh();
+  });
+  expect(mocks.rpc).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("Account");
+  await act(async () => finish(true));
+  expect(replaceWithSignIn).toHaveBeenCalledOnce();
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it("offers another sign-out attempt if local cleanup fails", async () => {
+  const container = await renderAccount();
+  vi.mocked(signOut)
+    .mockRejectedValueOnce(new Error("Could not sign out"))
+    .mockResolvedValueOnce(true);
+  const signOutButton = () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Sign out")!;
+  await act(async () => signOutButton().click());
+  expect(container.textContent).toContain("Could not sign out");
+  expect(replaceWithSignIn).not.toHaveBeenCalled();
+  await act(async () => signOutButton().click());
+  expect(signOut).toHaveBeenCalledTimes(2);
+  expect(replaceWithSignIn).toHaveBeenCalledOnce();
+});
 
 it("opens usage history for the current account Space and timezone", async () => {
   const container = await renderAccount();

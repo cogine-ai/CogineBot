@@ -54,7 +54,7 @@ describe("Account delete", () => {
     const signOut = sliceBetween(
       screen,
       "async function handleSignOut(",
-      "async function updateNotifications(",
+      "function AccountSettings(",
     );
     expect(signOut).toContain("setSignOutError");
     expect(signOut).toContain('t("Could not sign out")');
