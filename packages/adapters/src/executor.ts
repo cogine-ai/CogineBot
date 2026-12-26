@@ -334,7 +334,7 @@ import {
   browserSnapshotFromTool,
   redactBrowserResult,
 } from "./browser-tools.js";
-import { USE_TOOL } from "./builtin-tool-bridge.js";
+import { canDeferConnectorTool, USE_TOOL } from "./builtin-tool-bridge.js";
 import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import {
   agentConnectionTools,
@@ -3354,11 +3354,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ),
         );
         const useUnifiedCatalog = Boolean(canCheckUnifiedCatalog && !hasLegacyCatalogCheckpoint);
-        const discoveredPromise = deps.connector
-          ? useUnifiedCatalog
-            ? deps.connector.discoverCatalogTools!(context)
-            : deps.connector.discoverTools(context)
-          : Promise.resolve([]);
+        const deferConnectors = Boolean(
+          useUnifiedCatalog &&
+            deps.runtime.describe().capabilities.deferredConnectorDiscovery &&
+            (run.trigger === "routine" || run.trigger === "webhook") &&
+            !dedicatedT3,
+        );
+        // Checkpoint validation and approval replay need the current routes before the model runs.
+        const lazyDiscovery =
+          deferConnectors &&
+          !resumedFromHumanWait &&
+          preloadedTurnCheckpointResult?.ok &&
+          preloadedTurnCheckpointResult.blob === undefined &&
+          preloadedApprovedEffects?.length === 0;
+        const discover = () =>
+          deps.connector
+            ? useUnifiedCatalog
+              ? deps.connector.discoverCatalogTools!(context)
+              : deps.connector.discoverTools(context)
+            : Promise.resolve([]);
+        const discoveredPromise = lazyDiscovery ? Promise.resolve<ConnectorTool[]>([]) : discover();
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
         const pageHistoryIds = new Set<string>();
@@ -4076,12 +4091,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             disabledBuiltinTools.add(name);
           }
         }
-        const toolResultHistoryEnabled = discovered.some(
-          (tool) =>
-            tool.route &&
-            !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
-            ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
-        );
+        const toolResultHistoryEnabled =
+          lazyDiscovery ||
+          discovered.some(
+            (tool) =>
+              tool.route &&
+              !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+              ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
+          );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
         // A run that continues delegated work, or serves a person while some is in flight.
@@ -4219,7 +4236,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (!serverId) return Promise.resolve([]);
           let tools = t3ToolsByServer.get(serverId);
           if (!tools) {
-            const direct = discovered.filter(
+            const direct = exposedConnectorTools.filter(
               (tool) => tool.route?.connectorId === "mcp" && tool.route.resourceId === serverId,
             );
             const ids = [T3_LAUNCH_TOOL, T3_SEND_TOOL].map((toolName) =>
@@ -4812,6 +4829,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             model: { provider: runModelProvider ?? "", id: runModelId ?? "" },
             tools,
             deferComputerTools: false,
+            deferConnectors,
             instructionsBaseline: settingsBaseline?.instructions ?? bot.instructions,
             counts: mutatingEffectOccurrences,
             recoveredMemoryApprovals,
@@ -4925,7 +4943,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const searchResultUrls = new Set<string>();
         const verbatimMcpServers =
           !scripted &&
-          (turnState.blob !== undefined || tools.some((tool) => tool.route?.connectorId === "mcp"))
+          (lazyDiscovery ||
+            turnState.blob !== undefined ||
+            tools.some((tool) => tool.route?.connectorId === "mcp"))
             ? await loadRunVerbatimMcpServers(deps.prisma, context)
             : undefined;
         const currentDisabledBuiltinTools = async (
@@ -4939,9 +4959,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
             throw new Error("Bot tools are no longer available");
           return disabledBuiltinToolSet(current.disabledBuiltinTools);
         };
+        let catalogPromise: Promise<readonly ConnectorTool[]> | undefined;
+        const loadConnectorTools = () =>
+          (catalogPromise ??= (async () => {
+            context.signal.throwIfAborted();
+            const stop = trace.startTimer("connector_discovery_ms");
+            try {
+              const deferred = (await discover()).filter(canDeferConnectorTool);
+              context.signal.throwIfAborted();
+              for (const tool of deferred) {
+                exposedConnectorTools.push(tool);
+                connectorTools.set(tool.name, tool);
+                turnState.bridgeToolNames?.add(tool.name);
+              }
+              return deferred;
+            } finally {
+              stop();
+            }
+          })());
         const availableToolNames = async () => {
           const disabled = await currentDisabledBuiltinTools();
-          return tools
+          return (lazyDiscovery ? [...tools, ...exposedConnectorTools] : tools)
             .filter((tool) =>
               tool.name === "generate_secret"
                 ? credentialGenerationAvailable(disabled, pageBrowserAllowed)
@@ -12158,7 +12196,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? peerInboxPrompt(peerInbox, (text) => redactSecrets(text, runSecrets))
               : initialPrompt;
         const approvalPartition = runtimeSupportsUnifiedCatalog
-          ? partitionRuntimeTools(tools, false)
+          ? partitionRuntimeTools(tools, false, deferConnectors)
           : undefined;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
@@ -12642,6 +12680,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
                     availableToolNames,
+                    ...(deferConnectors
+                      ? { deferredConnectors: lazyDiscovery ? { load: loadConnectorTools } : {} }
+                      : {}),
                     ...(agentSkills.length > 0
                       ? {
                           availableSkills: agentSkills.map((skill) => ({

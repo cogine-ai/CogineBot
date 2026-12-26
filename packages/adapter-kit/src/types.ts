@@ -610,6 +610,8 @@ export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 export interface AgentRunRequest {
   /** Persistent Bot turns discover their local shell and file tools on demand. */
   deferComputerTools?: true;
+  /** Keep connectors behind the stable tool bridge. Resumed turns already have their catalog. */
+  deferredConnectors?: { load?: () => Promise<readonly ConnectorTool[]> };
   /** Lightweight metadata for installed/builtin/user skills searchable via `find_tool`. */
   availableSkills?: ReadonlyArray<{
     readonly id: string;
@@ -887,6 +889,8 @@ export interface AgentRuntimeCapabilities {
   scripted: boolean;
   /** True when the runtime partitions large toolsets into a single unified 2-hop `find_tool` + `use_tool` registry. */
   unifiedToolCatalog?: boolean;
+  /** Can populate the tool bridge on the first connector lookup or invocation. */
+  deferredConnectorDiscovery?: boolean;
 }
 
 export interface VoiceInfo {

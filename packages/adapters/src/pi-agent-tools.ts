@@ -140,8 +140,9 @@ export function legacyDirectDeferredMap(
 export function partitionRuntimeTools(
   toolDefs: readonly ConnectorTool[],
   deferComputerTools?: boolean,
+  deferConnectors = false,
 ) {
-  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools);
+  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools, deferConnectors);
   return {
     deferred,
     listed: listed.map((tool) =>
@@ -157,11 +158,16 @@ type RuntimeTool = AgentTool & {
 };
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): RuntimeTool[] {
-  const { listed, deferred } = partitionRuntimeTools(toolDefs, host.request.deferComputerTools);
-  const tools = namedAgentTools(listed).map(({ tool, name }) =>
-    toAgentTool(tool, host, name, { deferred }),
+  const catalog = host.request.deferredConnectors;
+  const { listed, deferred } = partitionRuntimeTools(
+    toolDefs,
+    host.request.deferComputerTools,
+    Boolean(catalog),
   );
-  if (!deferred.length) return tools;
+  const tools = namedAgentTools(listed).map(({ tool, name }) =>
+    toAgentTool(tool, host, name, { deferred, loadConnectors }),
+  );
+  if (!deferred.length && !catalog) return tools;
   const deferredSchemaOversized = new Set(
     deferred
       .filter(
@@ -180,6 +186,27 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
       .filter((tool) => tool.name !== FIND_TOOL && tool.name !== USE_TOOL)
       .map((tool) => [tool.name, tool]),
   );
+  // Each agent binds its own tools, while the executor shares discovery across helpers.
+  let binding: Promise<void> | undefined;
+  async function loadConnectors() {
+    if (!catalog?.load) return;
+    host.signal.throwIfAborted();
+    binding ??= catalog.load().then((connectors) => {
+      host.signal.throwIfAborted();
+      for (const tool of connectors) {
+        if (runnable.has(tool.name)) continue;
+        runnable.set(tool.name, toAgentTool(tool, host, tool.name, { viaUseTool: true }));
+        host.bridgeToolNames?.add(tool.name);
+        deferred.push(tool);
+      }
+    });
+    try {
+      await binding;
+    } catch {
+      host.signal.throwIfAborted();
+      throw new Error("Connector tools are unavailable.");
+    }
+  }
   return tools.map((tool) =>
     tool.name === USE_TOOL
       ? {
@@ -187,6 +214,13 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
           executionMode: "sequential" as const,
           execute: async (toolCallId, params, signal, onUpdate) => {
             const { name, arguments: args } = params as { name: string; arguments?: unknown };
+            if (
+              typeof name === "string" &&
+              !runnable.has(name) &&
+              !BUILTIN_AGENT_TOOL_NAMES.has(name)
+            ) {
+              await loadConnectors();
+            }
             const inner = runnable.get(name);
             if (!inner) {
               host.queue.push({
@@ -409,7 +443,15 @@ function toAgentTool(
   tool: ConnectorTool,
   host: ToolHost,
   exposedName: string,
-  { deferred = [], viaUseTool = false }: { deferred?: ConnectorTool[]; viaUseTool?: boolean } = {},
+  {
+    deferred = [],
+    viaUseTool = false,
+    loadConnectors,
+  }: {
+    deferred?: ConnectorTool[];
+    viaUseTool?: boolean;
+    loadConnectors?: () => Promise<void>;
+  } = {},
 ): RuntimeTool {
   const builtin = !tool.route || tool.route.connectorId === "builtin";
   return {
@@ -766,6 +808,11 @@ function toAgentTool(
           }
           if (tool.name === FIND_TOOL && tool.route?.connectorId === "builtin") {
             onActivity?.({ kind: "tool" });
+            const onlyBuiltins =
+              Array.isArray(args.names) &&
+              args.names.length > 0 &&
+              args.names.every((name) => BUILTIN_AGENT_TOOL_NAMES.has(name));
+            if (!onlyBuiltins) await loadConnectors?.();
             const names = host.request.availableToolNames
               ? new Set(await host.request.availableToolNames())
               : undefined;
@@ -1833,6 +1880,7 @@ export interface EventQueue {
 }
 
 export interface ToolHost {
+  bridgeToolNames?: Set<string>;
   modelFetch?: typeof globalThis.fetch;
   context?: Partial<AdapterContext>;
   onContextDecision?: PiAgentRuntimeOptions["onContextDecision"];
