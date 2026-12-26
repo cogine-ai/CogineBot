@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
 const state = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const state = vi.hoisted(() => ({
   scope: vi.fn(),
   rpc: vi.fn(),
   alert: vi.fn(),
+  link: vi.fn(),
   open: vi.fn(),
   listeners: new Set<() => void>(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => true },
@@ -24,6 +26,8 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
   useRouter: () => state.router,
 }));
+vi.mock("../components/native-segmented-control", () => ({ NativeSegmentedControl: () => null }));
+vi.mock("./settings-sheet", () => ({ closeSettingsSheet: vi.fn() }));
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: state.open }));
 vi.mock("./integrations-cache", () => ({
   integrationsCacheScope: state.scope,
@@ -141,6 +145,7 @@ vi.mock("react-native", () => {
   return {
     Platform: { OS: "ios" },
     Alert: { alert: state.alert },
+    Linking: { openURL: state.link },
     ActivityIndicator: () => <span role="progressbar" />,
     RefreshControl: () => null,
     Text: view,
@@ -250,6 +255,152 @@ async function type(label: string, value: string) {
 function calls(path: string) {
   return state.rpc.mock.calls.filter(([procedure]) => procedure === path);
 }
+it("opens native server setup from Direct MCP without leaving the app", async () => {
+  state.rpc.mockResolvedValueOnce({
+    canConfigure: true,
+    providers: [],
+    webUrl: "https://example.test/setup",
+  });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).not.toContain("Finish MCP authorization");
+  await press("Add MCP server");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { mode: "add" },
+  });
+  await press("MCP servers");
+  expect(state.router.push).toHaveBeenCalledWith("/(settings)/mcp");
+  expect(state.link).not.toHaveBeenCalled();
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+function directoryResponse(...urls: string[]) {
+  return {
+    enabled: true,
+    results: [
+      {
+        name: "Calendar",
+        domain: "example.test",
+        pageUrl: null,
+        description: "",
+        surfaces: [
+          {
+            kind: "openapi",
+            slug: "api",
+            source: "https://calendar.example.test/openapi",
+            auth: null,
+          },
+          ...urls.map((source) => ({ kind: "mcp", slug: "remote", source, auth: null })),
+        ],
+      },
+    ],
+  };
+}
+
+async function searchForm(lookup: () => unknown) {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (path, input, options) =>
+    path === "capabilities/catalogSearch" ? lookup() : normal(path, input, options),
+  );
+  await render({ mode: "add" });
+  await press("Search public catalog");
+  await type("Search apps", " calendar ");
+  expect(calls("capabilities/catalogSearch")).toHaveLength(0);
+  await press("Search");
+}
+
+it("only sends an explicit catalog search, then prefills one reviewable HTTPS MCP server", async () => {
+  const url = "https://calendar.example.test/mcp";
+  const userInfo = new URL("https://unusable.example.test/mcp");
+  userInfo.username = "example";
+  await searchForm(() =>
+    directoryResponse(url, url, "http://plain.example.test", userInfo.href, `${url}#fragment`),
+  );
+  const [, input, opts] = calls("capabilities/catalogSearch")[0]!;
+  expect(input).toEqual({ query: "calendar", usePublicCatalog: true });
+  expect(opts.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(node.textContent).toContain("calendar.example.test");
+  expect(node.textContent?.split("Calendar")).toHaveLength(2);
+  await press("Calendar");
+  expect(field("Server name").value).toBe("Calendar");
+  expect(field("Server URL").value).toBe(url);
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  await press("Add server");
+  expect(calls("mcp/servers/create")[0]?.[1]).toMatchObject({
+    name: "Calendar",
+    endpoint: url,
+    transport: "streamable_http",
+    headers: {},
+  });
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("opens an existing server for the same address without exposing its query or changing it", async () => {
+  await searchForm(() => directoryResponse(row.endpoint));
+  expect(node.textContent).toContain("Added");
+  expect(node.textContent).not.toContain("hidden");
+  await press("Calendar");
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+});
+
+it.each(["space", "query"] as const)(
+  "keeps a different %s from matching an existing address",
+  async (change) => {
+    const source = "https://example.test/mcp";
+    if (change === "space") server = { ...server, spaceId: "space-other", endpoint: source };
+    await searchForm(() => directoryResponse(source));
+    expect(node.textContent).not.toContain("Added");
+    await press("Calendar");
+    expect(field("Server URL").value).toBe(source);
+    expect(state.router.replace).not.toHaveBeenCalled();
+  },
+);
+
+it("does not offer catalog substitutions over a manual draft or a credential", async () => {
+  await render({ mode: "add" });
+  await type("Server URL", "https://notes.example.test/mcp");
+  expect(node.textContent).not.toContain("Search public catalog");
+  await type("Server URL", "");
+  await press("Bearer token");
+  await type("Access token", "draft");
+  expect(node.textContent).not.toContain("Search public catalog");
+  expect(calls("capabilities/catalogSearch")).toHaveLength(0);
+});
+
+it.each(["query", "scope"] as const)(
+  "drops a delayed catalog reply after a %s change",
+  async (change) => {
+    let finish!: (result: ReturnType<typeof directoryResponse>) => void;
+    await searchForm(() => new Promise((resolve) => (finish = resolve)));
+    if (change === "query") await type("Search apps", "notes");
+    else await switchAccount();
+    await act(async () => finish(directoryResponse("https://calendar.example.test/mcp")));
+    expect(node.textContent).not.toContain("Calendar");
+    expect(calls("mcp/servers/create")).toHaveLength(0);
+  },
+);
+
+it("allows retry after a failed lookup and handles a catalog without remote servers", async () => {
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("diagnostic"))
+    .mockResolvedValueOnce(directoryResponse());
+  await searchForm(lookup);
+  expect(node.textContent).toContain("Could not load integrations");
+  expect(node.textContent).not.toContain("diagnostic");
+  await press("Search");
+  expect(node.textContent).toContain("No results");
+  await press("Search public catalog");
+  expect(field("Server name").value).toBe("");
+});
+
 it("opens a configured server or a native add form without showing endpoint secrets", async () => {
   await render();
   expect(node.textContent).not.toContain("hidden");

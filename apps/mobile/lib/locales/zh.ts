@@ -1425,6 +1425,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Saving…": "正在保存…",
   "Scheduled tasks": "计划任务",
   Search: "搜索",
+  "Search public catalog": "搜索公开目录",
   "Search apps": "搜索应用",
   "Search models": "搜索模型",
   "Search conversations, files, and routines": "搜索对话、文件和例行任务",

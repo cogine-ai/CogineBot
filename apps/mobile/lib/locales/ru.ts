@@ -1482,6 +1482,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Saving…": "Сохранение…",
   "Scheduled tasks": "Запланированные задачи",
   Search: "Поиск",
+  "Search public catalog": "Поиск в общедоступном каталоге",
   "Search apps": "Поиск приложений",
   "Search models": "Поиск моделей",
   "Search conversations, files, and routines": "Поиск диалогов, файлов и задач",

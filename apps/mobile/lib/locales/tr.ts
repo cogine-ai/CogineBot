@@ -1426,6 +1426,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Saving…": "Kaydediliyor…",
   "Scheduled tasks": "Zamanlanmış görevler",
   Search: "Ara",
+  "Search public catalog": "Herkese açık katalogda ara",
   "Search apps": "Uygulama ara",
   "Search models": "Model ara",
   "Search conversations, files, and routines": "Sohbet, dosya ve rutin ara",

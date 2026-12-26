@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
+import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
@@ -115,7 +116,22 @@ export default function IntegrationSetup() {
         options={choices}
         value={choice}
       />
-      {choice === "composio" || choice === "pipedream" ? (
+      {choice === "direct" ? (
+        <SettingsGroup>
+          <SettingsRow
+            title={t("Add MCP server")}
+            accessibilityRole="button"
+            chevron="right"
+            onPress={() => router.push({ pathname: "/(settings)/mcp", params: { mode: "add" } })}
+          />
+          <SettingsRow
+            title={t("MCP servers")}
+            accessibilityRole="button"
+            chevron="right"
+            onPress={() => router.push("/(settings)/mcp")}
+          />
+        </SettingsGroup>
+      ) : managed ? (
         <>
           {configured ? <Text style={styles.text}>{t("Connected")}</Text> : null}
           {state?.canConfigure ? (
@@ -168,28 +184,23 @@ export default function IntegrationSetup() {
         </>
       ) : (
         <>
-          <Text style={styles.text}>
-            {choice === "executor"
-              ? t("Set up Executor on your server in the web app.")
-              : t("Finish MCP authorization in the web app.")}
-          </Text>
-          {button(
-            t("Open web app"),
-            () => {
-              const url = new URL(state.webUrl);
-              if (choice === "direct") url.searchParams.set("mode", "mcp");
-              void Linking.openURL(url.toString());
-            },
-            !state,
-          )}
+          <Text style={styles.text}>{t("Set up Executor on your server in the web app.")}</Text>
+          {button(t("Open web app"), () => void Linking.openURL(state.webUrl))}
         </>
       )}
-      <Text style={styles.text}>
-        {t(
-          "Application credentials and connection methods are managed in the web app. Account connections remain available in Apps.",
-        )}
-      </Text>
-      {button(t("Application settings on the web"), () => void Linking.openURL(state.webUrl), busy)}
+      {choice !== "direct" ? (
+        <Text style={styles.text}>
+          {t(
+            "Application credentials and connection methods are managed in the web app. Account connections remain available in Apps.",
+          )}
+        </Text>
+      ) : null}
+      <NativeActionButton
+        label={t("Application settings on the web")}
+        prominence="quiet"
+        disabled={busy}
+        onPress={() => void Linking.openURL(state.webUrl)}
+      />
       {busy ? <ActivityIndicator /> : null}
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
@@ -209,7 +220,7 @@ export default function IntegrationSetup() {
             !configured &&
             (!key.trim() || (choice === "pipedream" && (!clientId.trim() || !projectId.trim())))),
       )}
-      {button(t("Skip"), closeSettingsSheet, busy)}
+      {choice !== "direct" ? button(t("Skip"), closeSettingsSheet, busy) : null}
     </ScrollView>
   );
 }
