@@ -1025,7 +1025,8 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "holding_add",
-    description: "Add an item to your list.",
+    description:
+      'Add an item to your own list. Never notifies or wakes a teammate; to assign work, call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1038,7 +1039,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         forBotId: {
           type: "string",
-          description: "Teammate bot ID when you hold this on their behalf.",
+          description:
+            'Teammate bot ID for tracking on your own list only. Does NOT notify or wake that teammate; call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat to assign work.',
         },
         workPoolItemId: {
           type: "string",

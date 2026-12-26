@@ -39,11 +39,36 @@ const EMAIL_IN_TEXT =
   /(?:"(?:[^"\\\r\n]|\\.)*"|(?<![^\s<>()[\]\\,;:"@，；、！？])[^\s<>()[\]\\,;:"@，；、！？]+)@(?:\[[^\]\r\n]+\]|[^\s<>()[\]\\,;:"@，；、！？]+)/g;
 const DOMAIN_IN_TEXT =
   /(?<![\p{L}\p{N}\p{M}_@./\\-])(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?\.)+\p{L}[\p{L}\p{N}\p{M}-]{0,62}[\p{L}\p{N}\p{M}](?![\p{L}\p{N}\p{M}_\\-]|\.[\p{L}\p{N}])/gu;
+// Public suffixes that are also common local code, archive, or media file extensions.
+// Common web TLDs (.ai, .io, .app, .dev, .cc, etc.) are intentionally never excluded.
+const BARE_FILE_EXTENSIONS = [".md", ".sh", ".py", ".rs", ".pl", ".zip", ".mov", ".java"] as const;
+// Two-letter ccTLDs that frequently collide with dotted tool-parameter names (e.g. `next.at`).
+const AMBIGUOUS_CODE_PROPERTY_TLDS = new Set(["at", "id", "to", "in", "is", "by", "as", "do"]);
+const CODE_IDENTIFIER_BEFORE =
+  /(?:^|[^\p{L}\p{N}_])([a-z][a-z0-9]*_[a-z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9]*)(?:[\s([{,:`'"]+|'s\s+["'`]?|\s+with\s+["'`]?)$/u;
+// Never let network/fetching helper names mask an adjacent bare domain.
+const NETWORK_IDENTIFIER =
+  /(?:web|http|url|site|fetch|open|visit|browse|crawl|scrape|download|upload|curl|wget|load|read|get|post|put|patch|delete|request|send|link|navigate|search|proxy|redirect)/i;
+
+function isBareCodeProperty(
+  hostname: string,
+  before: string,
+  after: string,
+  hasUrlSyntaxAfter: boolean,
+): boolean {
+  if (hasUrlSyntaxAfter) return false;
+  const labels = hostname.split(".");
+  if (labels.length !== 2 || !AMBIGUOUS_CODE_PROPERTY_TLDS.has(labels[1]!)) return false;
+  if (/^=(?!=)/.test(after)) return true;
+  const preceding = CODE_IDENTIFIER_BEFORE.exec(before)?.[1];
+  return preceding !== undefined && !NETWORK_IDENTIFIER.test(preceding);
+}
 
 /**
  * The sites a person named in their own words: http(s) links and bare domain names on a known
  * public suffix. Neither part of an email address names a site to fetch.
- * Markdown and shell file names need an explicit HTTP(S) scheme to name a site.
+ * Common local file extensions and dotted tool-parameter names need an explicit HTTP(S) scheme
+ * or URL path/query/port syntax to name a site.
  */
 export function sitesInText(text: string): Set<string> {
   const sites = new Set<string>();
@@ -54,12 +79,22 @@ export function sitesInText(text: string): Set<string> {
   // A link grants only its own host: a domain in its path or query is not one the person named.
   // A domain-shaped email local part does not name a site either.
   const withoutLinksOrEmails = text.replace(URL_TOKEN_IN_TEXT, " ").replace(EMAIL_IN_TEXT, " ");
-  for (const [match] of withoutLinksOrEmails.matchAll(DOMAIN_IN_TEXT)) {
+  for (const matched of withoutLinksOrEmails.matchAll(DOMAIN_IN_TEXT)) {
+    const match = matched[0];
+    const matchIndex = matched.index ?? 0;
+    const before = withoutLinksOrEmails.slice(0, matchIndex);
+    const after = withoutLinksOrEmails.slice(matchIndex + match.length);
+    const hasUrlSyntaxAfter = /^(?:[/?#]|:\d)/.test(after);
     // Internationalized names are compared in the ASCII form a fetched URL's host takes.
     const hostname = httpUrl(`http://${match}`)?.hostname;
     if (!hostname) continue;
-    // These public suffixes are also common local file extensions.
-    if (hostname.endsWith(".md") || hostname.endsWith(".sh")) continue;
+    if (
+      !hasUrlSyntaxAfter &&
+      BARE_FILE_EXTENSIONS.some((extension) => hostname.endsWith(extension))
+    ) {
+      continue;
+    }
+    if (isBareCodeProperty(hostname, before, after, hasUrlSyntaxAfter)) continue;
     const parsed = parse(hostname, { allowPrivateDomains: true });
     if ((parsed.isIcann || parsed.isPrivate) && parsed.domain) sites.add(parsed.domain);
   }

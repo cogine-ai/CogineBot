@@ -124,6 +124,27 @@ type RunErrorKind =
 const COMPUTER_DIAGNOSTIC_RE =
   /^(?:The computer (?:is unavailable\.|did not start\. Try again\.|needs recovery\b|changed while its files were being saved\. Try again\.)|The computer's stop could not be confirmed\.|Computer (?:is busy\.?|cannot start new processes:|memory limit exhausted\b|storage is full\b|container could not start a new process\.|provider changed while starting\b)|Could not (?:prepare Team Computer folders\b|reach the sandbox supervisor\b)|Not enough storage to write the workspace file\.|Isolated project execution unavailable\b|sandbox (?:[a-z0-9_-]+ is not running\b|(?:provision|observation|action|file (?:listing|read|write)|screen (?:mode|release)|terminal|input|stop|destroy|health check|resource reclaim) failed:)|OCI runtime exec failed:)/i;
 
+/**
+ * Classify unrecoverable provider credit/balance exhaustion errors (such as HTTP 402
+ * `insufficient_balance_error` or `insufficient_quota`) that should stop autonomous retries.
+ */
+export function isBillingExhaustedError(error: string | null | undefined): boolean {
+  if (!error) return false;
+  const text = error.toLowerCase();
+  if (
+    text.includes("insufficient_balance_error") ||
+    text.includes("insufficient balance") ||
+    text.includes("insufficient_quota") ||
+    text.includes("exceeded your current quota") ||
+    text.includes("credit balance is too low") ||
+    text.includes("credits depleted") ||
+    text.includes("out of credits")
+  ) {
+    return true;
+  }
+  return /\b402\b/.test(text) && /(balance|credit|quota|payment|billing|insufficient)/.test(text);
+}
+
 /** Keep provider diagnostics available without exposing them in the visible summary. */
 export function normalizeRunError(
   details: string,
@@ -234,7 +255,8 @@ export function normalizeRunError(
     kind = "rate";
     summary = translate("{provider} is rate limiting requests. Try again shortly.", { provider });
   } else if (
-    /\b(?:quota|insufficient[_ ](?:quota|credits?|funds)|credit[_ ]balance)\b|(?:key|credit|spend|spending|budget|billing)[\s\S]{0,40}(?:limit|exceed|exhaust|insufficient)|(?:limit|insufficient)[\s\S]{0,30}(?:credit|spend|budget)/i.test(
+    status === 402 ||
+    /\b(?:quota|insufficient[_ ](?:quota|credits?|funds|balance)|credit[_ ]balance|credits[_ ]depleted|out[_ ]of[_ ]credits|payment[_ ]required)\b|(?:key|credit|spend|spending|budget|billing)[\s\S]{0,40}(?:limit|exceed|exhaust|insufficient)|(?:limit|insufficient)[\s\S]{0,30}(?:credit|spend|budget|balance)/i.test(
       signals,
     )
   ) {
@@ -247,7 +269,10 @@ export function normalizeRunError(
           : "none";
     kind = /\bkey\b|key_limit/i.test(signals)
       ? "key"
-      : /credit|insufficient_quota/i.test(signals)
+      : /credit|insufficient[_ ](?:quota|balance|funds)|credits[_ ]depleted|out[_ ]of[_ ]credits/i.test(
+            signals,
+          ) ||
+          (status === 402 && !/spend|spending|budget/i.test(signals))
         ? "credit"
         : "spending";
     summary = translate(RUN_ERROR_LIMIT_MESSAGES[kind][period], { provider });

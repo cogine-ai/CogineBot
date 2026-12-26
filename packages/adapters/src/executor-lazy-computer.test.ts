@@ -19,6 +19,8 @@ import { DaytonaSandboxEmulator } from "./daytona-emulator.js";
 import { ManagedSandboxEmulator } from "./e2b-emulator.js";
 import { createRunExecutor } from "./executor.js";
 import { ModelProviderRunError, TransientModelError } from "./model-output-recovery.js";
+import { routineTimerNonce } from "./routine-coalescing.js";
+import { ROUTINE_BILLING_FAILURE } from "./routine-failure-pause.js";
 
 const provisionComputer = vi.hoisted(() => vi.fn());
 
@@ -55,6 +57,7 @@ async function runRoutine(
     onRunStarted?: () => void;
     modelId?: string;
     trigger?: "user" | "bot_message" | "messaging";
+    clientNonce?: string;
     runtimeError?: Error;
     notifyOnFinish?: boolean;
     secrets?: string[];
@@ -99,6 +102,7 @@ async function runRoutine(
     status: options.resume?.checkpoint === null ? "waiting_takeover" : "queued",
     trigger: options.trigger ?? (options.resume?.pendingCard ? "user" : "routine"),
     routineId: options.resume?.pendingCard ? null : "routine-1",
+    clientNonce: options.clientNonce ?? null,
     retryOfRunId: null,
     leaseFence: options.resume ? 3 : 0,
     leaseOwner: null as string | null,
@@ -656,6 +660,27 @@ describe("run computer provisioning", () => {
       );
     },
   );
+
+  it.each([
+    new ModelProviderRunError(
+      '402: {"message":"Insufficient Balance (request_id: 2b34912f-4c22-4a22-9111-000000000001)","type":"insufficient_balance_error","code":"insufficient_balance_error"}',
+      true,
+    ),
+    new TransientModelError("402 Payment Required", false),
+  ])("skips routine retry and records a stable billing cause for 402 failures", async (error) => {
+    const f = await runRoutine([], {
+      runtimeError: error,
+      clientNonce: routineTimerNonce("routine-1", "2026-12-26T00:00:00.000Z"),
+    });
+    expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        outcome: "failed",
+        routineFailureCause: ROUTINE_BILLING_FAILURE,
+      }),
+    );
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("retryRoutine", true);
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("failureNotice");
+  });
 
   describe("a failed one-off T3 check", () => {
     const outage = new TransientModelError("Provider unavailable", true);

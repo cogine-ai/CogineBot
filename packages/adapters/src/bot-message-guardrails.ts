@@ -1,4 +1,7 @@
+import { isBillingExhaustedError } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+
+export { isBillingExhaustedError };
 
 /** Maximum outbound peer dispatches from a single autonomous (non-user) run. */
 export const BOT_MESSAGE_MAX_PER_AUTONOMOUS_RUN = 2;
@@ -31,28 +34,6 @@ const AUTONOMOUS_BOT_MESSAGE_TRIGGERS = new Set([
 ]);
 
 export const BILLING_PAUSE_NOTICE_MARKER = "model provider reported insufficient balance";
-
-/**
- * Classify unrecoverable provider credit/balance exhaustion errors (such as HTTP 402
- * `insufficient_balance_error` or `insufficient_quota`) that must trip the Space breaker
- * instead of retrying autonomously.
- */
-export function isBillingExhaustedError(error: string | null | undefined): boolean {
-  if (!error) return false;
-  const text = error.toLowerCase();
-  if (
-    text.includes("insufficient_balance_error") ||
-    text.includes("insufficient balance") ||
-    text.includes("insufficient_quota") ||
-    text.includes("exceeded your current quota") ||
-    text.includes("credit balance is too low") ||
-    text.includes("credits depleted") ||
-    text.includes("out of credits")
-  ) {
-    return true;
-  }
-  return /\b402\b/.test(text) && /(balance|credit|quota|payment|billing|insufficient)/.test(text);
-}
 
 export function isAutonomousBotMessageTrigger(trigger: string | null | undefined): boolean {
   return Boolean(trigger && AUTONOMOUS_BOT_MESSAGE_TRIGGERS.has(trigger));
