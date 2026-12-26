@@ -6470,12 +6470,10 @@ msgstr "ChatGPT-Konten konnten nicht geladen werden"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Lokal getrennt. Der entfernte Widerruf wurde nicht bestätigt; trenne die App in den ChatGPT-Einstellungen."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Das Nutzungslimit deines ChatGPT-Abos wurde erreicht. Prüfe deine Nutzungseinstellungen."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "Die Nutzung des ChatGPT-Abos ist nicht verfügbar. Prüfe deine Nutzungseinstellungen oder verbinde ChatGPT erneut."

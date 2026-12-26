@@ -1,161 +1,74 @@
-import { i18n } from "@lingui/core";
+import { t } from "@lingui/core/macro";
 import type { RunErrorTranslator } from "@rakazo/core";
 
-/** Static descriptors keep shared run-error messages in Lingui extraction. */
+/** Static macro descriptors keep shared run-error messages aligned with compiled Lingui catalogs. */
 export const translateRunError: RunErrorTranslator = (message, values) => {
+  const provider = String(values?.provider ?? "");
+  const summary = String(values?.summary ?? "");
+  const date = String(values?.date ?? "");
   switch (message) {
     case "The computer is unavailable.":
-      return i18n._({
-        id: "The computer is unavailable.",
-        message: "The computer is unavailable.",
-      });
+      return t`The computer is unavailable.`;
+    case "The model hit its output limit before finishing its reply.":
+      return t`The model hit its output limit before finishing its reply.`;
+    case "The model hit its output limit before writing a response.":
+      return t`The model hit its output limit before writing a response.`;
+    case "The connection to the model failed after repeated attempts. Try again.":
+      return t`The connection to the model failed after repeated attempts. Try again.`;
     case "This model's context window is too small. Choose another model.":
-      return i18n._({
-        id: "This model's context window is too small. Choose another model.",
-        message: "This model's context window is too small. Choose another model.",
-        values,
-      });
+      return t`This model's context window is too small. Choose another model.`;
     case "This server's tool result does not fit the model. Choose another model.":
-      return i18n._({
-        id: "This server's tool result does not fit the model. Choose another model.",
-        message: "This server's tool result does not fit the model. Choose another model.",
-        values,
-      });
+      return t`This server's tool result does not fit the model. Choose another model.`;
     case "Add your own API key to continue.":
-      return i18n._({
-        id: "Add your own API key to continue.",
-        message: "Add your own API key to continue.",
-        values,
-      });
+      return t`Add your own API key to continue.`;
     case "Your ChatGPT plan usage limit was reached. Review your usage settings.":
-      return i18n._({
-        id: "Your ChatGPT plan usage limit was reached. Review your usage settings.",
-        message: "Your ChatGPT plan usage limit was reached. Review your usage settings.",
-        values,
-      });
+      return t`Your ChatGPT plan usage limit was reached. Review your usage settings.`;
     case "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT.":
-      return i18n._({
-        id: "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT.",
-        message:
-          "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT.",
-        values,
-      });
+      return t`ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT.`;
     case "Your OpenRouter":
-      return i18n._({ id: "Your OpenRouter", message: "Your OpenRouter", values });
+      return t`Your OpenRouter`;
     case "Your OpenAI":
-      return i18n._({ id: "Your OpenAI", message: "Your OpenAI", values });
+      return t`Your OpenAI`;
     case "Your Anthropic":
-      return i18n._({ id: "Your Anthropic", message: "Your Anthropic", values });
+      return t`Your Anthropic`;
     case "Your model provider":
-      return i18n._({ id: "Your model provider", message: "Your model provider", values });
+      return t`Your model provider`;
     case "The model provider returned an error.":
-      return i18n._({
-        id: "The model provider returned an error.",
-        message: "The model provider returned an error.",
-        values,
-      });
+      return t`The model provider returned an error.`;
     case "{provider} is rate limiting requests. Try again shortly.":
-      return i18n._({
-        id: "{provider} is rate limiting requests. Try again shortly.",
-        message: "{provider} is rate limiting requests. Try again shortly.",
-        values,
-      });
+      return t`${provider} is rate limiting requests. Try again shortly.`;
     case "{summary} Resets {date}.":
-      return i18n._({
-        id: "{summary} Resets {date}.",
-        message: "{summary} Resets {date}.",
-        values,
-      });
+      return t`${summary} Resets ${date}.`;
     case "{provider} rejected the API key. Check your connection settings.":
-      return i18n._({
-        id: "{provider} rejected the API key. Check your connection settings.",
-        message: "{provider} rejected the API key. Check your connection settings.",
-        values,
-      });
+      return t`${provider} rejected the API key. Check your connection settings.`;
     case "{provider} could not find the requested model.":
-      return i18n._({
-        id: "{provider} could not find the requested model.",
-        message: "{provider} could not find the requested model.",
-        values,
-      });
+      return t`${provider} could not find the requested model.`;
     case "{provider} took too long to respond. Try again.":
-      return i18n._({
-        id: "{provider} took too long to respond. Try again.",
-        message: "{provider} took too long to respond. Try again.",
-        values,
-      });
+      return t`${provider} took too long to respond. Try again.`;
     case "{provider} key hit its limit.":
-      return i18n._({
-        id: "{provider} key hit its limit.",
-        message: "{provider} key hit its limit.",
-        values,
-      });
+      return t`${provider} key hit its limit.`;
     case "{provider} key hit its daily limit.":
-      return i18n._({
-        id: "{provider} key hit its daily limit.",
-        message: "{provider} key hit its daily limit.",
-        values,
-      });
+      return t`${provider} key hit its daily limit.`;
     case "{provider} key hit its weekly limit.":
-      return i18n._({
-        id: "{provider} key hit its weekly limit.",
-        message: "{provider} key hit its weekly limit.",
-        values,
-      });
+      return t`${provider} key hit its weekly limit.`;
     case "{provider} key hit its monthly limit.":
-      return i18n._({
-        id: "{provider} key hit its monthly limit.",
-        message: "{provider} key hit its monthly limit.",
-        values,
-      });
+      return t`${provider} key hit its monthly limit.`;
     case "{provider} reached its credit limit.":
-      return i18n._({
-        id: "{provider} reached its credit limit.",
-        message: "{provider} reached its credit limit.",
-        values,
-      });
+      return t`${provider} reached its credit limit.`;
     case "{provider} reached its daily credit limit.":
-      return i18n._({
-        id: "{provider} reached its daily credit limit.",
-        message: "{provider} reached its daily credit limit.",
-        values,
-      });
+      return t`${provider} reached its daily credit limit.`;
     case "{provider} reached its weekly credit limit.":
-      return i18n._({
-        id: "{provider} reached its weekly credit limit.",
-        message: "{provider} reached its weekly credit limit.",
-        values,
-      });
+      return t`${provider} reached its weekly credit limit.`;
     case "{provider} reached its monthly credit limit.":
-      return i18n._({
-        id: "{provider} reached its monthly credit limit.",
-        message: "{provider} reached its monthly credit limit.",
-        values,
-      });
+      return t`${provider} reached its monthly credit limit.`;
     case "{provider} reached its spending limit.":
-      return i18n._({
-        id: "{provider} reached its spending limit.",
-        message: "{provider} reached its spending limit.",
-        values,
-      });
+      return t`${provider} reached its spending limit.`;
     case "{provider} reached its daily spending limit.":
-      return i18n._({
-        id: "{provider} reached its daily spending limit.",
-        message: "{provider} reached its daily spending limit.",
-        values,
-      });
+      return t`${provider} reached its daily spending limit.`;
     case "{provider} reached its weekly spending limit.":
-      return i18n._({
-        id: "{provider} reached its weekly spending limit.",
-        message: "{provider} reached its weekly spending limit.",
-        values,
-      });
+      return t`${provider} reached its weekly spending limit.`;
     case "{provider} reached its monthly spending limit.":
-      return i18n._({
-        id: "{provider} reached its monthly spending limit.",
-        message: "{provider} reached its monthly spending limit.",
-        values,
-      });
+      return t`${provider} reached its monthly spending limit.`;
     default:
       return message;
   }

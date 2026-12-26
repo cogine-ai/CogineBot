@@ -39,15 +39,21 @@ test("screen connection failures stay visible and can be retried", async ({ page
   );
 
   await page.getByTitle("Agent computer").click();
+  const sidePanel = page.getByTestId("side-panel");
   const preview = page.getByTestId("computer-preview");
   await expect(preview.getByRole("alert")).toContainText("temporarily busy");
   await expect(preview.getByTestId("computer-preview-open")).toHaveCount(0);
+  await expect(sidePanel.getByTestId("computer-more-button")).toBeVisible();
+  await sidePanel.getByTestId("computer-more-button").click();
+  await expect(page.getByTestId("computer-more-menu")).toBeVisible();
   await captureScreenshot(page, testInfo, "computer-screen-connection-error");
+  await page.keyboard.press("Escape");
 
   failScreen = false;
   await preview.getByRole("button", { name: "Retry screen" }).click();
   await expect(preview.locator("iframe")).toHaveAttribute("src", screenUrl);
   await expect(preview.getByRole("alert")).toHaveCount(0);
+  await expect(sidePanel.getByTestId("computer-more-button")).toHaveCount(0);
 
   failScreen = true;
   await preview.hover();

@@ -529,6 +529,12 @@ import {
   connectorBatchWriteActions,
   uniquifyInstalledToolName,
 } from "./lazy-tool-catalog.js";
+import {
+  attachComputerPressureNotice,
+  executeManageComputerTool,
+  formatRecoverableComputerToolError,
+  isRecoverableComputerResourceError,
+} from "./manage-computer.js";
 import { mcpToolName } from "./mcp-connector.js";
 import {
   buildMcpCredentialBlob,
@@ -3820,8 +3826,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           context.signal.throwIfAborted();
         };
-        const runComputer = lazyRunComputer(
-          async () => {
+        const ensureRunComputerExecutionLease = async () => {
+          await requireCurrentComputerRun();
+          if (!computerLease) {
             const claim = {
               computerId: storedComputer.id,
               runId,
@@ -3829,21 +3836,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
               workerId,
               runFence: fence,
             };
+            computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
+            if (!computerLease && computerMode === "dedicated") {
+              computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
+            }
+            context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
+          }
+        };
+        let runComputerRecoveries = 0;
+        const runComputer = lazyRunComputer(
+          async () => {
             // A concurrent tool receipt can briefly lock the Run, and other Bots may be
             // bringing up the same Team Computer. Retry before running or copying anything.
             const retryDelays = [20, 40, 80, 160, 320, 640];
             let computer: ComputerRef;
             for (let attempt = 0; ; attempt += 1) {
-              await requireCurrentComputerRun();
               const startedAt = Date.now();
               try {
-                if (!computerLease) {
-                  computerLease = await acquireComputerExecutionLease(deps.prisma, claim);
-                  if (!computerLease && computerMode === "dedicated") {
-                    computerLease = await acquireDedicatedScreenLeaseFence(deps.prisma, claim);
-                  }
-                  context.screenLeaseId = screenLeaseIdForRun(computerLease, runId, fence);
-                }
+                await ensureRunComputerExecutionLease();
                 computer = await provisionComputer(deps, storedComputer.id, context, "bot");
                 break;
               } catch (error) {
@@ -3877,7 +3887,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return computer;
           },
           (error) => {
-            if (!(error instanceof ComputerBusyError)) runAbortController?.abort();
+            if (
+              !(error instanceof ComputerBusyError) &&
+              !isRecoverableComputerResourceError(error)
+            ) {
+              runAbortController?.abort();
+            }
           },
         );
         const workspaceCheckpoint = createRunWorkspaceCheckpoint(async () => {
@@ -4002,6 +4017,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             "computer_act",
             "computer_observe",
             "launch_app",
+            "manage_computer",
             "open_path",
             "shell",
             "browser_snapshot",
@@ -8776,11 +8792,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   -COMPUTER_COMMAND_OUTPUT_MAX_CHARS,
                 ),
               });
+              const pressureWarning = deps.sandbox.consumePressureWarning?.(computer, context);
+              const shellResult = attachComputerPressureNotice(redacted, pressureWarning);
               const terminalExitCode = verifiedExit?.code;
-              if (terminalExitCode === undefined) return finish(redacted);
-              const returned = await finish(redacted, terminalExitCode === 0 ? "result" : "error");
-              if (terminalExitCode === 0 && returned === redacted)
-                observedShellResults.add(redacted);
+              if (terminalExitCode === undefined) return finish(shellResult);
+              const returned = await finish(
+                shellResult,
+                terminalExitCode === 0 ? "result" : "error",
+              );
+              if (terminalExitCode === 0 && returned === shellResult)
+                observedShellResults.add(shellResult);
               return returned;
             } catch (error) {
               const terminalExitCode = verifiedExit?.code;
@@ -8885,6 +8906,44 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 throw error;
               }
             }, finish);
+          }
+          if (name === "manage_computer") {
+            const outcome = await executeManageComputerTool(
+              deps,
+              {
+                computerId: storedComputer.id,
+                computerMode,
+                botId: bot.id,
+                runId,
+                heldForTakeover,
+                context,
+                ensureExecutionLease: ensureRunComputerExecutionLease,
+                getRecoverCount: async () => {
+                  if (runComputerRecoveries > 0) return runComputerRecoveries;
+                  const persisted = await deps.prisma.externalEffect
+                    .findFirst({
+                      where: {
+                        runId,
+                        kind: "manage_computer",
+                        status: "completed",
+                        result: { path: ["recovered"], equals: true },
+                      },
+                      select: { id: true },
+                    })
+                    .catch(() => null);
+                  if (persisted) runComputerRecoveries = 1;
+                  return runComputerRecoveries;
+                },
+                recordRecovered: (nextRef) => {
+                  runComputerRecoveries += 1;
+                  runComputer.invalidate();
+                  screenRelease = { computer: nextRef, context };
+                  scheduleComputerSleep(deps.jobs, storedComputer.id);
+                },
+              },
+              args,
+            );
+            return finish(outcome, outcome.ok === false ? "error" : "result");
           }
           if (name === "remember") {
             const path = memoryCorrection?.path ?? (String(args.path ?? "").trim() || "MEMORY.md");
@@ -9241,6 +9300,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 if (
                   context.signal.aborted ||
                   isComputerScreenUnavailable(error) ||
+                  isRecoverableComputerResourceError(error) ||
                   error instanceof RunHistoryWriteError
                 ) {
                   throw error;
@@ -9358,7 +9418,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 await showNarrationStatus(fillOutcome ?? "No login fields were filled.").catch(
                   () => undefined,
                 );
-              return browserResultForModel(result);
+              const pressureWarning = deps.sandbox.consumePressureWarning?.(computer, context);
+              return browserResultForModel(attachComputerPressureNotice(result, pressureWarning));
             }, finish);
           }
 
@@ -11921,6 +11982,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return res;
           } catch (error) {
             toolStatus = "error";
+            if (openedModelStream && isRecoverableComputerResourceError(error)) {
+              if (typeof error === "object" && error !== null && runComputer.failedWith(error)) {
+                runComputer.resetRecoverableStart(error);
+              }
+              const recoverable = await formatRecoverableComputerToolError({
+                error,
+                prisma: deps.prisma,
+                sandbox: deps.sandbox,
+                computerId: storedComputer.id,
+                computerMode,
+                botId: bot.id,
+                runId,
+                context,
+              });
+              const safeResult = {
+                ...recoverable,
+                error: redactSecrets(recoverable.error, runSecrets),
+              };
+              return finishFailure ? await finishFailure(safeResult, "error") : safeResult;
+            }
             if (
               openedModelStream &&
               error instanceof ComputerBusyError &&
@@ -13702,7 +13783,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? 0
           : await whileDatabaseDown(() => setupFailureStreak(deps.prisma, runId));
         if (!retryForever && priorFailures >= RUN_SETUP_FAILURE_LIMIT - 1) {
-          await settleRunFailure(setupMessage);
+          await settleRunFailure(
+            providerOutage || isRecoverableComputerResourceError(setupError)
+              ? `${COMPUTER_UNAVAILABLE_ERROR}\n${setupMessage}`
+              : setupMessage,
+          );
           return;
         }
         const retryAt = new Date(

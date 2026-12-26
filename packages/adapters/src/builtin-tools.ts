@@ -453,6 +453,30 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "manage_computer",
+    description:
+      'Out-of-band computer health check and resource recovery. Works even when shell or browser tools cannot start new processes. Actions: "inspect" reads thread, memory, disk, own screen/tab counts, and active teammate counts; "reclaim_own" safely reclaims only this bot\'s own resources with zero impact on teammates (scope "own_screen" stops this bot\'s browser/screen processes and clears saved tab restore state while keeping login cookies; scope "extra_tabs" closes background browser tabs while keeping the front tab open); "recover_computer" recreates the computer container while preserving workspace files (refused when any teammate run or user takeover is active, and limited to once per run).',
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["inspect", "reclaim_own", "recover_computer"],
+          description:
+            "inspect (read-only health), reclaim_own (zero-collateral cleanup of this bot's tabs or screen), or recover_computer (container recreate when teammates are idle, max once per run).",
+        },
+        scope: {
+          type: "string",
+          enum: ["own_screen", "extra_tabs"],
+          description:
+            'Optional scope for reclaim_own: "own_screen" (default, stops own browser/screen processes and clears tab session restore while keeping cookies) or "extra_tabs" (closes background tabs via CDP while keeping the front tab).',
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "request_takeover",
     description:
       "Ask the user to take over the computer screen for passwords, 2FA, CAPTCHA, payment, passkeys, or other protected input. Never ask the user to paste protected values in chat.",
