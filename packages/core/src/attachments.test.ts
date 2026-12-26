@@ -12,6 +12,24 @@ import {
 } from "./attachments.js";
 
 describe("attachment helpers", () => {
+  it("recognizes table extensions from browser and native file pickers without relabeling other formats", () => {
+    expect(inferAttachmentMimeType("report.TSV", "text/plain")).toBe("text/tab-separated-values");
+    expect(inferAttachmentMimeType("report.tsv", "application/octet-stream")).toBe(
+      "text/tab-separated-values",
+    );
+    expect(inferAttachmentMimeType("report.csv", "text/plain")).toBe("text/csv");
+    expect(inferAttachmentMimeType("report.csv", "application/vnd.ms-excel")).toBe("text/csv");
+    expect(inferAttachmentMimeType("report.xls", "application/vnd.ms-excel")).toBe(
+      "application/vnd.ms-excel",
+    );
+    expect(inferAttachmentMimeType("report.tsv", "application/pdf")).toBe("application/pdf");
+    expect(inferAttachmentMimeType("report", "text/tab-separated-values")).toBe(
+      "text/tab-separated-values",
+    );
+    expect(attachmentExtensionForMimeType("text/tab-separated-values")).toBe(".tsv");
+    expect(() => validateAttachmentMimeType("text/tab-separated-values")).not.toThrow();
+  });
+
   it("accepts ZIP but rejects unsupported mime types and empty payloads", () => {
     expect(() => validateAttachmentMimeType("application/zip")).not.toThrow();
     expect(() => validateAttachmentMimeType("application/octet-stream")).toThrow(

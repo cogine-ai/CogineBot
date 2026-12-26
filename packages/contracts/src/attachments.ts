@@ -19,6 +19,7 @@ export const ATTACHMENT_FILE_MIME_TYPES = [
   "text/plain",
   "text/markdown",
   "text/csv",
+  "text/tab-separated-values",
   "text/html",
   "application/json",
   "application/zip",

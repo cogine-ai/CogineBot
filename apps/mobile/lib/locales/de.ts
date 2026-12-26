@@ -351,6 +351,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Running a command": "Befehl wird ausgeführt",
   "Searching the web": "Websuche läuft",
   "Send not confirmed. Try again.": "Senden nicht bestätigt. Versuche es erneut.",
+  "No complete rows to preview.": "Keine vollständigen Zeilen für die Vorschau.",
+  "Empty table": "Leere Tabelle",
+  "Partial preview": "Teilvorschau",
   "Using a tool": "Werkzeug wird verwendet",
   "Using the computer": "Computer wird verwendet",
   "Waiting for the model": "Warten auf die Antwort des Modells",
@@ -1582,7 +1585,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Update failed": "Aktualisierung fehlgeschlagen",
   "Updating Team Computer": "Team-Computer wird aktualisiert",
   "Updating {name}’s Computer": "Computer von {name} wird aktualisiert",
-  // components/markdown-artifact-preview.tsx
+  // components/text-artifact-preview.tsx
   "Close preview": "Vorschau schließen",
   "Could not load this file.": "Datei konnte nicht geladen werden.",
   "Could not share file": "Datei konnte nicht geteilt werden",
