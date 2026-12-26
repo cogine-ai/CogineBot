@@ -1,7 +1,14 @@
 import { MenuView } from "@expo/ui/community/menu";
 import type { RemovedBotSection, RunActivityRow, SpaceBot, SpaceGroup } from "@rakazo/contracts";
 import type { LoadFailureKind } from "@rakazo/core";
-import { ACTIVE_RUN_STATUSES, loadFailureKind, USAGE_COMMAND } from "@rakazo/core";
+import {
+  ACTIVE_RUN_STATUSES,
+  activityFiltersActive,
+  emptyActivityFilters,
+  filterActivityRuns,
+  loadFailureKind,
+  USAGE_COMMAND,
+} from "@rakazo/core";
 import { botColors } from "@rakazo/ui-tokens";
 import { Redirect, useFocusEffect, useNavigation, useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -27,6 +34,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ActivityFilters } from "../components/activity-filters";
 import { BotAvatar } from "../components/bot-avatar";
 import { GroupAvatar } from "../components/group-avatar";
 import { HomeErrorState } from "../components/home-error-state";
@@ -188,10 +196,11 @@ function Home() {
   // A repeat selection or a failed switch can invalidate reads without changing the Space ID.
   const workbenchScope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
   const [activityMode, setActivityMode] = useState(false);
-  const [activity, setActivity] = useState<{ active: RunActivityRow[]; recent: RunActivityRow[] }>({
-    active: [],
-    recent: [],
-  });
+  const [activity, setActivity] = useState<{
+    scope: string;
+    active: RunActivityRow[];
+    recent: RunActivityRow[];
+  } | null>(null);
   const activityRequestId = useRef(0);
   const inboxRequestId = useRef(0);
   const mounted = useRef(true);
@@ -518,14 +527,15 @@ function Home() {
     if (spaceActionRef.current.busy || spaceActionRef.current.recoveryId) return;
     if (!hasSession || !activityMode) {
       activityRequestId.current += 1;
-      setActivity({ active: [], recent: [] });
+      setActivity(null);
       return;
     }
     const requestId = ++activityRequestId.current;
+    const scope = mobileScopeKey();
     try {
       const next = await fetchSpaceActivity();
       if (requestId !== activityRequestId.current) return;
-      setActivity(next);
+      if (scope === mobileScopeKey()) setActivity({ ...next, scope });
     } catch {
       // Keep the last good snapshot on transient RPC failures; only drop stale responses.
       if (requestId !== activityRequestId.current) return;
@@ -551,7 +561,7 @@ function Home() {
         activityRequestId.current += 1;
         if (timer !== undefined) clearTimeout(timer);
       };
-    }, [activityMode, hasSession, loadActivity]),
+    }, [activityMode, hasSession, loadActivity, workbenchScope]),
   );
 
   const listData = useMemo((): InboxItem[] => {
@@ -596,7 +606,7 @@ function Home() {
       setSpaceBusy(true);
       inboxRequestId.current += 1;
       activityRequestId.current += 1;
-      setActivity({ active: [], recent: [] });
+      setActivity(null);
       try {
         const refresh = async () => {
           spaceActionRef.current.recoveryId = null;
@@ -637,7 +647,7 @@ function Home() {
       try {
         const recoveryId = await removeInboxSpace(space.id, async () => {
           spaceActionRef.current.busy = false;
-          setActivity({ active: [], recent: [] });
+          setActivity(null);
           await refreshBots();
           await loadActivity();
         });
@@ -1451,8 +1461,10 @@ function Home() {
             selectedSpaceId() === me.spaceId ? (
               <WorkbenchEntry key={workbenchScope} refreshing={refreshing} disabled={spaceBusy} />
             ) : null}
-            {activityMode && (activity.active.length > 0 || activity.recent.length > 0) ? (
-              <ActivitySection activity={activity} bots={bots} />
+            {activityMode &&
+            activity?.scope === workbenchScope &&
+            (activity.active.length > 0 || activity.recent.length > 0) ? (
+              <ActivitySection key={`activity:${activity.scope}`} activity={activity} bots={bots} />
             ) : null}
           </>
         }
@@ -1595,6 +1607,16 @@ function ActivitySection({
   const styles = useThemedStyles(createHomeStyles);
   const { t } = useI18n();
   const router = useRouter();
+  const [filters, setFilters] = useState(emptyActivityFilters);
+  const active = useMemo(
+    () => filterActivityRuns(activity.active, filters),
+    [activity.active, filters],
+  );
+  const recent = useMemo(
+    () => filterActivityRuns(activity.recent, filters),
+    [activity.recent, filters],
+  );
+  const count = active.length + recent.length;
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
   const openRun = (run: RunActivityRow) => {
     if (run.groupId) {
@@ -1609,10 +1631,16 @@ function ActivitySection({
 
   return (
     <View style={styles.activitySection}>
-      {activity.active.length > 0 ? (
+      <ActivityFilters filters={filters} onChange={setFilters} count={count} />
+      {count === 0 && activityFiltersActive(filters) ? (
+        <Text accessibilityLiveRegion="polite" style={styles.empty}>
+          {t("No results")}
+        </Text>
+      ) : null}
+      {active.length > 0 ? (
         <>
           <Text style={styles.sectionHeading}>{t("Now")}</Text>
-          {activity.active.map((run) => (
+          {active.map((run) => (
             <ActivityRow
               key={run.runId}
               run={run}
@@ -1622,12 +1650,12 @@ function ActivitySection({
           ))}
         </>
       ) : null}
-      {activity.recent.length > 0 ? (
+      {recent.length > 0 ? (
         <>
-          <Text style={[styles.sectionHeading, activity.active.length > 0 && styles.activityGap]}>
+          <Text style={[styles.sectionHeading, active.length > 0 && styles.activityGap]}>
             {t("Recent")}
           </Text>
-          {activity.recent.map((run) => (
+          {recent.map((run) => (
             <ActivityRow
               key={run.runId}
               run={run}

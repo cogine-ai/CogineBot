@@ -6,7 +6,7 @@ import {
   emptyActivityFilters,
   filterActivityRuns,
   runMatchesActivityFilters,
-} from "./activity-list-filters";
+} from "./activity-list-filters.js";
 
 function row(overrides: Partial<RunActivityRow> = {}): RunActivityRow {
   return {
@@ -58,6 +58,21 @@ describe("filterActivityRuns", () => {
     };
     expect(filterActivityRuns(runs, filters)).toHaveLength(1);
     expect(runMatchesActivityFilters(runs[1]!, filters)).toBe(true);
+  });
+
+  it("includes both local day boundaries and excludes the next midnight", () => {
+    const filters = {
+      ...emptyActivityFilters(),
+      dateRange: { from: "2026-03-08", to: "2026-03-08" },
+    };
+    const times = [
+      new Date(2026, 2, 7, 23, 59, 59, 999),
+      new Date(2026, 2, 8, 0, 0),
+      new Date(2026, 2, 8, 23, 59, 59, 999),
+      new Date(2026, 2, 9, 0, 0),
+    ];
+    const runs = times.map((date) => row({ updatedAt: date.toISOString() }));
+    expect(filterActivityRuns(runs, filters)).toEqual(runs.slice(1, 3));
   });
 
   it("keeps a search match when the timestamp is unreadable and no date is set", () => {
