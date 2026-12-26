@@ -58,6 +58,7 @@ import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
   paused,
+  preserveFollowingOnPause = false,
   readOnly,
   loading,
   botName,
@@ -114,6 +115,7 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  preserveFollowingOnPause?: boolean;
   onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   loading: boolean;
@@ -426,7 +428,7 @@ export const Transcript = memo(function Transcript({
 
   useLayoutEffect(() => {
     if (paused) {
-      following.current = false;
+      if (!preserveFollowingOnPause) following.current = false;
       return;
     }
     // The receipt and the visible message can arrive in either order.
@@ -444,6 +446,7 @@ export const Transcript = memo(function Transcript({
     messages,
     workingStatus?.label,
     snapToEnd,
+    preserveFollowingOnPause,
     paused,
     sentMessageSeq,
     onSentMessageScrolled,

@@ -5930,6 +5930,14 @@ msgid "Waiting…"
 msgstr "Waiting…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "Show chat"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "Hide chat"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "Watching"
 

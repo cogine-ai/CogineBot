@@ -5,6 +5,7 @@ import type { DesktopWorkspaceLayout } from "../lib/desktop-workspace-layout";
 
 export function ResizableSidePanel({
   open,
+  covered = false,
   panel,
   animateWidth = true,
   fullPage = false,
@@ -13,6 +14,7 @@ export function ResizableSidePanel({
   children,
 }: {
   open: boolean;
+  covered?: boolean;
   panel: string;
   animateWidth?: boolean;
   fullPage?: boolean;
@@ -34,6 +36,7 @@ export function ResizableSidePanel({
   return (
     <aside
       data-testid="side-panel"
+      inert={covered}
       data-panel={panel}
       data-panel-overlay={layout.panelOverlay ? "true" : "false"}
       style={{ "--panel-width": `${width}px` } as CSSProperties}
