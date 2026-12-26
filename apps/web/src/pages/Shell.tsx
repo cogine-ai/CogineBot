@@ -214,7 +214,7 @@ import {
 } from "../lib/computer-screen";
 import { publishComputerCommand } from "../lib/computer-workspace";
 import { conversationMessages } from "../lib/conversation-messages";
-import { desktopBridge } from "../lib/desktop";
+import { desktopBridge, windowChromeKind } from "../lib/desktop";
 import {
   calculateDesktopWorkspaceLayout,
   useDesktopWorkspaceLayout,
@@ -5290,6 +5290,7 @@ export function ShellPage() {
   }, []);
 
   function openChatSettings(target: { botId: string } | { groupId: string }) {
+    revealChatPanel();
     const isBot = "botId" in target;
     const id = isBot ? target.botId : target.groupId;
     const destKey =
@@ -6066,6 +6067,7 @@ export function ShellPage() {
 
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const desktop = desktopBridge();
+  const reserveWindowButtons = windowChromeKind(desktop) === "darwin";
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
   const groupMembers = activeSnapshot?.members ?? activeGroup?.members ?? [];
@@ -7361,6 +7363,7 @@ export function ShellPage() {
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
               inNewChat && "h-auto min-h-14 items-start py-3",
               besideComputer && "border-b border-sidebar-border",
+              besideComputer && reserveWindowButtons && "md:ps-24",
             )}
           >
             {inNewChat ? (
@@ -7393,7 +7396,6 @@ export function ShellPage() {
             ) : (
               <>
                 <div className="flex min-w-0 items-center gap-2">
-                  {besideComputer && desktop ? <WindowChrome /> : null}
                   <div className="app-no-drag flex min-w-0 items-center gap-3">
                     <button
                       type="button"
@@ -7675,6 +7677,7 @@ export function ShellPage() {
               key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
               scrollRef={messageScroll}
               paused={peerFullPage || (computerOpen && !besideComputer)}
+              preserveFollowingOnPause={computerOpen && !peerFullPage}
               onScrollIntent={
                 (peerConversation || selectedHelper) && !peerFullPage
                   ? invalidatePeerReadingPosition
@@ -9267,10 +9270,12 @@ export function ShellPage() {
           >
             <div
               data-testid="computer-chrome"
-              className="flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5"
+              className={cn(
+                "flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5",
+                !besideComputer && reserveWindowButtons && "ps-24",
+              )}
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
-                {desktop && !besideComputer ? <WindowChrome /> : null}
                 {canShowComputerChat ? (
                   <Button
                     type="button"

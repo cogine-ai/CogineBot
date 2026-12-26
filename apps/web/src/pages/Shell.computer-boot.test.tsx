@@ -1706,6 +1706,58 @@ it("keeps one direct chat and one computer mounted when toggling the split view"
   expect(boundary.call.mock.calls.filter(([path]) => path === "computer.takeover")).toHaveLength(0);
 });
 
+it.each([true, false])(
+  "restores the reader's following state when the computer uncovers chat (following=%s)",
+  async (following) => {
+    await render();
+    const transcript = container.querySelector<HTMLElement>('[data-testid="transcript"]')!;
+    if (!following)
+      await act(async () => {
+        transcript.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -10 }));
+      });
+    await openPanelAndStartComputer();
+    currentComputer = status("chief", "running");
+    await act(async () => firstBoot.resolve(currentComputer));
+    const scroll = vi.fn();
+    transcript.scrollTo = scroll;
+    await click(button("Show chat"));
+    expect(scroll.mock.calls.length > 0).toBe(following);
+    await click(button("Hide chat"));
+    scroll.mockClear();
+    await click(button("Close computer"));
+    expect(scroll.mock.calls.length > 0).toBe(following);
+  },
+);
+
+it("reveals the current bot settings when choosing a model for an image beside the computer", async () => {
+  await render();
+  await openPanelAndStartComputer();
+  currentComputer = status("chief", "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  await click(button("Show chat"));
+  const file = container.querySelector<HTMLInputElement>('main input[type="file"]')!;
+  Object.defineProperty(file, "files", {
+    value: [new File(["fixture"], "sample.png", { type: "image/png" })],
+  });
+  const create = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  try {
+    URL.createObjectURL = () => "blob:image-fixture";
+    URL.revokeObjectURL = () => {};
+    await act(async () => {
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button("Choose model"));
+    expect(document.querySelector('[data-testid="computer-viewport"]')).toBeNull();
+    expect(container.querySelector('[data-testid="side-panel"]')?.getAttribute("data-panel")).toBe(
+      "settings",
+    );
+  } finally {
+    URL.createObjectURL = create;
+    URL.revokeObjectURL = revoke;
+  }
+});
+
 it("does not offer a split screen in a narrow window", async () => {
   const width = window.innerWidth;
   try {
