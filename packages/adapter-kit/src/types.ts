@@ -59,6 +59,9 @@ export interface AgentModelOAuthCredential {
   refresh: string;
   expires: number;
   accountId?: string;
+  orgId?: string;
+  orgName?: string;
+  serverUrl?: string;
 }
 
 /**

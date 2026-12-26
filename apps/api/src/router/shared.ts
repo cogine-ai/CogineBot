@@ -236,6 +236,8 @@ export interface RouterDeps {
   localT3Probe?: (endpoint: string) => Promise<boolean>;
   /** Offline test seam for the optional ChatGPT plan protocol. */
   chatgptPlanFetch?: typeof fetch;
+  /** Offline test seam for OpenCode OAuth revocation on disconnect. */
+  opencodeOAuthFetch?: typeof fetch;
   /** Live Codex catalog seam; defaults to the shared per-process cache. */
   codexCatalog?: CodexLiveCatalog;
   /** The pinned models-list transport can be replaced in offline tests. */

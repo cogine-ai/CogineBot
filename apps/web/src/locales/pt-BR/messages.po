@@ -8746,3 +8746,11 @@ msgstr "A página mudou. Abra o histórico de versões novamente."
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "Não foi possível restaurar esta versão. Tente novamente."
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "Entrar com OpenCode Go"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "Entrar com OpenCode"

@@ -8802,3 +8802,11 @@ msgstr "Страница изменилась. Откройте историю �
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "Не удалось восстановить версию. Повторите попытку."
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "Войти через OpenCode Go"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "Войти через OpenCode"

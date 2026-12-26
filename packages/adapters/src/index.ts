@@ -174,6 +174,13 @@ export * from "./pi-oauth.js";
 export { oauthCredentialAccountId } from "./pi-oauth.js";
 export * from "./pi-openai-compatible-provider.js";
 export {
+  isOpenCodeOAuthProvider,
+  normalizeOpenCodeServerUrl,
+  resolveOpenCodeVerificationUri,
+  revokeOpenCodeOAuthToken,
+  withOpenCodeOAuth,
+} from "./pi-opencode-oauth.js";
+export {
   ApiKeyModelCatalog,
   isLegacyConfiguredOpenRouterModel,
   modelLiveCatalogEnabled,

@@ -8746,3 +8746,11 @@ msgstr "पेज बदल गया है। वर्शन इतिहा�
 #: src/components/pages/PageVersionHistory.tsx
 msgid "Could not restore this version. Try again."
 msgstr "यह वर्शन बहाल नहीं हो सका। फिर से कोशिश करें।"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "OpenCode Go के साथ साइन इन करें"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "OpenCode के साथ साइन इन करें"

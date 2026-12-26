@@ -612,6 +612,62 @@ it("reports local disconnect when remote ChatGPT revocation could not be confirm
   }
 });
 
+it.each([
+  { provider: "opencode-go", providerName: "OpenCode Go", buttonLabel: "Sign in with OpenCode Go" },
+  { provider: "opencode", providerName: "OpenCode Zen", buttonLabel: "Sign in with OpenCode" },
+])(
+  "offers device-code sign-in alongside API key for $provider",
+  async ({ provider, providerName, buttonLabel }) => {
+    models.list.mockResolvedValue([
+      {
+        provider,
+        providerName,
+        id: "glm-5.3",
+        label: "GLM-5.3",
+        billing: "",
+        auth: "both",
+        signIn: "device-code",
+        oauthLabel: buttonLabel,
+        authHint: `${providerName} / key`,
+        subscription: provider === "opencode-go",
+      },
+    ]);
+    vi.mocked(rpc.me).mockResolvedValue(account(provider, "glm-5.3"));
+    models.credentials.mockResolvedValue([]);
+    models.beginOAuth.mockResolvedValue({
+      loginId: `${provider}-login`,
+      provider,
+      mode: "device-code",
+      verificationUri:
+        "https://opencode.ai/console/device?user_code=FAKE-OC&client_id=opencode-cli",
+      userCode: "FAKE-OC",
+      expiresInSeconds: 600,
+    });
+    models.completeOAuth.mockResolvedValue({ status: "pending" });
+    models.cancelOAuth.mockResolvedValue({ ok: true });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const view = await renderSettings();
+    try {
+      expect(buttons(view.container, buttonLabel)).toHaveLength(1);
+      expect(view.container.textContent).toContain("Or connect an API key");
+      await act(async () => buttons(view.container, buttonLabel)[0]?.click());
+      expect(models.beginOAuth).toHaveBeenCalledWith(
+        expect.objectContaining({ provider, modelId: "glm-5.3" }),
+        expect.anything(),
+      );
+      expect(view.container.textContent).toContain("FAKE-OC");
+      expect(
+        view.container.querySelector(
+          'a[href="https://opencode.ai/console/device?user_code=FAKE-OC&client_id=opencode-cli"]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      await view.unmount();
+      open.mockRestore();
+    }
+  },
+);
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.clearAllMocks();
