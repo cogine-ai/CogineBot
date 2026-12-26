@@ -1954,8 +1954,12 @@ describePostgres("model connection HTTP acceptance", () => {
     );
     const task = await handles.prisma.run.findUniqueOrThrow({
       where: { id: sent.runId! },
-      select: { task: { select: { prompt: true, routineInstructions: true, routineSites: true } } },
+      select: {
+        inboundRoutineIds: true,
+        task: { select: { prompt: true, routineInstructions: true, routineSites: true } },
+      },
     });
+    expect(task.inboundRoutineIds).toEqual(routines.map(({ id }) => id));
     expect(task.task.prompt).toContain(modelPrompt);
     expect(task.task.prompt).toContain(stalePrompt);
     expect(task.task.prompt).toContain(payload);

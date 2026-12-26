@@ -1005,6 +1005,8 @@ model Run {
   clientNonce          String?
   sourceMessageId      String?
   sourceMessage        Message?         @relation("RunSourceMessage", fields: [sourceMessageId], references: [id], onDelete: SetNull)
+  /// Validated sources of inbound events handled by this run. Only routineId drives scheduling.
+  inboundRoutineIds    String[]         @default([])
   routineId            String?
   routine              Routine?         @relation(fields: [routineId], references: [id], onDelete: SetNull)
   retryOfRunId          String?          @unique
@@ -1078,6 +1080,7 @@ model Run {
   @@index([threadId, status, createdAt])
   // The partial runs_conversation_timeline_idx is maintained in SQL migrations.
   @@index([routineId])
+  @@index([inboundRoutineIds], type: Gin)
   @@index([routineRetryAt, id])
   @@index([holdingId, status])
   @@map("runs")
@@ -1092,6 +1095,8 @@ model SteeringMessage {
   bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
   userId    String
   connectionIds String[] @default([])
+  /// Kept while an inbound delivery waits for a run to accept it.
+  inboundRoutineIds String[] @default([])
   runId     String?
   run       Run?     @relation(fields: [runId], references: [id], onDelete: SetNull)
   /// Set when a pending row must resume as this trigger so its reply can be delivered.
