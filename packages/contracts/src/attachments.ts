@@ -27,6 +27,26 @@ export const ATTACHMENT_FILE_MIME_TYPES = [
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ] as const;
 
+/** Plain-text script, code, and config extensions uploaded safely as `text/plain`. */
+export const ATTACHMENT_PLAIN_TEXT_EXTENSIONS = [
+  ".py",
+  ".sh",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".sql",
+  ".css",
+  ".ini",
+  ".cfg",
+  ".conf",
+] as const;
+
 export const ATTACHMENT_ALLOWED_MIME_TYPES = [
   ...ATTACHMENT_IMAGE_MIME_TYPES,
   ...ATTACHMENT_FILE_MIME_TYPES,

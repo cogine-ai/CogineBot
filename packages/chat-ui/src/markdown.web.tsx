@@ -44,6 +44,7 @@ import {
   markRemoteImageLoaded,
   plainTextLinkParts,
   RemoteImagesContext,
+  remarkCjkEmphasis,
   remoteImageRenders,
   remoteMarkdownImage,
   sanitizeMarkdownUrl,
@@ -104,7 +105,7 @@ function localPathLinksAsCode() {
 }
 
 const markdownOptions = {
-  remarkPlugins: [remarkGfm],
+  remarkPlugins: [remarkGfm, remarkCjkEmphasis],
   rehypePlugins: [preserveSkippedTableText, normalizeInlineCodeSpacing],
   skipHtml: true,
   // Images own their source policy; links receive the same safe destination as the UI.

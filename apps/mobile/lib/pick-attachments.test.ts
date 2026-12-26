@@ -28,7 +28,7 @@ describe("filterPickedAttachments", () => {
       })),
       {
         name: "payload.exe",
-        mimeType: null,
+        mimeType: inferAttachmentMimeType("payload.exe", "application/x-msdownload"),
         size: 12,
         contentBase64: "aGVsbG8=",
       },
@@ -46,6 +46,54 @@ describe("filterPickedAttachments", () => {
       "table.xlsx",
     ]);
     expect(result.skipped.map((item) => item.name)).toEqual(["payload.exe", "big.pdf"]);
+  });
+
+  it("accepts plain-text script and config attachments while skipping svg and binaries", () => {
+    const result = filterPickedAttachments(0, [
+      {
+        name: "read_x.py",
+        mimeType: inferAttachmentMimeType("read_x.py", "text/x-python"),
+        size: 12,
+        contentBase64: "cHJpbnQoMSk=",
+      },
+      {
+        name: "deploy.sh",
+        mimeType: inferAttachmentMimeType("deploy.sh", ""),
+        size: 12,
+        contentBase64: "ZWNobyBoaQ==",
+      },
+      {
+        name: "index.ts",
+        mimeType: inferAttachmentMimeType("index.ts", "video/mp2t"),
+        size: 12,
+        contentBase64: "ZXhwb3J0IHt9",
+      },
+      {
+        name: "config.yaml",
+        mimeType: inferAttachmentMimeType("config.yaml", "application/x-yaml"),
+        size: 12,
+        contentBase64: "YTogMQ==",
+      },
+      {
+        name: "vector.svg",
+        mimeType: inferAttachmentMimeType("vector.svg", "image/svg+xml"),
+        size: 12,
+        contentBase64: "PHN2Zz4=",
+      },
+      {
+        name: "payload.exe",
+        mimeType: inferAttachmentMimeType("payload.exe", "application/x-msdownload"),
+        size: 12,
+        contentBase64: "aGVsbG8=",
+      },
+    ]);
+    expect(result.attachments.map((item) => [item.name, item.mimeType])).toEqual([
+      ["read_x.py", "text/plain"],
+      ["deploy.sh", "text/plain"],
+      ["index.ts", "text/plain"],
+      ["config.yaml", "text/plain"],
+    ]);
+    expect(result.skipped.map((item) => item.name)).toEqual(["vector.svg", "payload.exe"]);
   });
 
   it("assigns distinct ids to duplicate files", () => {
