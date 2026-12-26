@@ -15,6 +15,7 @@ import {
   serializeComposerPrompt,
   truncateSlashDescription,
   USAGE_COMMAND,
+  withPageCitations,
 } from "@rakazo/core";
 import { AttachmentPreview, Button, cn, MessageInput } from "@rakazo/ui-web";
 import { Activity, ArrowUp, Box, Mic, Plus, Settings, Square, X } from "lucide-react";
@@ -54,6 +55,7 @@ import { ComposerReplyPreview } from "./chat-context";
 import { ImageInputChoice } from "./image-input-choice";
 import { previewMessageText } from "./MessageView";
 import { MentionIdentity } from "./mention-display";
+import { PageCitations } from "./PageCitations";
 import { PointAndAsk } from "./PointAndAsk";
 
 export type PendingAttachment = PendingComposerAttachment;
@@ -178,6 +180,17 @@ export const Composer = memo(function Composer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const selectedSkill = draftState.selectedSkill;
   const selectedMentions = draftState.selectedMentions;
+  const citations = draftState.citations ?? [];
+  function promptText() {
+    return withPageCitations(
+      serializeComposerPrompt(draft, selectedSkill, selectedMentions),
+      citations,
+      // A group mention sends outside the Page session, so no card reply can carry the source.
+      replyTarget || selectedMentions.some((mention) => mention.kind === "group")
+        ? undefined
+        : dock.page?.id,
+    );
+  }
   const setSelectedSkill = (value: AgentSkillCatalogEntry | null) =>
     onDraftChange({ selectedSkill: value });
   const setSelectedMentions = (
@@ -275,6 +288,7 @@ export const Composer = memo(function Composer({
   const dragDepth = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const hasSendContent =
+    citations.length > 0 ||
     draft.trim().length > 0 ||
     selectedSkill !== null ||
     selectedMentions.length > 0 ||
@@ -417,6 +431,7 @@ export const Composer = memo(function Composer({
           Boolean(
             privateChatTarget &&
               !dock.node &&
+              !citations.length &&
               !replyTarget &&
               !pendingAttachments.length &&
               !selectedMentions.length,
@@ -491,7 +506,7 @@ export const Composer = memo(function Composer({
 
   function send() {
     if (!canSend || sending || disabled) return;
-    const text = serializeComposerPrompt(draft, selectedSkill, selectedMentions);
+    const text = promptText();
     // Keep the original draft while browsing. Sending a recalled message uses
     // the normal draft submission and recovery path from this point on.
     if (recalledMessage) setDraft(draft);
@@ -685,6 +700,11 @@ export const Composer = memo(function Composer({
           </button>
         </div>
       ) : null}
+      <PageCitations
+        session={pageSession}
+        items={citations}
+        onChange={(citations) => onDraftChange({ citations })}
+      />
       {replyTarget ? (
         <ComposerReplyPreview
           active={active}
@@ -888,7 +908,7 @@ export const Composer = memo(function Composer({
                   onChooseModel={onChooseImageModel}
                   target={(() => {
                     const plan = resolveComposerSendPlan({
-                      text: serializeComposerPrompt(draft, selectedSkill, selectedMentions),
+                      text: promptText(),
                       mentions: selectedMentions,
                       hasAttachments: true,
                     });
@@ -1081,7 +1101,7 @@ export const Composer = memo(function Composer({
               expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
             )}
           >
-            {onVoice && draft.trim().length === 0 ? (
+            {onVoice && !citations.length && draft.trim().length === 0 ? (
               <Button
                 variant="outline"
                 size="icon"

@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "टिप्पणी करें"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "टिप्पणी हटाएँ"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "टिप्पणी लिखें"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "हर संदेश में अधिकतम 8 अंश।"
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "एक संदर्भ हल नहीं किया जा सका।"

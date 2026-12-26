@@ -1,5 +1,7 @@
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
+import type { PageSelection } from "@rakazo/core";
 import {
+  pageCitationRequest,
   pageCopyRequest,
   pageCopyResult,
   pageLinkRequest,
@@ -27,6 +29,7 @@ export function PageFrame({
   interactive = false,
   onHeight,
   onPageDrawn,
+  onCite,
   onReply,
   onRoutine,
 }: {
@@ -40,6 +43,7 @@ export function PageFrame({
   onPageDrawn?: (drawn: boolean) => void;
   /** Where a page's reply button puts its text; without it the page offers no replies. */
   onReply?: (text: string) => void;
+  onCite?: (selection: PageSelection) => void;
   onRoutine?: (routineId: string) => void;
 }) {
   const { open, dialog } = useExternalLinkOpener();
@@ -93,14 +97,16 @@ export function PageFrame({
           ? pageReplyText(message.text)
           : null;
       const routineId = onRoutine && pageRoutineRequest(data);
-      if (!copy && !url && !reply && !routineId) return;
+      const citation = onCite && pageCitationRequest(data);
+      if (!copy && !url && !reply && !routineId && !citation) return;
       usedGesture.current = gesture;
       if (copy) void writeClipboard(copy.text).then((ok) => answer(pageCopyResult(copy.id, ok)));
       else if (url) open(url);
       else if (reply) onReply?.(reply);
+      else if (citation) onCite?.(citation);
       else if (routineId) onRoutine?.(routineId);
     },
-    [document, documentKey, interactive, onHeight, onPageDrawn, onReply, onRoutine, open],
+    [document, documentKey, interactive, onHeight, onPageDrawn, onReply, onCite, onRoutine, open],
   );
   return (
     <>

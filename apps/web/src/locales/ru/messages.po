@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "Комментировать"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "Удалить заметку"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "Добавить комментарий"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "До 8 фрагментов в сообщении."
+
 #: src/lib/openapi-diagnostic.ts
 msgid "A reference could not be resolved."
 msgstr "Не удалось разрешить ссылку."

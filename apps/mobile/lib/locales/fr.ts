@@ -1,4 +1,10 @@
 export const FR_MESSAGES: Record<string, string> = {
+  Annotate: "Annoter",
+  "Remove annotation": "Supprimer l’annotation",
+  "Add a comment": "Ajouter un commentaire",
+  "Up to 8 passages per message.": "Jusqu’à 8 passages par message.",
+  Annotations: "Annotations",
+  "Continue in chat": "Continuer dans le chat",
   "Version history": "Historique des versions",
   "Restore this version?": "Restaurer cette version ?",
   "Anyone with the link will see this version.":
@@ -614,6 +620,17 @@ export const FR_MESSAGES: Record<string, string> = {
   "Pick {min}–{max}": "Choisissez {min}–{max}",
   "No members yet": "Aucun membre pour le moment",
   Routines: "Routines",
+  "Webpage changes": "Modifications de page web",
+  "Public HTTPS URL": "URL HTTPS publique",
+  "Remove webpage check": "Supprimer la vérification de page",
+  "Last check failed": "Échec de la dernière vérification",
+  "The first check saves a baseline. Later checks run the Bot only if the text changes.":
+    "La première vérification enregistre le texte initial. Ensuite, le Bot ne se lance que si le texte change.",
+  "First check": "Première vérification",
+  "Next check: {nextRun}": "Prochaine vérification : {nextRun}",
+  "Enter a public HTTPS URL.": "Saisissez une URL HTTPS publique.",
+  "Add a repeating schedule for webpage checks.":
+    "Ajoutez une planification récurrente pour vérifier la page web.",
   "Set start time": "Définir l’heure de début",
   "Copy GitHub URL": "Copier l’URL GitHub",
   "Add a trigger": "Ajouter un déclencheur",

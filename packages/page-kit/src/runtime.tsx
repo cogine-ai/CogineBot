@@ -21,11 +21,18 @@ import { helpers, kit } from "./kit/index.js";
 import { PageLanguage } from "./kit/labels.js";
 import type { PlotProps } from "./kit/plot.js";
 import { Plot } from "./kit/plot.js";
+import { installPageSelection } from "./kit/selection.js";
 import { PAGE_STYLES } from "./kit/styles.js";
 import { isPageComponent, type PageComponent } from "./page-component.js";
 
 /** What the host's boot script passes to `RakazoPage.mount`; `code` comes from `pageViewerCode`. */
-type PageBoot = { code: string; theme: "light" | "dark"; errorTitle: string; lang?: string };
+type PageBoot = {
+  code: string;
+  theme: "light" | "dark";
+  errorTitle: string;
+  lang?: string;
+  citeLabel?: string;
+};
 
 type PageFactory = (exports: { default?: unknown }, ...globals: unknown[]) => void;
 
@@ -133,6 +140,8 @@ function mount(boot: PageBoot) {
   const host =
     document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
+  if (boot.citeLabel && document.documentElement.hasAttribute("data-reply"))
+    installPageSelection(host, boot.citeLabel);
   let Page: PageComponent;
   try {
     Page = loadPage(boot.code);
