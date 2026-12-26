@@ -13,6 +13,22 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "移除批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "写下修改意见"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "每条消息最多批注 8 处。"
+
 #: src/pages/shell/holding-progress.tsx
 msgid "{botName} running"
 msgstr "{botName} 正在运行"

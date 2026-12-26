@@ -60,6 +60,7 @@ export function pageViewerDocument(input: {
   touch?: boolean;
   /** The host can put a page's reply in a chat composer beside it; public pages have none. */
   reply?: boolean;
+  citeLabel?: string;
   /** Only the owner's current direct-chat Page can request a routine confirmation. */
   runRoutine?: boolean;
   /** Pixels the host covers at the bottom (a docked composer); bottom bars and the end clear it. */
@@ -71,6 +72,7 @@ export function pageViewerDocument(input: {
     code: input.code,
     theme: input.theme,
     errorTitle: input.errorTitle,
+    citeLabel: input.reply ? input.citeLabel : undefined,
     lang: input.lang,
   }).replace(/</g, "\\u003c");
   const inset =

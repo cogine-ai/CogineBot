@@ -1,4 +1,10 @@
 export const TR_MESSAGES: Record<string, string> = {
+  Annotate: "Not ekle",
+  "Remove annotation": "Notu kaldır",
+  "Add a comment": "Yorum ekle",
+  "Up to 8 passages per message.": "Mesaj başına en fazla 8 alıntı.",
+  Annotations: "Notlar",
+  "Continue in chat": "Sohbette devam et",
   "Version history": "Sürüm geçmişi",
   "Restore this version?": "Bu sürüm geri yüklensin mi?",
   "Anyone with the link will see this version.": "Bağlantıya sahip herkes bu sürümü görecek.",
@@ -599,6 +605,17 @@ export const TR_MESSAGES: Record<string, string> = {
   "Pick {min}–{max}": "{min}–{max} seçin",
   "No members yet": "Henüz üye yok",
   Routines: "Rutinler",
+  "Webpage changes": "Web sayfası değişiklikleri",
+  "Public HTTPS URL": "Herkese açık HTTPS adresi",
+  "Remove webpage check": "Sayfa kontrolünü kaldır",
+  "Last check failed": "Son kontrol başarısız oldu",
+  "The first check saves a baseline. Later checks run the Bot only if the text changes.":
+    "İlk kontrolde başlangıç metni kaydedilir. Sonraki kontrollerde Bot yalnızca metin değişirse çalışır.",
+  "First check": "İlk kontrol",
+  "Next check: {nextRun}": "Sonraki kontrol: {nextRun}",
+  "Enter a public HTTPS URL.": "Herkese açık bir HTTPS adresi girin.",
+  "Add a repeating schedule for webpage checks.":
+    "Web sayfasını kontrol etmek için yinelenen bir zamanlama ekleyin.",
   "Set start time": "Başlangıç saatini ayarla",
   "Copy GitHub URL": "GitHub URL’sini kopyala",
   "Add a trigger": "Tetikleyici ekle",

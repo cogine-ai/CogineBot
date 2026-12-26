@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { MessageBlock, PageDetail } from "@rakazo/contracts";
+import type { PageCitation, PageSelection } from "@rakazo/core";
 import {
   isPageSaveEvent,
   PAGE_RUNTIME_PATH,
@@ -64,6 +65,7 @@ export function createPageSession() {
   let dock: Dock = { node: null, page: null };
   const dockListeners = new Set<() => void>();
   const replyListeners = new Set<(text: string) => void>();
+  const citationListeners = new Set<(entry: PageCitation) => void>();
   return {
     rememberOpener() {
       const element = document.activeElement;
@@ -106,6 +108,18 @@ export function createPageSession() {
       replyListeners.add(listener);
       return () => {
         replyListeners.delete(listener);
+      };
+    },
+    offerCitation(selection: PageSelection, page: PageDetail) {
+      if (dock.page?.id !== page.id) return;
+      const { id, title, version } = page;
+      const entry = { ...selection, page: { id, title, version }, comment: "" };
+      for (const listener of citationListeners) listener(entry);
+    },
+    subscribeCitations(listener: (entry: PageCitation) => void) {
+      citationListeners.add(listener);
+      return () => {
+        citationListeners.delete(listener);
       };
     },
     /** From the open page: reply to its card, or name the page if this chat has none. */
@@ -191,6 +205,7 @@ export function usePageDocument(
             code,
             theme,
             errorTitle: t`This page couldn't be shown.`,
+            citeLabel: t`Annotate`,
             surface,
             touch,
             reply,

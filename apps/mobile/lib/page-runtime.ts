@@ -68,7 +68,7 @@ export async function pageDocument(
   code: string,
   theme: "light" | "dark",
   errorTitle: string,
-  options: { reply?: boolean; runRoutine?: boolean; lang?: string } = {},
+  options: { reply?: boolean; runRoutine?: boolean; lang?: string; citeLabel?: string } = {},
 ): Promise<string> {
   return pageViewerDocument({
     runtime: await loadPageRuntime(apiBase),

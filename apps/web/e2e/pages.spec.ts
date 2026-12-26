@@ -328,6 +328,61 @@ test("a reply with a chart becomes a private Page only after confirmation", asyn
   expect(copied?.sharedByLink).toBeFalsy();
 });
 
+test("a Page reader annotates two passages and sends a single reviewed draft", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `annotations-${Date.now()}@example.test`, "password12", "Page Reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Channel report";
+  const source = `export default function Report() {
+    return <Page title="${title}">
+      <Section heading="Traffic"><Text>Search brought in 240 readers.</Text></Section>
+      <Section heading="Next steps"><Text>Review the new reader guide.</Text></Section>
+    </Page>;
+  }`;
+  await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const composer = page.getByRole("combobox", { name: /^Message/ });
+  const users = page.getByTestId("message-user-bubble");
+  const frame = pageFrame(page, title);
+  const before = await users.count();
+  await composer.fill("Keep the layout.");
+  for (const [passage, comment] of [
+    ["Search brought in 240 readers.", "Compare with May."],
+    ["Review the new reader guide.", "Add the deadline."],
+  ] as const) {
+    // Select with the pointer so focus moves from the composer into both sandbox frames.
+    await frame
+      .getByText(passage, { exact: true })
+      .click({ clickCount: 3, position: { x: 10, y: 9 } });
+    await frame.getByRole("button", { name: "Annotate" }).click();
+    const note = page.getByRole("textbox", { name: "Add a comment" });
+    await expect(note).toBeFocused();
+    await note.fill(comment);
+    await note.press("Enter");
+  }
+  await expect(composer).toHaveValue("Keep the layout.");
+  await expect(page.getByRole("button", { name: "Remove annotation" })).toHaveCount(2);
+  await expect(users).toHaveCount(before);
+  await captureScreenshot(page, testInfo, "page-passages");
+  const sent = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/rpc/threads/send") && response.request().method() === "POST",
+  );
+  await composer.press("Enter");
+  expect((await sent).ok()).toBe(true);
+  await expect(page.getByRole("button", { name: "Remove annotation" })).toHaveCount(0);
+  await expect(users).toHaveCount(before + 1);
+  await expect(users.last()).toContainText("Compare with May.");
+  await expect(users.last()).toContainText("Add the deadline.");
+  await expect(users.last()).toContainText("Search brought in 240 readers.");
+  await expect(users.last()).toContainText("Review the new reader guide.");
+});
+
 test("the chat tool creates and updates a private Page", async ({ page }, testInfo) => {
   await signup(page, `page-tool-${Date.now()}@example.test`, "password12", "Page Tool");
   await completeOnboarding(page);
