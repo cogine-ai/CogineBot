@@ -797,6 +797,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Tool access saved.": "Araç erişimi kaydedildi.",
   "Save tool access": "Araç erişimini kaydet",
   "Could not save tool access": "Araç erişimi kaydedilemedi",
+  "Built-in tools": "Yerleşik araçlar",
   "Tool names, one per line": "Araç adları, her satıra bir ad",
   "Share all tools with this space": "Tüm araçları bu alanla paylaş",
   "Could not load MCP servers": "MCP sunucuları yüklenemedi",

@@ -71,6 +71,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="mcp" options={glassHeaderOptions(t("MCP servers"))} />
       <Stack.Screen name="space-settings" options={glassHeaderOptions(t("Settings"))} />
       <Stack.Screen name="semantic-memory" options={glassHeaderOptions(t("Semantic memory"))} />
+      <Stack.Screen name="bot-tools" options={glassHeaderOptions(t("Built-in tools"))} />
       <Stack.Screen name="space-credentials" options={glassHeaderOptions(t("Credentials"))} />
       <Stack.Screen name="approvals" options={glassHeaderOptions(t("Approvals and permissions"))} />
       <Stack.Screen name="models" options={glassHeaderOptions(t("Models"))} />

@@ -50,6 +50,7 @@ import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
+import { SettingsRow } from "../components/settings-group";
 import { trailingHeaderOptions } from "../components/sheet-header";
 import { TeamAccessSection } from "../components/space-members";
 import { TeamMemorySection } from "../components/team-memory";
@@ -1004,14 +1005,7 @@ function BotSettings({
         </Pressable>
         {advancedOpen ? (
           <View>
-            <View
-              style={{
-                marginTop: 8,
-                borderRadius: 14,
-                backgroundColor: native.fill,
-                overflow: "hidden",
-              }}
-            >
+            <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
               <MenuPicker
                 fullWidth
                 choices={modelChoices}
@@ -1043,16 +1037,36 @@ function BotSettings({
               ) : null}
             </View>
             {bot?.spaceId && bot.id === botId ? (
-              <NativeActionButton
-                label={t("Credentials")}
-                prominence="plain"
-                onPress={() =>
-                  router.push({
-                    pathname: "/space-credentials",
-                    params: { spaceId: bot.spaceId, botId },
-                  })
-                }
-              />
+              <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Built-in tools")}
+                  chevron="right"
+                  disabled={pending}
+                  onPress={() =>
+                    router.push({ pathname: "/bot-tools", params: { spaceId: bot.spaceId, botId } })
+                  }
+                />
+                <View
+                  style={{
+                    height: StyleSheet.hairlineWidth,
+                    backgroundColor: native.separator,
+                    marginStart: 16,
+                  }}
+                />
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Credentials")}
+                  chevron="right"
+                  disabled={pending}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/space-credentials",
+                      params: { spaceId: bot.spaceId, botId },
+                    })
+                  }
+                />
+              </View>
             ) : null}
             {credentials.some((credential) => credential.botModelIds === null) || modelMetaError ? (
               <NativeActionButton
@@ -1132,6 +1146,7 @@ function catalogLabel(
 }
 
 const styles = StyleSheet.create({
+  advancedCard: { marginTop: 8, borderRadius: 14, overflow: "hidden" },
   row: {
     minHeight: 44,
     flexDirection: "row",

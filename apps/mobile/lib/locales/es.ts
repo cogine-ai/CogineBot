@@ -811,6 +811,7 @@ export const ES_MESSAGES: Record<string, string> = {
   "Tool access saved.": "Acceso a herramientas guardado.",
   "Save tool access": "Guardar permisos de herramientas",
   "Could not save tool access": "No se pudieron guardar los permisos de herramientas",
+  "Built-in tools": "Herramientas integradas",
   "Tool names, one per line": "Nombres de herramientas, uno por línea",
   "Share all tools with this space": "Compartir todas las herramientas con este espacio",
   "Could not load MCP servers": "No se pudieron cargar los servidores MCP",

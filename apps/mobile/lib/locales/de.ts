@@ -840,6 +840,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Tool access saved.": "Tool-Zugriff gespeichert.",
   "Save tool access": "Tool-Zugriff speichern",
   "Could not save tool access": "Tool-Zugriff konnte nicht gespeichert werden",
+  "Built-in tools": "Integrierte Tools",
   "Tool names, one per line": "Tool-Namen, einer pro Zeile",
   "Share all tools with this space": "Alle Tools mit diesem Space teilen",
   "Could not load MCP servers": "MCP-Server konnten nicht geladen werden",

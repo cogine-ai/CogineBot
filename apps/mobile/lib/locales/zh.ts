@@ -804,6 +804,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Tool access saved.": "工具使用范围已保存。",
   "Save tool access": "保存工具使用范围",
   "Could not save tool access": "无法保存工具使用范围",
+  "Built-in tools": "内置工具",
   "Tool names, one per line": "工具名称，每行一个",
   "Share all tools with this space": "向此空间共享全部工具",
   "Could not load MCP servers": "无法加载 MCP 服务器",

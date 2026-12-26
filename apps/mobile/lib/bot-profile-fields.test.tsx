@@ -116,6 +116,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    useWindowDimensions: () => ({ fontScale: 1 }),
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
     View: view,
@@ -361,6 +362,22 @@ describe("native profile fields", () => {
   const avatarValue = () =>
     container.querySelector("[data-profile-avatar]")?.getAttribute("data-profile-avatar");
   const photo = "data:image/webp;base64,AQ==";
+
+  it("opens tools and credentials with the loaded Bot and Space without saving the profile", async () => {
+    mocks.rpc.mockImplementation(async (method: string) =>
+      method === "bots/get" ? { ...acceptedBot, spaceId: "studio" } : [],
+    );
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(container.textContent).not.toContain("Built-in tools");
+    await submit("Advanced");
+    await submit("Built-in tools");
+    await submit("Credentials");
+    expect(mocks.push.mock.calls).toEqual([
+      [{ pathname: "/bot-tools", params: { spaceId: "studio", botId: acceptedBot.id } }],
+      [{ pathname: "/space-credentials", params: { spaceId: "studio", botId: acceptedBot.id } }],
+    ]);
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+  });
 
   it("previews the photo locally until the profile is explicitly saved", async () => {
     mocks.pickAvatar.mockResolvedValueOnce(photo);

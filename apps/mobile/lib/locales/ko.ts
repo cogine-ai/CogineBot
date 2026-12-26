@@ -787,6 +787,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Tool access saved.": "도구 접근 권한이 저장되었습니다.",
   "Save tool access": "도구 권한 저장",
   "Could not save tool access": "도구 권한을 저장하지 못했습니다",
+  "Built-in tools": "기본 제공 도구",
   "Tool names, one per line": "도구 이름, 한 줄에 하나씩",
   "Share all tools with this space": "이 스페이스에 모든 도구 공유",
   "Could not load MCP servers": "MCP 서버 목록을 불러오지 못했습니다.",
