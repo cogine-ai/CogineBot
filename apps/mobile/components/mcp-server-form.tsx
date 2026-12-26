@@ -13,6 +13,7 @@ import { mobileTokens } from "../lib/appearance";
 import { t, useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { useSpaceSettings } from "../lib/space-settings";
+import { McpCatalogSearch } from "./mcp-catalog-search";
 import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
@@ -135,6 +136,20 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
   }
   return (
     <>
+      {transport === "streamable_http" && !name && !endpoint && auth === "none" && !credential ? (
+        <McpCatalogSearch
+          client={client}
+          onChoose={({ name, endpoint, serverId }) => {
+            if (serverId) {
+              router.replace({ pathname: "/(settings)/mcp", params: { serverId } });
+              return;
+            }
+            setName(name);
+            setEndpoint(endpoint);
+            setError(null);
+          }}
+        />
+      ) : null}
       <SettingsGroup footer={stdio ? t("Commands run on the connected instance.") : undefined}>
         {field(t("Server name"), name, setName)}
         <MenuPicker

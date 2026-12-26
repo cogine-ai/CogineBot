@@ -1436,6 +1436,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Saving…": "Salvando...",
   "Scheduled tasks": "Tarefas agendadas",
   Search: "Pesquisar",
+  "Search public catalog": "Pesquisar no catálogo público",
   "Search apps": "Pesquisar apps",
   "Search models": "Pesquisar modelos",
   "Search conversations, files, and routines": "Pesquisar conversas, arquivos e rotinas",

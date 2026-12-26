@@ -1397,6 +1397,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Saving…": "सहेजा जा रहा है…",
   "Scheduled tasks": "निर्धारित कार्य",
   Search: "खोजें",
+  "Search public catalog": "सार्वजनिक कैटलॉग में खोजें",
   "Search apps": "ऐप खोजें",
   "Search models": "मॉडल खोजें",
   "Search conversations, files, and routines": "बातचीत, फ़ाइलें और रूटीन खोजें",

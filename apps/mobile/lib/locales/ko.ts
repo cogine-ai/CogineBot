@@ -1409,6 +1409,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Saving…": "저장 중…",
   "Scheduled tasks": "예약 작업",
   Search: "검색",
+  "Search public catalog": "공개 카탈로그 검색",
   "Search apps": "앱 검색",
   "Search models": "모델 검색",
   "Search conversations, files, and routines": "대화, 파일, 루틴 검색",
