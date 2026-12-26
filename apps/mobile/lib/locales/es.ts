@@ -468,6 +468,7 @@ export const ES_MESSAGES: Record<string, string> = {
   "Could not download file": "No se pudo descargar el archivo",
   "No complete rows to preview.": "No hay filas completas para mostrar.",
   "Empty table": "Tabla vacía",
+  "Empty file": "Archivo vacío",
   "Partial preview": "Vista previa parcial",
   "Download {name}": "Descargar {name}",
   "Ask your deployment administrator to restore the original computer provider settings before retrying.":
