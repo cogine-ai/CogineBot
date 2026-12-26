@@ -1,4 +1,5 @@
 import type {
+  HoldingActivity,
   HoldingListItem,
   HoldingPullRequest,
   MessageBlock,
@@ -9,10 +10,12 @@ import {
   holdingProgress,
   peerReceiptId,
   peerReceiptReplyTimes,
+  peerSentDeliveryStatus,
   t3SessionPhase,
 } from "@rakazo/core";
 import type { MobileMessage } from "./api";
 import { t } from "./i18n";
+import type { WorkRequest } from "./use-work-resource";
 
 export function sessionStatus(status: ReturnType<typeof t3SessionPhase>) {
   return {
@@ -80,15 +83,46 @@ export function threadPeerReplies(
     );
     if (replied.length) byMessage.set(message.id, new Set(replied));
   }
-  return { receipts, replyTimes, byMessage };
+  const needsRunLookup = receipts.some(
+    ({ runId, blocks }) =>
+      runId &&
+      blocks.some(
+        (block) =>
+          block.kind === "bot_message_sent" &&
+          !block.holdingId &&
+          peerSentDeliveryStatus(block) === "waiting_peer",
+      ),
+  );
+  return { receipts, replyTimes, byMessage, needsRunLookup };
 }
 
 export type ThreadPeerReplies = ReturnType<typeof threadPeerReplies>;
+
+export async function readChatWork(call: WorkRequest, botId: string, needsRunLookup: boolean) {
+  const items = await call<HoldingListItem[]>("holdings/list", { botId, openOnly: true });
+  const waiting =
+    needsRunLookup &&
+    items.some(
+      (item) =>
+        item.botId === botId &&
+        item.status === "open" &&
+        item.kind !== "standing" &&
+        item.waitKinds.includes("teammate"),
+    );
+  // A missing or older timeline should leave the generic wait and the task count intact.
+  const activity = waiting
+    ? await call<{ events: HoldingActivity[] }>("holdings/timeline", { botId, conversation: {} })
+        .then(({ events }) => events)
+        .catch(() => [])
+    : [];
+  return { items, activity };
+}
 
 export function chatProgress(
   botId: string,
   items: readonly HoldingListItem[],
   peers?: ThreadPeerReplies,
+  activity: readonly HoldingActivity[] = [],
 ) {
   // Servers predating openOnly return the full list.
   const open = items.filter(
@@ -96,7 +130,7 @@ export function chatProgress(
   );
   const count = open.length;
   if (!count) return { count };
-  const rows = holdingProgress(open, [], peers?.receipts ?? [], peers?.replyTimes);
+  const rows = holdingProgress(open, activity, peers?.receipts ?? [], peers?.replyTimes);
   const item =
     rows.find((row) => row.waitingOnOwner)?.item ??
     open.find((task) => task.attentionAt) ??
