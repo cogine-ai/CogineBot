@@ -157,7 +157,7 @@ export function createHoldingRoutes({
       await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
       const rows = await prisma.scratchpadItem.findMany({
-        where: scope,
+        where: input.openOnly ? { ...scope, status: "open", kind: "held" } : scope,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
       const holdingIds = rows.filter((row) => row.status === "open").map((row) => row.id);

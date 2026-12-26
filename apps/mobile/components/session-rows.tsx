@@ -2,19 +2,10 @@ import type { BotT3Session } from "@rakazo/contracts";
 import { t3SessionPhase } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import { t } from "../lib/i18n";
+import { sessionStatus } from "../lib/work-progress";
 import { NativeSymbol } from "./native-symbol";
 import { SettingsGroup, SettingsRow } from "./settings-group";
 
-export function sessionStatus(status: ReturnType<typeof t3SessionPhase>) {
-  return {
-    idle: t("Created"),
-    stopped: t("Stopped"),
-    running: t("Running"),
-    blocked: t("Blocked"),
-    completed: t("Completed"),
-    failed: t("Failed"),
-  }[status];
-}
 export function SessionRows({ sessions }: { sessions: BotT3Session[] }) {
   const router = useRouter();
   return (

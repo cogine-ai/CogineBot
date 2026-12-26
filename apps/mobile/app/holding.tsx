@@ -20,6 +20,7 @@ import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
+import { pullRequestStatus } from "../lib/work-progress";
 import { inlineQuestions, readHoldingQuestion, requestedQuestion } from "../lib/workbench";
 
 type Timeline = {
@@ -231,7 +232,7 @@ export default function Holding() {
               {item.pullRequest ? (
                 <SettingsRow
                   title={`PR #${item.pullRequest.number}`}
-                  detail={item.pullRequest.status?.replaceAll("_", " ")}
+                  detail={pullRequestStatus(item.pullRequest.status)}
                 />
               ) : null}
             </SettingsGroup>

@@ -67,9 +67,11 @@ import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
   status: ReturnType<typeof peerReceiptStatus>,
+  replied = false,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
   if (status === "outcome_unknown") return t("Result unknown");
+  if (replied) return t("Replied");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
   return undefined;
@@ -86,6 +88,7 @@ type MessageBubbleProps = {
   bots: MobileBot[];
   groupId?: string;
   message: MobileMessage;
+  repliedBlocks?: ReadonlySet<MessageBlock>;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;
   modelConnected?: boolean;
@@ -287,6 +290,7 @@ function MessagePart({
   bots,
   groupId,
   message,
+  repliedBlocks,
   members,
   canAnswer,
   onAnswer,
@@ -398,7 +402,10 @@ function MessagePart({
     const origin = sent
       ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
       : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = collaborationDeliveryLabel(peerReceiptStatus(peerMessage));
+    const status = collaborationDeliveryLabel(
+      peerReceiptStatus(peerMessage),
+      repliedBlocks?.has(peerMessage),
+    );
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
       bots.find((bot) => bot.id === peerBotId)?.color ??
