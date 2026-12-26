@@ -42,7 +42,9 @@ for (path, expected) in cases {
 }
 precondition(!BackupFolderBoundary.isLocalDocuments(URL(string: "https://example.test/backup")!, appHome: home))
 precondition(!BackupFolderBoundary.isLocalDocuments(URL(fileURLWithPath: root + "/" + id + "/Documents"), appHome: URL(fileURLWithPath: "/unexpected/home")))
-let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).appendingPathComponent("Fixture")
+let sandbox = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let parent = sandbox.appendingPathComponent("data")
+let folder = parent.appendingPathComponent("Fixture")
 let hidden = folder.appendingPathComponent("skills/report/.hidden")
 let manager = FileManager.default
 try manager.createDirectory(at: hidden, withIntermediateDirectories: true)
@@ -50,6 +52,16 @@ let note = hidden.appendingPathComponent("note.txt")
 try Data("Synthetic".utf8).write(to: note)
 let first = try BackupFolderBoundary.inventory(folder, limit: 4)
 precondition(first.count == 1 && first["Fixture/skills/report/.hidden/note.txt"]?.size == 9)
+// Like /var and /private/var, the path above the selected folder can have two spellings.
+let alias = sandbox.appendingPathComponent("alias")
+try manager.createSymbolicLink(at: alias, withDestinationURL: parent)
+let alternate = try? BackupFolderBoundary.inventory(alias.appendingPathComponent("Fixture"), limit: 4)
+guard alternate == first else { print("different inventory via parent alias"); exit(1) }
+let pickedNote = alias.appendingPathComponent("Fixture/skills/report/.hidden/note.txt")
+precondition(BackupFolderBoundary.canonicalURL(pickedNote).path == first.values.first?.url.path)
+let linkedRoot = sandbox.appendingPathComponent("linked-root")
+try manager.createSymbolicLink(at: linkedRoot, withDestinationURL: folder)
+precondition((try? BackupFolderBoundary.inventory(linkedRoot, limit: 4)) == nil)
 func rejects(_ limit: Int) -> Bool {
   (try? BackupFolderBoundary.inventory(folder, limit: limit)) == nil
 }

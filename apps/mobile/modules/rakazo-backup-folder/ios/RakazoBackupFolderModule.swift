@@ -90,7 +90,7 @@ public class RakazoBackupFolderModule: Module {
         let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .contentModificationDateKey])
         guard values.isSymbolicLink == false, values.isRegularFile == true,
           values.contentModificationDate == entry.modified,
-          url.resolvingSymlinksInPath().standardizedFileURL.path == entry.url.standardizedFileURL.path
+          BackupFolderBoundary.canonicalURL(url).path == entry.url.path
         else { throw FolderFailure() }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }

@@ -3,14 +3,20 @@ import Foundation
 /// The trusted anchor comes from this running app's OS-assigned home, never from
 /// the selected URL. Security-scoped authorization is still checked separately.
 enum BackupFolderBoundary {
+  // Files, the directory enumerator and NSFileCoordinator can use different
+  // spellings of the same local path (for example /var and /private/var).
+  static func canonicalURL(_ url: URL) -> URL {
+    url.resolvingSymlinksInPath().standardizedFileURL
+  }
+
   static func isLocalDocuments(_ candidate: URL, appHome: URL) -> Bool {
     guard candidate.isFileURL, appHome.isFileURL else { return false }
-    let home = appHome.resolvingSymlinksInPath().standardizedFileURL
+    let home = canonicalURL(appHome)
     // Fail closed if the running system does not have this container layout.
     guard UUID(uuidString: home.lastPathComponent) != nil else { return false }
     let containerRoot = home.deletingLastPathComponent().pathComponents
     guard containerRoot.suffix(3) == ["Containers", "Data", "Application"] else { return false }
-    let parts = candidate.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    let parts = canonicalURL(candidate).pathComponents
     let rootCount = containerRoot.count
     guard parts.count >= rootCount + 2,
       Array(parts.prefix(rootCount)) == containerRoot,
@@ -41,13 +47,13 @@ extension BackupFolderBoundary {
       root.volumeIsLocal == true, root.isUbiquitousItem != true
     else { throw FolderFailure() }
 
+    let canonicalRoot = canonicalURL(directory)
     var failed = false
     guard let enumerator = FileManager.default.enumerator(
-      at: directory, includingPropertiesForKeys: nil, options: [],
+      at: canonicalRoot, includingPropertiesForKeys: nil, options: [],
       errorHandler: { _, _ in failed = true; return false }
     ) else { throw FolderFailure() }
-    // The picker and the enumerator can spell the same local root as /var or /private/var.
-    let prefix = directory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+    let prefix = canonicalRoot.path + "/"
     var entries: FolderInventory = [:]
     var count = 0
     while let item = enumerator.nextObject() {
@@ -55,19 +61,20 @@ extension BackupFolderBoundary {
       guard !failed, count <= limit, enumerator.level <= 64, let url = item as? URL else {
         throw FolderFailure()
       }
-      let fullPath = url.standardizedFileURL.path
-      guard fullPath.hasPrefix(prefix) else { throw FolderFailure() }
+      // Check the original item before resolving its path so links are never followed.
       let values = try url.resourceValues(forKeys: [
         .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
         .contentModificationDateKey, .isUbiquitousItemKey,
       ])
       guard values.isSymbolicLink == false, values.isUbiquitousItem != true else { throw FolderFailure() }
+      let entryURL = canonicalURL(url)
+      guard entryURL.path.hasPrefix(prefix) else { throw FolderFailure() }
       if values.isDirectory == true { continue }
-      let path = directory.lastPathComponent + "/" + fullPath.dropFirst(prefix.count)
+      let path = canonicalRoot.lastPathComponent + "/" + entryURL.path.dropFirst(prefix.count)
       guard !path.contains("\\"), !path.contains("\0"), entries[path] == nil,
         values.isRegularFile == true, let size = values.fileSize, size >= 0,
         let modified = values.contentModificationDate else { throw FolderFailure() }
-      entries[path] = FolderEntry(url: url, size: size, modified: modified)
+      entries[path] = FolderEntry(url: entryURL, size: size, modified: modified)
     }
     guard !failed else { throw FolderFailure() }
     return entries
