@@ -698,6 +698,10 @@ msgstr "Разрешить действия по электронной почт
 msgid "Allow once"
 msgstr "Разрешить один раз"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Разрешить веб-запросы в этом запуске"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Разрешить действия по покупке без запроса"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Разрешено один раз"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Веб-запросы разрешены в этом запуске"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

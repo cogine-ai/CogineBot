@@ -335,7 +335,7 @@ export function recordConnectionRevocationAudit(
 
 export type CommittedApprovalDecision = {
   effectId: string;
-  decision: "allow" | "always" | "deny";
+  decision: "allow" | "always" | "allow_run_web_read" | "deny";
   happenedAt: Date;
   createdRules: { id: string; createdAt: Date; effect: string; matchKind: string }[];
 };

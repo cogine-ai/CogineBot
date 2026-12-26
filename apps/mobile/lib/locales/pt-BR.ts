@@ -996,6 +996,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Alertas das rotinas",
   "Allowed once": "Permitido uma vez",
   "Allow once": "Permitir uma vez",
+  "Allow web lookups for this run": "Permitir consultas na web nesta execução",
+  "Allowed web lookups for this run": "Consultas na web permitidas nesta execução",
   "Already have an account?": "Você já tem cadastro?",
   "Always allow": "Sempre permitir",
   "Always allow these actions": "Sempre permitir estas ações",

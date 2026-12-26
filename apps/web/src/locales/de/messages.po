@@ -698,6 +698,10 @@ msgstr "E-Mail-Aktionen ohne Nachfrage erlauben"
 msgid "Allow once"
 msgstr "Einmal erlauben"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Web-Abfragen für diesen Lauf erlauben"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Kaufaktionen ohne Nachfrage erlauben"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Einmal erlaubt"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Web-Abfragen für diesen Lauf erlaubt"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

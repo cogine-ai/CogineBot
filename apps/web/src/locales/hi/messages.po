@@ -698,6 +698,10 @@ msgstr "ईमेल कार्रवाइयों को बिना प�
 msgid "Allow once"
 msgstr "एक बार अनुमति दें"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "इस रन के लिए वेब लुकअप की अनुमति दें"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "खरीद कार्रवाइयों को बिना पूछे अनुमति दें"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "एक बार अनुमति दी गई"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "इस रन के लिए वेब लुकअप की अनुमति दी गई"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

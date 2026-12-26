@@ -12,6 +12,7 @@ import {
   OUTGOING_DRAFT_LIMIT,
 } from "@rakazo/contracts";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserSelectionMode,
   customAskChoiceAnswer,
   isApprovalAskBlock,
@@ -49,6 +50,7 @@ function formatAnsweredState(
   if (outcome === "created") return t`Created`;
   if (outcome === "cancelled") return t`Cancelled`;
   if (answer === "allow") return t`Allowed once`;
+  if (answer === ALLOW_RUN_WEB_READ_ACTION) return t`Allowed web lookups for this run`;
   if (answer === "always") return t`Always allowed`;
   if (answer === "deny") return t`Denied`;
   return t`Answered: ${answer}`;
@@ -64,6 +66,7 @@ function approvalActionLabel(
   if (outcome === "created") return t`Create space`;
   if (outcome === "cancelled") return t`Cancel`;
   if (id === "allow") return t`Allow once`;
+  if (id === ALLOW_RUN_WEB_READ_ACTION) return t`Allow web lookups for this run`;
   if (id === "always") {
     if (approvalScope === "connector_batch") return t`Always allow these actions`;
     return site ? t`Always allow ${site}` : t`Always allow this tool`;

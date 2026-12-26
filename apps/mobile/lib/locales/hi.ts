@@ -960,6 +960,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Alerts from routines": "रूटीन अलर्ट",
   "Allowed once": "एक बार अनुमति दी गई",
   "Allow once": "एक बार अनुमति दें",
+  "Allow web lookups for this run": "इस रन के लिए वेब लुकअप की अनुमति दें",
+  "Allowed web lookups for this run": "इस रन के लिए वेब लुकअप की अनुमति दी गई",
   "Already have an account?": "पहले से खाता है?",
   "Always allow": "हमेशा अनुमति दें",
   "Always allow these actions": "इन कार्रवाइयों की हमेशा अनुमति दें",

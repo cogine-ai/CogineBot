@@ -698,6 +698,10 @@ msgstr "E-posta işlemlerine sormadan izin ver"
 msgid "Allow once"
 msgstr "Bir kez izin ver"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Bu çalıştırma için web aramalarına izin ver"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Satın alma işlemlerine sormadan izin ver"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Bir kez izin verildi"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Bu çalıştırma için web aramalarına izin verildi"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

@@ -1039,6 +1039,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Уведомления от задач",
   "Allowed once": "Разрешено один раз",
   "Allow once": "Разрешить один раз",
+  "Allow web lookups for this run": "Разрешить веб-запросы в этом запуске",
+  "Allowed web lookups for this run": "Веб-запросы разрешены в этом запуске",
   "Already have an account?": "У вас уже есть аккаунт?",
   "Always allow": "Всегда разрешать",
   "Always allow these actions": "Всегда разрешать эти действия",

@@ -1012,15 +1012,22 @@ for (const target of ["peer", "group"] as const) {
   }
 }
 
-for (const [locale, reason, copy, denyLabel] of [
+for (const [locale, reason, copy, denyLabel, runWebLabel] of [
   [
     "en",
     "cross_chat_history",
     "This run read history from other chats, so this action still needs confirmation.",
     "Deny",
+    "Allow web lookups for this run",
   ],
-  ["zh-CN", "cross_chat_history", "本次运行读取了其他聊天的历史，因此这项操作仍需确认", "拒绝"],
-  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝"],
+  [
+    "zh-CN",
+    "cross_chat_history",
+    "本次运行读取了其他聊天的历史，因此这项操作仍需确认",
+    "拒绝",
+    "本次运行允许网页查询",
+  ],
+  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝", null],
 ] as const) {
   test(`chat displays the ${reason} confirmation reason in ${locale}`, async ({
     page,
@@ -1065,6 +1072,9 @@ for (const [locale, reason, copy, denyLabel] of [
           status: "pending",
           actions: [
             { id: "allow", label: "Allow once" },
+            ...(reason === "cross_chat_history"
+              ? [{ id: "allow_run_web_read", label: "Allow web lookups for this run" }]
+              : []),
             ...(reason === "new_website"
               ? [{ id: "always", label: "Always allow example.org" }]
               : []),
@@ -1102,6 +1112,11 @@ for (const [locale, reason, copy, denyLabel] of [
     await page.goto("/app/chief");
     const card = page.locator('[data-message-id="web-approval"]');
     await expect(card.getByText(copy, { exact: true })).toBeVisible();
+    if (runWebLabel) {
+      await expect(card.getByRole("button", { name: runWebLabel, exact: true })).toBeVisible();
+    } else {
+      await expect(card.getByRole("button", { name: /web lookups|网页查询/ })).toHaveCount(0);
+    }
     await expect(card.getByTestId("action-approval-details")).not.toHaveAttribute("open", "");
     await captureScreenshot(page, testInfo, `approval-reason-${reason}-${locale}`);
     await card.getByRole("button", { name: denyLabel, exact: true }).click();

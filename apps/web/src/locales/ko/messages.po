@@ -698,6 +698,10 @@ msgstr "확인 없이 이메일 동작 허용"
 msgid "Allow once"
 msgstr "한 번 허용"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "이 실행에서 웹 조회 허용"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "확인 없이 결제 동작 허용"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "한 번 허용됨"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "이 실행에서 웹 조회 허용됨"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

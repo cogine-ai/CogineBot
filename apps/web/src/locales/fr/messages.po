@@ -698,6 +698,10 @@ msgstr "Autoriser les actions e-mail sans demander"
 msgid "Allow once"
 msgstr "Autoriser une fois"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Autoriser les recherches web pour cette exécution"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Autoriser les actions d'achat sans demander"
@@ -713,6 +717,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Autorisé une fois"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Recherches web autorisées pour cette exécution"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
