@@ -98,7 +98,7 @@ export async function runThreadSubscription(options: {
   if (signal.aborted) return;
   let streamReady = false;
   let awaitingFrameAfterIdle = false;
-  let reconnectAfterError = false;
+  let reconnectAfterDrop = false;
   const reportReady = () => {
     if (snapshotHealthy && streamReady && coversHead(options.currentSnapshot())) {
       notify("ready");
@@ -173,8 +173,8 @@ export async function runThreadSubscription(options: {
       const iterator = events[Symbol.asyncIterator]();
       try {
         if (signal.aborted) return;
-        if (reconnectAfterError && !awaitingFrameAfterIdle) {
-          reconnectAfterError = false;
+        if (reconnectAfterDrop && !awaitingFrameAfterIdle) {
+          reconnectAfterDrop = false;
           streamReady = true;
           reportReady();
         }
@@ -192,8 +192,12 @@ export async function runThreadSubscription(options: {
           // Abandon the iterator, not the caller's signal, so the loop below re-subscribes.
           if (next === "idle" || next.done) {
             streamReady = false;
-            reconnectAfterError = false;
-            if (next === "idle") awaitingFrameAfterIdle = true;
+            if (next === "idle") {
+              awaitingFrameAfterIdle = true;
+              reconnectAfterDrop = false;
+            } else if (!awaitingFrameAfterIdle) {
+              reconnectAfterDrop = true;
+            }
             notify("recovering");
             break;
           }
@@ -201,7 +205,7 @@ export async function runThreadSubscription(options: {
           const event = next.value;
           retryMs = 250;
           awaitingFrameAfterIdle = false;
-          reconnectAfterError = false;
+          reconnectAfterDrop = false;
           streamReady = true;
           reportReady();
           if (signal.aborted) return;
@@ -242,7 +246,7 @@ export async function runThreadSubscription(options: {
       }
     } catch (error) {
       streamReady = false;
-      if (!handlingEvent && !awaitingFrameAfterIdle) reconnectAfterError = true;
+      if (!handlingEvent && !awaitingFrameAfterIdle) reconnectAfterDrop = true;
       notify("recovering", error);
       // Reconnect from the last durable event after a transient transport failure.
     }

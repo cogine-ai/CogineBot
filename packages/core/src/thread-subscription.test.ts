@@ -716,7 +716,7 @@ describe("thread subscription recovery", () => {
     await running;
   });
 
-  it("reports ready only after a valid snapshot and an active stream frame", async () => {
+  it("reports ready only after a valid snapshot and an active stream frame, and recovers cleanly on EOF or idle", async () => {
     vi.useFakeTimers();
     const { abort, channel, callbacks } = setup();
     const onStatus = vi.fn();
@@ -729,10 +729,17 @@ describe("thread subscription recovery", () => {
     channel.send(heartbeat());
     await vi.advanceTimersByTimeAsync(0);
     expect(onStatus).toHaveBeenCalledTimes(2);
+    // Clean stream EOF (e.g. server restart or proxy close) enters recovering and
+    // clears recovering once snapshot refresh and resubscribe succeed.
     channel.end();
     await vi.advanceTimersByTimeAsync(0);
     expect(onStatus).toHaveBeenLastCalledWith("recovering");
     await vi.advanceTimersByTimeAsync(250);
+    expect(onStatus).toHaveBeenLastCalledWith("ready");
+    // Half-open idle timeout still requires a live frame before reporting ready again.
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
+    expect(onStatus).toHaveBeenLastCalledWith("recovering");
+    await vi.advanceTimersByTimeAsync(500);
     expect(onStatus).toHaveBeenLastCalledWith("recovering");
     channel.send(heartbeat());
     await vi.advanceTimersByTimeAsync(0);
