@@ -1,5 +1,6 @@
 import type {
   BotAudience,
+  BotRole,
   ComputerMode,
   ReadAloudEffective,
   ThinkingLevel,
@@ -40,6 +41,7 @@ import {
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
 import { BotAvatarFields } from "../components/bot-avatar-fields";
+import { BotRolePicker, botRoleLabels } from "../components/bot-role-picker";
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { glassHeaderOptions } from "../components/glass-title";
 import type { MenuPickerChoice } from "../components/menu-picker";
@@ -77,7 +79,7 @@ const NativeDeploymentTransferTools = lazy(() =>
 );
 
 type BotSettingsRecord = MobileBot & {
-  role?: string;
+  role?: BotRole;
   description?: string;
   instructions?: string;
 };
@@ -116,6 +118,9 @@ function BotSettings({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [roleDraft, setRoleDraft] = useState<BotRole>();
+  const managedTeam = bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed;
+  const role = managedTeam ? bot.role : (roleDraft ?? bot?.role);
   const [color, setColor] = useState<string>(GAZE_BOT_COLORS[0]);
   const [pickingPhoto, setPickingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState(false);
@@ -179,6 +184,7 @@ function BotSettings({
     accessUnknown.current = false;
     setBot(next);
     setModelRevision(undefined);
+    setRoleDraft(undefined);
     setName(next.name);
     setTitle(next.title);
     setDescription(next.description ?? "");
@@ -509,7 +515,7 @@ function BotSettings({
               profile.name,
               profile.title,
               profile.description,
-              `${t("Role")} · ${bot.role}`,
+              role ? `${t("Role")} · ${botRoleLabels(t)[role] ?? role}` : null,
               `${t("Instructions")}\n${instructions}`,
               t(
                 "Each member gets a private chat, files and memory. Only you and the Space owner can edit the team bot. Your connections and computer stay private.",
@@ -553,6 +559,7 @@ function BotSettings({
         name?: string;
         title?: string;
         description?: string;
+        role?: BotRole;
         instructions?: string;
         expectedInstructions?: string;
         requirePrivate?: true;
@@ -576,6 +583,7 @@ function BotSettings({
         input.instructions = instructions;
         input.expectedInstructions = bot.instructions ?? "";
       }
+      if (role && role !== bot.role) input.role = role;
       if (color !== bot.color) input.color = color;
       if (
         (!shared || access?.kind !== "creator" || !access.shared) &&
@@ -631,12 +639,14 @@ function BotSettings({
         saved = await settingsRpc<BotSettingsRecord>("bots/update", input);
         if (!current()) return;
         profileSaved = saved?.id === botId;
-        if (profileSaved)
+        if (profileSaved) {
+          setRoleDraft(undefined);
           setBot(instructionsConflict ? { ...saved, instructions: bot.instructions } : saved);
+        }
       }
       if (changing && shared && current()) {
         // The update response can already include another device's edits.
-        const reviewed = { ...profile, color, role: bot.role };
+        const reviewed = { ...profile, color, role };
         if (
           saved?.id !== botId ||
           saved.chatAccess?.kind !== "creator" ||
@@ -653,8 +663,10 @@ function BotSettings({
           if (
             state.audience !== "personal" ||
             BOT_CHAT_PROFILE_FIELDS.some((field) => state.profile[field] !== reviewed[field])
-          )
+          ) {
+            await refreshAccess(true);
             throw new Error(t("Bot settings changed. Review them again."));
+          }
           await changeAccess(() =>
             settingsRpc("bots/changeAudience", {
               ...target,
@@ -764,7 +776,7 @@ function BotSettings({
       <Stack.Screen
         options={{
           ...glassHeaderOptions(t("Chat settings")),
-          ...(avatarChanged && !instructionsConflict
+          ...((avatarChanged || role !== bot?.role) && !instructionsConflict
             ? trailingHeaderOptions(saveLabel, () => void save(), saveDisabled)
             : { headerRight: undefined, unstable_headerRightItems: undefined }),
         }}
@@ -1001,6 +1013,7 @@ function BotSettings({
               }}
             >
               <MenuPicker
+                fullWidth
                 choices={modelChoices}
                 label={t("Model")}
                 onChange={selectModel}
@@ -1008,6 +1021,7 @@ function BotSettings({
               />
               {thinkingOptions.length ? (
                 <MenuPicker
+                  fullWidth
                   choices={thinkingChoices}
                   divider
                   label={t("Thinking")}
@@ -1017,6 +1031,14 @@ function BotSettings({
                     setThinkingLevel(value);
                   }}
                   value={thinkingLevel}
+                />
+              ) : null}
+              {role && !managedTeam ? (
+                <BotRolePicker
+                  divider
+                  disabled={pending}
+                  value={role}
+                  onChange={(next) => setRoleDraft(next === bot?.role ? undefined : next)}
                 />
               ) : null}
             </View>
@@ -1050,7 +1072,7 @@ function BotSettings({
         {bot?.chatAccess?.kind === "creator" && bot.chatAccess.shared && bot.spaceId ? (
           <TeamMemorySection key={bot.id} botId={bot.id} spaceId={bot.spaceId} privateChat />
         ) : null}
-        {bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed && bot.spaceId ? (
+        {managedTeam && bot.spaceId ? (
           <TeamAccessSection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
         ) : bot?.chatAccess?.kind === "creator" ? (
           <MenuPicker
