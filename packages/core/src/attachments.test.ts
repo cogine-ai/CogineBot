@@ -136,9 +136,14 @@ describe("attachment helpers", () => {
           text: "secret reply 1200",
           confidential: true,
         },
+        {
+          kind: "text",
+          text: "confidential bot reply 1200",
+          confidential: true,
+        },
       ]),
     ).toBe(
-      "[to Bot B] public note\n[to Bot B] [confidential teammate message omitted from history]\n[from Bot B] [confidential teammate message omitted from history]",
+      "[to Bot B] public note\n[to Bot B] [confidential teammate message omitted from history]\n[from Bot B] [confidential teammate message omitted from history]\n[confidential peer turn reply omitted from later history]",
     );
   });
 

@@ -48,6 +48,11 @@ describe("local history retrieval", () => {
           confidential: true,
         },
         {
+          kind: "text",
+          text: "confidential reply text",
+          confidential: true,
+        },
+        {
           kind: "bot_message_received",
           fromBotId: "bot-c",
           fromBotName: "Bot C",

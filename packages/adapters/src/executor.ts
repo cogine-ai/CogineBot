@@ -13685,6 +13685,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
+          if (await hasConfidentialPeerContext()) {
+            for (let index = 0; index < blocks.length; index += 1) {
+              const block = blocks[index]!;
+              if (block.kind === "text") {
+                blocks[index] = { ...block, confidential: true };
+              }
+            }
+          }
           let completed: Awaited<ReturnType<typeof deps.events.finalizeRun>>;
           try {
             completed = await deps.events.finalizeRun({

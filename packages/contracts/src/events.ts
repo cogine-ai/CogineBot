@@ -158,6 +158,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     /** The reply was generated with attachment content in the model context. */
     attachmentContext: z.literal(true).optional(),
+    /** The reply was generated during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     usageCheck: UsageCheck.optional(),
     routineOffer: RoutineOffer.optional(),
