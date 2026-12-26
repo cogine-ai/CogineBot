@@ -1886,6 +1886,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "Somente o proprietário do Space pode alterar isso.",
   "Work already running may finish.": "O trabalho já em execução pode terminar.",
   "Automatic collaboration stopped": "Colaboração automática interrompida",
+  "peer.confidential": "Confidencial",
   "Cleanup incomplete": "Limpeza incompleta",
   "GitHub plugins": "Plugins do GitHub",
   "Confirm removal": "Confirmar remoção",

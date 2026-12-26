@@ -55,6 +55,7 @@ import { McpApprovalCard } from "../McpApprovalCard";
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
+import { PeerPrivacyLabel } from "../peer-privacy-label";
 import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import { ChartCard } from "./ChartCard";
@@ -418,7 +419,9 @@ function MessagePart({
       <Pressable
         {...actionProps}
         accessible
-        accessibilityLabel={label}
+        accessibilityLabel={
+          peerMessage.confidential ? `${t("peer.confidential")} · ${label}` : label
+        }
         onPress={open}
         accessibilityRole={open ? "button" : undefined}
         style={{
@@ -432,8 +435,9 @@ function MessagePart({
         }}
       >
         <BotAvatar color={peerColor} identity={peerBotId} size={16} />
+        {peerMessage.confidential ? <PeerPrivacyLabel color={tokens.mutedForeground} /> : null}
         <Text
-          numberOfLines={peerMessage.outcomeUnknown ? 2 : 1}
+          numberOfLines={peerMessage.outcomeUnknown || peerMessage.confidential ? 2 : 1}
           style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
         >
           {label}

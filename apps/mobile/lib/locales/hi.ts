@@ -1831,6 +1831,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "केवल Space का स्वामी इसे बदल सकता है।",
   "Work already running may finish.": "पहले से चल रहा काम पूरा हो सकता है।",
   "Automatic collaboration stopped": "स्वचालित सहयोग रोक दिया गया",
+  "peer.confidential": "गोपनीय",
   "Cleanup incomplete": "सफ़ाई अधूरी",
   "GitHub plugins": "GitHub प्लगइन",
   "Confirm removal": "हटाने की पुष्टि करें",

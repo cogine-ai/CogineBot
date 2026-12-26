@@ -404,8 +404,9 @@ beforeEach(() => {
             id: "message-a",
             seq: 3,
             threadId: "thread-a",
-            role: "bot",
-            botId: "bot-a",
+            ...(state.block.kind === "bot_message_received"
+              ? { role: "user" }
+              : { role: "bot", botId: "bot-a" }),
             blocks: [state.block, ...state.files],
           },
         ],
@@ -806,6 +807,53 @@ for (const { block, origin } of receipts) {
     },
   );
 }
+
+it("marks a confidential receipt without exposing its body to accessibility or routing", async () => {
+  state.params.readOnly = "0";
+  state.block = {
+    kind: "bot_message_sent",
+    toBotId: "bot-b",
+    toBotName: "Research",
+    deliveryStatus: "completed",
+    confidential: true,
+    text: "Hidden detail",
+  };
+  await act(async () => root.render(<ThreadRoute />));
+  const receipt = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Private · Messaged Research · Done"]',
+  );
+  expect(receipt?.textContent).toContain("Private");
+  expect(receipt?.textContent).toContain("Messaged Research · Done");
+  expect(container.textContent).not.toContain("Hidden detail");
+  await act(async () => receipt?.click());
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/peer-chat",
+    params: { botId: "bot-a", peerBotId: "bot-b" },
+  });
+});
+
+it.each([true, false, undefined])(
+  "marks read-only received messages only when confidential=%s",
+  async (confidential) => {
+    resetI18nForTests("zh-CN");
+    state.block = {
+      kind: "bot_message_received",
+      fromBotId: "bot-b",
+      fromBotName: "Research",
+      confidential,
+      outcomeUnknown: true,
+      text: "Hidden detail",
+    };
+    await act(async () => root.render(<ThreadRoute />));
+    const receipt = container.querySelector<HTMLButtonElement>('button[aria-label*="Research"]');
+    expect(receipt).not.toBeNull();
+    expect(receipt?.textContent?.includes("私密")).toBe(confidential === true);
+    expect(receipt?.getAttribute("aria-label")?.includes("私密")).toBe(confidential === true);
+    expect(container.textContent).not.toContain("Hidden detail");
+    await act(async () => receipt?.click());
+    expect(state.router.push).not.toHaveBeenCalled();
+  },
+);
 
 it("opens a separate peer conversation without passing private text or changing the chat", async () => {
   state.params.readOnly = "0";

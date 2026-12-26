@@ -1904,6 +1904,7 @@ export const FR_MESSAGES: Record<string, string> = {
     "Seul le propriétaire du Space peut modifier ce réglage.",
   "Work already running may finish.": "Le travail déjà en cours peut se terminer.",
   "Automatic collaboration stopped": "Collaboration automatique arrêtée",
+  "peer.confidential": "Confidentiel",
   "Cleanup incomplete": "Nettoyage incomplet",
   "GitHub plugins": "Extensions GitHub",
   "Confirm removal": "Confirmer la suppression",

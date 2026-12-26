@@ -1933,6 +1933,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "Изменить это может только владелец Space.",
   "Work already running may finish.": "Уже запущенная работа может завершиться.",
   "Automatic collaboration stopped": "Автоматическое взаимодействие остановлено",
+  "peer.confidential": "Конфиденциально",
   "Cleanup incomplete": "Очистка не завершена",
   "Confirm removal": "Подтвердить удаление",
   "Could not complete this request.": "Не удалось выполнить запрос.",

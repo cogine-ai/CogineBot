@@ -1849,6 +1849,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Only the Space owner can change this.": "Space 소유자만 변경할 수 있습니다.",
   "Work already running may finish.": "이미 실행 중인 작업은 완료될 수 있습니다.",
   "Automatic collaboration stopped": "자동 협업 중지됨",
+  "peer.confidential": "비공개",
   "Cleanup incomplete": "정리가 완료되지 않았습니다",
   "GitHub plugins": "GitHub 플러그인",
   "Confirm removal": "삭제 확인",
