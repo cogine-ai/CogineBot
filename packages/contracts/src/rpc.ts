@@ -296,6 +296,7 @@ import {
   T3SessionPageSchema,
   T3SessionSendInputSchema,
 } from "./t3-session.js";
+import { WebhookFilterSchema } from "./webhook-filter.js";
 
 const botId = z.object({ botId: Id });
 const groupId = z.object({ groupId: Id });
@@ -1144,6 +1145,7 @@ export const appContract = {
             active: z.boolean().optional(),
             notify: z.boolean().optional(),
             webhookEnabled: z.boolean().optional(),
+            webhookFilter: WebhookFilterSchema.nullish(),
             githubEnabled: z.boolean().optional(),
             messageProvider: z
               .string()

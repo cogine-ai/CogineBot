@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { ORPCError } from "@orpc/server";
 import { routineJobKey, runContinueJob } from "@rakazo/adapter-kit";
 import {
@@ -376,6 +377,7 @@ export function createRoutineRoutes({
               notify: input.notify,
               active: input.active,
               webhookEnabled: input.webhookEnabled,
+              webhookFilter: input.webhookFilter ?? undefined,
               githubEnabled: input.githubEnabled,
               messageProvider: input.messageProvider,
               modelProvider: input.modelProvider ?? null,
@@ -535,6 +537,12 @@ export function createRoutineRoutes({
             });
             if (!current) throw new ORPCError("NOT_FOUND");
             const active = input.active ?? current.active;
+            if (input.webhookFilter && !(input.webhookEnabled ?? current.webhookEnabled)) {
+              throw new ORPCError("BAD_REQUEST", {
+                message: "Webhook conditions require a webhook trigger.",
+              });
+            }
+            const webhookFilter = input.webhookEnabled === false ? null : input.webhookFilter;
             if (active && current.groupScoped && !(await lockActiveRoutineGroup(tx, current))) {
               throw new ORPCError("BAD_REQUEST", {
                 message: "The original conversation is no longer available.",
@@ -634,6 +642,8 @@ export function createRoutineRoutes({
               watch.watchUrl !== undefined ||
               promptChanged ||
               (input.webhookEnabled ?? current.webhookEnabled) !== current.webhookEnabled ||
+              (webhookFilter !== undefined &&
+                !isDeepStrictEqual(webhookFilter, current.webhookFilter)) ||
               (input.githubEnabled ?? current.githubEnabled) !== current.githubEnabled ||
               (input.messageProvider !== undefined &&
                 input.messageProvider !== current.messageProvider) ||
@@ -659,6 +669,7 @@ export function createRoutineRoutes({
                   ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
                   webhookEnabled: input.webhookEnabled,
+                  webhookFilter: webhookFilter === null ? Prisma.DbNull : webhookFilter,
                   githubEnabled: input.githubEnabled,
                   messageProvider: input.messageProvider,
                   ...(settingModel

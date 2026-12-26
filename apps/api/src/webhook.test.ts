@@ -45,6 +45,7 @@ function createDeps(
       id: string;
       name: string;
       prompt: string;
+      webhookFilter?: unknown;
       modelProvider?: string | null;
       modelId?: string | null;
       modelCredentialId?: string | null;
@@ -83,10 +84,24 @@ function createDeps(
     seq: 3,
   }));
   const enqueue = vi.fn(async () => undefined);
-  const findRoutines = vi.fn(async ({ select }: { select: Record<string, boolean> }) =>
-    (overrides.routines ?? []).map((row) =>
-      Object.fromEntries(Object.entries(row).filter(([key]) => select[key])),
-    ),
+  const findRoutines = vi.fn(
+    async ({
+      select,
+      skip = 0,
+      take,
+      cursor,
+    }: {
+      select: Record<string, boolean>;
+      skip?: number;
+      take: number;
+      cursor?: { id: string };
+    }) => {
+      const all = overrides.routines ?? [];
+      const start = cursor ? all.findIndex((row) => row.id === cursor.id) + skip : 0;
+      return all
+        .slice(start, start + take)
+        .map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => select[key])));
+    },
   );
 
   return {
@@ -312,6 +327,100 @@ describe("inbound webhook HTTP route", () => {
       }),
     );
     expect(deps.enqueue).toHaveBeenCalled();
+  });
+
+  const paid = {
+    keywords: ["received", "Paid"],
+    fields: [
+      { path: "data.item.status", value: "ready" },
+      { path: "data.count", value: "3" },
+    ],
+  };
+  const conditionRow = {
+    id: "target",
+    name: "Orders",
+    prompt: "Process the order",
+    webhookFilter: paid,
+  };
+  const order = { event: "order.PAID", data: { item: { status: "ready" }, count: 3 } };
+
+  it.each([
+    { event: "pending", paid: true, data: order.data },
+    { ...order, data: { ...order.data, item: { status: "READY" } } },
+    { ...order, data: { item: { status: "ready" } } },
+    { ...order, data: { ...order.data, count: null } },
+  ])(
+    "acknowledges a non-matching webhook without a generic run or chat message: %j",
+    async (payload) => {
+      const deps = createDeps({ routines: [conditionRow] });
+      const res = await mount(deps).request("/api/v1/bots/bot-1/webhook", {
+        method: "POST",
+        headers: { authorization: `Bearer ${SECRET}`, "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: true, ignored: true, runId: null });
+      expect(deps.sendUserMessage).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it("selects five matches after filtering, including later pages, before pinning a model", async () => {
+    const rejected = Array.from({ length: 50 }, (_, index) => ({
+      ...conditionRow,
+      id: `reject-${index}`,
+      prompt: "Excluded",
+      webhookFilter: { keywords: ["missing"], fields: [] },
+    }));
+    const selected = Array.from({ length: 6 }, (_, index) => ({
+      ...conditionRow,
+      id: `match-${index}`,
+      modelProvider: "openai-compatible",
+      modelId: "orders",
+    }));
+    const deps = createDeps({ routines: [...rejected, ...selected] });
+    const res = await mount(deps).request("/api/v1/bots/bot-1/webhook", {
+      method: "POST",
+      headers: { authorization: `Bearer ${SECRET}`, "content-type": "application/json" },
+      body: JSON.stringify(order),
+    });
+    expect(res.status).toBe(200);
+    expect(deps.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        prompt: expect.not.stringContaining("Excluded"),
+        routineSources: {
+          trigger: "webhook",
+          routines: selected
+            .slice(0, 5)
+            .map(({ id, prompt, webhookFilter }) => ({ id, prompt, webhookFilter })),
+        },
+        modelPin: expect.objectContaining({
+          routineIds: selected.slice(0, 5).map((row) => row.id),
+          modelId: "orders",
+        }),
+      }),
+    );
+  });
+
+  it("checks plain text keywords alongside unfiltered routines and skips invalid saved filters", async () => {
+    const deps = createDeps({
+      routines: [
+        { ...conditionRow, webhookFilter: { keywords: ["paid"], fields: [] } },
+        { id: "all", name: "All", prompt: "Log the notification" },
+        { ...conditionRow, id: "invalid", webhookFilter: { keywords: [], fields: [] } },
+      ],
+    });
+    const res = await mount(deps).request("/api/v1/bots/bot-1/webhook", {
+      method: "POST",
+      headers: { authorization: `Bearer ${SECRET}`, "content-type": "text/plain" },
+      body: "Order PAID",
+    });
+    expect(res.status).toBe(200);
+    expect(
+      deps.sendUserMessage.mock.calls[0]?.[0].routineSources.routines.map(
+        (r: { id: string }) => r.id,
+      ),
+    ).toEqual(["target", "all"]);
   });
 
   it("passes exact selected Routine sources separately from untrusted delivery data", async () => {

@@ -1,8 +1,8 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
-import { RoutineWebpageUrl } from "@rakazo/contracts";
-import type { NativeRoutineTriggerDraft } from "@rakazo/core";
+import type { ModelCatalogEntry, ModelCredential, Routine, WebhookFilter } from "@rakazo/contracts";
+import { RoutineWebpageUrl, WEBHOOK_CONDITION_LIMIT } from "@rakazo/contracts";
+import type { NativeRoutineTriggerDraft, WebhookFilterDraft } from "@rakazo/core";
 import {
   type CronFreq,
   type CronPreset,
@@ -21,6 +21,8 @@ import {
   parseRoutineDateTime,
   routineCronPresets,
   routineDateTimeLocal,
+  webhookFilterChange,
+  webhookFilterDraft,
 } from "@rakazo/core";
 import {
   Button,
@@ -47,7 +49,7 @@ import {
   Puzzle,
   X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
 import { rpc } from "../lib/rpc";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
@@ -89,6 +91,7 @@ export type RoutineDraftState = {
   schedules: CronPreset[];
   watchUrl?: string | null;
   webhookEnabled: boolean;
+  webhookFilter?: WebhookFilterDraft | null;
   githubEnabled: boolean;
   messageProvider: string | null;
   active: boolean;
@@ -130,6 +133,7 @@ export function draftFromRoutine(routine: Routine): RoutineDraftState {
     schedules: routineCronPresets(routine.crons, routine.intervalBased),
     watchUrl: routine.watchUrl ?? null,
     webhookEnabled: routine.webhookEnabled,
+    webhookFilter: webhookFilterDraft(routine.webhookFilter),
     githubEnabled: routine.githubEnabled,
     messageProvider: routine.messageProvider,
     active: routine.active,
@@ -309,7 +313,7 @@ export function RoutineEditor({
   error: string | null;
   onBack: () => void;
   onClose: () => void;
-  onSave: (watchUrl: string | null) => void;
+  onSave: (watchUrl: string | null, webhookFilter: WebhookFilter | null | undefined) => void;
   onTestRun: () => void;
   onDelete: () => void;
   onEnsureWebhook: () => Promise<void>;
@@ -373,6 +377,10 @@ export function RoutineEditor({
   const [triedSave, setTriedSave] = useState(false);
   const watchInput = useRef<HTMLInputElement>(null);
   const watch = RoutineWebpageUrl.nullable().safeParse(draft.watchUrl ?? null);
+  const filter = webhookFilterChange(
+    draft.webhookEnabled ? draft.webhookFilter : null,
+    editing?.webhookFilter,
+  );
   const watchError = !watching
     ? null
     : !repeats
@@ -614,9 +622,19 @@ export function RoutineEditor({
               path={webhook.path}
               secret={webhook.secret}
               configured={webhook.configured}
-              onRemove={() => onChange({ ...draft, webhookEnabled: false })}
+              onRemove={() => onChange({ ...draft, webhookEnabled: false, webhookFilter: null })}
               onRotate={() => void onEnsureWebhook()}
-            />
+            >
+              <WebhookConditions
+                value={draft.webhookFilter}
+                onChange={(webhookFilter) => onChange({ ...draft, webhookFilter })}
+              />
+              {triedSave && !filter.success ? (
+                <p className="text-sm text-destructive" role="alert">
+                  <Trans>Check the webhook conditions.</Trans>
+                </p>
+              ) : null}
+            </InboundTriggerCard>
           ) : null}
 
           {draft.githubEnabled ? (
@@ -862,8 +880,12 @@ export function RoutineEditor({
               watchInput.current?.focus();
               return;
             }
+            if (!filter.success) {
+              setTriedSave(true);
+              return;
+            }
             setTriedSave(false);
-            onSave(watch.data);
+            onSave(watch.data, filter.data);
           }}
         >
           {saving ? t`Saving…` : draft.nativeTriggersDirty ? t`Save event changes` : t`Save`}
@@ -931,7 +953,102 @@ function MessageTriggerCard({
   );
 }
 
+function WebhookConditions({
+  value,
+  onChange,
+}: {
+  value?: WebhookFilterDraft | null;
+  onChange: (value: WebhookFilterDraft | null) => void;
+}) {
+  const { t } = useLingui();
+  if (!value)
+    return (
+      <Button
+        variant="ghost"
+        size="xs"
+        className="px-0"
+        onClick={() => onChange({ keywords: "", fields: [] })}
+      >
+        <Plus />
+        <Trans>Add conditions</Trans>
+      </Button>
+    );
+  const { fields } = value;
+  return (
+    <div className="space-y-2 border-b border-border pb-2">
+      <Input
+        aria-label={t`Any keyword, separated by commas`}
+        placeholder={t`Any keyword, separated by commas`}
+        value={value.keywords}
+        onChange={(e) => onChange({ ...value, keywords: e.target.value })}
+      />
+      {fields.map((field, index) => (
+        <div className="flex items-center gap-1.5" key={index}>
+          <Input
+            aria-label={t`Field path`}
+            placeholder="data.status"
+            className="min-w-0 flex-1 font-mono"
+            maxLength={256}
+            value={field.path}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                fields: fields.map((f, i) => (i === index ? { ...f, path: e.target.value } : f)),
+              })
+            }
+          />
+          <span aria-hidden className="text-muted-foreground">
+            =
+          </span>
+          <Input
+            aria-label={t`Equals`}
+            placeholder={t`Equals`}
+            className="min-w-0 flex-1"
+            maxLength={256}
+            value={field.value}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                fields: fields.map((f, i) => (i === index ? { ...f, value: e.target.value } : f)),
+              })
+            }
+          />
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t`Remove field`}
+            onClick={() => onChange({ ...value, fields: fields.filter((_, i) => i !== index) })}
+          >
+            <X />
+          </Button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        {fields.length < WEBHOOK_CONDITION_LIMIT ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => onChange({ ...value, fields: [...fields, { path: "", value: "" }] })}
+          >
+            <Plus />
+            <Trans>Add field</Trans>
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="xs"
+          className="ml-auto text-muted-foreground"
+          onClick={() => onChange(null)}
+        >
+          <Trans>Remove conditions</Trans>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function InboundTriggerCard({
+  children,
   kind,
   saved,
   path,
@@ -940,6 +1057,7 @@ function InboundTriggerCard({
   onRemove,
   onRotate,
 }: {
+  children?: ReactNode;
   kind: "webhook" | "github";
   saved: boolean;
   path: string;
@@ -992,6 +1110,7 @@ function InboundTriggerCard({
         </Button>
       </div>
       <div className="mt-2.5 space-y-2.5 text-[13.5px]">
+        {children}
         <div className="block text-muted-foreground/70">
           <Trans>POST to</Trans>
           <div className={`mt-1 ${cellClass}`}>{postValue}</div>

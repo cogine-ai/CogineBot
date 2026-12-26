@@ -1,4 +1,5 @@
 import type { Bot, Connection, Routine } from "@rakazo/contracts";
+import { WEBHOOK_CONDITION_LIMIT } from "@rakazo/contracts";
 import {
   cronFromPreset,
   defaultCronPreset,
@@ -123,6 +124,14 @@ export function RoutineTriggers({
   const oneShot = !!routine && isOneShotRoutineCrons(routine.crons);
   const canReceive = !routine?.groupScoped;
   const watching = draft.watchUrl != null;
+  const filter = draft.webhookFilter;
+  const fieldStyle = {
+    minWidth: 0,
+    minHeight: 50,
+    paddingHorizontal: 16,
+    fontSize: 17,
+    color: native.label,
+  };
   const checked = routine?.watchUrl === draft.watchUrl && routine?.watchCheckedAt;
   const choices = [
     ...(!oneShot ? [{ key: "schedule", label: t("Schedule") }] : []),
@@ -273,11 +282,115 @@ export function RoutineTriggers({
       {external || draft.messageProvider || copySecret ? (
         <SettingsGroup>
           {draft.webhookEnabled ? (
-            <SettingsSwitch
-              label={t("Webhook")}
-              value
-              onChange={() => change({ webhookEnabled: false })}
-            />
+            <>
+              <SettingsSwitch
+                label={t("Webhook")}
+                value
+                onChange={() => change({ webhookEnabled: false, webhookFilter: null })}
+              />
+              {filter ? (
+                <>
+                  <TextInput
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholderTextColor={native.secondaryLabel}
+                    accessibilityLabel={t("Any keyword, separated by commas")}
+                    placeholder={t("Any keyword, separated by commas")}
+                    style={fieldStyle}
+                    value={filter.keywords}
+                    onChangeText={(keywords) => change({ webhookFilter: { ...filter, keywords } })}
+                  />
+                  {filter.fields.map((field, index) => (
+                    <View key={index}>
+                      <View style={{ flexDirection: "row", alignItems: "center" }}>
+                        <TextInput
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholderTextColor={native.secondaryLabel}
+                          accessibilityLabel={t("Field path")}
+                          placeholder="data.status"
+                          style={[fieldStyle, { flex: 1 }]}
+                          maxLength={256}
+                          value={field.path}
+                          onChangeText={(path) =>
+                            change({
+                              webhookFilter: {
+                                ...filter,
+                                fields: filter.fields.map((f, i) =>
+                                  index === i ? { ...f, path } : f,
+                                ),
+                              },
+                            })
+                          }
+                        />
+                        <Text accessible={false} style={{ color: native.secondaryLabel }}>
+                          =
+                        </Text>
+                        <TextInput
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholderTextColor={native.secondaryLabel}
+                          accessibilityLabel={t("Equals")}
+                          placeholder={t("Equals")}
+                          style={[fieldStyle, { flex: 1 }]}
+                          maxLength={256}
+                          value={field.value}
+                          onChangeText={(value) =>
+                            change({
+                              webhookFilter: {
+                                ...filter,
+                                fields: filter.fields.map((f, i) =>
+                                  index === i ? { ...f, value } : f,
+                                ),
+                              },
+                            })
+                          }
+                        />
+                      </View>
+                      <SettingsRow
+                        title={t("Remove field")}
+                        accessibilityRole="button"
+                        destructive
+                        onPress={() =>
+                          change({
+                            webhookFilter: {
+                              ...filter,
+                              fields: filter.fields.filter((_, i) => i !== index),
+                            },
+                          })
+                        }
+                      />
+                    </View>
+                  ))}
+                  {filter.fields.length < WEBHOOK_CONDITION_LIMIT ? (
+                    <SettingsRow
+                      accessibilityRole="button"
+                      title={t("Add field")}
+                      onPress={() =>
+                        change({
+                          webhookFilter: {
+                            ...filter,
+                            fields: [...filter.fields, { path: "", value: "" }],
+                          },
+                        })
+                      }
+                    />
+                  ) : null}
+                  <SettingsRow
+                    accessibilityRole="button"
+                    title={t("Remove conditions")}
+                    destructive
+                    onPress={() => change({ webhookFilter: null })}
+                  />
+                </>
+              ) : (
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Add conditions")}
+                  onPress={() => change({ webhookFilter: { keywords: "", fields: [] } })}
+                />
+              )}
+            </>
           ) : null}
           {draft.githubEnabled ? (
             <SettingsSwitch

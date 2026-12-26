@@ -1,6 +1,6 @@
 import type { Routine } from "@rakazo/contracts";
 import { RoutineWebpageUrl } from "@rakazo/contracts";
-import type { CronPreset, NativeRoutineTriggerDraft } from "@rakazo/core";
+import type { CronPreset, NativeRoutineTriggerDraft, WebhookFilterDraft } from "@rakazo/core";
 import {
   cronFromPreset,
   defaultCronPreset,
@@ -10,6 +10,8 @@ import {
   nativeRoutineTriggerInputs,
   nextRoutineDateFrom,
   routineCronPresets,
+  webhookFilterChange,
+  webhookFilterDraft,
 } from "@rakazo/core";
 import { t } from "./i18n";
 
@@ -19,6 +21,7 @@ export type RoutineDraft = Pick<
 > & {
   schedules: CronPreset[];
   watchUrl: string | null;
+  webhookFilter: WebhookFilterDraft | null;
   startAt: string | null;
   nativeTriggers: NativeRoutineTriggerDraft[];
 };
@@ -35,6 +38,7 @@ export function newRoutineDraft(routine?: Routine): RoutineDraft {
     startAt: routine?.startAt ?? null,
     watchUrl: routine?.watchUrl ?? null,
     webhookEnabled: routine?.webhookEnabled ?? false,
+    webhookFilter: webhookFilterDraft(routine?.webhookFilter),
     githubEnabled: routine?.githubEnabled ?? false,
     messageProvider: routine?.messageProvider ?? null,
     nativeTriggers: (routine?.nativeTriggers ?? []).map(draftFromNativeRoutineTrigger),
@@ -75,6 +79,11 @@ export function routineChanges(draft: RoutineDraft, timezone: string, saved?: Ro
   const repeating = crons.length > 0 && !oneShot;
   const watch = RoutineWebpageUrl.nullable().safeParse(draft.watchUrl);
   if (!watch.success) throw new Error(t("Enter a public HTTPS URL."));
+  const filter = webhookFilterChange(
+    draft.webhookEnabled ? draft.webhookFilter : null,
+    saved?.webhookFilter,
+  );
+  if (!filter.success) throw new Error(t("Check the webhook conditions."));
   if (watch.data && !repeating) throw new Error(t("Add a repeating schedule for webpage checks."));
   if (changedTiming && crons.length) {
     try {
@@ -101,6 +110,7 @@ export function routineChanges(draft: RoutineDraft, timezone: string, saved?: Ro
     // Even an explicit null startAt is invalid on event-only routines.
     ...(repeating && startAt !== (saved?.startAt ?? null) ? { startAt } : {}),
     ...(events ? { nativeTriggers: events.data } : {}),
+    ...(filter.data !== undefined ? { webhookFilter: filter.data } : {}),
     ...(draft.webhookEnabled !== saved?.webhookEnabled
       ? { webhookEnabled: draft.webhookEnabled }
       : {}),

@@ -1637,6 +1637,27 @@ it("updates only the instructions and keeps the previous pause and model choices
   expect(state.back).toHaveBeenCalledOnce();
 });
 
+it("saves a webhook condition with keywords and a nested field from the mobile editor", async () => {
+  await openRoutineEditor(false, { webhookConfigured: true });
+  await setRoutineField("Name", "Monitor orders");
+  await setRoutineField("Instructions", "Summarize updates.");
+  await addRoutineTrigger("webhook");
+  await act(async () => button("Add conditions").click());
+  await setRoutineField("Any keyword, separated by commas", "ready，running");
+  await act(async () => button("Add field").click());
+  await setRoutineField("Field path", "items.0.状态");
+  await setRoutineField("Equals", "active");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    webhookEnabled: true,
+    webhookFilter: {
+      keywords: ["ready", "running"],
+      fields: [{ path: "items.0.状态", value: "active" }],
+    },
+  });
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+});
+
 it("keeps GitHub delivery URLs separate from generic webhooks and never rotates on selection", async () => {
   await openRoutineEditor(false, { webhookConfigured: true });
   await addRoutineTrigger("github");

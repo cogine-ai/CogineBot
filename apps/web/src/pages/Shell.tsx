@@ -8441,7 +8441,7 @@ export function ShellPage() {
                 onEnsureWebhook={async () => {
                   if (!routineSavePending.current) await ensureWebhookSecret(active.id);
                 }}
-                onSave={async (watchUrl) => {
+                onSave={async (watchUrl, webhookFilter) => {
                   if (routineSavePending.current) return;
                   const targetBotId = active.id;
                   const targetRoutine = editingRoutine;
@@ -8558,6 +8558,7 @@ export function ShellPage() {
                           : routineDraft.activeDirty && routineDraft.active !== latestRoutine.active
                             ? routineDraft.active
                             : undefined,
+                        webhookFilter,
                         webhookEnabled:
                           routineDraft.webhookEnabled === targetRoutine.webhookEnabled
                             ? undefined
@@ -8588,6 +8589,7 @@ export function ShellPage() {
                         active: routineDraft.active,
                         notify: true,
                         webhookEnabled: routineDraft.webhookEnabled,
+                        webhookFilter,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
                       };

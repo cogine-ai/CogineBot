@@ -79,6 +79,7 @@ import {
   MAX_ENABLED_MODEL_IDS,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   usableModelId,
+  WebhookFilterSchema,
 } from "@rakazo/contracts";
 import type { PlatformModelAllowlist } from "@rakazo/core";
 import { clampCatalogThinkingLevel } from "@rakazo/core";
@@ -982,6 +983,7 @@ export function mapRoutine(
     active: boolean;
     notify: boolean;
     webhookEnabled: boolean;
+    webhookFilter?: unknown;
     githubEnabled: boolean;
     messageProvider: string | null;
     modelProvider: string | null;
@@ -1015,6 +1017,7 @@ export function mapRoutine(
     active: row.active,
     notify: row.notify,
     webhookEnabled: row.webhookEnabled,
+    webhookFilter: row.webhookFilter == null ? null : WebhookFilterSchema.parse(row.webhookFilter),
     githubEnabled: row.githubEnabled,
     messageProvider: row.messageProvider,
     modelProvider: row.modelProvider ?? null,

@@ -280,6 +280,7 @@ export async function deliverWebhookEvent(
       id: string;
       name: string;
       prompt: string;
+      webhookFilter?: unknown;
       modelProvider: string | null;
       modelId: string | null;
       modelCredentialId: string | null;
@@ -331,9 +332,10 @@ export async function deliverWebhookEvent(
           routineSources: {
             trigger: input.source,
             ...(input.messageProvider ? { messageProvider: input.messageProvider } : {}),
-            routines: input.routines.map(({ id, prompt, name }) => ({
+            routines: input.routines.map(({ id, prompt, name, webhookFilter }) => ({
               id,
               prompt,
+              ...(input.source === "webhook" && webhookFilter != null && { webhookFilter }),
               ...(input.teamChatClaim && { name }),
             })),
           },
