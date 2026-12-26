@@ -75,6 +75,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="approvals" options={glassHeaderOptions(t("Approvals and permissions"))} />
       <Stack.Screen name="models" options={glassHeaderOptions(t("Models"))} />
       <Stack.Screen name="shared-skills" options={glassHeaderOptions(t("Shared skills"))} />
+      <Stack.Screen name="usage" options={glassHeaderOptions(t("Usage"))} />
       <Stack.Screen name="voice" options={glassHeaderOptions(t("Voice"))} />
       <Stack.Screen name="integrations" options={glassHeaderOptions(t("Integrations"))} />
       <Stack.Screen name="messaging" options={glassHeaderOptions(t("External messaging"))} />

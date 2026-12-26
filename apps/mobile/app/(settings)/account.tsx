@@ -90,7 +90,7 @@ function AccountSettings() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const [me, setMe] = useState<MobileMe | null>(null);
   const accountScope = captureMobileScope();
-  const memorySpace = accountScope.spaceId ?? me?.spaceId;
+  const settingsSpaceId = accountScope.spaceId ?? me?.spaceId;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [security, setSecurity] = useState<AccountSecurity | null>(null);
   const canChangePassword = security?.hasPassword && security.passwordChangeEnabled !== false;
@@ -143,11 +143,6 @@ function AccountSettings() {
       const next = await rpc<MobileMe>("me", {}, { requestContext });
       if (active && isMobileScopeCurrent(owner)) setMe(next);
     })().catch(() => undefined);
-    void rpc<UsageSummary>("usage/summary")
-      .then((summary) => {
-        if (active && isMobileScopeCurrent(owner)) setUsage(summary);
-      })
-      .catch(() => undefined);
     if (Platform.OS === "android") {
       void getLiveNotificationSettings()
         .then(setNotifications)
@@ -171,11 +166,33 @@ function AccountSettings() {
       usageDetail += `\n${t("Token totals missing for {missing} of {calls} model calls", { missing, calls })}`;
     }
   }
-  const usageBlock = <SettingsRow accessible title={t("Usage")} detail={usageDetail} />;
+  const usageBlock = (
+    <SettingsRow
+      accessible
+      title={t("Usage")}
+      detail={usageDetail}
+      accessibilityRole="button"
+      disabled={!settingsSpaceId}
+      chevron="right"
+      onPress={() => {
+        if (settingsSpaceId)
+          router.push({
+            pathname: "/usage",
+            params: { spaceId: settingsSpaceId, timezone: me?.timezone ?? "" },
+          });
+      }}
+    />
+  );
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      const owner = captureMobileScope();
+      void rpc<UsageSummary>("usage/summary")
+        .then((summary) => {
+          if (active && isMobileScopeCurrent(owner)) setUsage(summary);
+        })
+        .catch(() => undefined);
       void rpc<MobileBot[]>("bots/listArchived")
         .then((bots) => {
           if (active) setArchivedBots(bots);
@@ -454,7 +471,7 @@ function AccountSettings() {
             onPress={() => router.push("/models")}
             title={t("Models")}
           />
-          {memorySpace ? (
+          {settingsSpaceId ? (
             <SettingsRow
               accessibilityRole="button"
               chevron="right"
@@ -462,7 +479,10 @@ function AccountSettings() {
               title={t("Semantic memory")}
               onPress={() => {
                 if (isMobileScopeCurrent(accountScope))
-                  router.push({ pathname: "/semantic-memory", params: { spaceId: memorySpace } });
+                  router.push({
+                    pathname: "/semantic-memory",
+                    params: { spaceId: settingsSpaceId },
+                  });
               }}
             />
           ) : null}

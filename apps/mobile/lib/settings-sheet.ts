@@ -20,6 +20,7 @@ const settingsScreens = new Set([
   "space-settings",
   "semantic-memory",
   "mcp",
+  "usage",
   "voice",
 ]);
 
