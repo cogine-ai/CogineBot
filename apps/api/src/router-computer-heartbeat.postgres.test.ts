@@ -99,6 +99,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     const deps = {
       prisma: instrumented as unknown as PrismaClient,
       sandbox: {
+        describe: desktop.describe.bind(desktop),
         keepAlive,
         exportWorkspace,
         stop: stopProvider,
@@ -186,6 +187,65 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     await database.prisma.organization.deleteMany({ where: { id: organizationId } });
     await database.prisma.$disconnect();
     await database.pool.end();
+  });
+
+  it("recovers a stale boot on status read and lets the user start the same computer again", async () => {
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 10 * 60_000),
+        kind: "desktop",
+        providerRef: null,
+        controlHolder: "none",
+        controlLeaseId: null,
+        controlLeaseExpiresAt: null,
+      },
+    });
+    await expect(statusComputer()).resolves.toMatchObject({
+      state: "error",
+      screenAvailable: false,
+    });
+    await expect(bootComputer()).resolves.toMatchObject({ state: "running" });
+    expect(stopProvider).not.toHaveBeenCalled();
+  });
+
+  it("shows the winning recovery when simultaneous status and thread reads see the same boot", async () => {
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 600_000),
+        controlHolder: "none",
+        controlLeaseId: null,
+      },
+    });
+    afterSnapshot = () =>
+      database.prisma.computer.update({
+        where: { id: computerId },
+        data: { state: "error" },
+      });
+    await expect(statusComputer()).resolves.toMatchObject({
+      state: "error",
+      screenAvailable: false,
+    });
+  });
+
+  it("does not overwrite a newer boot that claimed the computer after the status snapshot", async () => {
+    const old = new Date(Date.now() - 10 * 60_000);
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: { state: "booting", updatedAt: old, controlHolder: "none", controlLeaseId: null },
+    });
+    const claimed = new Date();
+    afterSnapshot = () =>
+      database.prisma.computer.update({
+        where: { id: computerId },
+        data: { updatedAt: claimed },
+      });
+    await expect(statusComputer()).resolves.toMatchObject({ state: "booting" });
+    const row = await database.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
+    expect(row.updatedAt).toEqual(claimed);
   });
 
   it("rechecks committed workspace ownership and generation before returning storage details", async () => {

@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJobHandlers } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createDb } from "@rakazo/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireComputerExecutionLease,
   acquireDedicatedScreenLeaseFence,
   ComputerBusyError,
+  createAbandonedBootRecovery,
   holdComputerExecutionLeaseForTakeover,
+  refreshStaleBoot,
   releaseComputerExecutionLease,
   renewComputerExecutionLease,
   screenLeaseIdForRun,
@@ -133,6 +135,78 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
     prisma.computerExecutionLease.findUniqueOrThrow({
       where: { computerId_botId: { computerId, botId } },
     });
+
+  it.each(["team", "dedicated"] as const)(
+    "recovers one abandoned %s boot without discarding its provider",
+    async (mode) => {
+      const computer = await createComputer(bot, mode);
+      const abandoned = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          providerRef: "existing-provider",
+          homeRevision: "existing-home",
+          screenUrl: "https://screen.example.test",
+          updatedAt: new Date(Date.now() - 600_000),
+        },
+      });
+      const append = vi.fn();
+      const deps = { prisma, events: { append } as unknown as ThreadEvents };
+      await createAbandonedBootRecovery(deps)();
+      await refreshStaleBoot(deps, abandoned);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: computer.id } })).toMatchObject(
+        {
+          state: "error",
+          providerRef: "existing-provider",
+          homeRevision: "existing-home",
+          screenUrl: null,
+          restorePending: false,
+        },
+      );
+      expect(append).toHaveBeenCalledOnce();
+      expect(append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: bot.threadId,
+          type: "computer.status",
+          payload: { status: "error" },
+        }),
+      );
+    },
+  );
+
+  it.each(["fresh", "maintenance", "stopping", "run", "execution", "control"])(
+    "preserves a boot protected by %s",
+    async (guard) => {
+      const computer = await createComputer(bot, guard === "run" ? "dedicated" : "team");
+      const row = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          updatedAt: guard === "fresh" ? new Date() : new Date(Date.now() - 600_000),
+          ...(guard === "maintenance" && { maintenanceId: "upgrade" }),
+          ...(guard === "stopping" && { stopRequestedAt: new Date() }),
+          ...(guard === "control" && {
+            controlHolder: "user",
+            controlLeaseId: "control",
+            controlLeaseExpiresAt: future(),
+          }),
+        },
+      });
+      if (guard === "execution") {
+        await prisma.computerExecutionLease.create({
+          data: { computerId: row.id, botId: bot.id, runId: "boot", expiresAt: future() },
+        });
+      }
+      if (guard === "run") {
+        await createRun(bot, { status: "running", leaseOwner: "worker", leaseExpiresAt: future() });
+      }
+      await refreshStaleBoot({ prisma }, row);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+        state: "booting",
+        updatedAt: row.updatedAt,
+      });
+    },
+  );
 
   it("keeps dedicated resource waits pristine until release and an explicit producer wake", async () => {
     const computer = await createComputer(bot, "dedicated");
