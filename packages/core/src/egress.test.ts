@@ -131,6 +131,16 @@ describe("sitesInText", () => {
       "ada.li",
       "xn--mnchen-3ya.de",
     ]);
+    // Overlong identifiers fail safe without letting a network prefix fall outside lookback.
+    expect([...sitesInText(`web_${"a".repeat(300)} evil.at`)]).toEqual(["evil.at"]);
+    expect([...sitesInText(`holding_update${" ".repeat(300)}next.at`)]).toEqual(["next.at"]);
+  });
+
+  it("scans large repeated dotted-property inputs in linear time", () => {
+    const payload = "fooBar next.at ".repeat(20_000);
+    const startedAt = performance.now();
+    expect([...sitesInText(payload)]).toEqual([]);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
   it.each(["、", "，", "。", "；", "！", "？", "）"])(
