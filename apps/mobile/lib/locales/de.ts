@@ -1770,6 +1770,8 @@ export const DE_MESSAGES: Record<string, string> = {
   Settings: "Einstellungen",
   "Show transcript": "Transkript anzeigen",
   Transcript: "Transkript",
+  "Hang up, then answer in chat.": "Lege auf und antworte im Chat.",
+  "Hang up and open chat": "Auflegen und Chat öffnen",
   "Add instruction": "Anweisung ergänzen",
   Unmute: "Stummschaltung aufheben",
   "Voice chat": "Sprachchat",
