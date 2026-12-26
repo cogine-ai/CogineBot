@@ -352,6 +352,43 @@ test("Korean webhook routine keeps technical field labels in English", async ({
   await captureScreenshot(page, testInfo, "routine-webhook-ko");
 });
 
+test("a webhook delivery appears in the saved routine history with a chat link", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `webhook-history-${Date.now()}@example.test`, "password12", "Routine history");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const { path, secret } = await rpc<{ path: string; secret: string }>(
+    page,
+    "bots/rotateWebhookSecret",
+    { botId },
+  );
+  await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Inbound check",
+    prompt: "Report the received event.",
+    crons: [],
+    active: true,
+    webhookEnabled: true,
+  });
+  const delivery = await page.request.post(path, {
+    headers: { authorization: `Bearer ${secret}` },
+    data: { event: "sample" },
+  });
+  expect(delivery.ok()).toBe(true);
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: /^Inbound check/ }).click();
+  const history = page.getByTestId("routine-run-history");
+  await expect(history.getByText("Done", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await history.getByRole("button", { name: "Run history" }).click();
+  await expect(history.getByTestId("routine-run-row")).toHaveCount(1);
+  const link = history.getByRole("link", { name: "View chat" });
+  await expect(link).toHaveAttribute("href", new RegExp(`/app/${botId}\\?m=.+`));
+  await link.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "routine-webhook-history");
+});
+
 test("routine test-run completes and survives reload", async ({ page }, testInfo) => {
   const stamp = Date.now();
   await signup(page, `routine-${stamp}@rakazo.test`, "password12", "Routine");

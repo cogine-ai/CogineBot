@@ -190,6 +190,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
   if (!source || sourceRoutines.length === 0) return undefined;
   const instructions: string[] = [];
   const sites = new Set<string>();
+  const inboundRoutineIds = new Set<string>();
   for (const captured of sourceRoutines) {
     const routine = byId.get(captured.id);
     const enabled =
@@ -208,10 +209,18 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       if (input.teamChatClaim?.route === "routine") throw new MessageRoutineSelectionChanged();
       continue;
     }
+    inboundRoutineIds.add(routine.id);
     if (routine.authorizedInstructions) instructions.push(routine.authorizedInstructions);
     for (const site of routine.authorizedSites) sites.add(site);
   }
-  return { routineInstructions: instructions.join("\n\n") || null, routineSites: [...sites] };
+  return {
+    inboundRoutineIds: [...inboundRoutineIds],
+    task: { routineInstructions: instructions.join("\n\n") || null, routineSites: [...sites] },
+  };
+}
+
+function steeredRoutineIds(rows: readonly { inboundRoutineIds: string[] }[]) {
+  return [...new Set(rows.flatMap((row) => row.inboundRoutineIds ?? []))];
 }
 
 async function lockTeamChatClaim(
@@ -436,7 +445,7 @@ export async function sendUserMessage(
             threadId: input.threadId,
             userId: input.userId,
             prompt: input.prompt,
-            ...routineProvenance,
+            ...routineProvenance?.task,
             status: "queued",
           },
         });
@@ -449,6 +458,7 @@ export async function sendUserMessage(
             userId: input.userId,
             status: "queued",
             trigger: input.trigger,
+            inboundRoutineIds: routineProvenance?.inboundRoutineIds,
             clientNonce: input.clientNonce ? `send:${message.id}` : undefined,
             sourceMessageId: message.id,
             ...(input.modelPin
@@ -550,6 +560,7 @@ export async function sendUserMessage(
               userId: input.userId,
               // Keep messaging on the hold so the later run is mirrored back to that app.
               runId: held ? null : busy.id,
+              inboundRoutineIds: routineProvenance?.inboundRoutineIds,
               ...(held && input.trigger === "messaging" ? { originTrigger: "messaging" } : {}),
               ...(input.modelPin
                 ? {
@@ -732,8 +743,10 @@ export async function claimSteering(
         : -1;
       const resetCandidate = claimed[resetIndex];
       // Fence the claim before task writes, in the same order as cancellation.
-      const [locked] = await tx.$queryRaw<Array<{ id: string; ownerMessageIds: string[] }>>`
-        SELECT id, "ownerMessageIds" FROM public.runs
+      const [locked] = await tx.$queryRaw<
+        Array<{ id: string; ownerMessageIds: string[]; inboundRoutineIds: string[] }>
+      >`
+        SELECT id, "ownerMessageIds", "inboundRoutineIds" FROM public.runs
         WHERE id = ${input.runId} AND status = 'running'
           AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
         FOR UPDATE
@@ -759,7 +772,11 @@ export async function claimSteering(
         run.receivedOutsideMessage === false &&
         (run.trigger === "user" || run.trigger === "follow_up") &&
         claimed.some((item) => !item.ownerInput);
-      if (ownerMessages.length || outsideInput) {
+      // A busy run can release unclaimed steering to another run. Attribute it only on claim.
+      const inboundRoutineIds = steeredRoutineIds(steering).filter(
+        (id) => !locked.inboundRoutineIds.includes(id),
+      );
+      if (ownerMessages.length || outsideInput || inboundRoutineIds.length) {
         await tx.run.updateMany({
           where: {
             id: run.id,
@@ -770,6 +787,7 @@ export async function claimSteering(
           data: {
             ...(outsideInput && { receivedOutsideMessage: true }),
             ...(ownerMessages.length && { ownerMessageIds: { push: ownerMessages } }),
+            ...(inboundRoutineIds.length && { inboundRoutineIds: { push: inboundRoutineIds } }),
           },
         });
       }
@@ -817,6 +835,7 @@ export async function createPendingSteeringRun(
   const origin = steeringOrigin(pending[0]!);
   const batch = pending.filter((item) => steeringOrigin(item) === origin);
   const source = batch.at(-1)!;
+  const inboundRoutineIds = steeredRoutineIds(batch);
   // A later text message does not replace the model selected for an admitted image.
   const newestAdmittedImage =
     origin === "app"
@@ -862,6 +881,7 @@ export async function createPendingSteeringRun(
       userId: batch[0]!.userId,
       status: "queued",
       trigger: origin === "app" ? "follow_up" : "messaging",
+      ...(inboundRoutineIds.length && { inboundRoutineIds }),
       sourceMessageId: source.message.id,
       ...(modelPin ?? {}),
     },
