@@ -1005,6 +1005,8 @@ export const FR_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Alertes des routines",
   "Allowed once": "Autorisé une fois",
   "Allow once": "Autoriser une fois",
+  "Allow web lookups for this run": "Autoriser les recherches web pour cette exécution",
+  "Allowed web lookups for this run": "Recherches web autorisées pour cette exécution",
   "Already have an account?": "Vous avez déjà un compte ?",
   "Always allow": "Toujours autoriser",
   "Always allow these actions": "Toujours autoriser ces actions",

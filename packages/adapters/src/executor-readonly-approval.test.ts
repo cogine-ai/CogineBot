@@ -7914,13 +7914,374 @@ describe("connector read-only metadata and approval enforcement", () => {
         detail: `url: ${url}`,
         actions: [
           { id: "allow", label: "Allow once" },
-          ...(readOtherChats ? [] : [{ id: "always", label: "Always allow example.org" }]),
+          ...(readOtherChats
+            ? [{ id: "allow_run_web_read", label: "Allow web lookups for this run" }]
+            : [{ id: "always", label: "Always allow example.org" }]),
           { id: "deny", label: "Deny" },
         ],
       });
       expect(JSON.stringify(card)).not.toContain("other-message");
     },
   );
+
+  describe("cross-chat history approval ergonomics", () => {
+    function setupCrossChatHistory(
+      f: ReturnType<typeof fixture>,
+      options: { webReadApproved?: true } = {},
+    ) {
+      const sourceMessage = {
+        threadId: f.runRecord.threadId,
+        role: "user",
+        authorUserId: f.runRecord.userId,
+        blocks: [{ kind: "text", text: "Check the updates" }],
+      };
+      Object.assign(f.runRecord, {
+        origin: "human",
+        sourceMessageId: "source-message",
+        historySourceReferences: {
+          search: [{ threadId: "other-chat", messageId: "other-message" }],
+          originals: [],
+          ...(options.webReadApproved ? { webReadApproved: true } : {}),
+        },
+      });
+      f.prisma.message.findUnique.mockResolvedValue(sourceMessage);
+      const grant = {
+        id: f.runRecord.id,
+        bot: { notifyOnFinish: true },
+        thread: { groupId: null },
+        origin: "human",
+        trigger: "user",
+        sourceMessage,
+      };
+      f.prisma.run.findFirst.mockResolvedValue(grant);
+    }
+
+    function fakeWebProvider(
+      search = vi.fn(async (request: { query: string }) => [
+        {
+          title: `Result for ${request.query}`,
+          url: "https://result.example.org/item",
+          snippet: "Snippet",
+        },
+      ]),
+      fetch = vi.fn(async (request: { url: string }) => ({
+        url: request.url,
+        title: "Fetched",
+        text: "Body",
+        truncated: false,
+      })),
+    ): { provider: WebProvider; search: typeof search; fetch: typeof fetch } {
+      return {
+        provider: {
+          describe: () => ({
+            id: "cross-chat-web-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { search: true, fetch: true, readability: true },
+          }),
+          search,
+          fetch,
+        },
+        search,
+        fetch,
+      };
+    }
+
+    it("offers allow_run_web_read on first web_search and still re-prompts after Allow once", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: web.provider,
+      });
+      setupCrossChatHistory(f);
+      f.setCalls([{ args: { query: "first" }, executionId: "search-1" }]);
+      await f.run();
+      expect(web.search).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        kind: "ask",
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      // Allow once approves only the first effect and never sets webReadApproved.
+      f.effects[0]!.status = "approved";
+      f.pauseRunForInput.mockClear();
+      f.setCalls([
+        { args: { query: "first" }, executionId: "search-1" },
+        { args: { query: "second" }, executionId: "search-2" },
+      ]);
+      await f.run();
+      expect(web.search).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+    });
+
+    it("omits allow_run_web_read on unapproved new sites and when require_approval matches", async () => {
+      const fNew = fixture({
+        name: "web_fetch",
+        builtin: true,
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fNew);
+      fNew.setCalls([{ args: { url: "https://new.example.net/a" }, executionId: "new-site" }]);
+      await fNew.run();
+      expect(fNew.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fRule = fixture({
+        name: "web_search",
+        builtin: true,
+        rules: [{ effect: "require_approval", matchKind: "tool", matchValue: "web_search" }],
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fRule);
+      fRule.setCalls([{ args: { query: "gated" }, executionId: "ruled-search" }]);
+      await fRule.run();
+      expect(fRule.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+    });
+
+    it("lets persisted webReadApproved waive web_search and allowed web_fetch in the same run only", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        builtin: true,
+        autoReview: true,
+        rules: [{ effect: "always_allow", matchKind: "site", matchValue: "allowed.example.org" }],
+        webProvider: web.provider,
+        runtimeProvider: {
+          abort: async () => {},
+          describe: () => ({
+            id: "cross-chat-waived-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { scripted: false, streaming: true, compaction: false, tools: true },
+          }),
+          run: async function* (request) {
+            await request.executeTool!("web_search", { query: "one" }, "s1");
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://result.example.org/item" },
+              "f-hit",
+            );
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://allowed.example.org/doc" },
+              "f-allowed",
+            );
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://unapproved.example.net/leak" },
+              "f-new",
+            );
+            yield { type: "done", text: "Done" };
+          },
+        },
+      });
+      setupCrossChatHistory(f, { webReadApproved: true });
+      await f.executor.continueRun(f.runRecord.id, "worker-1");
+      expect(web.search).toHaveBeenCalledOnce();
+      expect(web.fetch).toHaveBeenCalledTimes(2);
+      expect(reviewMock).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "new_website",
+        detail: "url: https://unapproved.example.net/leak",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      // A separate run without webReadApproved still pauses on its first web_search.
+      const nextWeb = fakeWebProvider();
+      const fNext = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: nextWeb.provider,
+      });
+      setupCrossChatHistory(fNext);
+      fNext.setCalls([{ args: { query: "next-run" }, executionId: "next-search" }]);
+      await fNext.run();
+      expect(nextWeb.search).not.toHaveBeenCalled();
+      expect(fNext.pauseRunForInput).toHaveBeenCalledOnce();
+    });
+
+    it("keeps require_approval, shell, write_file, message_bot, and connectors gated even with webReadApproved", async () => {
+      const fRule = fixture({
+        name: "web_search",
+        builtin: true,
+        rules: [{ effect: "require_approval", matchKind: "tool", matchValue: "web_search" }],
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fRule, { webReadApproved: true });
+      fRule.setCalls([{ args: { query: "must-ask" }, executionId: "rule-search" }]);
+      await fRule.run();
+      expect(fRule.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fRule.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        detail: "A rule requires confirmation for this action.",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fShell = fixture({ name: "shell", builtin: true });
+      setupCrossChatHistory(fShell, { webReadApproved: true });
+      fShell.setCalls([{ args: { command: "echo hi" }, executionId: "shell-1" }]);
+      await fShell.run();
+      expect(fShell.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fShell.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fWrite = fixture({ name: "write_file", builtin: true });
+      setupCrossChatHistory(fWrite, { webReadApproved: true });
+      fWrite.setCalls([{ args: { path: "note.txt", content: "hi" }, executionId: "write-1" }]);
+      await fWrite.run();
+      expect(fWrite.pauseRunForInput).toHaveBeenCalledOnce();
+
+      const fMsg = fixture({ name: "message_bot", builtin: true });
+      setupCrossChatHistory(fMsg, { webReadApproved: true });
+      fMsg.setCalls([{ args: { bot_id: "bot-2", message: "hi" }, executionId: "msg-1" }]);
+      await fMsg.run();
+      expect(fMsg.pauseRunForInput).toHaveBeenCalledOnce();
+
+      const fConn = fixture({ name: "demo_get_item", builtin: false, readOnly: true });
+      setupCrossChatHistory(fConn, { webReadApproved: true });
+      fConn.setCalls([{ args: { id: "conn" }, executionId: "conn-1" }]);
+      await fConn.run();
+      expect(fConn.execute).not.toHaveBeenCalled();
+      expect(fConn.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fConn.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+    });
+
+    it("fails closed if chat history access is revoked even when webReadApproved is set", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: web.provider,
+      });
+      setupCrossChatHistory(f, { webReadApproved: true });
+      f.prisma.run.findFirst.mockResolvedValue(null);
+      f.setCalls([{ args: { query: "revoked" }, executionId: "revoked-search" }]);
+      await f.run();
+      expect(web.search).not.toHaveBeenCalled();
+      expect(f.results[0]).toMatchObject({ untrusted: true, error: expect.any(String) });
+    });
+
+    it("exempts local holding bookkeeping from cross_chat_history while gating board links and handoffs", async () => {
+      const fLocal = fixture({
+        builtin: true,
+        runtimeProvider: {
+          abort: async () => {},
+          describe: () => ({
+            id: "holding-local-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { scripted: false, streaming: true, compaction: false, tools: true },
+          }),
+          run: async function* (request) {
+            const added = await request.executeTool!(
+              "holding_add",
+              { title: "Track clue" },
+              "h-add",
+            );
+            const updated = await request.executeTool!(
+              "holding_update",
+              { id: "h-1", notes: "Updated clue" },
+              "h-upd",
+            );
+            const closed = await request.executeTool!(
+              "holding_close",
+              { id: "h-1", outcome: "done", summary: "Resolved" },
+              "h-close",
+            );
+            expect(added).toMatchObject({ item: { id: "h-1" } });
+            expect(updated).toMatchObject({ item: { id: "h-1" } });
+            expect(closed).toMatchObject({ item: { id: "h-1", status: "done" } });
+            yield { type: "done", text: "Done" };
+          },
+        },
+      });
+      setupCrossChatHistory(fLocal);
+      const stored = {
+        id: "h-1",
+        kind: "held",
+        botId: fLocal.runRecord.botId,
+        spaceId: fLocal.runRecord.spaceId,
+        userId: fLocal.runRecord.userId,
+        title: "Track clue",
+        status: "open",
+        notes: "",
+        ownerMessageIds: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      Object.assign(fLocal.prisma.scratchpadItem, {
+        create: vi.fn(async () => stored),
+        findFirst: vi.fn(async () => stored),
+        findUniqueOrThrow: vi.fn(async () => ({ ...stored, status: "done" })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+        updateManyAndReturn: vi.fn(async () => [{ ...stored, notes: "Updated clue" }]),
+      });
+      await fLocal.executor.continueRun(fLocal.runRecord.id, "worker-1");
+      expect(fLocal.pauseRunForInput).not.toHaveBeenCalled();
+
+      const fHandoff = fixture({ name: "holding_close", builtin: true });
+      setupCrossChatHistory(fHandoff);
+      fHandoff.setCalls([
+        {
+          args: { id: "h-1", outcome: "handed_off", summary: "Pass on", toBotId: "bot-2" },
+          executionId: "h-handoff",
+        },
+      ]);
+      await fHandoff.run();
+      expect(fHandoff.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fHandoff.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+
+      const fBoard = fixture({ name: "holding_add", builtin: true });
+      setupCrossChatHistory(fBoard);
+      fBoard.setCalls([
+        { args: { title: "Linked", workPoolItemId: "item-99" }, executionId: "h-board" },
+      ]);
+      await fBoard.run();
+      expect(fBoard.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fBoard.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+    });
+  });
 
   it.each(["site", "tool"] as const)(
     "requires an effect for a trusted web read with an explicit %s approval rule",

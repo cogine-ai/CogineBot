@@ -754,6 +754,10 @@ msgstr "Allow email actions without asking"
 msgid "Allow once"
 msgstr "Allow once"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Allow web lookups for this run"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Allow purchase actions without asking"
@@ -769,6 +773,10 @@ msgstr "Allowed knowledge base IDs"
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Allowed once"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Allowed web lookups for this run"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

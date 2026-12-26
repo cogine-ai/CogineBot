@@ -972,6 +972,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Alerts from routines": "루틴 알림",
   "Allowed once": "한 번 허용됨",
   "Allow once": "한 번 허용",
+  "Allow web lookups for this run": "이 실행에서 웹 조회 허용",
+  "Allowed web lookups for this run": "이 실행에서 웹 조회 허용됨",
   "Already have an account?": "이미 계정이 있나요?",
   "Always allow": "항상 허용",
   "Always allow these actions": "이 작업을 항상 허용",

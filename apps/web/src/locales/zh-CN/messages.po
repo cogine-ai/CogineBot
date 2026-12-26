@@ -754,6 +754,10 @@ msgstr "允许邮件操作，无需询问"
 msgid "Allow once"
 msgstr "允许一次"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "本次运行允许网页查询"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "允许购买操作，无需询问"
@@ -769,6 +773,10 @@ msgstr "允许访问的知识库 ID"
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "已允许一次"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "本次运行已允许网页查询"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"

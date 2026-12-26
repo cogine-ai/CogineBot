@@ -205,6 +205,17 @@ describe("isApprovalAskBlock", () => {
         ],
       }),
     ).toBe(true);
+    expect(
+      isApprovalAskBlock({
+        kind: "ask",
+        approvalEffectId: "effect-2",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+          { id: "deny", label: "Deny" },
+        ],
+      }),
+    ).toBe(true);
     expect(isApprovalAskBlock({ kind: "ask" })).toBe(false);
     expect(
       isApprovalAskBlock({

@@ -2,6 +2,7 @@ import type { ConnectedConnector, ConnectorTool, ToolBatch } from "@rakazo/adapt
 import type { MessageBlock } from "@rakazo/contracts";
 import { sharedPageUpdateApprovalTitle } from "@rakazo/contracts";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   type ConnectorBatchActionNames,
   containsSecret,
   displayedBatchApprovalRuleNames,
@@ -143,6 +144,7 @@ export function buildApprovalAskBlock(
     reviewReason?: string;
     allowSiteAlways?: boolean;
     allowToolAlways?: boolean;
+    allowRunWebRead?: boolean;
     routineSiteDetail?: string;
     batch?: ConnectorBatchActionNames;
     allowBatchAlways?: boolean;
@@ -316,6 +318,14 @@ export function buildApprovalAskBlock(
           ]
         : [
             { id: "allow", label: "Allow once" },
+            ...(options?.allowRunWebRead
+              ? [
+                  {
+                    id: ALLOW_RUN_WEB_READ_ACTION,
+                    label: "Allow web lookups for this run",
+                  },
+                ]
+              : []),
             // Each new Bot is the owner's decision, so no standing allowance is offered.
             ...(alwaysLabel && !routineSiteApproval && toolName !== "spawn_bot"
               ? [{ id: "always", label: alwaysLabel }]

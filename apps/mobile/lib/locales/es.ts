@@ -1001,6 +1001,8 @@ export const ES_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Alertas de rutinas",
   "Allowed once": "Permitido una vez",
   "Allow once": "Permitir una vez",
+  "Allow web lookups for this run": "Permitir búsquedas web en esta ejecución",
+  "Allowed web lookups for this run": "Búsquedas web permitidas en esta ejecución",
   "Already have an account?": "¿Ya tienes una cuenta?",
   "Always allow": "Permitir siempre",
   "Always allow these actions": "Permitir siempre estas acciones",

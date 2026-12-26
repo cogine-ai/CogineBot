@@ -986,6 +986,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Rutin uyarıları",
   "Allowed once": "Bir kez izin verildi",
   "Allow once": "Bir kez izin ver",
+  "Allow web lookups for this run": "Bu çalıştırma için web aramalarına izin ver",
+  "Allowed web lookups for this run": "Bu çalıştırma için web aramalarına izin verildi",
   "Already have an account?": "Zaten hesabın var mı?",
   "Always allow": "Her zaman izin ver",
   "Always allow these actions": "Bu işlemlere her zaman izin ver",

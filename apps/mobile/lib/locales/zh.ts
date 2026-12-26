@@ -988,6 +988,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Alerts from routines": "来自例行任务的提醒",
   "Allowed once": "已允许一次",
   "Allow once": "允许一次",
+  "Allow web lookups for this run": "本次运行允许网页查询",
+  "Allowed web lookups for this run": "本次运行已允许网页查询",
   "Already have an account?": "已有账户？",
   "Always allow": "始终允许",
   "Always allow these actions": "始终允许这些操作",

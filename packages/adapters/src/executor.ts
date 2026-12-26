@@ -104,6 +104,7 @@ import {
   botMessageContext,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
+  CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
@@ -982,6 +983,10 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "task_catalog",
   "ticket_get",
 ]);
+
+function isBlankOptionalString(value: unknown): boolean {
+  return value == null || (typeof value === "string" && value.trim() === "");
+}
 
 /** Added to the turn prompt when the user spoke this message on a live voice call. */
 const VOICE_CALL_BASE_INSTRUCTION =
@@ -6437,11 +6442,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   toolRequiresApproval(tool.toolName, viaConnector, tool.readOnly),
                 )));
           const gated = requiresApprovalByDefault || connectorReadGated;
+          const historyWebReadWaived =
+            !viaConnector &&
+            CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name) &&
+            siteGate !== "new" &&
+            Boolean(historyEvidence?.webReadApproved);
+          // Space-local holding bookkeeping has no external egress or cross-bot wake unless
+          // `workPoolItemId` (which can read external board providers) or `toBotId` (which hands
+          // off and wakes another bot) is set.
+          const localHoldingMutation =
+            !viaConnector &&
+            (((name === "holding_add" || name === "holding_update") &&
+              isBlankOptionalString(args.workPoolItemId)) ||
+              (name === "holding_close" && isBlankOptionalString(args.toBotId)));
           const historyActionNeedsApproval =
             historyEvidence !== undefined &&
+            !historyWebReadWaived &&
             (viaConnector ||
               !(
                 HISTORY_INSPECTION_TOOLS.has(name) ||
+                localHoldingMutation ||
                 // The protected-input card already requires the user to provide the value.
                 name === "request_secret" ||
                 pageMode === "read" ||
@@ -7760,8 +7780,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     (account) => account.connectorId === "composio",
                   )
                 : undefined;
+            const historyWebReadScope =
+              historyEvidence !== undefined && CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name);
+            const historyWebReadGrantable =
+              historyActionNeedsApproval &&
+              !viaConnector &&
+              CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name) &&
+              !requiresUnattendedApproval &&
+              run.origin === "human" &&
+              (run.trigger === "user" || run.trigger === "follow_up") &&
+              !approvalResolved.matchingRules.some((rule) => rule.effect === "require_approval") &&
+              siteGate !== "new";
             let approvalReason: Extract<MessageBlock, { kind: "ask" }>["approvalReason"] =
-              historyActionNeedsApproval ? "cross_chat_history" : undefined;
+              historyActionNeedsApproval &&
+              !(historyEvidence?.webReadApproved && siteGate === "new")
+                ? "cross_chat_history"
+                : undefined;
             let detailReason = reviewReason;
             if (
               !approvalReason &&
@@ -7809,8 +7843,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         connectorTool?.batch,
                       )
                     : batch,
+                allowRunWebRead: historyWebReadGrantable,
                 allowBatchAlways:
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   (connectorApproval?.connectorId
                     ? connectorApproval.connectorId === "composio"
                     : managedBatch),
@@ -7820,11 +7856,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 },
                 allowSiteAlways:
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   !approvalResolved.matchingRules.some(
                     (rule) => rule.matchKind === "site" && rule.effect === "require_approval",
                   ),
                 allowToolAlways:
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   !routineUpdateGated &&
                   !pendingScheduleApproval &&
                   !(
@@ -8121,7 +8159,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (!pendingPeerConnectorClaim && (await rulesBlockDispatch()))
             return finishPolicyBlock();
-          if (historyActionNeedsApproval && !(await canReadMyChats())) {
+          if ((historyActionNeedsApproval || historyWebReadWaived) && !(await canReadMyChats())) {
             return finish({ untrusted: true, error: HISTORY_SOURCE_UNAVAILABLE }, "error");
           }
           if (name === "web_fetch" && outboundSite && siteGate === "new") {

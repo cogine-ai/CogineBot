@@ -105,6 +105,7 @@ export const HistorySourceReferencesSchema = z.array(HistorySourceReferenceSchem
 export const RunHistoryEvidenceSchema = z.object({
   search: HistorySourceReferencesSchema,
   originals: HistorySourceReferencesSchema,
+  webReadApproved: z.literal(true).optional(),
 });
 export const HistorySourceSchema = HistorySourceReferenceSchema.extend({
   botId: Id.nullable(),

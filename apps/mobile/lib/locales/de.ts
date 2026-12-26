@@ -1523,6 +1523,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Passwords do not match": "Die Passwörter stimmen nicht überein",
   // components/AskActions.tsx
   "Allow once": "Einmal erlauben",
+  "Allow web lookups for this run": "Web-Abfragen für diesen Lauf erlauben",
+  "Allowed web lookups for this run": "Web-Abfragen für diesen Lauf erlaubt",
   "Always allow": "Immer erlauben",
   "Always allow these actions": "Diese Aktionen immer erlauben",
   "Action failed": "Aktion fehlgeschlagen",

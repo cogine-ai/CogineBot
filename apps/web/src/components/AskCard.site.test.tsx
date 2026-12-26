@@ -60,3 +60,41 @@ it.each([
     }
   },
 );
+
+it("renders Allow web lookups for this run and its answered label", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const answer = vi.fn(async () => {});
+  const pending: AskBlock = {
+    kind: "ask",
+    text: "Review before web_search",
+    approvalReason: "cross_chat_history",
+    status: "pending",
+    approvalEffectId: "effect-web",
+    actions: [
+      { id: "allow", label: "Allow once" },
+      { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+      { id: "deny", label: "Deny" },
+    ],
+  };
+  try {
+    await act(async () => root.render(<AskCard block={pending} canAnswer onAnswer={answer} />));
+    const button = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent === "Allow web lookups for this run",
+    );
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(answer).toHaveBeenCalledExactlyOnceWith("allow_run_web_read", undefined);
+
+    const answered: AskBlock = { ...pending, status: "answered", answer: "allow_run_web_read" };
+    await act(async () =>
+      root.render(<AskCard block={answered} canAnswer={false} onAnswer={answer} />),
+    );
+    expect(container.textContent).toContain("Allowed web lookups for this run");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

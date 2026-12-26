@@ -5,6 +5,7 @@ import type { MessageBlock, OutgoingDraft, WebsiteLoginAnswer } from "@rakazo/co
 import { OUTGOING_DRAFT_LIMIT } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserSelectionMode,
   customAskChoiceAnswer,
   isApprovalAskBlock,
@@ -249,6 +250,9 @@ function formatApprovalAnswer(
   if (approval && outcome === "created") return t("Created");
   if (approval && outcome === "cancelled") return t("Cancelled");
   if (approval && answer === "allow") return t("Allowed once");
+  if (approval && answer === ALLOW_RUN_WEB_READ_ACTION) {
+    return t("Allowed web lookups for this run");
+  }
   if (approval && answer === "always") return t("Always allowed");
   if (approval && answer === "deny") return t("Denied");
   return t("Answered: {answer}", { answer: selectedAskActionLabel(answer, actions) });
