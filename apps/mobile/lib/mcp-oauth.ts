@@ -5,9 +5,14 @@ import type { useSpaceSettings } from "./space-settings";
 // Allow for the broker's 15-second handshake plus storage and network latency.
 const OAUTH_TIMEOUT_MS = 30_000;
 
+type McpOAuthClient = Pick<
+  ReturnType<typeof useSpaceSettings>,
+  "rpc" | "isCurrent" | "captureApiRequestContext" | "signal"
+>;
+
 /** A browser login may belong to another account. Only the initiating App
  * session can finish this exchange, with its original Space and PKCE state. */
-export async function connectMcp(client: ReturnType<typeof useSpaceSettings>, serverId: string) {
+export async function connectMcp(client: McpOAuthClient, serverId: string) {
   const signal = client.signal();
   const requestContext = await client.captureApiRequestContext();
   if (!client.isCurrent() || signal?.aborted) return "cancelled";

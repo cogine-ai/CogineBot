@@ -15,6 +15,7 @@ import { PluginDiscovery, PluginServerSetup } from "../../components/plugin-setu
 import { captureApiRequestContext, rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
+import { connectMcp } from "../../lib/mcp-oauth";
 import {
   captureMobileScope,
   isMobileScopeCurrent,
@@ -78,11 +79,11 @@ export default function Plugins() {
                 throw new Error("Could not load installed plugins.");
               targetSpaceId = me.spaceId;
             }
-            const requestContext = {
+            const target = {
               ...context,
-              isCurrent,
               headers: { ...context.headers, "x-rakazo-space-id": targetSpaceId },
             };
+            const requestContext = { ...target, isCurrent };
             const request = <T,>(procedure: string, input: unknown, signal: AbortSignal) =>
               rpc<T>(procedure, input, {
                 signal,
@@ -102,7 +103,25 @@ export default function Plugins() {
               changed: setState,
             });
             manager.current = review;
-            setClient({ request, isCurrent });
+            setClient({
+              request,
+              isCurrent,
+              async authorize(serverId, signal) {
+                const result = await connectMcp(
+                  {
+                    isCurrent,
+                    signal: () => signal,
+                    // Cancellation must still reach the issuing Space after leaving the setup.
+                    captureApiRequestContext: async () => target,
+                    rpc: (procedure, input) => request(procedure, input, signal),
+                  },
+                  serverId,
+                );
+                if (result === "connected") return "returned";
+                if (result === "failed" || result === "expired") return "pending";
+                return result;
+              },
+            });
             setReady(true);
             void review.refresh();
           })
@@ -137,6 +156,7 @@ export default function Plugins() {
   return (
     <ScrollView
       testID="github-plugin-installs"
+      contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
       style={styles.screen}
@@ -358,11 +378,12 @@ export default function Plugins() {
             <Text selectable style={styles.metadata}>
               {row.source}
             </Text>
-            {row.mcpServers.map((server) => (
-              <Text key={server.id} selectable style={styles.metadata}>
-                {server.name} · {server.endpoint}
-              </Text>
-            ))}
+            {setupId !== row.id &&
+              row.mcpServers.map((server) => (
+                <Text key={server.id} selectable style={styles.metadata}>
+                  {server.name} · {server.endpoint}
+                </Text>
+              ))}
             {client &&
             row.status === "installed" &&
             row.mcpServers.length &&
@@ -381,7 +402,12 @@ export default function Plugins() {
                         serverId={server.id}
                         client={client}
                         disabled={locked}
-                        onToolAccess={() => router.push("/mcp")}
+                        onToolAccess={() =>
+                          router.push({
+                            pathname: "/(settings)/mcp",
+                            params: { serverId: server.id },
+                          })
+                        }
                       />
                     ))
                   : null}
