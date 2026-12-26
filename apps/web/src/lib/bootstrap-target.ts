@@ -1,14 +1,17 @@
 export function initialBootstrapTarget(pathname: string, desktop: boolean) {
   const appRoute = pathname === "/app" || pathname.startsWith("/app/");
   if (!appRoute && !(desktop && pathname === "/")) return null;
-  return { botId: appRoute ? botIdFromPath(pathname) : undefined };
+  if (!appRoute) return { botId: undefined };
+  const segments = pathname.split("/");
+  if (segments[2] === "g") {
+    const groupId = decodeSegment(segments[3]);
+    return groupId ? { botId: undefined, groupId } : { botId: undefined };
+  }
+  if (segments[2] === "artifacts" || segments[2] === "board") return { botId: undefined };
+  return { botId: decodeSegment(segments[2]) };
 }
 
-function botIdFromPath(pathname: string) {
-  const segments = pathname.split("/");
-  if (segments[2] === "g" || segments[2] === "artifacts" || segments[2] === "board")
-    return undefined;
-  const encoded = segments[2];
+function decodeSegment(encoded: string | undefined) {
   if (!encoded) return undefined;
   try {
     return decodeURIComponent(encoded);

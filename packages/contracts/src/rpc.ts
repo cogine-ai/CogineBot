@@ -574,7 +574,13 @@ export const appContract = {
       .output(z.object({ ok: z.literal(true), activeSpaceId: Id })),
   },
   bootstrap: oc
-    .input(z.object({ botId: Id.optional(), includeRunActivity: z.boolean().optional() }))
+    .input(
+      z.object({
+        botId: Id.optional(),
+        groupId: Id.optional(),
+        includeRunActivity: z.boolean().optional(),
+      }),
+    )
     .output(AppBootstrapSchema),
   deployment: {
     get: oc.output(DeploymentSettingsSchema),

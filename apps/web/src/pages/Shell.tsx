@@ -2430,10 +2430,45 @@ export function ShellPage() {
       const requestedSpaceId = selectedSpaceId();
       const requestedSessionGeneration = currentRpcSessionGeneration();
       const requestedSelectionGeneration = currentSpaceSelectionGeneration();
+      let retryAfterFinish = false;
       try {
-        const bootstrap = await takeInitialBootstrap(requestedBotId);
+        const bootstrap = await takeInitialBootstrap(requestedBotId, requestedGroupId);
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
         if (bootstrap.me.userId !== userId) throw new Error(t`Could not load this chat.`);
+        const routeTargetChanged =
+          routeBotId.current !== requestedBotId || routeGroupId.current !== requestedGroupId;
+        if (routeTargetChanged) {
+          retryAfterFinish = true;
+          return;
+        }
+        const switchedSpace =
+          requestedSpaceId !== null &&
+          bootstrap.me.spaceId !== requestedSpaceId &&
+          Boolean(requestedBotId || requestedGroupId) &&
+          hasThreadRoute(bootstrap.bots, bootstrap.groups, requestedBotId, requestedGroupId);
+        const spaceHandoff = switchedSpace || (requestedSpaceId === null && fallbackRequested);
+        if (switchedSpace) {
+          if (!selectSpace(bootstrap.me.spaceId)) {
+            bootstrapBlocked = true;
+            setBootstrapLoad({
+              pending: false,
+              error: new Error(t`Could not load this chat.`),
+            });
+            return;
+          }
+          setVoiceStatus(null);
+        } else if (requestedSpaceId !== null && bootstrap.me.spaceId !== requestedSpaceId) {
+          bootstrapBlocked = true;
+          setBootstrapLoad({
+            pending: false,
+            error: new Error(t`Could not load this chat.`),
+          });
+          return;
+        }
+        if (spaceHandoff) {
+          botsRefreshEpoch.current += 1;
+          archivedBotsRefreshEpoch.current += 1;
+        }
         bootstrapReady = true;
         bootstrapBlocked = false;
         poll?.reschedule();
@@ -2446,7 +2481,7 @@ export function ShellPage() {
         setBootstrapMe(bootstrap.me);
         setBootstrapLoad({ pending: false, error: null });
         // List refreshes and saves own newer roster data. Context can still recover.
-        if (appliedAtStart !== botsRefreshApplied.current) return;
+        if (!spaceHandoff && appliedAtStart !== botsRefreshApplied.current) return;
         const groupList = bootstrap.groups;
         setBots(bootstrap.bots);
         setBotSections(bootstrap.botSections);
@@ -2456,13 +2491,8 @@ export function ShellPage() {
         setSpaces(bootstrap.spaces);
         setInitialBotsLoaded(true);
         void refreshHoldingSummaries();
-        // A user can navigate while initialization is pending; never restore the old target.
-        if (
-          routeBotId.current !== requestedBotId ||
-          routeGroupId.current !== requestedGroupId ||
-          inNewChatRef.current
-        )
-          return;
+        // A user can enter new-chat mode while initialization is pending; keep that mode intact.
+        if (inNewChatRef.current) return;
         if (!requestedGroupId && bootstrap.thread) {
           bootstrappedThread.current = bootstrap.thread;
           commitSnapshot(bootstrap.thread);
@@ -2509,6 +2539,7 @@ export function ShellPage() {
         }
       } finally {
         bootstrapInFlight = false;
+        if (retryAfterFinish && !cancelled) void initialize();
       }
     };
     retryBootstrap.current = () => void initialize();
@@ -2568,10 +2599,10 @@ export function ShellPage() {
   }, []);
 
   useEffect(() => {
-    void rpc.voice
-      .status()
-      .then(setVoiceStatus)
-      .catch(() => undefined);
+    void refreshSettingsVoiceStatus();
+  }, [refreshSettingsVoiceStatus]);
+
+  useEffect(() => {
     const unsubSpeech = speaker.subscribe((state) => {
       setSpeakingMessageId(state.status === "idle" ? null : (state.messageId ?? null));
     });
