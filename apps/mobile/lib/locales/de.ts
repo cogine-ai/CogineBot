@@ -1955,6 +1955,12 @@ export const DE_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "Bot-Paket oder Grok-JSON",
   "Cancel import": "Import abbrechen",
   "Check imported skills": "Importierte Skills prüfen",
+  "Memory notes not selected: {count}.": "Nicht ausgewählte Erinnerungen: {count}.",
+  "Choose backup folder": "Sicherungsordner auswählen",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "Der Ordner konnte nicht vollständig gelesen werden. Wähle ein Sicherungsarchiv aus.",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "Der Ordnerimport ist nicht verfügbar. Wähle ein Sicherungsarchiv aus.",
   "Choose package file": "Paketdatei auswählen",
   "This connection needs manual setup.": "Diese Verbindung muss manuell eingerichtet werden.",
   "This connection's tool restrictions cannot be carried over.":

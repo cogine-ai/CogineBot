@@ -154,6 +154,8 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
         <Stack.Screen options={cancelHeaderOptions(t("Cancel"), () => setPackageImport(false))} />
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
+          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 24 }}
         >

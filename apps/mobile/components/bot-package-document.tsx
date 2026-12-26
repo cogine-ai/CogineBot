@@ -1,4 +1,9 @@
 import type { BotPackageDocument, BotPackageLeftOut } from "@rakazo/contracts";
+import {
+  agentBackupMcpOmissionReasons,
+  agentBackupOmissionReasons,
+  agentBackupRuntimeOmission,
+} from "@rakazo/contracts";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
@@ -21,22 +26,39 @@ function Details({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+const backupReasons = new Set<string>([
+  ...Object.values(agentBackupOmissionReasons),
+  ...Object.values(agentBackupMcpOmissionReasons),
+  agentBackupRuntimeOmission,
+]);
+
 export function BotPackageLeftOutList({ items }: { items: BotPackageLeftOut[] }) {
   const { t } = useI18n();
   if (!items.length) return null;
   return (
     <View style={styles.section} testID="bot-package-left-out">
       <Text style={styles.heading}>{t("Not imported")}</Text>
-      {items.map((item, index) => (
-        <View key={`${item.kind}:${index}`}>
-          <Text selectable style={styles.text}>
-            {item.name}
-          </Text>
-          <Text selectable style={styles.secondary}>
-            {item.reason}
-          </Text>
-        </View>
-      ))}
+      {items.map((item, index) => {
+        const memoryCount =
+          item.kind === "memory" && item.name === "memory"
+            ? /^Memory notes not selected: (\d+)\.$/.exec(item.reason)?.[1]
+            : undefined;
+        const reason = memoryCount
+          ? t("Memory notes not selected: {count}.", { count: memoryCount })
+          : backupReasons.has(item.reason)
+            ? t(item.reason)
+            : item.reason;
+        return (
+          <View key={`${item.kind}:${index}`}>
+            <Text selectable style={styles.text}>
+              {memoryCount ? t("Memory") : item.name}
+            </Text>
+            <Text selectable style={styles.secondary}>
+              {reason}
+            </Text>
+          </View>
+        );
+      })}
     </View>
   );
 }

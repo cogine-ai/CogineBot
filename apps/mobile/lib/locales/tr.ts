@@ -1870,6 +1870,12 @@ export const TR_MESSAGES: Record<string, string> = {
   "Bot package or Grok JSON": "Bot paketi veya Grok JSON",
   "Cancel import": "İçe aktarmayı iptal et",
   "Check imported skills": "İçe aktarılan becerileri kontrol et",
+  "Memory notes not selected: {count}.": "Seçilmeyen bellek notu sayısı: {count}.",
+  "Choose backup folder": "Yedekleme klasörünü seç",
+  "Could not read the complete folder. Choose a backup archive instead.":
+    "Klasörün tamamı okunamadı. Bunun yerine bir yedekleme arşivi seçin.",
+  "Folder import is unavailable. Choose a backup archive instead.":
+    "Klasör içe aktarılamıyor. Bunun yerine bir yedekleme arşivi seçin.",
   "Choose package file": "Paket dosyası seç",
   "This connection needs manual setup.": "Bu bağlantı elle kurulum gerektirir.",
   "This connection's tool restrictions cannot be carried over.":
