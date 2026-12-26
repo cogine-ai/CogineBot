@@ -1671,6 +1671,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   Call: "通话",
   Settings: "设置",
   Transcript: "字幕",
+  "Hang up, then answer in chat.": "请挂断后在聊天中回答。",
+  "Hang up and open chat": "挂断并打开聊天",
   "Add instruction": "补充一句",
   Mute: "静音",
   Unmute: "取消静音",

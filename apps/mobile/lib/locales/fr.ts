@@ -1705,6 +1705,8 @@ export const FR_MESSAGES: Record<string, string> = {
   Call: "Appeler",
   Settings: "Paramètres",
   Transcript: "Transcription",
+  "Hang up, then answer in chat.": "Raccrochez et répondez dans le chat.",
+  "Hang up and open chat": "Raccrocher et ouvrir le chat",
   "Add instruction": "Ajouter une consigne",
   Mute: "Couper le micro",
   Unmute: "Réactiver le micro",

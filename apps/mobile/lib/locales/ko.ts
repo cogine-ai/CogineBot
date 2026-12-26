@@ -1656,6 +1656,8 @@ export const KO_MESSAGES: Record<string, string> = {
   Call: "전화",
   Settings: "설정",
   Transcript: "대화 기록",
+  "Hang up, then answer in chat.": "통화를 종료한 후 채팅에서 답하세요.",
+  "Hang up and open chat": "통화 종료 후 채팅 열기",
   "Add instruction": "지시 추가",
   Mute: "음소거",
   Unmute: "음소거 해제",

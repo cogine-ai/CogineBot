@@ -1175,6 +1175,94 @@ test("a suggested routine opens a private editable draft without saving on click
   expect(errors).toEqual([]);
 });
 
+test("a question left open on a call can be answered in chat", async ({ page }, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  const run: NonNullable<ThreadSnapshot["run"]> = {
+    id: "trip",
+    botId: "chief",
+    threadId: "thread-chief",
+    taskId: "trip-task",
+    status: "waiting_input",
+    trigger: "user",
+    routineId: null,
+    modelProvider: null,
+    modelId: null,
+    error: null,
+    startedAt: stamp,
+    completedAt: null,
+    createdAt: stamp,
+  };
+  let answer: unknown;
+  const callId = "trip-call";
+  const turn = { threadId: run.threadId, runId: run.id, createdAt: stamp };
+  const withQuestion = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    run: answer ? null : run,
+    activeRuns: answer ? [] : [run],
+    messages: [
+      {
+        ...turn,
+        id: "plan",
+        role: "user",
+        seq: 0,
+        callId,
+        blocks: [{ kind: "text", text: "Plan a trip" }],
+      },
+      {
+        ...turn,
+        id: "city",
+        role: "bot",
+        seq: 1,
+        blocks: [
+          {
+            kind: "ask",
+            text: "Which city?",
+            ...(answer ? { status: "answered", answer: "choice-2" } : { status: "pending" }),
+            actions: [
+              { id: "choice-1", label: "Berlin" },
+              { id: "choice-2", label: "Seoul" },
+            ],
+          },
+        ],
+      },
+      {
+        ...turn,
+        id: "end",
+        role: "bot",
+        seq: 2,
+        callId,
+        runId: "summary",
+        blocks: [{ kind: "voice_call", callId, title: "Trip plans", farewell: "" }],
+      },
+    ],
+  });
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withQuestion(data.thread!) });
+  state.thread = (route, data) => json(route, withQuestion(data));
+  await page.route("**/rpc/threads/answer", (route) => {
+    answer = route.request().postDataJSON().json;
+    return json(route, { ok: true });
+  });
+
+  await ready(page);
+  await expect(page.getByTestId("voice-chat-card").getByText("Trip plans")).toBeVisible();
+  const card = page.locator('[data-message-id="city"]');
+  const seoul = card.getByRole("button", { name: "Seoul", exact: true });
+  await expect(seoul).toBeEnabled();
+  await captureScreenshot(page, testInfo, "question-after-voice-call");
+  await seoul.click();
+  await expect
+    .poll(() => answer)
+    .toMatchObject({
+      botId: "chief",
+      runId: run.id,
+      messageId: "city",
+      answer: "choice-2",
+    });
+  await expect(card.locator("[data-selected]").getByText("Seoul", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("a voice-originated Page review stays actionable in chat after hanging up", async ({
   page,
 }, testInfo) => {

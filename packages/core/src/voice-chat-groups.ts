@@ -1,4 +1,6 @@
 import type { MessageBlock } from "@rakazo/contracts";
+import { isOrdinaryTextAnswerableAsk } from "./action-approval.js";
+import { askUserSelectionMode } from "./answerable-ask.js";
 import { speechFromBlocks } from "./speech-text.js";
 
 /** A waiting run needs its own interaction, never a new spoken follow-up. */
@@ -28,8 +30,8 @@ export type VoiceChatGroup<T extends VoiceChatMessage = VoiceChatMessage> = {
   messages: T[];
   /** The `voice_call` message the bot left when it hung up; it closes the group. */
   marker?: T;
-  /** The current call can announce the handoff, while the message renders separately in chat. */
-  screenReview?: T;
+  /** Still actionable in chat, even if the caller hangs up without answering. */
+  pendingAsk?: T;
 };
 export type ThreadItem<T extends VoiceChatMessage = VoiceChatMessage> =
   | { kind: "message"; message: T }
@@ -43,27 +45,43 @@ const SUMMARY_MAX = 120;
  * group. Anything else ends the run — a typed user message breaks the group
  * even when it reuses the run of a call turn. The bot's `voice_call` marker
  * closes the group, so the work it does after hanging up renders as chat. An
- * on-screen approval in the call stays actionable outside its transcript.
+ * open question or on-screen review stays outside the read-only transcript.
  */
 export function groupVoiceChats<T extends VoiceChatMessage>(messages: T[]): ThreadItem<T>[] {
   const items: ThreadItem<T>[] = [];
   let open: VoiceChatGroup<T> | undefined;
   let openRunIds = new Set<string>();
   const segments = new Map<string, number>();
-  for (const message of messages) {
-    const screenReview =
-      message.role === "bot"
-        ? message.blocks.find((block) => block.kind === "ask" && block.reviewMode === "screen")
-        : undefined;
+  let latestRunId: string | undefined;
+  for (const [index, message] of messages.entries()) {
+    const hasAsk = message.role === "bot" && message.blocks.some((block) => block.kind === "ask");
     if (open) {
       const joinsByRun = Boolean(
         message.role === "bot" && message.runId && openRunIds.has(message.runId),
       );
       if (message.callId === open.callId || joinsByRun) {
-        if (screenReview?.kind === "ask") {
-          if (screenReview.status !== "answered") open.screenReview = message;
-          items.push({ kind: "message", message });
-          continue;
+        if (hasAsk) {
+          const pending = message.blocks.some(
+            (block) => block.kind === "ask" && block.status !== "answered",
+          );
+          if (pending && message.runId === latestRunId) open.pendingAsk = message;
+          // Only a voice answer creates a matching call utterance. A chat selection
+          // lives on the card itself and would be lost in the read-only transcript.
+          const next = messages[index + 1];
+          const spokenAnswer =
+            next?.role === "user" && next.callId === open.callId && next.runId === message.runId;
+          if (
+            pending ||
+            !spokenAnswer ||
+            message.blocks.some((block) => block.kind === "ask" && block.reviewMode === "screen")
+          ) {
+            items.push({ kind: "message", message });
+            continue;
+          }
+        }
+        if (message.role === "user") {
+          latestRunId = message.runId;
+          open.pendingAsk = undefined;
         }
         open.messages.push(message);
         if (isCallMarker(message)) {
@@ -76,7 +94,8 @@ export function groupVoiceChats<T extends VoiceChatMessage>(messages: T[]): Thre
       }
       open = undefined;
     }
-    if (message.callId && !screenReview) {
+    if (message.callId && !hasAsk) {
+      latestRunId = message.runId;
       const segment = (segments.get(message.callId) ?? 0) + 1;
       segments.set(message.callId, segment);
       open = {
@@ -98,13 +117,32 @@ export function groupVoiceChats<T extends VoiceChatMessage>(messages: T[]): Thre
 export function latestCallReply<T extends VoiceChatMessage>(
   messages: T[],
   callId: string,
-): { message: T; kind: "spoken" | "screenReview" } | undefined {
+):
+  | { message: T; kind: "spoken" | "screenReview" | "chat" }
+  | { message: T; kind: "question"; text: string; choices: string[] }
+  | undefined {
   const groups = groupVoiceChats(messages).filter(
     (item): item is VoiceChatGroup<T> => item.kind === "voiceChat" && item.callId === callId,
   );
   const group = groups.at(-1);
   if (!group || group.marker) return undefined;
-  if (group.screenReview) return { kind: "screenReview", message: group.screenReview };
+  if (group.pendingAsk) {
+    const message = group.pendingAsk;
+    const ask = message.blocks.find((block) => block.kind === "ask" && block.status !== "answered");
+    if (ask?.kind !== "ask") return undefined;
+    if (ask.reviewMode === "screen") return { kind: "screenReview", message };
+    if (
+      !ask.text.trim() ||
+      !isOrdinaryTextAnswerableAsk(ask, message.blocks, { singlePendingAsk: true }) ||
+      (ask.actions?.length &&
+        (askUserSelectionMode(ask.actions) !== "single" ||
+          ask.actions.some(({ id }) => id.startsWith("ask-batch-"))))
+    )
+      return { kind: "chat", message };
+    const choices = ask.actions?.map(({ label }) => label.trim()) ?? [];
+    const text = [ask.text.trim(), choices.join(", ")].filter(Boolean).join(" ");
+    return { kind: "question", message, text, choices };
+  }
   for (let index = group.messages.length - 1; index >= 0; index -= 1) {
     const message = group.messages[index];
     if (message?.role === "bot") return { kind: "spoken", message };

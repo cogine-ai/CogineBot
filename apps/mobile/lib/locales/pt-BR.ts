@@ -1688,6 +1688,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   Call: "Ligar",
   Settings: "Configurações",
   Transcript: "Transcrição",
+  "Hang up, then answer in chat.": "Desligue e responda no chat.",
+  "Hang up and open chat": "Desligar e abrir o chat",
   "Add instruction": "Adicionar instrução",
   Mute: "Silenciar",
   Unmute: "Reativar som",

@@ -1644,6 +1644,8 @@ export const HI_MESSAGES: Record<string, string> = {
   Call: "कॉल करें",
   Settings: "सेटिंग्स",
   Transcript: "ट्रांसक्रिप्ट",
+  "Hang up, then answer in chat.": "कॉल खत्म करके चैट में जवाब दें।",
+  "Hang up and open chat": "कॉल खत्म करें और चैट खोलें",
   "Add instruction": "निर्देश जोड़ें",
   Mute: "म्यूट करें",
   Unmute: "अनम्यूट करें",

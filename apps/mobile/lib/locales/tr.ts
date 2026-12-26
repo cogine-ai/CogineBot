@@ -1675,6 +1675,8 @@ export const TR_MESSAGES: Record<string, string> = {
   Call: "Ara",
   Settings: "Ayarlar",
   Transcript: "Döküm",
+  "Hang up, then answer in chat.": "Aramayı bitirip sohbette yanıtlayın.",
+  "Hang up and open chat": "Bitir ve sohbeti aç",
   "Add instruction": "Talimat ekle",
   Mute: "Sesi kapat",
   Unmute: "Sesi aç",

@@ -1,5 +1,6 @@
 import { AiConsentBlocked, callIdFromClientNonce, INTERIM_BARGE_IN_MS } from "@rakazo/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyMobileThreadEvent, rpc, subscribeThread } from "./api";
 import type { CallClip, CallDeps, CallEnded, DictationHandlers } from "./call-session";
 import {
   addCallInstruction,
@@ -880,7 +881,6 @@ describe("mobile call session on a timer", () => {
   });
 
   it("retries the first snapshot load instead of losing the feed", async () => {
-    const { rpc, subscribeThread } = await import("./api");
     vi.mocked(rpc)
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValue({ cursor: 3, messages: [], run: null } as never);
@@ -898,8 +898,207 @@ describe("mobile call session on a timer", () => {
     vi.mocked(subscribeThread).mockReset();
   });
 
+  describe("questions from the live call feed", () => {
+    const ask = { kind: "ask", text: "Which city?", status: "pending" };
+    afterEach(() => {
+      vi.mocked(rpc).mockReset();
+      vi.mocked(subscribeThread).mockReset();
+      vi.mocked(applyMobileThreadEvent).mockReset();
+    });
+
+    async function callWithFeed(onDevice = true) {
+      const fake = fakes({ onDevice });
+      const { watch: _watch, send: _send, ...deps } = fake.deps;
+      vi.mocked(rpc)
+        .mockResolvedValueOnce({ cursor: 0, messages: [], run: null })
+        .mockResolvedValueOnce({ runId: "trip" })
+        .mockResolvedValue({ ok: true });
+      vi.mocked(subscribeThread).mockResolvedValue(undefined);
+      const callId = startCall({ botId: "bot-1", botName: "Ada" }, deps);
+      await tick();
+      if (onDevice) fake.hear("Plan a trip");
+      else fake.say("Plan a trip");
+      await tick();
+      const receive = vi.mocked(subscribeThread).mock.calls[0]![2];
+      let seq = 0;
+      function emit(blocks: unknown[], status = "waiting_input", id = "question") {
+        const run = { id: "other", status: "waiting_input" };
+        vi.mocked(applyMobileThreadEvent).mockReturnValueOnce({
+          run,
+          activeRuns: [run, { id: "trip", status }],
+          messages: [
+            { id: "turn", role: "user", callId, runId: "trip", blocks: [] },
+            { id, role: "bot", runId: "trip", blocks },
+            { id: "typed", role: "user", runId: "other", blocks: [] },
+            { id: "unrelated", role: "bot", runId: "other", blocks: [ask] },
+          ],
+        } as never);
+        receive({ type: "thread.message.created", seq: ++seq });
+      }
+      return { fake, emit, callId };
+    }
+
+    it("asks once, answers the call's own waiting run and then reads the result", async () => {
+      const { fake, emit, callId } = await callWithFeed();
+      emit([ask], "running");
+      expect(fake.spoken).toEqual([]);
+      emit([ask]);
+      emit([ask]);
+      expect(fake.spoken).toEqual(["Which city?"]);
+      expect(fake.signals).toHaveLength(1);
+      fake.speeches[0]?.resolve();
+      await tick();
+      expect(fake.signals).toHaveLength(2);
+      fake.hear("  Yes, use Wellington  ");
+      fake.hear("a late duplicate");
+      await tick();
+      emit([ask]);
+      expect(vi.mocked(rpc).mock.calls.map(([path]) => path)).toEqual([
+        "threads/get",
+        "threads/send",
+        "threads/answer",
+      ]);
+      const answer = vi.mocked(rpc).mock.lastCall![1] as { clientNonce: string };
+      expect(answer).toMatchObject({
+        botId: "bot-1",
+        runId: "trip",
+        messageId: "question",
+        answer: "Yes, use Wellington",
+      });
+      expect(callIdFromClientNonce(answer.clientNonce)).toBe(callId);
+      expect(answer.clientNonce).not.toBe(
+        (vi.mocked(rpc).mock.calls[1]![1] as typeof answer).clientNonce,
+      );
+      emit([{ ...ask, status: "answered" }], "running");
+      emit([{ kind: "text", text: "Trip planned." }], "completed", "result");
+      expect(fake.spoken).toEqual(["Which city?", "Trip planned."]);
+    });
+
+    it.each([
+      { onDevice: false, transcript: "New York" },
+      { onDevice: false, transcript: "New York." },
+      { onDevice: true, transcript: "NEW  YORK！" },
+    ])("accepts a dictated choice $transcript after playback", async ({ onDevice, transcript }) => {
+      const { fake, emit } = await callWithFeed(onDevice);
+      emit([
+        {
+          ...ask,
+          actions: [
+            { id: "choice-1", label: "New York" },
+            { id: "choice-2", label: "Paris" },
+          ],
+        },
+      ]);
+      expect(fake.spoken).toEqual(["Which city? New York, Paris"]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      if (onDevice) fake.hear(transcript);
+      else fake.say(transcript);
+      await tick();
+      expect(rpc).toHaveBeenLastCalledWith(
+        "threads/answer",
+        expect.objectContaining({ answer: "New York" }),
+      );
+    });
+
+    it("discards dictation when another client has already answered", async () => {
+      const { fake, emit } = await callWithFeed();
+      emit([ask]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      const microphone = fake.signals.at(-1);
+      emit([{ ...ask, status: "answered" }], "running");
+      fake.hear("too late");
+      await tick();
+      expect(microphone?.aborted).toBe(true);
+      expect(rpc).toHaveBeenCalledTimes(2);
+      expect(getSnapshot()?.prompt).toBeUndefined();
+    });
+
+    it("does not send a protected prompt to speech or let a previous mic approve it", async () => {
+      const { fake, emit } = await callWithFeed();
+      emit([], "running");
+      addCallInstruction(getSnapshot()!);
+      await tick();
+      const previous = fake.signals.at(-1);
+      emit([{ ...ask, text: "Protected content", input: "secret" }]);
+      expect(fake.spoken).toEqual(["Hang up, then answer in chat."]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      toggleMute();
+      toggleMute();
+      fake.hear("yes");
+      await tick();
+      expect(previous?.aborted).toBe(true);
+      expect(fake.signals).toHaveLength(2);
+      expect(rpc).toHaveBeenCalledTimes(2);
+      expect(getSnapshot()?.prompt?.kind).toBe("chat");
+    });
+
+    it("waits for a pending answer before it closes the same call", async () => {
+      const { fake, emit, callId } = await callWithFeed();
+      const answer = deferred<{ ok: boolean }>();
+      vi.mocked(rpc).mockReturnValueOnce(answer.promise);
+      emit([ask]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      fake.hear("Wellington");
+      endCall();
+      await tick();
+      expect(fake.closeCall).not.toHaveBeenCalled();
+      answer.resolve({ ok: true });
+      await tick();
+      expect(fake.closeCall).toHaveBeenCalledWith("bot-1", callId);
+      expect(getSnapshot()).toBeNull();
+    });
+
+    it("does not reopen a stale mic if the answered run finishes before the write returns", async () => {
+      const { fake, emit } = await callWithFeed();
+      const answer = deferred<{ ok: boolean }>();
+      vi.mocked(rpc).mockReturnValueOnce(answer.promise);
+      emit([ask]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      fake.hear("Berlin");
+      emit([{ kind: "text", text: "Itinerary ready" }], "completed", "result");
+      expect(getSnapshot()?.phase).toBe("speaking");
+      answer.reject(new Error("late connection failure"));
+      await tick();
+      expect(getSnapshot()?.phase).toBe("speaking");
+      expect(fake.spoken).toEqual(["Which city?", "Itinerary ready"]);
+      expect(getSnapshot()?.prompt).toBeUndefined();
+    });
+
+    it("drops the old playback callback when a question changes into a protected request", async () => {
+      const { fake, emit } = await callWithFeed();
+      emit([ask]);
+      emit([{ ...ask, loginRequestEffectId: "login", text: "Private field" }]);
+      await tick();
+      expect(fake.spoken).toEqual(["Which city?", "Hang up, then answer in chat."]);
+      expect(fake.signals).toHaveLength(1);
+      expect(getSnapshot()?.phase).toBe("speaking");
+      fake.speeches[1]?.resolve();
+      await tick();
+      expect(fake.signals).toHaveLength(1);
+    });
+
+    it("never falls back to sending an unconfirmed answer as a new instruction", async () => {
+      const { fake, emit } = await callWithFeed();
+      emit([ask]);
+      fake.speeches[0]?.resolve();
+      await tick();
+      vi.mocked(rpc).mockRejectedValueOnce(new Error("response lost"));
+      fake.hear("Wellington");
+      await tick();
+      fake.hear("Wellington");
+      await tick();
+      expect(getSnapshot()?.prompt?.kind).toBe("chat");
+      expect(fake.signals.at(-1)?.aborted).toBe(true);
+      expect(rpc).toHaveBeenCalledTimes(3);
+    });
+  });
+
   it("routes an extra instruction only while the call is working, using the same call and a fresh nonce", async () => {
-    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
     const fake = fakes({ onDevice: true });
     const { watch: _watch, send: _send, ...deps } = fake.deps;
     const initial = deferred<{ runId: string }>();
@@ -966,7 +1165,6 @@ describe("mobile call session on a timer", () => {
   });
 
   it("tracks the call run behind another task and accepts a finished follow-up before its receipt", async () => {
-    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
     const fake = fakes({ onDevice: true });
     const { watch: _watch, send: _send, ...deps } = fake.deps;
     const followUp = deferred<{ ok: boolean }>();
@@ -1051,7 +1249,6 @@ describe("mobile call session on a timer", () => {
   });
 
   it("does not read partial output as a successful follow-up after the run fails", async () => {
-    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
     const fake = fakes({ onDevice: true });
     const { watch: _watch, ...deps } = fake.deps;
     vi.mocked(rpc).mockResolvedValueOnce({ messages: [], cursor: 0, run: null });
@@ -1086,7 +1283,6 @@ describe("mobile call session on a timer", () => {
   });
 
   it("directs the caller to chat when the call's own visual approval starts waiting", async () => {
-    const { rpc, subscribeThread, applyMobileThreadEvent } = await import("./api");
     vi.mocked(rpc).mockResolvedValue({ cursor: 0, messages: [], run: null } as never);
     vi.mocked(subscribeThread).mockResolvedValue(undefined as never);
     try {
@@ -1237,7 +1433,6 @@ describe("mobile call session on a timer", () => {
   });
 
   it("reconnects the call feed when the live stream ends", async () => {
-    const { rpc, subscribeThread } = await import("./api");
     vi.mocked(rpc).mockResolvedValue({ cursor: 7, messages: [], run: null } as never);
     vi.mocked(subscribeThread).mockResolvedValue(undefined as never);
     const fake = fakes();
