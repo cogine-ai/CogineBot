@@ -20,6 +20,7 @@ import { requireRoutineTrigger } from "./native-connectors/events/store.js";
 import { findPendingRoutineTick, routineTimerNonce } from "./routine-coalescing.js";
 import {
   pauseRoutineAfterRepeatedFailures,
+  ROUTINE_BILLING_FAILURE,
   ROUTINE_MODEL_CONNECTION_FAILURE,
 } from "./routine-failure-pause.js";
 import { patchRoutineTiming } from "./routine-timing.js";
@@ -347,6 +348,46 @@ describePostgres("routine timer coalescing (PostgreSQL)", () => {
     expect((await f.read()).active).toBe(true);
     await f.check(await f.record());
     expect((await f.read()).active).toBe(false);
+  });
+
+  it("pauses on the second consecutive billing exhaustion failure without leaking request IDs", async () => {
+    const f = await failingRoutine();
+    const first = await f.record({
+      error:
+        '402: {"message":"Insufficient Balance (request_id: 11111111-1111-1111-1111-111111111111)","type":"insufficient_balance_error"}',
+      routineFailureCause: ROUTINE_BILLING_FAILURE,
+    });
+    await f.check(first);
+    expect((await f.read()).active).toBe(true);
+    expect(await f.notices()).toBe(0);
+
+    // A non-billing outcome resets the fast billing streak.
+    await f.record({ status: "completed", error: null, routineFailureCause: null });
+    const reset = await f.record({
+      error:
+        '402: {"message":"Insufficient Balance (request_id: 22222222-2222-2222-2222-222222222222)","type":"insufficient_balance_error"}',
+      routineFailureCause: ROUTINE_BILLING_FAILURE,
+    });
+    await f.check(reset);
+    expect((await f.read()).active).toBe(true);
+
+    const second = await f.record({
+      error:
+        '402: {"message":"Insufficient Balance (request_id: 33333333-3333-3333-3333-333333333333)","type":"insufficient_balance_error"}',
+      routineFailureCause: ROUTINE_BILLING_FAILURE,
+    });
+    await Promise.all([f.check(second), f.check(second)]);
+    expect(await f.read()).toMatchObject({ active: false, nextRunAt: null });
+    expect(await f.notices()).toBe(1);
+    const notice = await system.message.findFirstOrThrow({
+      where: { threadId: identity.threadId, role: "bot" },
+      orderBy: { seq: "desc" },
+    });
+    const text = JSON.stringify(notice.blocks);
+    expect(text).toContain("after 2 scheduled runs failed");
+    expect(text).toContain("credit limit");
+    expect(text).not.toContain("request_id");
+    expect(text).not.toContain("33333333");
   });
 
   it("preserves the next interval day when changing timezone after an automatic pause", async () => {

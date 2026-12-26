@@ -90,4 +90,23 @@ describe("routine destination provenance", () => {
       });
     },
   );
+
+  it("ignores dotted tool arguments and code file names while reviewing real and backticked sites", async () => {
+    const trust = fixture("Summarize status");
+    expect(
+      await trust.routineSitePolicy(
+        "Call holding_update next.at after running script.py and reading archive.zip",
+        [],
+      ),
+    ).toEqual({ sitesToReview: [], authorizedSites: [] });
+    expect(
+      await trust.routineSitePolicy(
+        "Visit next.at/news, check https://next.at/, and Fetch `evil.com`",
+        [],
+      ),
+    ).toEqual({
+      sitesToReview: ["next.at", "evil.com"],
+      authorizedSites: [],
+    });
+  });
 });

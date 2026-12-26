@@ -5,7 +5,9 @@ import {
   unattendedTriggerToolRequiresApproval,
 } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
+import { builtinAgentTools } from "./builtin-tools.js";
 import {
+  addHoldingFromTool,
   formatHoldingCommitment,
   MAX_WAKE_MINUTES,
   parseHoldingNext,
@@ -176,5 +178,84 @@ describe("holding tools parsing and policy", () => {
     expect(result).toEqual({
       error: 'Item is parked; pass status: "open" to schedule a next wake.',
     });
+  });
+
+  it("warns when holding_add sets forBotId for another bot without linked requestIds", async () => {
+    const holdingAdd = builtinAgentTools.find((tool) => tool.name === "holding_add");
+    expect(holdingAdd?.description).toMatch(/message_bot.*handoff_to_bot/);
+    const forBotIdSchema = holdingAdd?.inputSchema.properties as
+      | { forBotId?: { description?: string } }
+      | undefined;
+    expect(forBotIdSchema?.forBotId?.description).toMatch(/NOT notify or wake/i);
+
+    const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "h-new",
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const prisma = {
+      scratchpadItem: { create },
+    } as unknown as Parameters<typeof addHoldingFromTool>[0]["prisma"];
+
+    const unlinked = await addHoldingFromTool(
+      { prisma, now: () => now },
+      { spaceId: "s-1", botId: "b-1", userId: "u-1", title: "Review draft", forBotId: "b-2" },
+    );
+    expect(unlinked).toMatchObject({
+      teammateNotNotified: true,
+      notice: expect.stringContaining("message_bot"),
+    });
+
+    const selfTarget = await addHoldingFromTool(
+      { prisma, now: () => now },
+      { spaceId: "s-1", botId: "b-1", userId: "u-1", title: "Self check", forBotId: "b-1" },
+    );
+    expect(selfTarget).not.toHaveProperty("teammateNotNotified");
+
+    const linkedPrisma = {
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $executeRaw: vi.fn(async () => 0),
+          $queryRaw: vi.fn(async () => []),
+          message: {
+            findMany: vi.fn(async () => [
+              {
+                id: "req-1",
+                runId: "run-1",
+                threadId: "t-1",
+                seq: 1,
+                blocks: [
+                  {
+                    kind: "bot_message_sent",
+                    targetBotId: "b-2",
+                    targetBotName: "Editor",
+                    body: "Please review",
+                    intent: "request",
+                    handoff: false,
+                  },
+                ],
+              },
+            ]),
+            update: vi.fn(async () => ({})),
+          },
+          run: { findMany: vi.fn(async () => [{ id: "run-1", holdingId: null }]) },
+          event: { create: vi.fn(async () => ({ seq: 2 })) },
+          thread: { update: vi.fn(async () => ({ nextMessageSeq: 2 })) },
+          scratchpadItem: { create },
+        }),
+    } as unknown as Parameters<typeof addHoldingFromTool>[0]["prisma"];
+    const linked = await addHoldingFromTool(
+      { prisma: linkedPrisma, now: () => now },
+      {
+        spaceId: "s-1",
+        botId: "b-1",
+        userId: "u-1",
+        title: "Review draft",
+        forBotId: "b-2",
+        requestIds: ["req-1"],
+      },
+    );
+    expect(linked).not.toHaveProperty("teammateNotNotified");
   });
 });

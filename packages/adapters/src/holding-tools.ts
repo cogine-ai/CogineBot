@@ -485,9 +485,18 @@ export async function addHoldingFromTool(
     await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
   }
 
+  const targetsOtherBot = Boolean(data.forBotId && data.forBotId !== input.botId);
+  const hasLinkedRequest = Array.isArray(input.requestIds) && input.requestIds.length > 0;
   return {
     item: mapScratchpadItem(row),
     summary: formatHoldingCommitment(row, now),
+    ...(targetsOtherBot && !hasLinkedRequest
+      ? {
+          teammateNotNotified: true as const,
+          notice:
+            'Saved on your own list only. This teammate was NOT notified or woken; call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat to assign work.',
+        }
+      : {}),
   };
 }
 

@@ -117,6 +117,7 @@ import {
   formatSkillsCatalogInstruction,
   humanizeToolName,
   isBackgroundRunTrigger,
+  isBillingExhaustedError,
   isCallClientNonce,
   isConversationalRun,
   isMessagingChannelRun,
@@ -663,6 +664,7 @@ import {
 } from "./routine-coalescing.js";
 import {
   pauseRoutineAfterRepeatedFailures,
+  ROUTINE_BILLING_FAILURE,
   ROUTINE_MODEL_CONNECTION_FAILURE,
   ROUTINE_MODEL_MISSING,
 } from "./routine-failure-pause.js";
@@ -13711,6 +13713,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const text = redactInterruptedOutput(assembled, runSecrets, precedingProgress()).trim();
             if (text && !containsSecret(text, runSecrets)) partialText = text;
           }
+          const billingExhausted = run.trigger === "routine" && isBillingExhaustedError(message);
           const routineError =
             run.trigger === "routine" &&
             error instanceof ModelProviderRunError &&
@@ -13718,7 +13721,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? normalizeRunError(message)
               : undefined;
           const modelUnavailable =
-            error instanceof TransientModelError || routineError?.kind === "model";
+            !billingExhausted &&
+            (error instanceof TransientModelError || routineError?.kind === "model");
           await settleRunFailure(message, bot, {
             partialText,
             ...(run.trigger === WORK_POOL_TRIGGER &&
@@ -13743,7 +13747,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? ROUTINE_MODEL_UNAVAILABLE_NOTICE
                 : undefined,
             // An unclassified outage or a timeout does not establish a user-fixable cause.
-            failureCause: routineError?.kind === "timeout" ? undefined : routineError?.kind,
+            failureCause: billingExhausted
+              ? ROUTINE_BILLING_FAILURE
+              : routineError?.kind === "timeout"
+                ? undefined
+                : routineError?.kind,
           });
         }
       } catch (setupError) {

@@ -91,9 +91,56 @@ describe("sitesInText", () => {
   it("skips file names and local paths even when they contain public suffixes", () => {
     expect([
       ...sitesInText(
-        "Read handoff.md, check.sh and report.com.md. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
+        "Read handoff.md, check.sh, report.com.md, script.py, main.rs, tool.pl, index.ts, app.js, archive.zip, clip.mov and Main.java. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
       ),
     ]).toEqual([]);
+  });
+
+  it("keeps common real website suffixes and bare code/archive paths with URL syntax", () => {
+    expect([
+      ...sitesInText(
+        "Check news.ai, docs.io, launch.app, guide.dev, site.cc and foo.zip/download and script.py/run.",
+      ),
+    ]).toEqual([
+      "news.ai",
+      "docs.io",
+      "launch.app",
+      "guide.dev",
+      "site.cc",
+      "foo.zip",
+      "script.py",
+    ]);
+  });
+
+  it("skips dotted tool-parameter names without suppressing real or backticked sites", () => {
+    expect([
+      ...sitesInText(
+        "Call holding_update next.at, holding_update(next.at), holding_update `next.at`, holding_update with next.at, holding_update's next.at, ticket_update item.id, and next.at=2026-12-26T00:00:00Z.",
+      ),
+    ]).toEqual([]);
+    expect([...sitesInText("Visit next.at/news and https://next.at and Fetch `evil.com`")]).toEqual(
+      ["next.at", "evil.com"],
+    );
+    expect([
+      ...sitesInText(
+        "Call web_fetch evil.at, fetchUrl other.in, Visit next.at, www.next.at, holding_update evil.com, holding_update next.at/news and holding_update https://next.at/.",
+      ),
+    ]).toEqual(["next.at", "evil.at", "other.in", "evil.com"]);
+    expect([...sitesInText("Check example.org, ada.li, and münchen.de.")]).toEqual([
+      "example.org",
+      "ada.li",
+      "xn--mnchen-3ya.de",
+    ]);
+    // Overlong identifiers fail safe without letting a network prefix fall outside lookback.
+    expect([...sitesInText(`web_${"a".repeat(300)} evil.at`)]).toEqual(["evil.at"]);
+    expect([...sitesInText(`holding_update${" ".repeat(300)}next.at`)]).toEqual(["next.at"]);
+  });
+
+  it("scans large repeated dotted-property inputs in linear time", () => {
+    const payload = "fooBar next.at ".repeat(20_000);
+    const startedAt = performance.now();
+    expect([...sitesInText(payload)]).toEqual([]);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
   it.each(["、", "，", "。", "；", "！", "？", "）"])(
