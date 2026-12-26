@@ -1,3 +1,34 @@
+import type { ServerUpdateStatus } from "@rakazo/contracts";
+import { validateUpdateRequest } from "./compose-update.js";
+
+/** Use the installed source, including a fork's branch, for both plan and apply. */
+export function updaterSnapshot(status: ServerUpdateStatus) {
+  if (!status.supported || status.installKind !== "sidecar" || status.running) return null;
+  const parsed = validateUpdateRequest(status.source);
+  if ("error" in parsed) return null;
+  const { repoUrl, branch } = parsed.request;
+  return {
+    source: { repoUrl, branch },
+    imageTag: status.imageTag,
+    commit: status.commit,
+    startedAt: status.lastRun?.startedAt,
+  };
+}
+export type UpdaterSnapshot = NonNullable<ReturnType<typeof updaterSnapshot>>;
+
+export function matchesUpdateCheck(checked: UpdaterSnapshot, current: ServerUpdateStatus) {
+  const next = updaterSnapshot(current);
+  return (
+    next !== null &&
+    !current.dirty &&
+    next.commit === checked.commit &&
+    next.imageTag === checked.imageTag &&
+    next.startedAt === checked.startedAt &&
+    next.source.repoUrl === checked.source.repoUrl &&
+    next.source.branch === checked.source.branch
+  );
+}
+
 export type RecreateLastRun = {
   ok: boolean;
   fromTag: string | null;

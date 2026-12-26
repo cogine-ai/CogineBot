@@ -1,5 +1,11 @@
 import type { ServerUpdateCheck, ServerUpdateRun, ServerUpdateStatus } from "@rakazo/contracts";
-import { abortableDelay, confirmUpdaterRecreate } from "@rakazo/core";
+import type { UpdaterSnapshot as Snapshot } from "@rakazo/core";
+import {
+  abortableDelay,
+  confirmUpdaterRecreate,
+  matchesUpdateCheck,
+  updaterSnapshot,
+} from "@rakazo/core";
 import { useIsFocused } from "expo-router";
 import { useLayoutEffect, useRef, useState } from "react";
 import { captureApiRequestContext, rpc } from "./api";
@@ -20,16 +26,6 @@ type View = {
   check: () => void;
   apply?: () => void;
 };
-function snapshot(status: ServerUpdateStatus) {
-  return {
-    imageTag: status.imageTag,
-    commit: status.commit,
-    repoUrl: status.source.repoUrl,
-    branch: status.source.branch,
-    startedAt: status.lastRun?.startedAt,
-  };
-}
-type Snapshot = ReturnType<typeof snapshot>;
 const supported = (status: ServerUpdateStatus) =>
   status.supported && status.installKind === "sidecar";
 
@@ -47,10 +43,14 @@ export function useServerUpdate(disabled: boolean) {
     const { signal } = controller;
     const current = () => !signal.aborted && isMobileScopeCurrent(owner);
     let action = 0;
-    async function request<T>(method: "status" | "check" | "apply", timeoutMs: number) {
+    async function request<T>(
+      ...[method, timeoutMs, input]:
+        | ["status", number]
+        | ["check" | "apply", number, Snapshot["source"]]
+    ) {
       const requestContext = await captureApiRequestContext(null);
       if (!current()) throw new Error("Request canceled");
-      return rpc<T>(`updater/${method}`, {}, { requestContext, signal, timeoutMs });
+      return rpc<T>(`updater/${method}`, input ?? {}, { requestContext, signal, timeoutMs });
     }
     const status = () => request<ServerUpdateStatus>("status", 25000);
     function show(phase: Phase, checked?: Snapshot) {
@@ -135,9 +135,14 @@ export function useServerUpdate(disabled: boolean) {
           return;
         }
         if (before.running) return recover(null);
-        const plan = await request<ServerUpdateCheck>("check", 190000);
+        const checked = updaterSnapshot(before);
+        if (!checked) {
+          show("check-failed");
+          return;
+        }
+        const plan = await request<ServerUpdateCheck>("check", 190000, checked.source);
         if (!current()) return;
-        show(plan.status, snapshot(before));
+        show(plan.status, checked);
       } catch {
         show("check-failed");
       }
@@ -162,19 +167,13 @@ export function useServerUpdate(disabled: boolean) {
         show("dirty");
         return;
       }
-      if (
-        before.imageTag !== checked.imageTag ||
-        before.commit !== checked.commit ||
-        before.lastRun?.startedAt !== checked.startedAt ||
-        before.source.repoUrl !== checked.repoUrl ||
-        before.source.branch !== checked.branch
-      ) {
+      if (!matchesUpdateCheck(checked, before)) {
         show("unconfirmed");
         return;
       }
       pending.current = checked;
       try {
-        const result = await request<ServerUpdateRun>("apply", 120000);
+        const result = await request<ServerUpdateRun>("apply", 120000, checked.source);
         if (!current()) return;
         if (!result.finishedAt) return recover(checked);
         pending.current = null;

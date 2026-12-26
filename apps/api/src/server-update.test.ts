@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { updaterSnapshot, validateUpdateRequest } from "@rakazo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyServerUpdate,
@@ -207,6 +208,32 @@ describe("sidecar proxy auth and no-git-apply", () => {
     expect(isUpdaterConfigured({ url: URL, token: null, gitSha: undefined })).toBe(false);
     expect(isUpdaterConfigured({ url: null, token: TOKEN, gitSha: undefined })).toBe(false);
     expect(isUpdaterConfigured({ url: URL, token: TOKEN, gitSha: undefined })).toBe(true);
+  });
+
+  it("forwards the installed source in a form accepted by both sidecar routes", async () => {
+    const source = { repoUrl: "https://example.test/team/fork", branch: "release/mobile" };
+    const accepted: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const path = new globalThis.URL(String(input)).pathname;
+      if (path === "/health") return Response.json({ ok: true });
+      if (path === "/state")
+        return Response.json({
+          running: false,
+          checkout: { remoteUrl: source.repoUrl, branch: source.branch },
+        });
+      const parsed = validateUpdateRequest(JSON.parse(String(init?.body)));
+      if ("error" in parsed) return Response.json(parsed, { status: 400 });
+      expect(parsed.request).toEqual({ ...source, official: false });
+      accepted.push(path);
+      return Response.json(path === "/plan" ? { upToDate: false } : { ok: true });
+    };
+    const config = { url: URL, token: TOKEN, gitSha: undefined, fetch: fetchImpl };
+    const installed = updaterSnapshot(await readServerUpdateStatus(config));
+    expect(installed).not.toBeNull();
+    if (!installed) return;
+    expect((await checkServerUpdate(config, installed.source)).status).toBe("available");
+    expect((await applyServerUpdate(config, installed.source)).ok).toBe(true);
+    expect(accepted).toEqual(["/plan", "/apply"]);
   });
 
   it("sends the bearer token to the sidecar and never returns it", async () => {
