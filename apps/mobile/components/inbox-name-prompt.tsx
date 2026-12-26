@@ -8,19 +8,27 @@ import {
 } from "@expo/ui/jetpack-compose";
 import { useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
-import { sectionNameValidationError } from "../lib/inbox-organization";
 import { useResolvedAppearance } from "../lib/native";
 import { errorText } from "../lib/user-error";
 
-export type SectionNamePromptProps = {
+export type InboxNamePromptProps = {
   title: string;
+  validate: (value: string, initialName?: string) => string | null;
+  saveError: string;
   initialName?: string;
   onSave: (name: string) => Promise<void>;
   onClose: () => void;
 };
 
 /** Android uses the native Compose dialog; iOS supplies its native alert prompt. */
-export function SectionNamePrompt({ title, initialName, onSave, onClose }: SectionNamePromptProps) {
+export function InboxNamePrompt({
+  title,
+  initialName,
+  validate,
+  saveError,
+  onSave,
+  onClose,
+}: InboxNamePromptProps) {
   const { t } = useI18n();
   const appearance = useResolvedAppearance();
   const name = useNativeState(initialName ?? "");
@@ -29,7 +37,7 @@ export function SectionNamePrompt({ title, initialName, onSave, onClose }: Secti
   const [error, setError] = useState<string | null>(null);
   async function save(value: string) {
     if (busy.current) return;
-    const validationError = sectionNameValidationError(value, initialName);
+    const validationError = validate(value, initialName);
     if (validationError) {
       setError(validationError);
       return;
@@ -40,7 +48,7 @@ export function SectionNamePrompt({ title, initialName, onSave, onClose }: Secti
       await onSave(value.trim());
       onClose();
     } catch (cause) {
-      setError(errorText(cause, t("Could not save section")));
+      setError(errorText(cause, saveError));
     } finally {
       busy.current = false;
       setSaving(false);

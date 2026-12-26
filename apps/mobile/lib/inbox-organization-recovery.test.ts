@@ -278,18 +278,90 @@ function home() {
       Object.entries(actions).filter(([key]) => key !== "showNotificationPermission"),
     ),
   );
-  const handleSectionAction = callback("handleSectionAction", "renderItem", actions);
+  const renameInboxSpace = callback("renameInboxSpace", "renderItem", actions);
+  const handleSectionAction = callback("handleSectionAction", "renameInboxSpace", actions);
   const handleChatAction = callback("handleChatAction", "handleSectionAction", actions);
   return {
     live,
     navigation,
     trackedSave,
+    renameInboxSpace,
     handleSectionAction,
     handleChatAction,
     showPermission,
     ...actions,
   };
 }
+
+describe("mobile space rename", () => {
+  function fixture(id = "space-2") {
+    const state = home();
+    const spaces = [
+      { id: state.me.spaceId, name: "Personal", canRename: true },
+      { id: "space-2", name: "Other", canRename: true },
+    ];
+    Object.assign(state.navigation, { spaces });
+    Object.assign(state.inboxState.current, { spaces });
+    const target = {
+      id,
+      name: spaces.find((space) => space.id === id)!.name,
+      owner: state.captureMobileScope(),
+    };
+    return { state, spaces, target };
+  }
+
+  it.each(["space-1", "space-2"])(
+    "keeps a confirmed rename of %s in the inbox, search and cache if refresh fails",
+    async (id) => {
+      const { state, target, spaces } = fixture(id);
+      state.rpc.mockImplementation(async (procedure) => {
+        if (procedure === "spaces/rename") return { id, name: "Saved" };
+        throw new Error("Offline");
+      });
+      await state.renameInboxSpace(target, "Saved");
+      expect(state.rpc).toHaveBeenCalledWith("spaces/rename", { spaceId: id, name: "Saved" });
+      const expected = spaces.map((space) =>
+        space.id === id ? { ...space, name: "Saved" } : space,
+      );
+      expect(state.setSpaces).toHaveBeenCalledWith(expected);
+      expect(state.setSearchInbox).toHaveBeenCalledWith(target.owner, expected);
+      expect(state.saveInbox.mock.calls[0]?.[1]).toMatchObject({
+        spaces: expected,
+        current: { id: "space-1", name: id === "space-1" ? "Saved" : "Personal" },
+      });
+      expect(state.live.selection).toBe("space-1");
+      expect(state.setError).toHaveBeenLastCalledWith("Offline");
+    },
+  );
+
+  it("does not submit an unchanged name, repeat a stale edit or update a space without permission", async () => {
+    const { state, target, spaces } = fixture();
+    await state.renameInboxSpace(target, target.name);
+    spaces[1]!.canRename = false;
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Settings changed");
+    spaces[1]!.canRename = true;
+    spaces[1]!.name = "Updated elsewhere";
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Settings changed");
+    state.live.selectionSeq++;
+    await state.renameInboxSpace(target, "New");
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it("ignores late results after a space switch and never applies an unrelated receipt", async () => {
+    const { state, target } = fixture();
+    state.rpc.mockResolvedValueOnce({ id: "space-1", name: "Wrong space" });
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Could not rename space");
+    const request = deferred<unknown>();
+    state.rpc.mockReturnValueOnce(request.promise);
+    const saving = state.renameInboxSpace(target, "New");
+    state.live.selection = "space-2";
+    request.resolve({ id: target.id, name: "New" });
+    await saving;
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.setSpaces).not.toHaveBeenCalled();
+    expect(state.saveInbox).not.toHaveBeenCalled();
+  });
+});
 
 describe("confirmed mobile organization recovery", () => {
   it("keeps the failure category during a background poll and clears it after recovery", async () => {

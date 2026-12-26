@@ -1149,6 +1149,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Delete group": "删除群组",
   "Delete memories too": "同时删除记忆",
   "Delete space": "删除空间",
+  "Rename space": "重命名空间",
+  "Could not rename space": "无法重命名空间",
   "Delete {name}?": "要删除 {name} 吗？",
   "Delete this group? Bots and their solo threads are kept.":
     "要删除此群组吗？Bot 及其单独对话会保留。",

@@ -1156,6 +1156,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Delete group": "Excluir o grupo",
   "Delete memories too": "Excluir memórias também",
   "Delete space": "Excluir espaço",
+  "Rename space": "Renomear espaço",
+  "Could not rename space": "Não foi possível renomear o espaço",
   "Delete {name}?": "Excluir {name}?",
   "Delete this group? Bots and their solo threads are kept.":
     "Excluir este grupo? Os bots e suas conversas individuais são mantidos.",

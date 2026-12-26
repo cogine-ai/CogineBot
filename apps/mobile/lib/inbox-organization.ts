@@ -17,6 +17,7 @@ type ChatPatch = Partial<
 >;
 type ChatTarget = { kind: "bot" | "group"; id: string };
 export type InboxOrganizationChange = { spaceId: string } & (
+  | { type: "spaceName"; name: string }
   | ({ type: "chat"; patch: ChatPatch } & ChatTarget)
   | { type: "section"; section: BotSection; target?: ChatTarget }
   | { type: "sections"; sections: BotSection[] }
@@ -29,6 +30,14 @@ export function reconcileInboxOrganization(
   state: InboxOrganizationState,
   change: InboxOrganizationChange,
 ): InboxOrganizationState {
+  if (change.type === "spaceName") {
+    return {
+      ...state,
+      spaces: state.spaces.map((space) =>
+        space.id === change.spaceId ? { ...space, name: change.name } : space,
+      ),
+    };
+  }
   const botIds = new Set("snapshot" in change ? change.snapshot.botIds : []);
   const groupIds = new Set("snapshot" in change ? change.snapshot.groupIds : []);
   function chats<T extends { id: string; sectionId: string | null; pinned: boolean }>(
@@ -85,11 +94,18 @@ export function reconcileInboxOrganization(
   };
 }
 
+export function spaceNameValidationError(value: string): string | null {
+  const name = value.trim();
+  if (!name) return t("Enter a name");
+  if (name.length > 60) return t("Use 60 characters or fewer");
+  return null;
+}
+
 export function sectionNameValidationError(value: string, initialName?: string): string | null {
   const name = value.trim();
   if (initialName !== undefined && name === initialName.trim()) return null;
-  if (!name) return t("Enter a name");
-  if (name.length > 60) return t("Use 60 characters or fewer");
+  const error = spaceNameValidationError(name);
+  if (error) return error;
   if (
     !BotSectionNameSchema.safeParse(name).success ||
     name.toLowerCase() === t("Unassigned").trim().toLowerCase()
