@@ -14,6 +14,7 @@ const streaming = params.has("stream");
 const tall = params.has("tall");
 const rtl = params.has("rtl");
 const wide = params.has("wide");
+const compare = params.has("compare");
 const dupCols = params.has("dup-cols");
 
 const rows = Array.from(
@@ -36,17 +37,24 @@ const initialMarkdown = rich
       ].join("\n")
     : long
       ? `| Item | Description |\n| --- | --- |\n| Alpha | ${longValue} |`
-      : rtl
-        ? ["| שם | כמות |", "| --- | ---: |", "| תפוח | 5 |", "| בננה | 3 |"].join("\n")
-        : wide
-          ? [
-              `| ${Array.from({ length: 12 }, (_, i) => `Column ${i + 1}`).join(" | ")} |`,
-              `| ${"--- | ".repeat(12)}`,
-              `| ${Array.from({ length: 12 }, (_, i) => `value-${i + 1} padded to force overflow`).join(" | ")} |`,
-            ].join("\n")
-          : dupCols
-            ? "|  | Qty | Qty |\n| --- | --- | --- |\n| a | 1 | 2 |"
-            : ["| Item | Qty |", "| --- | --- |", ...rows].join("\n");
+      : compare
+        ? [
+            "| 维度 | 群里的说法 | 一手实查 | 变动 |",
+            "| :--- | :--- | :--- | ---: |",
+            "| 营收增速 | 听说本季同比增速超过百分之五十并且全面下调指引 | 根据公告原文，本季同比增速为 32.4%，全年指引区间维持不变，未见下调说明。 | +32.4% |",
+            "| 资本开支 | 传言全年投入砍半，部分核心机房暂停招标 | 电话会纪要确认维持原定节奏，仅把两批设备验收顺延至下季度。 | -1.2% |",
+          ].join("\n")
+        : rtl
+          ? ["| שם | כמות |", "| --- | ---: |", "| תפוח | 5 |", "| בננה | 3 |"].join("\n")
+          : wide
+            ? [
+                `| ${Array.from({ length: 12 }, (_, i) => `Column ${i + 1}`).join(" | ")} |`,
+                `| ${"--- | ".repeat(12)}`,
+                `| ${Array.from({ length: 12 }, (_, i) => `value-${i + 1} padded to force overflow`).join(" | ")} |`,
+              ].join("\n")
+            : dupCols
+              ? "|  | Qty | Qty |\n| --- | --- | --- |\n| a | 1 | 2 |"
+              : ["| Item | Qty |", "| --- | --- |", ...rows].join("\n");
 
 function Fixture() {
   const [markdown, setMarkdown] = useState(initialMarkdown);

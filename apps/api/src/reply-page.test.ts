@@ -183,6 +183,68 @@ describe("private reply snapshots", () => {
     expect(checkPageSource(leadingTable.source)).toMatchObject({ ok: true });
   });
 
+  it("prefers a unique H1 or H2 heading after a transition paragraph and preserves paragraph fallbacks", () => {
+    const withH2 = buildReplyPage(
+      visible({
+        kind: "text",
+        text: [
+          "定时任务已创建，以下为首次跨资产简报：",
+          "",
+          "## 全球跨资产早间核查（2026-12-26）",
+          "",
+          "### 股票",
+          "",
+          "股票摘要。",
+          "",
+          "### 债券",
+          "",
+          "债券摘要。",
+        ].join("\n"),
+      }),
+    );
+    expect(withH2.title).toBe("全球跨资产早间核查（2026-12-26）");
+    expect(withH2.source).toContain('<Text>{"定时任务已创建，以下为首次跨资产简报："}</Text>');
+    expect(withH2.source).not.toContain('<Section heading={"全球跨资产早间核查（2026-12-26）"}>');
+    expect(withH2.source).toContain('<Section heading={"股票"}>');
+    expect(withH2.source).toContain('<Section heading={"债券"}>');
+    expect(checkPageSource(withH2.source)).toMatchObject({ ok: true });
+
+    const withH1 = buildReplyPage(
+      visible({
+        kind: "text",
+        text: "任务已完成，结果如下：\n\n# 季度复盘报告\n\n## 核心结论\n\n增长稳健。",
+      }),
+    );
+    expect(withH1.title).toBe("季度复盘报告");
+    expect(withH1.source).toContain('<Text>{"任务已完成，结果如下："}</Text>');
+    expect(withH1.source).not.toContain('<Section heading={"季度复盘报告"}>');
+    expect(withH1.source).toContain('<Section heading={"核心结论"}>');
+    expect(checkPageSource(withH1.source)).toMatchObject({ ok: true });
+
+    const withPeerH2 = buildReplyPage(
+      visible({
+        kind: "text",
+        text: "以下是两点补充：\n\n## 1. 宏观\n\n内容一。\n\n## 2. 行业\n\n内容二。",
+      }),
+    );
+    expect(withPeerH2.title).toBe("以下是两点补充：");
+    expect(withPeerH2.source).not.toContain('<Text>{"以下是两点补充："}</Text>');
+    expect(withPeerH2.source).toContain('<Section heading={"1. 宏观"}>');
+    expect(withPeerH2.source).toContain('<Section heading={"2. 行业"}>');
+    expect(checkPageSource(withPeerH2.source)).toMatchObject({ ok: true });
+
+    const plainParagraph = buildReplyPage(
+      visible({
+        kind: "text",
+        text: "简短结论\n\n正文第一段。",
+      }),
+    );
+    expect(plainParagraph.title).toBe("简短结论");
+    expect(plainParagraph.source).not.toContain('<Text>{"简短结论"}</Text>');
+    expect(plainParagraph.source).toContain('<Text>{"正文第一段。"}</Text>');
+    expect(checkPageSource(plainParagraph.source)).toMatchObject({ ok: true });
+  });
+
   it("preserves task completion states in fallback lists with nested items or mixed bullets", () => {
     const { source } = buildReplyPage(
       visible({

@@ -636,12 +636,37 @@ function serializeNodes(nodes: readonly (string | SectionNode)[], indent: string
   return lines;
 }
 
+type ParsedReplyBlock =
+  | { kind: "chart"; block: Extract<ReplyPageBlock, { kind: "chart" }> }
+  | { kind: "text"; children: MarkdownBlock[] };
+
+function findDocumentHeading(
+  parsedBlocks: readonly ParsedReplyBlock[],
+): MarkdownHeading | undefined {
+  let firstHeading: MarkdownHeading | undefined;
+  for (const entry of parsedBlocks) {
+    if (entry.kind !== "text") continue;
+    for (const child of entry.children) {
+      if (child.type !== "heading") continue;
+      if (!firstHeading) {
+        if (child.depth > 2) return undefined;
+        firstHeading = child;
+        continue;
+      }
+      if (child.depth <= firstHeading.depth) return undefined;
+    }
+  }
+  return firstHeading && normalizePageTitle(phrasingToPlainText(firstHeading.children))
+    ? firstHeading
+    : undefined;
+}
+
 export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
   if (!blocks.length) throw new ORPCError("BAD_REQUEST");
 
   const definitions = new Map<string, string>();
   const footnotes: MarkdownFootnoteDefinition[] = [];
-  const parsedBlocks = blocks.map((block) => {
+  const parsedBlocks: ParsedReplyBlock[] = blocks.map((block) => {
     if (block.kind !== "text") return { kind: "chart" as const, block };
     const root = parseMarkdown(block.text);
     for (const child of root.children) {
@@ -684,17 +709,25 @@ export function buildReplyPage(blocks: readonly ReplyPageBlock[]) {
         );
       canConsumeLead = !hasPeerOrHigherHeading;
     } else if (firstContent?.type === "paragraph") {
-      const plain = phrasingToPlainText(firstContent.children);
-      const firstLine = plain.split(/\r?\n/, 1)[0] ?? "";
-      rawHeading = firstLine;
-      if (
-        !/\r?\n/.test(plain) &&
-        firstLine.trim().length > 0 &&
-        firstLine.trim().length <= 80 &&
-        !hasInteractiveOrMediaPhrasing(firstContent.children)
-      ) {
-        leadNode = firstContent;
+      const documentHeading = findDocumentHeading(parsedBlocks);
+      if (documentHeading) {
+        // Prefer the reply's unique H1/H2 title and keep the opening transition paragraph intact.
+        leadNode = documentHeading;
+        rawHeading = phrasingToPlainText(documentHeading.children);
         canConsumeLead = true;
+      } else {
+        const plain = phrasingToPlainText(firstContent.children);
+        const firstLine = plain.split(/\r?\n/, 1)[0] ?? "";
+        rawHeading = firstLine;
+        if (
+          !/\r?\n/.test(plain) &&
+          firstLine.trim().length > 0 &&
+          firstLine.trim().length <= 80 &&
+          !hasInteractiveOrMediaPhrasing(firstContent.children)
+        ) {
+          leadNode = firstContent;
+          canConsumeLead = true;
+        }
       }
     }
   }
