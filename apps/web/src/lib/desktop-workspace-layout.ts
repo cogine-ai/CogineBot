@@ -185,6 +185,7 @@ export function useDesktopWorkspaceLayout({
     layout,
     resizePanel,
     isDesktop,
+    viewportWidth,
     panelVisible: visiblePanel || peerPanelOpen,
     peerFullPage: peerPanel?.fullPage ?? false,
   };

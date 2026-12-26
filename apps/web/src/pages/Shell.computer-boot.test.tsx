@@ -1678,6 +1678,61 @@ it("keeps a newer committed screen when an older panel screen refresh is superse
   );
 });
 
+it("keeps one direct chat and one computer mounted when toggling the split view", async () => {
+  await render();
+  const chat = container.querySelector("main")!;
+  await openPanelAndStartComputer();
+  currentComputer = status("chief", "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  expect(chat.hasAttribute("inert")).toBe(true);
+  await click(button("Show chat", chrome));
+  expect(container.querySelector("main[data-beside-computer]")).toBe(chat);
+  expect(chat.hasAttribute("inert")).toBe(false);
+  await act(async () => {
+    chat.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(chrome.isConnected).toBe(true);
+  await click(button("Hide chat", chrome));
+  expect(chat.hasAttribute("inert")).toBe(true);
+  await click(button("Show chat", chrome));
+  await click(chat.querySelector<HTMLElement>('[data-testid="bot-settings-trigger"]')!);
+  expect(chrome.isConnected).toBe(false);
+  expect(chat.hasAttribute("inert")).toBe(false);
+  expect(container.querySelector('[data-testid="side-panel"]')?.getAttribute("data-panel")).toBe(
+    "settings",
+  );
+  expect(bootCalls).toEqual(["chief"]);
+  expect(boundary.call.mock.calls.filter(([path]) => path === "computer.takeover")).toHaveLength(0);
+});
+
+it("does not offer a split screen in a narrow window", async () => {
+  const width = window.innerWidth;
+  try {
+    window.innerWidth = 768;
+    await render();
+    await openPanelAndStartComputer();
+    currentComputer = status("chief", "running");
+    await act(async () => firstBoot.resolve(currentComputer));
+    expect(button("Close computer")).toBeTruthy();
+    expect(document.querySelector('[aria-label="Show chat"]')).toBeNull();
+    await act(async () => {
+      window.innerWidth = 1280;
+      window.dispatchEvent(new Event("resize"));
+    });
+    await click(button("Show chat"));
+    expect(document.querySelector("main[data-beside-computer]")).not.toBeNull();
+    await act(async () => {
+      window.innerWidth = 768;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(document.querySelector("main[data-beside-computer]")).toBeNull();
+    expect(button("Close computer")).toBeTruthy();
+  } finally {
+    window.innerWidth = width;
+  }
+});
+
 it("keeps the successful Chief Open boot when the full computer opens again before it finishes", async () => {
   await render();
   await openPanelAndStartComputer();

@@ -541,22 +541,37 @@ export function ShellPage() {
   }, []);
   const peerFullPageRef = useRef(false);
   const hadPeerFullPage = useRef(false);
-  const setPanel = useCallback((next: Panel | ((current: Panel) => Panel)) => {
-    setHelperSelection(null);
-    setPeerConversation(null);
-    // A user navigation wins over a saved routine still waiting for its list.
-    pendingPanelRestore.current = null;
-    pendingExplicitPanel.current = panelStorageKeyRef.current === null;
-    setRestoredPanelKey(panelStorageKeyRef.current);
-    setRestoredOnHand(false);
-    setPanelState(next);
-    const currentSearch = panelSearch.current;
-    if (currentSearch.searchParams.has("routine")) {
-      const params = new URLSearchParams(currentSearch.searchParams);
-      params.delete("routine");
-      currentSearch.setSearchParams(params, { replace: true });
-    }
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [showComputerChat, setShowComputerChat] = useState(false);
+  const chatColumn = useRef<HTMLElement>(null);
+  const revealChatPanel = useCallback(() => {
+    // A late panel update must not interrupt typing into the remote desktop.
+    if (
+      chatColumn.current?.hasAttribute("data-beside-computer") &&
+      document.activeElement?.tagName !== "IFRAME"
+    )
+      setComputerOpen(false);
   }, []);
+  const setPanel = useCallback(
+    (next: Panel | ((current: Panel) => Panel)) => {
+      if (next) revealChatPanel();
+      setHelperSelection(null);
+      setPeerConversation(null);
+      // A user navigation wins over a saved routine still waiting for its list.
+      pendingPanelRestore.current = null;
+      pendingExplicitPanel.current = panelStorageKeyRef.current === null;
+      setRestoredPanelKey(panelStorageKeyRef.current);
+      setRestoredOnHand(false);
+      setPanelState(next);
+      const currentSearch = panelSearch.current;
+      if (currentSearch.searchParams.has("routine")) {
+        const params = new URLSearchParams(currentSearch.searchParams);
+        params.delete("routine");
+        currentSearch.setSearchParams(params, { replace: true });
+      }
+    },
+    [revealChatPanel],
+  );
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [routinesBotId, setRoutinesBotId] = useState<string | null>(null);
   const [taughtSkills, setTaughtSkills] = useState<TaughtSkill[]>([]);
@@ -1021,7 +1036,6 @@ export function ShellPage() {
     spaceId: string | null;
     selection: number;
   } | null>(null);
-  const [computerOpen, setComputerOpen] = useState(false);
   const [takingComputerControl, setTakingComputerControl] = useState(false);
   const computerControlPending = useRef(false);
   const [computerBotId, setComputerBotId] = useState<string | undefined>();
@@ -1191,12 +1205,15 @@ export function ShellPage() {
       ? helperSelection
       : null;
   const responsiveOnHand = panel === "on-hand" && restoredOnHand;
-  const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
-    sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: Boolean(selectedHelper || (panel && (active || activeGroup || panel === "create"))),
-    panelRequiresWideLayout: responsiveOnHand || !!selectedHelper,
-    peerPanelOpen: Boolean(peerConversation),
-  });
+  const { layout, resizePanel, isDesktop, viewportWidth, panelVisible, peerFullPage } =
+    useDesktopWorkspaceLayout({
+      sidebarCollapsed: botsSidebarCollapsed,
+      panelOpen: Boolean(
+        selectedHelper || (panel && (active || activeGroup || panel === "create")),
+      ),
+      panelRequiresWideLayout: responsiveOnHand || !!selectedHelper,
+      peerPanelOpen: Boolean(peerConversation),
+    });
   peerFullPageRef.current = peerFullPage;
   const { draft: composerDraft, updateDraft: updateComposerDraft } =
     useComposerDraft(draftScopeKey);
@@ -1359,6 +1376,20 @@ export function ShellPage() {
   }
   const activeTaughtSkills = taughtSkillsBotId === active?.id ? taughtSkills : [];
   const recordingSkill = activeTaughtSkills.find((skill) => skill.status === "recording") ?? null;
+  const canShowComputerChat =
+    computerOpen &&
+    !booting &&
+    !recordingSkill &&
+    !isMemberChat &&
+    viewportWidth >= 1024 &&
+    !!active &&
+    computerBot?.id === active.id;
+  const besideComputer = canShowComputerChat && showComputerChat;
+  const chatCovered = mobileSidebarOpen || peerFullPage || (computerOpen && !besideComputer);
+  const computerChatLabel = besideComputer ? t`Hide chat` : t`Show chat`;
+  useEffect(() => {
+    if (!computerOpen) setShowComputerChat(false);
+  }, [computerOpen]);
   const routeBotId = useRef<string | undefined>(botId);
   routeBotId.current = botId;
   const routeGroupId = useRef<string | undefined>(groupId);
@@ -4056,9 +4087,10 @@ export function ShellPage() {
           restore: true,
         };
       }
+      revealChatPanel();
       setPanel(null);
     },
-    [selectedHelper, peerConversation, draftScopeKey, setPanel],
+    [selectedHelper, peerConversation, draftScopeKey, revealChatPanel, setPanel],
   );
   const subagentDetails = useMemo<SubagentDetails>(
     () => ({
@@ -5706,11 +5738,14 @@ export function ShellPage() {
   useEffect(() => {
     if (!computerOpen) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setComputerOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (besideComputer && chatColumn.current && event.composedPath().includes(chatColumn.current))
+        return;
+      setComputerOpen(false);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [computerOpen]);
+  }, [computerOpen, besideComputer]);
 
   useEffect(() => {
     const heartbeatBotId = computerBot?.id ?? active?.id;
@@ -6132,6 +6167,7 @@ export function ShellPage() {
       ) : null}
       <aside
         data-testid="bots-sidebar"
+        inert={computerOpen}
         data-collapsed={compactSidebar ? "true" : "false"}
         data-sidebar-compact={compactSidebar ? "true" : "false"}
         style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
@@ -7283,12 +7319,15 @@ export function ShellPage() {
 
       {/* Keep the composer's z-index inside the chat so phone overlays like the side panel cover it. */}
       <main
-        aria-hidden={mobileSidebarOpen || peerFullPage || undefined}
-        inert={mobileSidebarOpen || peerFullPage}
+        ref={chatColumn}
+        data-beside-computer={besideComputer || undefined}
+        aria-hidden={chatCovered || undefined}
+        inert={chatCovered}
         style={peerFullPage ? { width: layout.panelWidth } : undefined}
         className={cn(
           "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
           peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
+          besideComputer && "fixed inset-y-0 start-0 z-40 w-96 flex-none border-e border-border",
         )}
       >
         {slackEntryUnavailable ? (
@@ -7321,6 +7360,7 @@ export function ShellPage() {
             className={cn(
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
               inNewChat && "h-auto min-h-14 items-start py-3",
+              besideComputer && "border-b border-sidebar-border",
             )}
           >
             {inNewChat ? (
@@ -7353,6 +7393,7 @@ export function ShellPage() {
             ) : (
               <>
                 <div className="flex min-w-0 items-center gap-2">
+                  {besideComputer && desktop ? <WindowChrome /> : null}
                   <div className="app-no-drag flex min-w-0 items-center gap-3">
                     <button
                       type="button"
@@ -7424,7 +7465,7 @@ export function ShellPage() {
                     ) : null}
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className={besideComputer ? "hidden" : "flex items-center gap-1"}>
                   {active?.chatAccess?.kind === "member" ? (
                     <Button
                       className="app-no-drag"
@@ -7633,7 +7674,7 @@ export function ShellPage() {
             <Transcript
               key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
               scrollRef={messageScroll}
-              paused={peerFullPage}
+              paused={peerFullPage || (computerOpen && !besideComputer)}
               onScrollIntent={
                 (peerConversation || selectedHelper) && !peerFullPage
                   ? invalidatePeerReadingPosition
@@ -7879,6 +7920,7 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
+        covered={computerOpen}
         animateWidth={
           !responsiveOnHand && !peerConversation && !selectedHelper && !peerReadingPosition.current
         }
@@ -9214,7 +9256,10 @@ export function ShellPage() {
         <div className="fixed inset-0 z-30 bg-background">
           <div
             data-testid="computer-viewport"
-            className="fixed inset-x-0 top-0 flex flex-col bg-background"
+            className={cn(
+              "fixed end-0 top-0 flex flex-col bg-background",
+              besideComputer ? "start-96" : "start-0",
+            )}
             style={{
               height: computerViewport ? `${computerViewport.height}px` : "100dvh",
               top: computerViewport ? `${computerViewport.offsetTop}px` : undefined,
@@ -9225,6 +9270,21 @@ export function ShellPage() {
               className="flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5"
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
+                {desktop && !besideComputer ? <WindowChrome /> : null}
+                {canShowComputerChat ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    title={computerChatLabel}
+                    aria-label={computerChatLabel}
+                    aria-pressed={besideComputer}
+                    className="text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                    onClick={() => setShowComputerChat((shown) => !shown)}
+                  >
+                    <MessageSquare className="size-4" />
+                  </Button>
+                ) : null}
                 <BotAvatar
                   color={computerBot.color}
                   identity={computerBot.id}

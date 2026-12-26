@@ -5847,6 +5847,14 @@ msgid "Waiting…"
 msgstr "Esperando…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "Mostrar chat"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "Ocultar chat"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "Observando"
 

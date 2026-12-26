@@ -5896,6 +5896,14 @@ msgid "Waiting…"
 msgstr "等待中…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "显示聊天"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "隐藏聊天"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "查看中"
 

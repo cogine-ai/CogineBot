@@ -5847,6 +5847,14 @@ msgid "Waiting…"
 msgstr "기다리는 중…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "채팅 표시"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "채팅 숨기기"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "보는 중"
 
