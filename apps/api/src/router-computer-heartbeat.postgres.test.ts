@@ -16,6 +16,7 @@ import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "./router.js";
 import { createRouter } from "./router.js";
+import { threadSnapshot } from "./thread-target.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
@@ -262,6 +263,50 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     await expect(statusComputer()).resolves.toMatchObject({
       state: "error",
       screenAvailable: false,
+    });
+  });
+
+  it("shows the current computer when the bot switches during stale boot recovery", async () => {
+    const { prisma } = database;
+    const computer = await prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 600_000),
+        controlHolder: "none",
+        controlLeaseId: null,
+        controlLeaseExpiresAt: null,
+      },
+    });
+    const thread = await prisma.thread.create({ data: { botId, spaceId, userId: actor.userId } });
+    const target = {
+      kind: "bot" as const,
+      botId,
+      threadId: thread.id,
+      bot: { id: botId, name: "Heartbeat", computer },
+    };
+    await prisma.bot.update({
+      where: { id: botId },
+      data: {
+        computer: {
+          create: {
+            spaceId,
+            userId: actor.userId,
+            scope: "dedicated",
+            scopeKey: botId,
+            homeKey: botId,
+            kind: "desktop",
+            state: "running",
+            providerRef: "replacement",
+          },
+        },
+      },
+    });
+    const snapshot = await threadSnapshot({ prisma }, target);
+    expect(snapshot.computer).toMatchObject({
+      mode: "dedicated",
+      kind: "desktop",
+      state: "running",
     });
   });
 

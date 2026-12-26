@@ -507,13 +507,17 @@ export async function threadSnapshot(
   if (target.kind === "bot") {
     let computer = target.bot.computer;
     if (!target.memberGrant && computer && (await refreshStaleBoot(deps, computer))) {
+      // Recovery can race a switch. Follow the bot's current assignment within the same Space.
       computer = await deps.prisma.computer.findFirst({
-        where: { id: computer.id, bots: { some: { id: target.botId } } },
+        where: {
+          spaceId: computer.spaceId,
+          bots: { some: { id: target.botId, archivedAt: null } },
+        },
       });
     }
     const [busyBotName, core] = await Promise.all([
       resolveBusyBotName(deps.prisma, {
-        computerId: target.bot.computer?.id,
+        computerId: computer?.id,
         botId: target.botId,
         botName: target.bot.name,
       }),
