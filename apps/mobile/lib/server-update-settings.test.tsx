@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { validateUpdateRequest } from "@rakazo/core";
 import type { ReactNode } from "react";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -62,7 +63,7 @@ const initial = {
   running: false,
   imageTag: "before",
   commit: "a",
-  source: { repoUrl: "https://example.test/product", branch: "main" },
+  source: { repoUrl: "https://example.test/team/product", branch: "main" },
   lastRun: null,
 };
 const scope = { apiBase: "https://api.example.test", headers: {} };
@@ -166,7 +167,7 @@ it("checks without a Space header and separates a native cancel from a single co
   expect(calls("apply")).toEqual([
     [
       "updater/apply",
-      {},
+      initial.source,
       expect.objectContaining({ requestContext: scope, signal: expect.any(AbortSignal) }),
     ],
   ]);
@@ -187,6 +188,24 @@ it.each([
   await act(async () => buttons[1]?.onPress?.());
   expect(calls("apply")).toHaveLength(0);
   expect(panel.textContent).not.toContain("Update server");
+});
+it("sends the deployment source and branch through the sidecar validator", async () => {
+  const source = { repoUrl: "https://example.test/team/fork", branch: "release/mobile" };
+  status = { ...initial, source: { ...source, official: false } };
+  await confirm();
+  for (const method of ["check", "apply"]) {
+    const input = calls(method)[0]?.[1];
+    expect(validateUpdateRequest(input)).toEqual({ request: { ...source, official: false } });
+    expect(input).toEqual(source);
+  }
+});
+it("does not submit an incomplete deployment source", async () => {
+  status = { ...initial, source: { ...initial.source, branch: "" } };
+  await draw();
+  await press("Check for updates");
+  expect(calls("check")).toHaveLength(0);
+  expect(panel.textContent).not.toContain("Update server");
+  expect(panel.textContent).toContain("Last check failed");
 });
 it("discards stale confirmation callbacks on blur and across a new session", async () => {
   const buttons = await ask();
