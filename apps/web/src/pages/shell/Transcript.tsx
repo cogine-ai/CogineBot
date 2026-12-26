@@ -46,7 +46,12 @@ import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
-import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import {
+  isStandaloneHandoff,
+  MessageHoverActions,
+  MessageView,
+  MessagingDeliveryLabel,
+} from "./MessageView";
 import type { AddRoutine } from "./RoutineOfferCard";
 import type { SubagentDetails } from "./SubagentCard";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
@@ -651,6 +656,7 @@ export const Transcript = memo(function Transcript({
             const peerReceipt =
               item.receiptPlacement === "footer" ||
               (item.receiptPlacement !== "body" && isPeerReceiptBlocks(message.blocks));
+            const handoffOnly = isStandaloneHandoff(message.blocks);
             const alignedBot = message.role === "bot" && !peerReceipt;
             const messageReactions = reactionView.reactions.get(message.id);
             const canAnswer =
@@ -689,6 +695,7 @@ export const Transcript = memo(function Transcript({
                           ? undefined
                           : cn(
                               "relative min-w-0",
+                              handoffOnly && "mx-auto",
                               alignedBot
                                 ? "w-full @min-[480px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[calc(100%-5.75rem)]"
                                 : message.role === "user"
@@ -725,7 +732,7 @@ export const Transcript = memo(function Transcript({
                         onAnswer={onAnswer}
                         speakerAt={item.runId ? item.groupAt : undefined}
                         speakerName={
-                          (peerReceipt && !item.runId) || continues
+                          handoffOnly || (peerReceipt && !item.runId) || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??

@@ -180,6 +180,10 @@ msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Usa un único documento OpenAPI JSON o YAML."
 
 #: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} envió un mensaje a {to}"
+
+#: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
 msgstr "Esperando respuesta"
 

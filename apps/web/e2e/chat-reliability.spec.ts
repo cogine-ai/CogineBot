@@ -753,6 +753,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       const voice = transcript.getByTestId("voice-chat-card");
       await voice.getByRole("button", { name: /Show transcript/ }).click();
       await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
+      const handoff = transcript.getByRole("button", { name: /messaged/ });
+      await expect(handoff).toHaveAttribute("aria-expanded", "false");
+      await expect(transcript.getByText("Research handoff", { exact: true })).toHaveCount(0);
+      await handoff.click();
+      await expect(handoff).toHaveAttribute("aria-expanded", "true");
       const accessible = await transcript.ariaSnapshot();
       for (const text of [
         "Conversation checkpoint",
@@ -944,7 +949,11 @@ for (const target of ["peer", "group"] as const) {
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
       } else {
-        await expect(transcript).toContainText("Research One ← Chief");
+        const handoff = transcript.getByRole("button", { name: /Chief messaged Research One/ });
+        await expect(handoff).toHaveAttribute("aria-expanded", "false");
+        await expect(
+          transcript.getByText("Review selected materials", { exact: true }),
+        ).toHaveCount(0);
         await expect(senderProgress).toContainText("Before handoff.");
         await expect(senderProgress).toContainText("Read file");
         await stream.emit({
