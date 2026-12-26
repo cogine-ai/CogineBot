@@ -176,6 +176,8 @@ export const FR_MESSAGES: Record<string, string> = {
     "Quand la discussion partagée est active, les nouveaux membres voient la mémoire du bot et l’historique partagé, fichiers compris.",
   "New members can see bot memory.": "Les nouveaux membres peuvent voir la mémoire du bot.",
   "Export Markdown": "Exporter en Markdown",
+  "Export saved settings": "Exporter les réglages enregistrés",
+  "Could not export settings": "Impossible d’exporter les réglages",
   "Could not export memory": "Impossible d’exporter la mémoire",
   "Could not load memory": "Impossible de charger la mémoire",
   "Memory changed elsewhere. Copy your draft before reloading.":

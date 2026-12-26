@@ -171,6 +171,8 @@ export const HI_MESSAGES: Record<string, string> = {
     "साझा चैट चालू होने पर नए सदस्य बॉट की मेमोरी और फ़ाइलों समेत साझा इतिहास देख सकते हैं।",
   "New members can see bot memory.": "नए सदस्य बॉट की मेमोरी देख सकते हैं।",
   "Export Markdown": "Markdown निर्यात करें",
+  "Export saved settings": "सहेजी गई सेटिंग्स निर्यात करें",
+  "Could not export settings": "सेटिंग्स निर्यात नहीं हो सकीं",
   "Could not export memory": "मेमोरी निर्यात नहीं हुई",
   "Could not load memory": "मेमोरी लोड नहीं हुई",
   "Memory changed elsewhere. Copy your draft before reloading.":

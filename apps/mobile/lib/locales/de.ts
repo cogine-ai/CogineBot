@@ -172,6 +172,8 @@ export const DE_MESSAGES: Record<string, string> = {
     "Neue Mitglieder sehen das Bot-Gedächtnis. Wenn der gemeinsame Chat aktiv ist, sehen sie auch dessen Verlauf und Dateien.",
   "New members can see bot memory.": "Neue Mitglieder sehen das Bot-Gedächtnis.",
   "Export Markdown": "Markdown exportieren",
+  "Export saved settings": "Gespeicherte Einstellungen exportieren",
+  "Could not export settings": "Einstellungen konnten nicht exportiert werden",
   "Could not export memory": "Gedächtnis konnte nicht exportiert werden",
   "Could not load memory": "Gedächtnis konnte nicht geladen werden",
   "Memory changed elsewhere. Copy your draft before reloading.":
