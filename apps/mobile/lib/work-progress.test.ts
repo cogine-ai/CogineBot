@@ -1,9 +1,10 @@
-import type { HoldingListItem, ThreadMessage } from "@rakazo/contracts";
-import { expect, it } from "vitest";
+import type { HoldingActivity, HoldingListItem, ThreadMessage } from "@rakazo/contracts";
+import { expect, it, vi } from "vitest";
 import {
   chatProgress,
   progressDetail,
   pullRequestStatus,
+  readChatWork,
   threadPeerReplies,
 } from "./work-progress";
 
@@ -39,6 +40,25 @@ const request: ThreadMessage = {
   ],
 };
 
+const reply: ThreadMessage = {
+  id: "reply",
+  threadId: "thread",
+  role: "user",
+  seq: 2,
+  createdAt,
+  replyToMessageId: request.id,
+  blocks: [
+    { kind: "bot_message_received", fromBotId: "peer", fromBotName: "Reviewer", text: "OK" },
+  ],
+};
+const run: HoldingActivity = {
+  id: "sending",
+  runId: "sending",
+  itemId: task.id,
+  kind: "run",
+  at: createdAt,
+};
+
 it("filters history from older servers, standing duties and responses for a different bot", () => {
   expect(
     chatProgress(task.botId, [
@@ -72,17 +92,6 @@ it("shows owner input ahead of other activity without mixing two tasks", () => {
 
 it("names only outstanding teammates and drops a wait as soon as its reply arrives", () => {
   const pending: HoldingListItem = { ...task, waitKinds: ["teammate"] };
-  const reply: ThreadMessage = {
-    id: "reply",
-    threadId: "thread",
-    role: "user",
-    seq: 2,
-    createdAt,
-    replyToMessageId: request.id,
-    blocks: [
-      { kind: "bot_message_received", fromBotId: "peer", fromBotName: "Reviewer", text: "OK" },
-    ],
-  };
   const late = { ...reply, replyToMessageId: "earlier" };
   const other = { ...reply, threadId: "other" };
   const differentSender = { ...reply, botId: "other" };
@@ -105,6 +114,53 @@ it("names only outstanding teammates and drops a wait as soon as its reply arriv
   expect(
     chatProgress(task.botId, [pending], threadPeerReplies(task.botId, "thread", [request, reply])),
   ).toEqual({ count: 1 });
+});
+
+it("resolves a waiting peer through the sending run and clears it on reply", () => {
+  const pending: HoldingListItem = { ...task, waitKinds: ["teammate"] };
+  const sent: ThreadMessage = {
+    ...request,
+    runId: "sending",
+    blocks: request.blocks.map((block) => ({ ...block, holdingId: undefined })),
+  };
+  const events = [run];
+  const peers = threadPeerReplies(task.botId, "thread", [sent]);
+  expect(peers.needsRunLookup).toBe(true);
+  expect(
+    threadPeerReplies(task.botId, "thread", [{ ...sent, runId: undefined }]).needsRunLookup,
+  ).toBe(false);
+  expect(chatProgress(task.botId, [pending], peers, events).detail).toBe("Waiting for Reviewer");
+  expect(chatProgress(task.botId, [pending], peers, []).detail).toBe("Waiting for a teammate");
+  const answered = threadPeerReplies(task.botId, "thread", [sent, reply]);
+  expect(chatProgress(task.botId, [pending], answered, events)).toEqual({ count: 1 });
+  const explicit = threadPeerReplies(task.botId, "thread", [{ ...request, runId: "sending" }]);
+  expect(explicit.needsRunLookup).toBe(false);
+  expect(chatProgress(task.botId, [pending], explicit, [{ ...run, itemId: "other" }]).detail).toBe(
+    "Waiting for Reviewer",
+  );
+});
+
+it("loads a conversation timeline only for a peer wait that needs the run link", async () => {
+  const pending: HoldingListItem = { ...task, waitKinds: ["teammate"] };
+  const call = vi.fn();
+  for (const item of [task, { ...pending, status: "done" }, { ...pending, botId: "other" }]) {
+    call.mockResolvedValueOnce([item]);
+    expect(await readChatWork(call, task.botId, true)).toEqual({ items: [item], activity: [] });
+  }
+  call.mockResolvedValueOnce([pending]);
+  expect(await readChatWork(call, task.botId, false)).toEqual({ items: [pending], activity: [] });
+  expect(call).toHaveBeenCalledTimes(4);
+  expect(call).toHaveBeenCalledWith("holdings/list", { botId: task.botId, openOnly: true });
+
+  call.mockResolvedValueOnce([pending]).mockResolvedValueOnce({ events: [run] });
+  expect(await readChatWork(call, task.botId, true)).toEqual({ items: [pending], activity: [run] });
+  expect(call).toHaveBeenLastCalledWith("holdings/timeline", {
+    botId: task.botId,
+    conversation: {},
+  });
+
+  call.mockResolvedValueOnce([pending]).mockRejectedValueOnce(new Error("unavailable"));
+  expect(await readChatWork(call, task.botId, true)).toEqual({ items: [pending], activity: [] });
 });
 
 it("does not repeat a stale teammate flag in a list without the chat's receipts", () => {
