@@ -33,6 +33,13 @@ export class GroupCreationConflictError extends Error {
   }
 }
 
+export class GroupArchiveConflictError extends Error {
+  constructor() {
+    super("Group archive changed. Refresh and try again.");
+    this.name = "GroupArchiveConflictError";
+  }
+}
+
 export class GroupMembershipConflictError extends Error {
   constructor(message = "Group members changed. Refresh and try again.") {
     super(message);
@@ -644,13 +651,14 @@ export function createGroupRepos(prisma: PrismaClient) {
       if (restored.count !== 1) throw new IsolationError();
     },
 
-    async removeGroup(actor: Actor, groupId: string) {
+    async removeGroup(actor: Actor, groupId: string, expectedArchivedAt?: string) {
       return withTransactionRetry(() =>
         prisma.$transaction(async (tx) => {
           await lockOwnedGroup(tx, actor, groupId);
           const group = await tx.chatGroup.findUnique({
             where: { id: groupId },
             select: {
+              archivedAt: true,
               artifacts: { select: { storageKey: true } },
               members: { orderBy: groupMemberOrderBy, take: 1, select: { botId: true } },
               thread: { select: { id: true } },
@@ -658,6 +666,12 @@ export function createGroupRepos(prisma: PrismaClient) {
           });
           const contextBotId = group?.members[0]?.botId;
           if (!contextBotId) throw new IsolationError();
+          if (
+            expectedArchivedAt !== undefined &&
+            group.archivedAt?.getTime() !== Date.parse(expectedArchivedAt)
+          ) {
+            throw new GroupArchiveConflictError();
+          }
           // Run and event rows cascade, but computer leases can survive the group.
           let cancelledRunIds: string[] = [];
           let teardowns: GroupRunTeardownKey[] = [];

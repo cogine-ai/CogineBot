@@ -1479,6 +1479,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Alerts from routines": "Meldungen von Routinen",
   Appearance: "Erscheinungsbild",
   "Archived bots": "Archivierte Bots",
+  "Archived groups": "Archivierte Gruppen",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "Laufende Aufgaben werden gestoppt. Gruppenroutinen bleiben nach dem Wiederherstellen pausiert.",
   "Avatar style": "Avatar-Stil",
   Avatars: "Avatare",
   Cancel: "Abbrechen",

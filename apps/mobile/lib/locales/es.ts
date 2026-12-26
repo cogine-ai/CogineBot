@@ -1032,6 +1032,9 @@ export const ES_MESSAGES: Record<string, string> = {
   "Collapse {name}": "Contraer {name}",
   "Expand {name}": "Expandir {name}",
   "Archived bots": "Bots archivados",
+  "Archived groups": "Grupos archivados",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "Se detendrán las ejecuciones activas. Las rutinas seguirán en pausa al restaurar el grupo.",
   "Archived. Chat, memory, and files kept.":
     "Archivado. Se conservan el chat, la memoria y los archivos.",
   Asleep: "En reposo",

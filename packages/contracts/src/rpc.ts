@@ -792,6 +792,10 @@ export const appContract = {
     archive: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
     restore: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
     remove: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
+    // A separate procedure keeps older servers from ignoring the deletion precondition.
+    removeArchived: oc
+      .input(groupId.extend({ expectedArchivedAt: z.iso.datetime() }))
+      .output(z.object({ ok: z.literal(true) })),
   },
   botSections: {
     list: oc.output(z.array(BotSectionSchema)),

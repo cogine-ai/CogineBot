@@ -1019,6 +1019,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Collapse {name}": "折叠 {name}",
   "Expand {name}": "展开 {name}",
   "Archived bots": "已归档的 Bot",
+  "Archived groups": "已归档的群组",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "正在运行的任务会停止。恢复群组后，群组例行任务仍保持暂停。",
   "Archived. Chat, memory, and files kept.": "已归档。对话、记忆和文件均已保留。",
   Asleep: "已休眠",
   Attach: "附件",

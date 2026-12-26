@@ -26,7 +26,9 @@ vi.mock("./mobile-scope", () => ({
   mobileScopeKey: () => "api-session-with-revoked-space",
   subscribeMobileScope: () => () => {},
 }));
+vi.mock("../components/group-avatar", () => ({ GroupAvatar: () => null }));
 vi.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => ({ push: mocks.push }),
   useLocalSearchParams: () => ({}),
   useFocusEffect: (effect: () => (() => void) | undefined) => useEffect(effect, [effect]),

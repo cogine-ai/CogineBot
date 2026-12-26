@@ -1069,6 +1069,9 @@ export const RU_MESSAGES: Record<string, string> = {
   "Collapse {name}": "Свернуть {name}",
   "Expand {name}": "Развернуть {name}",
   "Archived bots": "Архивированные боты",
+  "Archived groups": "Группы в архиве",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "Текущие запуски остановятся. После восстановления группы её процедуры останутся на паузе.",
   "Archived. Chat, memory, and files kept.": "В архиве. Чат, память и файлы сохраняются.",
   Asleep: "Спит",
   Attach: "Вложение",

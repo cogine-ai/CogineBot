@@ -7279,6 +7279,52 @@ describe("threads.endCall", () => {
   });
 });
 
+describe("groups.removeArchived", () => {
+  it("requires the exact archive timestamp and returns a conflict after restoration", async () => {
+    const tx = {
+      $queryRaw: vi.fn(async () => [{ id: "group-1" }]),
+      chatGroup: {
+        findUnique: vi.fn(async () => ({
+          archivedAt: null,
+          members: [{ botId: "bot-1" }],
+          thread: { id: "thread-1" },
+          artifacts: [],
+        })),
+        delete: vi.fn(),
+      },
+    };
+    const deps = {
+      prisma: { $transaction: (work: (client: typeof tx) => unknown) => work(tx) },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        sandboxProvider: "fake",
+      },
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const actor = {
+      spaceId: "workspace-1",
+      userId: "user-1",
+      email: "user@rakazo.test",
+      isDeploymentOwner: false,
+    } satisfies Actor;
+    const client = createRouterClient(createRouter(deps), { context: { actor } });
+    const procedure = appContract.groups.removeArchived["~orpc"].inputSchema!;
+    expect(procedure.safeParse({ groupId: "group-1" }).success).toBe(false);
+    expect(procedure.safeParse({ groupId: "group-1", expectedArchivedAt: null }).success).toBe(
+      false,
+    );
+    await expect(
+      client.groups.removeArchived({
+        groupId: "group-1",
+        expectedArchivedAt: "2026-09-26T00:00:00.000Z",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.chatGroup.delete).not.toHaveBeenCalled();
+  });
+});
+
 describe("groups.archive", () => {
   async function archiveGroup(archivedAt: Date | null) {
     const calls: string[] = [];

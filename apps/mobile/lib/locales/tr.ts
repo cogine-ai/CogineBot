@@ -1017,6 +1017,9 @@ export const TR_MESSAGES: Record<string, string> = {
   "Collapse {name}": "{name} daralt",
   "Expand {name}": "{name} genişlet",
   "Archived bots": "Arşivlenmiş botlar",
+  "Archived groups": "Arşivlenen gruplar",
+  "Active runs stop. Group routines stay paused after you restore the group.":
+    "Devam eden işler durur. Grup geri yüklendiğinde de grup rutinleri duraklatılmış olarak kalır.",
   "Archived. Chat, memory, and files kept.": "Arşivlendi. Sohbet, hafıza ve dosyalar korundu.",
   Asleep: "Uykuda",
   Attach: "Ekle",
