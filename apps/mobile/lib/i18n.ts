@@ -1,15 +1,27 @@
 import { useSyncExternalStore } from "react";
 import { DE_MESSAGES } from "./locales/de";
+import { ES_MESSAGES } from "./locales/es";
+import { FR_MESSAGES } from "./locales/fr";
+import { HI_MESSAGES } from "./locales/hi";
+import { KO_MESSAGES } from "./locales/ko";
+import { PT_BR_MESSAGES } from "./locales/pt-BR";
 import { RU_MESSAGES } from "./locales/ru";
+import { TR_MESSAGES } from "./locales/tr";
 import { ZH_MESSAGES } from "./locales/zh";
 import type { UiLocale } from "./ui-locale";
 import { htmlLangForLocale, selectUiLocale, UI_LOCALE_STORAGE_KEY } from "./ui-locale";
 
-const catalogs: Partial<Record<UiLocale, Record<string, string>>> = {
+export const catalogs: Readonly<Record<UiLocale, Readonly<Record<string, string>>>> = {
   en: { "computer.needsYou": "Needs you" },
   "zh-CN": ZH_MESSAGES,
   ru: RU_MESSAGES,
   de: DE_MESSAGES,
+  fr: FR_MESSAGES,
+  es: ES_MESSAGES,
+  "pt-BR": PT_BR_MESSAGES,
+  tr: TR_MESSAGES,
+  ko: KO_MESSAGES,
+  hi: HI_MESSAGES,
 };
 
 let activeLocale: UiLocale = "en";
@@ -47,7 +59,7 @@ export function dateLocaleForUi(locale: UiLocale = activeLocale): string {
 }
 
 export function t(message: string, values?: Record<string, string | number>): string {
-  const template = catalogs[activeLocale]?.[message] ?? message;
+  const template = catalogs[activeLocale][message] ?? message;
   if (!values) return template;
   return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) =>
     Object.hasOwn(values, key) ? String(values[key]) : match,
@@ -76,7 +88,7 @@ export function activateUiLocale(locale: UiLocale): UiLocale {
 
 async function applyDirection(locale: UiLocale): Promise<void> {
   try {
-    // Direction follows the active UI locale only (en / zh-CN / ru / de → LTR), never the
+    // Direction follows the active UI locale only, never the
     // device language. Applying device RTL here would fight this and reload-loop.
     const { applyMobileUiDirection } = await import("./ui-direction");
     applyMobileUiDirection(htmlLangForLocale(locale));

@@ -9,6 +9,10 @@
       "development": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./ui-locale": {
+      "types": "./src/ui-locale.ts",
+      "default": "./src/ui-locale.ts"
+    },
     "./agent-backup": {
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
