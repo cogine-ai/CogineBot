@@ -47,6 +47,7 @@ vi.mock("./native", () => ({
   useThemedStyles: (create: () => unknown) => create(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/settings-group", () => ({
   SettingsGroup: ({
     label,
@@ -578,6 +579,207 @@ function checked(label: string) {
     .find((element) => element.textContent === label)
     ?.getAttribute("aria-pressed");
 }
+const availableBots = [
+  { id: "one", name: "Writer", color: "green", spaceId: "space" },
+  { id: "two", name: "Reviewer", color: "blue", spaceId: "space" },
+];
+
+function listScopeBots(list: () => unknown) {
+  const previous = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((path, input, options) =>
+    path === "bots/list" ? list() : previous(path, input, options),
+  );
+}
+
+it("edits MCP visibility on demand, offering only owned active bots from this space", async () => {
+  server = { ...server, allowedTools: ["search"], verbatimResults: true };
+  listScopeBots(() => [
+    ...availableBots,
+    { ...availableBots[0], id: "three", name: "Shared", chatAccess: { kind: "member" } },
+    { ...availableBots[0], id: "four", name: "Retired", archivedAt: "2025-01-02" },
+    { ...availableBots[0], id: "five", name: "Other", spaceId: "elsewhere" },
+  ]);
+  await render({ serverId: "one" });
+  expect(calls("bots/list")).toHaveLength(0);
+  await press("Selected bots");
+  expect(calls("bots/list")).toHaveLength(1);
+  expect(node.textContent).toContain("No bots can use this server.");
+  for (const name of ["Shared", "Retired", "Other"]) expect(checked(name)).toBeUndefined();
+  await press("Reviewer");
+  expect(checked("Reviewer")).toBe("true");
+  expect(checked("Writer")).toBe("false");
+  expect(node.textContent).not.toContain("No bots can use this server.");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({
+    id: "one",
+    revision: 4,
+    allowAllTools: false,
+    allowedTools: ["search"],
+    verbatimResults: true,
+    botScope: "selected",
+    botIds: ["two"],
+  });
+  expect(checked("Reviewer")).toBe("true");
+  expect(node.textContent).toContain("Tool access saved.");
+});
+
+it("preserves unchanged MCP visibility, including when a selection is undone", async () => {
+  server = { ...server, botScope: "selected", botIds: ["two", "one"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(checked("Reviewer")).toBe("true");
+  await press("Reviewer");
+  await press("Reviewer");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  const request = calls("mcp/servers/setTools")[0]?.[1];
+  expect(request).toMatchObject({ verbatimResults: true });
+  expect(request).not.toHaveProperty("botScope");
+  expect(request).not.toHaveProperty("botIds");
+});
+
+it("saves an empty MCP selection without converting it to all and supports explicitly reopening", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Writer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({ botScope: "selected", botIds: [] });
+  expect(node.textContent).toContain("No bots can use this server.");
+  await press("All bots");
+  expect(checked("Writer")).toBeUndefined();
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[1]?.[1]).toMatchObject({
+    revision: 5,
+    botScope: "all",
+    botIds: [],
+  });
+});
+
+it("retries a failed roster and never sends an unintended empty MCP selection", async () => {
+  let fail = true;
+  listScopeBots(() => {
+    if (fail) throw new Error("unavailable");
+    return availableBots;
+  });
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  expect(node.textContent).toContain("Could not load bots");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  fail = false;
+  await press("Retry");
+  await press("Writer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({ botIds: ["one"] });
+});
+
+it("keeps older MCP servers usable without offering unsupported visibility changes", async () => {
+  const original = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((path, input, options) =>
+    path === "mcp/servers/list"
+      ? [{ ...server, botScope: undefined, botIds: undefined }]
+      : original(path, input, options),
+  );
+  await render({ serverId: "one" });
+  expect(node.textContent).not.toContain("Selected bots");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).not.toHaveProperty("botIds");
+});
+
+it("does not claim success if a server ignores the requested MCP visibility", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Writer");
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await press("Save tool access");
+  expect(node.textContent).not.toContain("Tool access saved.");
+  expect(node.textContent).toContain("Reload settings");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+});
+
+it("discards a delayed visibility roster when the account changes", async () => {
+  let finish!: (bots: typeof availableBots) => void;
+  const waiting = new Promise<typeof availableBots>((resolve) => {
+    finish = resolve;
+  });
+  listScopeBots(() => waiting);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await switchAccount();
+  await act(async () => finish(availableBots));
+  expect(node.textContent).toContain("This page isn't available");
+  expect(checked("Writer")).toBeUndefined();
+});
+
+it("does not drop a missing MCP assignment when the roster changes", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one", "unavailable"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Some bots are unavailable.");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).not.toHaveProperty("botIds");
+  await press("Reviewer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+});
+
+it("reloads an archived assignment even without a server revision change", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one", "archived"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Some bots are unavailable.");
+  server = { ...server, botIds: ["one"] };
+  await press("Reload settings");
+  expect(node.textContent).not.toContain("Some bots are unavailable.");
+  await press("Reviewer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    botScope: "selected",
+    botIds: ["one", "two"],
+  });
+});
+
+it("requires a fresh server before retrying a conflicting scope change", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Reviewer");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("conflict"), { status: 409 }));
+  await press("Save tool access");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+  server = { ...server, revision: 6, botScope: "selected", botIds: ["one"] };
+  await press("Reload settings");
+  expect(checked("Reviewer")).toBe("false");
+  expect(checked("Writer")).toBe("true");
+});
+
+it("enforces the MCP roster limit before trying to save", async () => {
+  const bots = Array.from({ length: 201 }, (_, i) => ({
+    ...availableBots[0],
+    id: `bot-${i}`,
+    name: `Bot ${i}`,
+  }));
+  server = { ...server, botScope: "selected", botIds: bots.slice(0, 200).map((bot) => bot.id) };
+  listScopeBots(() => bots);
+  await render({ serverId: "one" });
+  await press("Bot 200");
+  expect(node.textContent).toContain("Select up to 200 bots.");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Bot 0");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1].botIds).toHaveLength(200);
+});
+
 it("retries MCP server identity after an initial failure instead of leaving Reload inert", async () => {
   state.selection = null;
   state.scope.mockRejectedValueOnce(new Error("Unavailable"));

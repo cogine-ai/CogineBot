@@ -1308,8 +1308,13 @@ export const ES_MESSAGES: Record<string, string> = {
     "Las instrucciones y los flujos de trabajo del servidor están desactivados. Abre la aplicación web para revisarlos y activarlos.",
   "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
     "Las instrucciones o los flujos de trabajo del servidor han cambiado y la lectura se ha pausado. Revísalos y vuelve a aprobarlos en la aplicación web, o desactiva las directrices del servidor y guarda.",
-  "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.":
-    "Limitado a ciertos bots de este espacio. Abre la aplicación web para cambiar la visibilidad de los bots.",
+  "Visible to": "Visible para",
+  "Selected bots": "Bots seleccionados",
+  "No bots can use this server.": "Ningún bot puede usar este servidor.",
+  "All tools": "Todas las herramientas",
+  "Some bots are unavailable. Reload settings.":
+    "Algunos bots no están disponibles. Vuelve a cargar la configuración.",
+  "Select up to {limit} bots.": "Elige hasta {limit} bots.",
   Language: "Idioma",
   "Live update settings": "Ajustes de actualización en vivo",
   "Live working status": "Estado de trabajo en vivo",

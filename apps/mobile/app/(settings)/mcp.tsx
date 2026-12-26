@@ -1,5 +1,5 @@
-import type { McpServer, McpServerToolCatalog } from "@rakazo/contracts";
-import { McpServerSchema, McpServerToolCatalogSchema } from "@rakazo/contracts";
+import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import { McpServerToolCatalogSchema } from "@rakazo/contracts";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
@@ -10,6 +10,8 @@ import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { selectedSpaceId } from "../../lib/api";
 import { t, useI18n } from "../../lib/i18n";
 import { integrationsCacheScope } from "../../lib/integrations-cache";
+import type { MobileMcpServer } from "../../lib/mcp-bot-scope";
+import { readMcpServer, sameBotVisibility } from "../../lib/mcp-bot-scope";
 import { connectMcp } from "../../lib/mcp-oauth";
 import { mobileScopeKey, subscribeMobileScope } from "../../lib/mobile-scope";
 import { native } from "../../lib/native";
@@ -83,7 +85,7 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   const { rpc, isCurrent } = client;
   const { t } = useI18n();
   const router = useRouter();
-  const [rows, setRows] = useState<McpServer[]>();
+  const [rows, setRows] = useState<MobileMcpServer[]>();
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
   const [notice, setNotice] = useState<string>();
@@ -91,11 +93,15 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   const [stale, setStale] = useState(false);
   const server = rows?.find((row) => row.id === id);
   const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
+  const loadBots = useCallback(
+    (signal: AbortSignal) => rpc<Bot[]>("bots/list", {}, { signal }),
+    [rpc],
+  );
   const load = useCallback(
     async (signal?: AbortSignal) => {
-      const list = McpServerSchema.array().parse(await rpc("mcp/servers/list", {}, { signal }));
+      const list = await rpc<unknown[]>("mcp/servers/list", {}, { signal });
       if (!isCurrent() || signal?.aborted) return;
-      setRows(list.filter((row) => row.spaceId === spaceId));
+      setRows(list.map(readMcpServer).filter((row) => row.spaceId === spaceId));
       setStale(false);
       setCatalog(undefined);
     },
@@ -192,10 +198,20 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   }
   function save(row: McpServer, selection: ToolSelection) {
     void run(async () => {
-      const next = McpServerSchema.parse(
-        await rpc("mcp/servers/setTools", { id: row.id, revision: row.revision, ...selection }),
+      const { visibility, ...tools } = selection;
+      const next = readMcpServer(
+        await rpc("mcp/servers/setTools", {
+          id: row.id,
+          revision: row.revision,
+          ...tools,
+          ...visibility,
+        }),
       );
       if (next.id !== row.id || next.spaceId !== spaceId) throw new Error();
+      if (visibility && (!next.supportsBotScope || !sameBotVisibility(next, visibility))) {
+        setStale(true);
+        return;
+      }
       // setTools does not re-read the STDIO OAuth client or the tool catalog.
       setRows([{ ...row, ...next }]);
       setNotice(t("Tool access saved."));
@@ -314,9 +330,16 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
               </SettingsGroup>
             ) : null}
             <McpToolAccess
-              key={server.revision}
+              key={JSON.stringify([
+                server.revision,
+                server.botScope,
+                server.botIds,
+                server.supportsBotScope,
+              ])}
+              reload={refresh}
               onEdit={() => setNotice(undefined)}
               server={server}
+              loadBots={server.supportsBotScope ? loadBots : undefined}
               catalog={catalog}
               busy={busy}
               stale={stale}

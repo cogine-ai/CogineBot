@@ -1,8 +1,13 @@
-import type { McpServer, McpServerToolCatalog } from "@rakazo/contracts";
-import { useState } from "react";
-import { Text, TextInput } from "react-native";
+import type { Bot, McpBotScope, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import { MCP_BOT_SELECTION_LIMIT } from "@rakazo/contracts";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, Text, TextInput } from "react-native";
 import { useI18n } from "../lib/i18n";
+import type { BotVisibility } from "../lib/mcp-bot-scope";
+import { sameBotVisibility } from "../lib/mcp-bot-scope";
 import { native } from "../lib/native";
+import { BotAvatar } from "./bot-avatar";
+import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
 import { SettingsGroup, SettingsRow } from "./settings-group";
@@ -11,12 +16,15 @@ export type ToolSelection = Pick<
   McpServer,
   "allowAllTools" | "allowedTools" | "verbatimResults"
 > & {
+  visibility?: BotVisibility;
   allowServerGuidance?: false;
   approvedGuidanceHash?: null;
 };
 
 export function McpToolAccess({
   server,
+  loadBots,
+  reload,
   catalog,
   onEdit,
   busy,
@@ -25,6 +33,8 @@ export function McpToolAccess({
   save,
 }: {
   server: McpServer;
+  loadBots?: (signal: AbortSignal) => Promise<Bot[]>;
+  reload: () => void;
   catalog?: McpServerToolCatalog;
   onEdit: () => void;
   busy: boolean;
@@ -38,6 +48,49 @@ export function McpToolAccess({
   const [whole, setWhole] = useState(server.verbatimResults);
   const [guidance, setGuidance] = useState(server.allowServerGuidance);
   const [manual, setManual] = useState(false);
+  const [scope, setScope] = useState<McpBotScope>(server.botScope);
+  const [botIds, setBotIds] = useState(() => new Set(server.botIds));
+  const [bots, setBots] = useState<Bot[] | null>();
+  const [retry, setRetry] = useState(0);
+  const choosing = !!loadBots && scope === "selected";
+  useEffect(() => {
+    if (!loadBots || !choosing || stale) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setBots(undefined);
+    void loadBots(signal)
+      .then((list) => {
+        if (!signal.aborted)
+          setBots(
+            list.filter(
+              (bot) =>
+                bot.spaceId === server.spaceId &&
+                !bot.archivedAt &&
+                bot.chatAccess?.kind !== "member",
+            ),
+          );
+      })
+      .catch(() => {
+        if (!signal.aborted) setBots(null);
+      });
+    return () => controller.abort();
+  }, [loadBots, choosing, server.spaceId, retry, stale]);
+
+  const visibility = { botScope: scope, botIds: choosing ? [...botIds] : [] };
+  const changed = !!loadBots && !sameBotVisibility(server, visibility);
+  const tooMany = botIds.size > MCP_BOT_SELECTION_LIMIT;
+  const missing = !!bots && bots.filter((bot) => botIds.has(bot.id)).length !== botIds.size;
+  const blocked = choosing && changed && (!bots || missing || tooMany);
+  const scopeNote =
+    !choosing || !bots
+      ? undefined
+      : missing
+        ? t("Some bots are unavailable. Reload settings.")
+        : tooMany
+          ? t("Select up to {limit} bots.", { limit: MCP_BOT_SELECTION_LIMIT })
+          : !botIds.size
+            ? t("No bots can use this server.")
+            : undefined;
   const selected = new Set(
     names
       .split(/\r?\n/)
@@ -70,6 +123,72 @@ export function McpToolAccess({
   }
   return (
     <>
+      {loadBots ? (
+        <SettingsGroup footer={scopeNote}>
+          <MenuPicker
+            label={t("Visible to")}
+            fullWidth
+            disabled={disabled}
+            choices={[
+              { key: "all", label: t("All bots") },
+              { key: "selected", label: t("Selected bots") },
+            ]}
+            value={scope}
+            onChange={(value) => {
+              if (disabled || value === scope || (value !== "all" && value !== "selected")) return;
+              setBots(undefined);
+              onEdit();
+              setScope(value);
+            }}
+          />
+          {choosing ? (
+            bots === null ? (
+              <SettingsRow
+                title={t("Retry")}
+                detail={t("Could not load bots")}
+                disabled={disabled}
+                accessibilityRole="button"
+                onPress={() => setRetry((n) => n + 1)}
+              />
+            ) : !bots ? (
+              <SettingsRow title={t("Loading…")} trailing={<ActivityIndicator />} />
+            ) : (
+              bots.map((bot) => (
+                <SettingsRow
+                  key={bot.id}
+                  title={bot.name}
+                  leading={<BotAvatar identity={bot.id} color={bot.color} size={28} />}
+                  trailing={
+                    <NativeSwitch
+                      accessibilityLabel={bot.name}
+                      disabled={disabled}
+                      value={botIds.has(bot.id)}
+                      onValueChange={(enabled) => {
+                        if (disabled) return;
+                        onEdit();
+                        setBotIds((current) => {
+                          const updated = new Set(current);
+                          if (enabled) updated.add(bot.id);
+                          else updated.delete(bot.id);
+                          return updated;
+                        });
+                      }}
+                    />
+                  }
+                />
+              ))
+            )
+          ) : null}
+          {choosing && missing && !stale ? (
+            <SettingsRow
+              title={t("Reload settings")}
+              accessibilityRole="button"
+              disabled={disabled}
+              onPress={reload}
+            />
+          ) : null}
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup label={t("Tools")}>
         {server.enabled ? (
           <SettingsRow
@@ -87,7 +206,7 @@ export function McpToolAccess({
         {catalog?.health.status === "ok" && !tools.length ? (
           <SettingsRow title={t("No tools available.")} />
         ) : null}
-        {toggle(t("Share all tools with this space"), all, setAll)}
+        {toggle(choosing ? t("All tools") : t("Share all tools with this space"), all, setAll)}
         {tools.map((tool) =>
           all ? (
             <SettingsRow
@@ -142,15 +261,7 @@ export function McpToolAccess({
           />
         ) : null}
       </SettingsGroup>
-      <SettingsGroup
-        footer={
-          server.botScope === "selected"
-            ? t(
-                "Restricted to specific Bots in this space. Open the web app to edit Bot visibility.",
-              )
-            : undefined
-        }
-      >
+      <SettingsGroup>
         {toggle(t("Keep tool results whole"), whole, setWhole)}
         {server.allowServerGuidance
           ? toggle(
@@ -167,9 +278,10 @@ export function McpToolAccess({
       </SettingsGroup>
       <NativeActionButton
         label={t("Save tool access")}
-        disabled={disabled}
+        disabled={disabled || blocked}
         onPress={() =>
           save({
+            ...(changed ? { visibility } : {}),
             allowAllTools: all,
             allowedTools: all ? [] : [...selected],
             verbatimResults: whole,
