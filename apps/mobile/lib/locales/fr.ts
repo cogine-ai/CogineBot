@@ -1300,10 +1300,15 @@ export const FR_MESSAGES: Record<string, string> = {
   "Keep tool results whole": "Conserver les résultats des outils en entier",
   "Allow server instructions & workflows":
     "Autoriser les instructions et les flux de travail du serveur",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "Les instructions et les flux de travail du serveur sont désactivés. Ouvrez l’application web pour les consulter et les activer.",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "Les instructions ou les flux de travail du serveur ont changé. La lecture est suspendue. Vérifiez-les et approuvez-les à nouveau dans l’application web, ou désactivez les consignes du serveur et enregistrez.",
+  "Review server guidance": "Examiner les consignes du serveur",
+  "Guidance preview": "Aperçu des consignes",
+  "Allow this version": "Autoriser cette version",
+  "Save to apply.": "Enregistrez pour appliquer.",
+  "Server instructions or workflows changed. Reading is paused.":
+    "Les instructions ou les processus du serveur ont changé. La lecture est suspendue.",
+  "No guidance to review.": "Aucune consigne à examiner.",
+  "Prompts ({count})": "Prompts ({count})",
+  "Resources ({count})": "Ressources ({count})",
   "Visible to": "Visible par",
   "Selected bots": "Bots sélectionnés",
   "No bots can use this server.": "Aucun bot ne peut utiliser ce serveur.",

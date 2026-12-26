@@ -7,6 +7,7 @@ import type { BotVisibility } from "../lib/mcp-bot-scope";
 import { sameBotVisibility } from "../lib/mcp-bot-scope";
 import { native } from "../lib/native";
 import { BotAvatar } from "./bot-avatar";
+import { McpGuidanceReview } from "./mcp-guidance-review";
 import { MenuPicker } from "./menu-picker";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
@@ -17,8 +18,8 @@ export type ToolSelection = Pick<
   "allowAllTools" | "allowedTools" | "verbatimResults"
 > & {
   visibility?: BotVisibility;
-  allowServerGuidance?: false;
-  approvedGuidanceHash?: null;
+  allowServerGuidance?: boolean;
+  approvedGuidanceHash?: string | null;
 };
 
 export function McpToolAccess({
@@ -47,6 +48,19 @@ export function McpToolAccess({
   const [names, setNames] = useState(server.allowedTools.join("\n"));
   const [whole, setWhole] = useState(server.verbatimResults);
   const [guidance, setGuidance] = useState(server.allowServerGuidance);
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewed, setReviewed] = useState<McpServerToolCatalog["capabilities"]>();
+  useEffect(() => {
+    if (stale) setReviewing(false);
+  }, [stale]);
+  const currentCatalog =
+    server.enabled && catalog?.revision === server.revision && catalog.health.status === "ok"
+      ? catalog
+      : undefined;
+  const changedGuidance = server.guidanceChanged || currentCatalog?.capabilities?.guidanceChanged;
+  // A new discovery invalidates a draft even if the server revision did not change.
+  const approved = reviewed === currentCatalog?.capabilities ? reviewed?.guidanceHash : undefined;
+  const [showTools, setShowTools] = useState(false);
   const [manual, setManual] = useState(false);
   const [scope, setScope] = useState<McpBotScope>(server.botScope);
   const [botIds, setBotIds] = useState(() => new Set(server.botIds));
@@ -97,7 +111,7 @@ export function McpToolAccess({
       .map((s) => s.trim())
       .filter(Boolean),
   );
-  const tools = catalog?.health.status === "ok" ? catalog.tools : [];
+  const tools = showTools && currentCatalog ? currentCatalog.tools : [];
   const disabled = busy || stale;
   const discovered = new Set(tools.map((tool) => tool.name));
   const showNames = !all && (manual || [...selected].some((name) => !discovered.has(name)));
@@ -194,16 +208,19 @@ export function McpToolAccess({
           <SettingsRow
             title={t("View tools")}
             accessibilityRole="button"
-            onPress={discover}
+            onPress={() => {
+              if (showTools || !currentCatalog) discover();
+              setShowTools(true);
+            }}
             disabled={disabled}
             trailing={
-              catalog?.health.status === "ok" ? (
+              showTools && currentCatalog ? (
                 <Text style={{ color: native.secondaryLabel }}>{tools.length}</Text>
               ) : undefined
             }
           />
         ) : null}
-        {catalog?.health.status === "ok" && !tools.length ? (
+        {showTools && currentCatalog && !tools.length ? (
           <SettingsRow title={t("No tools available.")} />
         ) : null}
         {toggle(choosing ? t("All tools") : t("Share all tools with this space"), all, setAll)}
@@ -263,19 +280,51 @@ export function McpToolAccess({
       </SettingsGroup>
       <SettingsGroup>
         {toggle(t("Keep tool results whole"), whole, setWhole)}
-        {server.allowServerGuidance
+        {server.enabled ? (
+          <SettingsRow
+            title={t("Review server guidance")}
+            chevron="right"
+            accessibilityRole="button"
+            disabled={disabled}
+            onPress={() => {
+              setReviewing(true);
+              if (!currentCatalog) discover();
+            }}
+          />
+        ) : null}
+        {server.allowServerGuidance || approved
           ? toggle(
               t("Allow server instructions & workflows"),
-              guidance,
-              setGuidance,
-              server.guidanceChanged && guidance
-                ? t(
-                    "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.",
-                  )
-                : undefined,
+              !!approved || guidance,
+              (value) => {
+                setReviewed(undefined);
+                setGuidance(value);
+              },
+              approved
+                ? t("Save to apply.")
+                : changedGuidance && guidance
+                  ? t("Server instructions or workflows changed. Reading is paused.")
+                  : undefined,
             )
           : null}
       </SettingsGroup>
+      {reviewing && !stale ? (
+        <McpGuidanceReview
+          busy={busy}
+          failed={!currentCatalog}
+          preview={currentCatalog?.capabilities}
+          close={() => setReviewing(false)}
+          approve={
+            currentCatalog && !approved && (!server.allowServerGuidance || changedGuidance)
+              ? () => {
+                  onEdit();
+                  setReviewed(currentCatalog.capabilities);
+                  setReviewing(false);
+                }
+              : undefined
+          }
+        />
+      ) : null}
       <NativeActionButton
         label={t("Save tool access")}
         disabled={disabled || blocked}
@@ -285,9 +334,11 @@ export function McpToolAccess({
             allowAllTools: all,
             allowedTools: all ? [] : [...selected],
             verbatimResults: whole,
-            ...(server.allowServerGuidance && !guidance
-              ? { allowServerGuidance: false, approvedGuidanceHash: null }
-              : {}),
+            ...(approved
+              ? { allowServerGuidance: true, approvedGuidanceHash: approved }
+              : server.allowServerGuidance && !guidance
+                ? { allowServerGuidance: false, approvedGuidanceHash: null }
+                : {}),
           })
         }
       />

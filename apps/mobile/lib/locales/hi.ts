@@ -1250,10 +1250,15 @@ export const HI_MESSAGES: Record<string, string> = {
   "Keep memories": "मेमोरी रखें",
   "Keep tool results whole": "टूल के परिणाम पूरे रखें",
   "Allow server instructions & workflows": "सर्वर के निर्देशों और वर्कफ़्लो की अनुमति दें",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "सर्वर के निर्देश और वर्कफ़्लो बंद हैं। इन्हें देखने और चालू करने के लिए वेब ऐप खोलें।",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "सर्वर के निर्देश या वर्कफ़्लो बदल गए हैं, इसलिए पढ़ना रोक दिया गया है। वेब ऐप में समीक्षा करके फिर मंज़ूरी दें या सर्वर के निर्देश बंद करके सहेजें।",
+  "Review server guidance": "सर्वर के निर्देश देखें",
+  "Guidance preview": "निर्देशों की झलक",
+  "Allow this version": "इस संस्करण की अनुमति दें",
+  "Save to apply.": "लागू करने के लिए सहेजें।",
+  "Server instructions or workflows changed. Reading is paused.":
+    "सर्वर के निर्देश या वर्कफ़्लो बदल गए हैं। पढ़ना रोक दिया गया है।",
+  "No guidance to review.": "देखने के लिए कोई निर्देश नहीं हैं।",
+  "Prompts ({count})": "प्रॉम्प्ट ({count})",
+  "Resources ({count})": "संसाधन ({count})",
   "Visible to": "किसे दिखे",
   "Selected bots": "चुने हुए बॉट",
   "No bots can use this server.": "कोई भी बॉट इस सर्वर का इस्तेमाल नहीं कर सकता।",

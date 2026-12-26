@@ -1263,10 +1263,15 @@ export const KO_MESSAGES: Record<string, string> = {
   "Keep memories": "기억은 유지",
   "Keep tool results whole": "도구 결과를 온전히 유지",
   "Allow server instructions & workflows": "서버 지침 및 워크플로 허용",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "서버 지침 및 워크플로가 꺼져 있습니다. 웹 앱에서 미리 보고 활성화하세요.",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "서버 지침이나 워크플로가 변경되어 읽기가 일시 중지되었습니다. 웹 앱에서 검토 후 다시 승인하거나 서버 안내를 끄고 저장하세요.",
+  "Review server guidance": "서버 지침 검토",
+  "Guidance preview": "지침 미리보기",
+  "Allow this version": "이 버전 허용",
+  "Save to apply.": "저장하면 적용됩니다.",
+  "Server instructions or workflows changed. Reading is paused.":
+    "서버 지침 또는 워크플로가 변경되어 읽기가 일시 중지되었습니다.",
+  "No guidance to review.": "검토할 지침이 없습니다.",
+  "Prompts ({count})": "프롬프트 ({count})",
+  "Resources ({count})": "리소스 ({count})",
   "Visible to": "공개 범위",
   "Selected bots": "선택한 봇",
   "No bots can use this server.": "이 서버를 사용할 수 있는 봇이 없습니다.",

@@ -1280,10 +1280,15 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Keep memories": "保留记忆",
   "Keep tool results whole": "完整保留工具结果",
   "Allow server instructions & workflows": "允许使用服务端说明与工作流",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "服务端说明与工作流当前未开启。请在网页端预览并启用。",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "服务端说明或工作流已变更，已暂停读取。请在网页端复核并重新批准，或关闭开关后保存。",
+  "Review server guidance": "查看服务端指引",
+  "Guidance preview": "指引预览",
+  "Allow this version": "允许此版本",
+  "Save to apply.": "保存后生效。",
+  "Server instructions or workflows changed. Reading is paused.":
+    "服务端说明或工作流已变更，已暂停读取。",
+  "No guidance to review.": "暂无可查看的指引。",
+  "Prompts ({count})": "提示词（{count}）",
+  "Resources ({count})": "资源（{count}）",
   "Visible to": "可用范围",
   "Selected bots": "指定 Bot",
   "No bots can use this server.": "所有 Bot 都无法使用此服务器。",

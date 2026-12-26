@@ -1289,10 +1289,15 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Keep memories": "Manter memórias",
   "Keep tool results whole": "Manter os resultados das ferramentas completos",
   "Allow server instructions & workflows": "Permitir instruções e fluxos de trabalho do servidor",
-  "Server instructions & workflows are off. Open the web app to preview and enable them.":
-    "As instruções e os fluxos de trabalho do servidor estão desativados. Abra o aplicativo web para revisar e ativar esses recursos.",
-  "Server instructions or workflows changed and reading is paused. Open the web app to review and re-approve, or turn off server guidance and save.":
-    "As instruções ou os fluxos de trabalho do servidor mudaram e a leitura foi pausada. Revise e aprove novamente no aplicativo web ou desative as orientações do servidor e salve.",
+  "Review server guidance": "Revisar orientações do servidor",
+  "Guidance preview": "Prévia das orientações",
+  "Allow this version": "Permitir esta versão",
+  "Save to apply.": "Salve para aplicar.",
+  "Server instructions or workflows changed. Reading is paused.":
+    "As instruções ou os fluxos de trabalho do servidor mudaram. A leitura foi pausada.",
+  "No guidance to review.": "Não há orientações para revisar.",
+  "Prompts ({count})": "Prompts ({count})",
+  "Resources ({count})": "Recursos ({count})",
   "Visible to": "Visível para",
   "Selected bots": "Bots selecionados",
   "No bots can use this server.": "Nenhum bot pode usar este servidor.",
