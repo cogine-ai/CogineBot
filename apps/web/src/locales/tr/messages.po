@@ -2590,6 +2590,42 @@ msgstr "Docker, ek güvenlik için bilgisayarına erişimi sınırlar. {hostLabe
 msgid "Don’t have an account?"
 msgstr "Hesabın yok mu?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Web sayfası değişiklikleri"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "Herkese açık HTTPS adresi"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Sayfa kontrolünü kaldır"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Son kontrol başarısız oldu"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "İlk kontrolde başlangıç metni kaydedilir. Sonraki kontrollerde Bot yalnızca metin değişirse çalışır."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "İlk kontrol"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Sonraki kontrol: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Herkese açık bir HTTPS adresi girin."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Web sayfasını kontrol etmek için yinelenen bir zamanlama ekleyin."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -6486,12 +6522,10 @@ msgstr "ChatGPT hesapları yüklenemedi"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Yerel bağlantı kesildi. Uzaktan yetki iptali doğrulanamadı; ChatGPT ayarlarından uygulamanın bağlantısını kesin."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "ChatGPT planınızın kullanım sınırına ulaşıldı. Kullanım ayarlarınızı gözden geçirin."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT planı kullanımı mevcut değil. Kullanım ayarlarınızı gözden geçirin veya ChatGPT bağlantısını yeniden kurun."
@@ -8688,3 +8722,27 @@ msgstr "Bu rutin değişti veya artık kullanılamıyor."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Rutini ayarla"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Sürüm geçmişi"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Bu sürüm geri yüklensin mi?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Bağlantıya sahip herkes bu sürümü görecek."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Mevcut sürüm geçmişte kalacak."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Sayfa değişti. Sürüm geçmişini yeniden açın."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Bu sürüm geri yüklenemedi. Tekrar deneyin."

@@ -70,12 +70,14 @@ export default function SettingsLayout() {
       <Stack.Screen name="change-password" options={{ title: t("Change password") }} />
       <Stack.Screen name="mcp" options={glassHeaderOptions(t("MCP servers"))} />
       <Stack.Screen name="space-settings" options={glassHeaderOptions(t("Settings"))} />
+      <Stack.Screen name="semantic-memory" options={glassHeaderOptions(t("Semantic memory"))} />
       <Stack.Screen name="space-credentials" options={glassHeaderOptions(t("Credentials"))} />
       <Stack.Screen name="approvals" options={glassHeaderOptions(t("Approvals and permissions"))} />
       <Stack.Screen name="models" options={glassHeaderOptions(t("Models"))} />
       <Stack.Screen name="shared-skills" options={glassHeaderOptions(t("Shared skills"))} />
       <Stack.Screen name="voice" options={glassHeaderOptions(t("Voice"))} />
       <Stack.Screen name="integrations" options={glassHeaderOptions(t("Integrations"))} />
+      <Stack.Screen name="messaging" options={glassHeaderOptions(t("External messaging"))} />
       <Stack.Screen name="slack-workspaces" options={glassHeaderOptions(t("Slack workspaces"))} />
       <Stack.Screen name="plugins" options={glassHeaderOptions(t("GitHub plugins"))} />
       <Stack.Screen

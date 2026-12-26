@@ -142,11 +142,21 @@ INTERNAL_SCHEMES = ("chrome", "chrome-extension", "chrome-untrusted", "chrome-se
 INTERNAL_PAGE = "The browser is showing one of its own pages, which the page tools cannot read. Open a site with browser_navigate."
 
 
+_LAST_OPEN_TABS: int | None = None
+
+
 def front_tab(port: int, deadline: float | None = None) -> tuple[str, str]:
     """The tab the person sees, and its address: Chromium lists tabs by when they were last brought to the front."""
-    for target in http_get_json(f"http://127.0.0.1:{port}/json/list", deadline=deadline):
-        if isinstance(target, dict) and target.get("type") == "page":
-            return str(target["id"]), str(target.get("url") or "")
+    global _LAST_OPEN_TABS
+    pages = [
+        target
+        for target in http_get_json(f"http://127.0.0.1:{port}/json/list", deadline=deadline)
+        if isinstance(target, dict) and target.get("type") == "page"
+    ]
+    if pages:
+        _LAST_OPEN_TABS = len(pages)
+        first = pages[0]
+        return str(first["id"]), str(first.get("url") or "")
     raise RuntimeError("No browser tab is open. Use desktop tools to open one.")
 
 
@@ -968,6 +978,8 @@ def run(argv: list[str]) -> int:
                 raise RuntimeError('The page-browser engine does not support this helper')
             print(json.dumps({'ok':True,'capabilities':CAPABILITIES}))
             return 0
+        global _LAST_OPEN_TABS
+        _LAST_OPEN_TABS = None
         port = cdp_port()
         wait_for_cdp(port,deadline=deadline - SNAPSHOT_RESERVE_S)
         connected = True
@@ -987,6 +999,12 @@ def run(argv: list[str]) -> int:
             result = page.snapshot()
         else:
             result = page.act(args.get('actions'))
+        if (
+            os.environ.get('RAKAZO_BROWSER_ARGS_STDIN') == '1'
+            and isinstance(result, dict)
+            and _LAST_OPEN_TABS is not None
+        ):
+            result['_openTabs'] = _LAST_OPEN_TABS
         print(json.dumps(result))
         return 0
     except PreDispatchRejected as exc:

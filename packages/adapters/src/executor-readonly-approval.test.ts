@@ -7081,6 +7081,60 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(f.pauseRunForInput).toHaveBeenCalledOnce();
   });
 
+  it("requires approval for the exact recurring webpage even with tool and site allows", async () => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      autoReview: true,
+      rules: [
+        { effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" },
+        { effect: "always_allow", matchKind: "site", matchValue: "example.org" },
+      ],
+    });
+    const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data,
+      id: "routine-watch",
+    }));
+    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    const args = {
+      name: "Pricing",
+      prompt: "Report price changes",
+      watchUrl: "https://example.org/pricing",
+      every: 1,
+      unit: "hours",
+    };
+    f.setCalls([{ args, executionId: "watch-request" }]);
+    await f.run();
+    expect(create).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
+    const effect = f.effects.find((row) => row.kind === "schedule_create")!;
+    expect(effect).toMatchObject({
+      status: "intended",
+      request: routineSiteApprovalRequest(args, []),
+    });
+    expect(f.pauseRunForInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blocks: [
+          expect.objectContaining({
+            kind: "ask",
+            approvalEffectId: effect.id,
+            detail: args.watchUrl,
+          }),
+        ],
+      }),
+    );
+    effect.status = "approved";
+    f.setCalls([
+      { args: { ...args, watchUrl: "https://example.org/other" }, executionId: "watch-approved" },
+    ]);
+    await f.run();
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({ watchUrl: args.watchUrl }),
+    });
+    expect(create.mock.calls[0]?.[0].data.authorizedSites ?? []).toEqual([]);
+    expect(effect.status).toBe("completed");
+  });
+
   it.each([
     { state: "changed", saved: "America/New_York", expected: "America/New_York" },
     { state: "unset", saved: null, expected: "UTC" },

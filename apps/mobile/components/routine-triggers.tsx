@@ -12,7 +12,7 @@ import {
 } from "@rakazo/core";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Text, TextInput, View } from "react-native";
 import type { ApiRequestContext } from "../lib/api";
 import { rpc } from "../lib/api";
 import { dateLocaleForUi, useI18n } from "../lib/i18n";
@@ -122,8 +122,11 @@ export function RoutineTriggers({
   const { t, locale } = useI18n();
   const oneShot = !!routine && isOneShotRoutineCrons(routine.crons);
   const canReceive = !routine?.groupScoped;
+  const watching = draft.watchUrl != null;
+  const checked = routine?.watchUrl === draft.watchUrl && routine?.watchCheckedAt;
   const choices = [
     ...(!oneShot ? [{ key: "schedule", label: t("Schedule") }] : []),
+    ...(!oneShot && !watching ? [{ key: "webpage", label: t("Webpage changes") }] : []),
     ...(draft.nativeTriggers.length < 20 ? [{ key: "event", label: t("Application event") }] : []),
     ...(canReceive && !draft.webhookEnabled ? [{ key: "webhook", label: t("Webhook") }] : []),
     ...(canReceive && !draft.githubEnabled ? [{ key: "github", label: "GitHub" }] : []),
@@ -150,6 +153,10 @@ export function RoutineTriggers({
       return null;
     }
   }, [draft.startAt, draft.active, draft.schedules, oneShot, timezone]);
+  const nextTime =
+    showStart && nextRun
+      ? formatRoutineTime(nextRun.toISOString(), timezone, dateLocaleForUi(locale))
+      : undefined;
   return (
     <>
       <View style={{ gap: 10 }}>
@@ -191,17 +198,46 @@ export function RoutineTriggers({
             </SettingsGroup>
           ))
         )}
+        {watching ? (
+          <SettingsGroup
+            label={t("Webpage changes")}
+            footer={
+              !checked
+                ? t(
+                    "The first check saves a baseline. Later checks run the Bot only if the text changes.",
+                  )
+                : routine?.watchFailed
+                  ? t("Last check failed")
+                  : undefined
+            }
+          >
+            <TextInput
+              value={draft.watchUrl ?? ""}
+              accessibilityLabel={t("Public HTTPS URL")}
+              keyboardType="url"
+              autoCorrect={false}
+              autoCapitalize="none"
+              autoComplete="off"
+              placeholder="https://example.com/pricing"
+              placeholderTextColor={native.secondaryLabel}
+              onChangeText={(watchUrl) => change({ watchUrl })}
+              style={{ minHeight: 50, paddingHorizontal: 16, fontSize: 17, color: native.label }}
+            />
+            <SettingsRow
+              title={t("Remove webpage check")}
+              destructive
+              accessibilityRole="button"
+              onPress={() => change({ watchUrl: null })}
+            />
+          </SettingsGroup>
+        ) : null}
         {draft.schedules.length && !oneShot ? (
           <SettingsGroup
             footer={
-              showStart && nextRun
-                ? t("Next run: {time}", {
-                    time: formatRoutineTime(
-                      nextRun.toISOString(),
-                      timezone,
-                      dateLocaleForUi(locale),
-                    ),
-                  })
+              nextTime
+                ? watching
+                  ? t("Next check: {nextRun}", { nextRun: nextTime })
+                  : t("Next run: {time}", { time: nextTime })
                 : undefined
             }
           >
@@ -300,6 +336,11 @@ export function RoutineTriggers({
             onChange={(key) => {
               if (key === "schedule")
                 change({ schedules: [...draft.schedules, defaultCronPreset()] });
+              if (key === "webpage")
+                change({
+                  watchUrl: "",
+                  schedules: draft.schedules.length ? draft.schedules : [defaultCronPreset()],
+                });
               if (key === "event")
                 change({
                   nativeTriggers: [...draft.nativeTriggers, emptyNativeRoutineTriggerDraft()],

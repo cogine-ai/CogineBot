@@ -70,8 +70,16 @@ test("a failed run is visible once without returning after reload", async ({ pag
 });
 
 for (const diagnostic of [
-  { id: "computer-start", text: "The computer did not start. Try again." },
-  { id: "computer-unreachable", text: "Box could not be reached" },
+  {
+    id: "computer-start",
+    text: "The computer did not start. Try again.",
+    expectedSummary: "The computer is unavailable.",
+  },
+  {
+    id: "computer-unreachable",
+    text: "Box could not be reached",
+    expectedSummary: "The model provider returned an error.",
+  },
 ]) {
   test(`computer setup failures expose safe diagnostics in Details: ${diagnostic.id}`, async ({
     page,
@@ -129,7 +137,7 @@ for (const diagnostic of [
     await expect(page.getByTestId("connection-status")).toBeHidden({ timeout: 30_000 });
     await expect.poll(() => patchedSnapshots).toBeGreaterThan(0);
     const details = error.getByTestId("run-error-details");
-    await expect(details.locator("p")).toHaveText("The model provider returned an error.");
+    await expect(details.locator("p")).toHaveText(diagnostic.expectedSummary);
     await expect(details.locator("pre")).toBeHidden();
     await details.getByText("Details", { exact: true }).click();
     await expect(details.locator("pre")).toHaveText(diagnostic.text);

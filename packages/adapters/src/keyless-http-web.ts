@@ -7,6 +7,7 @@ import type {
   WebSearchHit,
   WebSearchRequest,
 } from "@rakazo/adapter-kit";
+import { RoutineWebpageUrl } from "@rakazo/contracts";
 import { JSDOM } from "jsdom";
 import { clampMaxChars, clampMaxResults, clampOffset, readWebPage } from "./web-limits.js";
 import { fetchSafeWebText, type ResolveHostname } from "./web-ssrf.js";
@@ -107,11 +108,15 @@ export class KeylessHttpWebProvider implements WebProvider {
   async fetch(request: WebFetchRequest, context: AdapterContext): Promise<WebFetchResult> {
     const maxChars = clampMaxChars(request.maxChars);
     const offset = clampOffset(request.offset);
-    const { url, body, contentType, status } = await fetchSafeWebText(request.url, {
+    const target = request.watchPage ? RoutineWebpageUrl.parse(request.url) : request.url;
+    const { url, body, contentType, status } = await fetchSafeWebText(target, {
       fetch: this.fetchImpl,
       resolveHostname: this.resolveHostname,
       timeoutMs: this.fetchTimeoutMs,
-      maxBytes: this.maxBufferBytes,
+      maxBytes: request.watchPage
+        ? Math.min(1024 * 1024, this.maxBufferBytes)
+        : this.maxBufferBytes,
+      ...(request.watchPage && { maxRedirects: 0, allowedPorts: [443] }),
       userAgent: this.userAgent,
       signal: request.signal ?? context.signal,
       assertRedirectAllowed: request.assertRedirectAllowed,
@@ -120,6 +125,11 @@ export class KeylessHttpWebProvider implements WebProvider {
     });
     if (!body.trim()) throw new Error(`Failed to fetch content from ${url}`);
     const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
+    if (request.watchPage) {
+      if (status !== 200) throw new Error("Incomplete webpage response");
+      const text = watchBody(body, mediaType);
+      return { url, title: "", ...readWebPage(text, maxChars, offset) };
+    }
     const extracted =
       mediaType === "text/plain" || mediaType === "text/markdown"
         ? { title: "Untitled", text: body }
@@ -162,6 +172,34 @@ function unwrapDuckDuckGoUrl(rawUrl: string): string {
     return parsed.href;
   } catch {
     return rawUrl;
+  }
+}
+
+/** Static document text only. JSDOM has no subresource loading or script execution enabled. */
+function watchBody(body: string, mediaType?: string) {
+  if (mediaType === "text/plain" || mediaType === "text/markdown") return normalizeWhitespace(body);
+  if (mediaType !== "text/html" && mediaType !== "application/xhtml+xml")
+    throw new Error("Expected an HTML or text page");
+  const dom = new JSDOM(body);
+  try {
+    const document = dom.window.document;
+    for (const node of document.querySelectorAll(
+      "script, style, template, noscript, svg, canvas, nav, iframe, [hidden], [aria-hidden=true]",
+    ))
+      node.remove();
+    for (const node of document.querySelectorAll<HTMLElement>("[style]")) {
+      if (node.style?.display === "none" || node.style?.visibility === "hidden") node.remove();
+    }
+    const root = document.querySelector('main, [role="main"]') ?? document.body;
+    for (const node of root.querySelectorAll(
+      "p, div, li, br, td, th, section, article, h1, h2, h3, h4, h5, h6, dt, dd, pre",
+    )) {
+      node.before(" ");
+      node.after(" ");
+    }
+    return normalizeWhitespace(root.textContent ?? "");
+  } finally {
+    dom.window.close();
   }
 }
 

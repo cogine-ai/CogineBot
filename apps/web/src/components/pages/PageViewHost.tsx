@@ -15,6 +15,8 @@ import { usePrivatePageMutation } from "../../lib/private-page-list";
 import { errorCode } from "../../lib/user-error";
 import { PageNotice } from "./PageNotice";
 import { PageShareControl } from "./PageShareControl";
+import type { PagePreview } from "./PageVersionHistory";
+import { PageVersionHistory, RestoreVersion } from "./PageVersionHistory";
 import { PageView } from "./PageView";
 
 /** A private page over its chat, with that chat's composer docked at the bottom. */
@@ -54,7 +56,8 @@ function OpenPage({
   const navigate = useNavigate();
   const compact = useMedia("(pointer: coarse)");
   const sheet = useMedia("(pointer: coarse) and (min-width: 900px)");
-  const page = usePageDetail(pageId);
+  const [preview, setPreview] = useState<PagePreview>();
+  const page = usePageDetail(pageId, preview?.item.version);
   const data = page.data;
   const [shareOpen, setShareOpen] = useState(false);
   const shareFromLibrary = search.has(PAGE_SHARE_PARAM);
@@ -73,7 +76,7 @@ function OpenPage({
       !search.has("new-chat") &&
       (data.groupId ? groupId === data.groupId : !groupId && botId === data.botId),
   );
-  const canReply = available && matches && pages.store.isCurrent();
+  const canReply = !preview && available && matches && pages.store.isCurrent();
   useEffect(() => {
     if (!target || !available || matches || !pages.store.isCurrent()) return;
     const next = new URLSearchParams({ [PAGE_PARAM]: pageId });
@@ -131,9 +134,18 @@ function OpenPage({
     <PageView
       open
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open) {
+          if (preview) setPreview(undefined);
+          else close();
+        }
       }}
-      title={data?.title ?? ""}
+      title={preview ? `v${preview.item.version} · ${preview.item.title}` : (data?.title ?? "")}
+      preview={!!preview}
+      history={
+        !preview && data && data.currentVersion > 1 ? (
+          <PageVersionHistory pageId={pageId} compact={compact} onSelect={setPreview} />
+        ) : undefined
+      }
       document={viewer.document}
       documentKey={viewer.documentKey}
       compact={compact}
@@ -150,30 +162,43 @@ function OpenPage({
       }
       routinePage={routinePage}
       renameError={rename.isError ? t`Could not rename this page. Try again.` : null}
-      onRename={!data || rename.isPending ? undefined : (title) => rename.mutate({ pageId, title })}
+      onRename={
+        preview || !data || rename.isPending
+          ? undefined
+          : (title) => rename.mutate({ pageId, title })
+      }
       share={
-        data
+        preview
           ? (drawn) => (
-              <PageShareControl
-                page={data}
-                drawn={drawn}
-                compact={compact}
-                open={shareOpen || shareFromLibrary}
-                onOpenChange={(open) => {
-                  setShareOpen(open);
-                  if (!open && shareFromLibrary)
-                    setSearch(
-                      (current) => {
-                        const next = new URLSearchParams(current);
-                        next.delete(PAGE_SHARE_PARAM);
-                        return next;
-                      },
-                      { replace: true },
-                    );
-                }}
+              <RestoreVersion
+                pageId={pageId}
+                preview={preview}
+                drawn={drawn && data?.version === preview.item.version}
+                onFinish={() => setPreview(undefined)}
               />
             )
-          : undefined
+          : data
+            ? (drawn) => (
+                <PageShareControl
+                  page={data}
+                  drawn={drawn}
+                  compact={compact}
+                  open={shareOpen || shareFromLibrary}
+                  onOpenChange={(open) => {
+                    setShareOpen(open);
+                    if (!open && shareFromLibrary)
+                      setSearch(
+                        (current) => {
+                          const next = new URLSearchParams(current);
+                          next.delete(PAGE_SHARE_PARAM);
+                          return next;
+                        },
+                        { replace: true },
+                      );
+                  }}
+                />
+              )
+            : undefined
       }
       notice={
         gone ? (

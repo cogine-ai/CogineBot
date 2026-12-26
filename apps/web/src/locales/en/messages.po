@@ -2668,6 +2668,42 @@ msgstr "Docker limits access to your computer for added security. Using {hostLab
 msgid "Don’t have an account?"
 msgstr "Don’t have an account?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Webpage changes"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "Public HTTPS URL"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Remove webpage check"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Last check failed"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "The first check saves a baseline. Later checks run the Bot only if the text changes."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "First check"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Next check: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Enter a public HTTPS URL."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Add a repeating schedule for webpage checks."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -6565,12 +6601,10 @@ msgstr "Could not load ChatGPT accounts"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Your ChatGPT plan usage limit was reached. Review your usage settings."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
@@ -9141,3 +9175,27 @@ msgstr "This routine changed or is no longer available."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Set up routine"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Version history"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Restore this version?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Anyone with the link will see this version."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "The current version will stay in history."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "The page changed. Reopen version history."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Could not restore this version. Try again."

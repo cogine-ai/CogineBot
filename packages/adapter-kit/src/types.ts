@@ -1198,6 +1198,8 @@ export interface WebSearchHit {
 
 export interface WebFetchRequest {
   url: string;
+  /** Bounded public HTTPS body text for change detection, without redirects or scripts. */
+  watchPage?: boolean;
   maxChars?: number;
   /** UTF-16 position in the extracted page text. Defaults to the beginning. */
   offset?: number;
@@ -1473,4 +1475,44 @@ export interface BillingCheckoutRequest {
   trialDays?: number;
   successUrl: string;
   cancelUrl: string;
+}
+
+export type ComputerResourceExhaustionKind =
+  | "threads_exhausted"
+  | "memory_exhausted"
+  | "disk_full"
+  | "exec_unresponsive";
+
+export interface ComputerHealthSnapshot {
+  mode?: "dedicated" | "team";
+  threads?: { used: number; limit: number };
+  memoryMB?: { used: number; limit: number };
+  diskMB?: { used: number; limit: number; available: number };
+  ownScreen?: {
+    running: boolean;
+    display?: string;
+    openTabs?: number;
+    approxThreads?: number;
+    processes?: number;
+  };
+  teammates?: {
+    activeRuns: number;
+    activeBots?: string[];
+    retainedScreens: number;
+  };
+  pressureWarning?: string;
+}
+
+export type ReclaimComputerScope = "own_screen" | "extra_tabs";
+
+export interface ReclaimComputerResult {
+  ok: boolean;
+  scope: ReclaimComputerScope;
+  reclaimed: boolean;
+  closedTabs?: number;
+  remainingTabs?: number;
+  killedProcesses?: number;
+  clearedSessionRestore?: boolean;
+  reason?: string;
+  health?: ComputerHealthSnapshot;
 }

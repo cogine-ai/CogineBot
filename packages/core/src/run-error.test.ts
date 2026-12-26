@@ -16,6 +16,26 @@ it("shows a computer startup failure with its diagnostic available in details", 
   expect(normalizeRunError(details)).toEqual({ summary: "The computer is unavailable.", details });
 });
 
+it.each([
+  "Could not prepare Team Computer folders: OCI runtime exec failed: procReady not received",
+  "OCI runtime exec failed: exec failed: unable to start container process: resource temporarily unavailable",
+  "Computer cannot start new processes: thread limit exhausted (2043/2048).",
+  "The computer needs recovery before it can be started.",
+  "The computer did not start. Try again.",
+  "sandbox observation failed: 503 thread limit exhausted",
+  "Computer is busy.",
+])(
+  "classifies computer and sandbox failures honestly without blaming the model provider (%s)",
+  (details) => {
+    const normalized = normalizeRunError(details, (text) => `localized:${text}`);
+    expect(normalized).toEqual({
+      summary: "localized:The computer is unavailable.",
+      details,
+    });
+    expect(normalized.kind).toBeUndefined();
+  },
+);
+
 describe("context capacity failures", () => {
   it.each([
     [MODEL_CONTEXT_TOO_SMALL_ERROR, MODEL_CONTEXT_TOO_SMALL_ERROR],

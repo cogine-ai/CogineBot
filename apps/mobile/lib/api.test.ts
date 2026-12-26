@@ -72,6 +72,7 @@ import {
   writeIntegrationsCache,
 } from "./integrations-cache.js";
 import { resumeLiveNotifications } from "./live-notifications.js";
+import { messageChartSegments } from "./message-presentation.js";
 import type { RejectedDraftContent } from "./rejected-session-draft";
 import {
   discardRejectedSessionDraft,
@@ -4362,6 +4363,38 @@ describe("mobile thread event reduction", () => {
     });
     expect(finished?.runActivities).toEqual([]);
     expect(selectRunStatus(finished, finished?.run ? [finished.run] : [], false)).toBeUndefined();
+  });
+
+  it("keeps one inspectable chart when a streamed answer commits and replays after refresh", () => {
+    const chart = {
+      kind: "chart",
+      name: "Orders",
+      spec: { marks: [{ type: "barX", options: { x: "count", y: "city" } }] },
+      data: ["city,count", "East,42"],
+    } satisfies MobileMessage["blocks"][number];
+    const blocks = [{ kind: "text", text: "Sales" }, chart] satisfies MobileMessage["blocks"];
+    const partial = applyMobileThreadEvent(snapshot(), {
+      type: "thread.progress",
+      seq: 4,
+      runId: "run-1",
+      payload: { text: "Sal", streaming: true },
+    });
+    const event = {
+      type: "thread.message.created",
+      seq: 5,
+      runId: "run-1",
+      payload: { messageId: "orders", messageSeq: 1, role: "bot", blocks },
+    };
+    const committed = applyMobileThreadEvent(partial, event)!;
+    const refreshed = { ...snapshot([mobileMessage("orders", blocks, 1)]), cursor: 5 };
+    for (const view of [committed, refreshed]) {
+      const replay = applyMobileThreadEvent(view, event)!;
+      expect(replay.messages.map((m) => m.id)).toEqual(["orders"]);
+      expect(messageChartSegments(replay.messages[0]!.blocks)).toEqual([
+        { kind: "content", blocks: [blocks[0]] },
+        { kind: "chart", block: chart },
+      ]);
+    }
   });
 
   it("keeps hidden token progress so re-enabling streaming stays continuous", () => {

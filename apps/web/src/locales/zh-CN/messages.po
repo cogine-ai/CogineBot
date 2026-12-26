@@ -2668,6 +2668,42 @@ msgstr "Docker 限制对你电脑的访问，以提高安全性。使用{hostLab
 msgid "Don’t have an account?"
 msgstr "还没有账户？"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "网页变化"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "公开网页的 HTTPS 地址"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "移除网页检查"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "上次检查失败"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "首次检查只记录正文，之后正文变化时才运行 Bot。"
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "首次检查"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "下次检查：{nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "请输入公开网页的 HTTPS 地址。"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "请添加重复时间计划来检查网页。"
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -6446,7 +6482,6 @@ msgstr "请在 10 分钟内从聊天应用向该线路发送 <0>{0}</0>。关联
 msgid "Showing saved chats."
 msgstr "正在显示已保存的聊天。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
@@ -6540,12 +6575,10 @@ msgstr "无法加载 ChatGPT 账号"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "已在本地断开连接。尚未确认远程授权撤销；请在 ChatGPT 设置中断开此应用。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "已达到 ChatGPT 套餐用量上限。请查看用量设置。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT 套餐用量暂不可用。请查看用量设置或重新连接 ChatGPT。"
@@ -10193,3 +10226,27 @@ msgstr "正在连接直播…"
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "设置例行任务"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "版本历史"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "恢复此版本？"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "有链接的人都将看到这个版本。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "当前版本会保留在历史记录中。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "页面已变更，请重新打开版本历史。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "无法恢复此版本，请重试。"

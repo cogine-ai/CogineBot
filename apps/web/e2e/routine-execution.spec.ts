@@ -2,6 +2,49 @@ import { expect, test } from "@playwright/test";
 import type { Me, Routine, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
+test("a recurring webpage check validates, persists and can be removed", async ({ page }, info) => {
+  await signup(page, `webpage-${Date.now()}@example.test`, "password12", "Webpage check");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const name = "Pricing updates";
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: "Create Routine" }).click();
+  await page.getByPlaceholder("Name this routine").fill(name);
+  await page
+    .getByPlaceholder("What should this routine do each time it runs?")
+    .fill("Compare the monthly prices.");
+  await page.getByRole("button", { name: "Add trigger" }).click();
+  await page.getByRole("menuitem", { name: "Webpage changes", exact: true }).click();
+  const url = page.getByRole("textbox", { name: "Public HTTPS URL" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await url.fill("http://example.test/pricing");
+  await save.click();
+  await expect(page.getByText("Enter a public HTTPS URL.")).toBeVisible();
+  const target = "https://example.test/pricing";
+  await url.fill(target);
+  await expect(page.getByText("Enter a public HTTPS URL.")).toHaveCount(0);
+  const created = page.waitForResponse((r) => r.url().includes("/rpc/routines/create") && r.ok());
+  await save.click();
+  await created;
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const row = page.getByRole("button", { name: /Pricing updates/ });
+  await expect(row).toContainText("Webpage changes");
+  await row.click();
+  await expect(url).toHaveValue(target);
+  await url.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, info, "webpage-watch");
+  const list = () => rpc<Routine[]>(page, "routines/list", { botId });
+  const [saved] = await list();
+  expect(saved).toMatchObject({ name, watchUrl: target, crons: ["0 9 * * *"] });
+  expect(saved).not.toHaveProperty("watchText");
+  await page.getByRole("button", { name: "Remove webpage check" }).click();
+  const updated = page.waitForResponse((r) => r.url().includes("/rpc/routines/update") && r.ok());
+  await save.click();
+  await updated;
+  expect((await list())[0]?.watchUrl).toBeFalsy();
+  await expect(url).toHaveCount(0);
+});
+
 test("an automatically paused routine explains recovery in its chat", async ({ page }, info) => {
   expect(process.env.AGENT_RUNTIME).toBe("scripted");
   expect(process.env.SANDBOX_PROVIDER).toBe("fake");

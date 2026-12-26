@@ -190,8 +190,9 @@ export async function checkpointComputerBeforeStop(
         },
         shouldReportFailure: async (error) => {
           if (exported || stagingFailed) return true;
-          if (isSandboxDamaged(error)) loss = "damaged";
-          else if (
+          if (isSandboxDamaged(error) || hasErrorName(error, "ComputerResourceError")) {
+            loss = "damaged";
+          } else if (
             !isSandboxUnsafeStop(error) &&
             ((ref.kind === "e2b" &&
               canTrustComputerGoneError(deps.sandbox, ref) &&

@@ -21,6 +21,7 @@ const testFileUrl = import.meta.url;
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  pickAvatar: vi.fn(),
   back: vi.fn(),
   replace: vi.fn(),
   push: vi.fn(),
@@ -159,7 +160,11 @@ vi.mock("./i18n", () => {
     useI18n: () => ({ locale: templateLocale, t }),
   };
 });
-vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("./pick-bot-avatar", () => ({ pickBotAvatar: mocks.pickAvatar }));
+vi.mock("../components/bot-avatar", () => ({
+  BotAvatar: ({ color, size }: { color: string; size: number }) =>
+    size >= 64 ? <span data-profile-avatar={color} /> : null,
+}));
 vi.mock("../components/computer-mode-picker", () => ({
   ComputerModePicker: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
     createElement(
@@ -232,6 +237,7 @@ vi.mock("@expo/ui/community/menu", () => ({
 
 vi.mock("./focus-prompt", () => ({ allowFocusPrompt: vi.fn(), scheduleFocusPrompt: vi.fn() }));
 vi.mock("../components/sheet-header", () => ({
+  trailingHeaderOptions: () => ({}),
   cancelHeaderOptions: (_label: string, close: () => void) => {
     mocks.close = close;
     return {};
@@ -316,6 +322,7 @@ describe("native profile fields", () => {
     templateLocale = "zh-CN";
     vi.clearAllMocks();
     mocks.botId = "bot-fixture";
+    mocks.pickAvatar.mockReset();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.scope = {
       apiBase: "https://api.example.test",
@@ -350,6 +357,91 @@ describe("native profile fields", () => {
         .find((button) => button.textContent === label)!
         .click(),
     );
+
+  const avatarValue = () =>
+    container.querySelector("[data-profile-avatar]")?.getAttribute("data-profile-avatar");
+  const photo = "data:image/webp;base64,AQ==";
+
+  it("previews the photo locally until the profile is explicitly saved", async () => {
+    mocks.pickAvatar.mockResolvedValueOnce(photo);
+    await act(async () => root.render(<BotSettingsScreen />));
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    await submit();
+    expect(mocks.rpc).toHaveBeenCalledWith("bots/update", {
+      botId: acceptedBot.id,
+      color: photo,
+      requirePrivate: true,
+    });
+  });
+
+  it("keeps the last avatar after a cancellation or a failed decode and supports Undo", async () => {
+    mocks.pickAvatar
+      .mockResolvedValueOnce(photo)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("Invalid image"));
+    await act(async () => root.render(<BotSettingsScreen />));
+    await submit("Choose photo");
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    expect(container.textContent).toContain("Could not open image");
+    await submit("Undo");
+    expect(avatarValue()).toBe(acceptedBot.color);
+    expect(container.textContent).not.toContain("Could not open image");
+    await submit();
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+  });
+
+  it("restores the saved avatar if saving fails without dropping the other edits", async () => {
+    mocks.pickAvatar.mockResolvedValueOnce(photo);
+    await act(async () => root.render(<BotSettingsScreen />));
+    await change(field("What this bot is for"), "New role");
+    await submit("Choose photo");
+    mocks.rpc.mockRejectedValueOnce(new Error("Offline"));
+    await submit();
+    expect(avatarValue()).toBe(acceptedBot.color);
+    expect(field("What this bot is for").value).toBe("New role");
+    expect(mocks.back).not.toHaveBeenCalled();
+    await submit();
+    expect(
+      mocks.rpc.mock.calls.filter(([method]) => method === "bots/update").at(-1)?.[1],
+    ).not.toHaveProperty("color");
+  });
+
+  it.each(["bot", "space"])(
+    "discards an unfinished photo after changing the %s",
+    async (target) => {
+      const result = deferred<string>();
+      mocks.pickAvatar.mockReturnValueOnce(result.promise);
+      const original = mocks.rpc.getMockImplementation()!;
+      mocks.rpc.mockImplementation(async (method, input) =>
+        method === "bots/get"
+          ? { ...acceptedBot, id: input.botId, spaceId: mocks.scope.spaceId }
+          : original(method, input),
+      );
+      await act(async () => root.render(<BotSettingsScreen />));
+      await submit("Choose photo");
+      const current = mocks.pickAvatar.mock.calls[0]![0] as () => boolean;
+      expect(current()).toBe(true);
+      await submit();
+      expect(mocks.back).not.toHaveBeenCalled();
+      await act(async () => {
+        if (target === "bot") mocks.botId = "bot-next";
+        else {
+          mocks.scope = { ...mocks.scope, spaceId: "space-next", spaceGeneration: 2 };
+          for (const listener of mocks.listeners) listener();
+        }
+        root.render(<BotSettingsScreen />);
+      });
+      expect(current()).toBe(false);
+      await act(async () => result.resolve(photo));
+      expect(avatarValue()).toBe(acceptedBot.color);
+      expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    },
+  );
 
   it("keeps public description edits independent from accepted execution rules", async () => {
     await act(async () => root.render(<BotSettingsScreen />));

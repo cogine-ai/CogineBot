@@ -20,6 +20,7 @@ import {
 } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
+import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 import { BotT3SessionSchema } from "./t3-session.js";
@@ -575,6 +576,9 @@ export const UpdateBotInput = z
   });
 
 export const RoutineSchema = z.object({
+  watchUrl: z.string().nullable().optional(),
+  watchCheckedAt: IsoDate.nullable().optional(),
+  watchFailed: z.boolean().optional(),
   nativeTriggers: z.array(NativeRoutineTriggerSchema).optional(),
   id: Id,
   botId: Id,
@@ -608,6 +612,7 @@ export type Routine = z.infer<typeof RoutineSchema>;
 
 export const CreateRoutineInput = z
   .object({
+    watchUrl: RoutineWebpageUrl.optional(),
     botId: Id,
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),
@@ -1272,6 +1277,8 @@ export type ComputerReleaseReason = z.infer<typeof ComputerReleaseReasonSchema>;
 
 export const MessagingLinkedIdentitySchema = z.object({
   id: Id,
+  /** Keeps existing chats manageable even when their Bot is archived. */
+  spaceId: Id.optional(),
   provider: z.string(),
   address: z.string(),
   botId: Id,
@@ -1336,6 +1343,10 @@ export const AgentConnectionRequestVersionSchema = z.number().int().positive().m
 
 export const MessagingAgentConnectionSchema = z.object({
   id: Id,
+  /** The caller's Bot. Clients can omit unscoped rows from older servers. */
+  botId: Id.optional(),
+  /** Only present when the caller also owns the requesting Bot. */
+  ownedRequesterBotId: Id.optional(),
   requestVersion: AgentConnectionRequestVersionSchema,
   peerBotName: z.string(),
   peerOwnerLabel: z.string(),

@@ -8077,7 +8077,11 @@ export function ShellPage() {
                   {active &&
                   panel === "computer" &&
                   !computerOpen &&
-                  computerPanelNeedsMaintenance(computer?.state, booting) ? (
+                  computerPanelNeedsMaintenance(
+                    computer?.state,
+                    booting,
+                    Boolean(computerScreenError),
+                  ) ? (
                     <ComputerMaintenanceActions
                       botId={active.id}
                       computer={computer}
@@ -8361,11 +8365,12 @@ export function ShellPage() {
                 onEnsureWebhook={async () => {
                   if (!routineSavePending.current) await ensureWebhookSecret(active.id);
                 }}
-                onSave={async () => {
+                onSave={async (watchUrl) => {
                   if (routineSavePending.current) return;
                   const targetBotId = active.id;
                   const targetRoutine = editingRoutine;
                   if (targetRoutine && targetRoutine.botId !== targetBotId) return;
+                  const crons = routineDraft.schedules.map(cronFromPreset);
                   if (
                     !routineDraft.schedules.length &&
                     !routineDraft.webhookEnabled &&
@@ -8397,7 +8402,6 @@ export function ShellPage() {
                     ) {
                       await ensureWebhookSecret(targetBotId);
                     }
-                    const crons = routineDraft.schedules.map(cronFromPreset);
                     const intervalBased =
                       crons.length === 1 && routineDraft.schedules[0]?.freq === "Interval";
                     const timezone =
@@ -8469,6 +8473,8 @@ export function ShellPage() {
                             ? undefined
                             : routineDraft.prompt || t`Check in.`,
                         crons: scheduleChanged ? crons : undefined,
+                        watchUrl:
+                          watchUrl === (targetRoutine.watchUrl ?? null) ? undefined : watchUrl,
                         intervalBased:
                           scheduleChanged || intervalChanged ? intervalBased : undefined,
                         active: armOneShot
@@ -8499,6 +8505,7 @@ export function ShellPage() {
                         name: routineDraft.name || t`Routine`,
                         prompt: routineDraft.prompt || t`Check in.`,
                         crons,
+                        watchUrl: watchUrl ?? undefined,
                         intervalBased,
                         timezone,
                         startAt: startAt ?? undefined,

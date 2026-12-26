@@ -14,6 +14,7 @@ import type {
   ModelCallObserver,
   ToolResultHistoryReference,
 } from "@rakazo/adapter-kit";
+import { ThinkingLevelSchema } from "@rakazo/contracts";
 import {
   abortableDelay,
   createStreamingRedactor,
@@ -462,11 +463,18 @@ function toAgentTool(
           return { source: validated.args };
         }
         if (tool.name === "schedule_create" && properties?.timing && raw.timing === undefined) {
-          const { name, prompt, timezone, t3ThreadId, ...timing } = raw;
-          return { name, prompt, timezone, t3ThreadId, timing: compactScheduleInput(timing) };
+          const { name, prompt, timezone, t3ThreadId, watchUrl, ...timing } = raw;
+          return {
+            name,
+            prompt,
+            timezone,
+            t3ThreadId,
+            ...(watchUrl != null && { watchUrl }),
+            timing: compactScheduleInput(timing),
+          };
         }
         if (tool.name === "schedule_update" && properties?.timing && raw.timing === undefined) {
-          const { id, name, prompt, timezone, active, ...fields } = raw;
+          const { id, name, prompt, timezone, active, watchUrl, ...fields } = raw;
           const timing = compactScheduleInput(fields);
           return {
             id,
@@ -474,6 +482,7 @@ function toAgentTool(
             prompt,
             timezone,
             active,
+            ...(watchUrl != null && { watchUrl }),
             ...(Object.keys(timing).length ? { timing } : {}),
           };
         }
@@ -545,6 +554,7 @@ function toAgentTool(
           model_provider: raw.model_provider ? String(raw.model_provider) : "",
           model_id: raw.model_id ? String(raw.model_id) : "",
           model_credential_id: raw.model_credential_id ? String(raw.model_credential_id) : "",
+          ...(raw.thinking_level !== undefined && { thinking_level: raw.thinking_level }),
         };
       }
       if (tool.name === "spawn_bot") {
@@ -969,9 +979,11 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   const requestedProvider = String(args.model_provider ?? "").trim();
   const requestedModelId = String(args.model_id ?? "").trim();
   const requestedCredentialId = String(args.model_credential_id ?? "").trim();
+  const level = ThinkingLevelSchema.optional().safeParse(args.thinking_level);
   const hasBackups = Boolean(host.request.fallbackModels?.length);
   let requestModel = hasBackups ? host.activeModel.config : host.request.model;
   try {
+    if (!level.success) throw new Error("Invalid thinking_level for this helper");
     if (Boolean(requestedProvider) !== Boolean(requestedModelId)) {
       throw new Error("model_provider and model_id must both be set");
     }
@@ -1036,6 +1048,9 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     host.subagentGate.release();
     return `Subagent failed: ${message}`;
   }
+  // Preserve active-model identity during fallback selection. Only the helper's
+  // dispatch and retries should see this override.
+  if (level.data !== undefined) requestModel = { ...requestModel, thinkingLevel: level.data };
   const subagentModel = modelForCompletion(selectedModel.model, requestModel.maxTokens);
 
   const childDefs = host.request.tools.filter(
@@ -1479,6 +1494,7 @@ function builtinParameters(tool: ConnectorTool) {
       model_provider: Type.Optional(Type.String()),
       model_id: Type.Optional(Type.String()),
       model_credential_id: Type.Optional(Type.String()),
+      thinking_level: Type.Optional(Type.String({ enum: ThinkingLevelSchema.options })),
     });
   }
   if (tool.name === "spawn_bot") {

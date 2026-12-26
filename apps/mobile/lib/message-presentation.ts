@@ -18,6 +18,22 @@ export type MessagePresentationSegment = {
   blocks: MessageBlock[];
 };
 
+type ChartSegment =
+  | MessagePresentationSegment
+  | { kind: "chart"; block: Extract<MessageBlock, { kind: "chart" }> };
+
+/** Keep every card on its original side of each plot, including files and saved pages. */
+export function messageChartSegments(blocks: readonly MessageBlock[]): ChartSegment[] {
+  const segments: ChartSegment[] = [];
+  for (const block of blocks) {
+    const last = segments.at(-1);
+    if (block.kind === "chart") segments.push({ kind: "chart", block });
+    else if (last?.kind === "content") last.blocks.push(block);
+    else segments.push({ kind: "content", blocks: [block] });
+  }
+  return segments;
+}
+
 /** Blocks the thread draws as their own native card instead of inside the text bubble. */
 function isCardBlock(block: MessageBlock): boolean {
   return (

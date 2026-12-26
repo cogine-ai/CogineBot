@@ -249,7 +249,9 @@ export function RoutineTimingEditor({
     <View style={{ gap: 8 }}>
       {next ? (
         <Text style={{ color: tokens.mutedForeground, fontSize: 14 }}>
-          {t("Next run: {time}", { time: next })}
+          {routine.watchUrl
+            ? t("Next check: {nextRun}", { nextRun: next })
+            : t("Next run: {time}", { time: next })}
         </Text>
       ) : null}
       {readOnly ? null : baseline ? (
@@ -277,7 +279,11 @@ export function RoutineTimingEditor({
             {shownStart ? (
               <>
                 <Text style={{ color: tokens.mutedForeground }}>
-                  {editingOneShot ? t("Run at") : t("First run")}
+                  {editingOneShot
+                    ? t("Run at")
+                    : routine.watchUrl
+                      ? t("First check")
+                      : t("First run")}
                 </Text>
                 <LocalDateTimePicker
                   value={shownStart}

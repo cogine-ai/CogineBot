@@ -2590,6 +2590,42 @@ msgstr "Docker ограничивает доступ к вашему компь�
 msgid "Don’t have an account?"
 msgstr "У вас нет учетной записи?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Изменения на веб-странице"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "Общедоступный HTTPS-адрес"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Удалить проверку страницы"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Последняя проверка не удалась"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "Первая проверка сохраняет исходный текст. Затем бот запускается только при изменении текста."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "Первая проверка"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Следующая проверка: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Введите общедоступный HTTPS-адрес."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Добавьте повторяющееся расписание для проверки страницы."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -6486,12 +6522,10 @@ msgstr "Не удалось загрузить аккаунты ChatGPT"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Локальное подключение отключено. Отзыв доступа на сервере не подтверждён; отключите приложение в настройках ChatGPT."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "Достигнут лимит использования вашего плана ChatGPT. Проверьте настройки использования."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "Использование плана ChatGPT недоступно. Проверьте настройки использования или подключите ChatGPT заново."
@@ -8744,3 +8778,27 @@ msgstr "Задача изменилась или больше недоступн
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Настроить расписание"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "История версий"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Восстановить эту версию?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Все, у кого есть ссылка, увидят эту версию."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "Текущая версия останется в истории."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "Страница изменилась. Откройте историю версий заново."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Не удалось восстановить версию. Повторите попытку."

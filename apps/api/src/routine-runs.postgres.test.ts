@@ -99,6 +99,50 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     const thread = await database.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
     return { ...owner, bot, routine, thread };
   }
+  it("keeps the webpage baseline private and resets it only on destination edits", async () => {
+    const { cookie, bot, routine } = await fixture();
+    const update = (data: Record<string, unknown>) =>
+      rpc<Routine>(cookie, "routines/update", { routineId: routine.id, ...data });
+    const where = { id: routine.id };
+    const read = () => database.prisma.routine.findUniqueOrThrow({ where });
+    const watchUrl = "https://example.test/prices";
+    expect(
+      (
+        await raw(cookie, "routines/update", {
+          routineId: routine.id,
+          watchUrl: "http://example.test/prices",
+        })
+      ).status,
+    ).toBe(400);
+    expect(await update({ watchUrl: `${watchUrl}#pricing` })).toMatchObject({
+      watchUrl,
+      watchCheckedAt: null,
+      watchFailed: false,
+    });
+    const watchCheckedAt = new Date();
+    await database.prisma.routine.update({
+      where,
+      data: { watchText: "Example plan", watchCheckedAt, watchFailed: true },
+    });
+    const list = await rpc<Routine[]>(cookie, "routines/list", { botId: bot.id });
+    expect(list[0]).toMatchObject({
+      watchUrl,
+      watchFailed: true,
+      watchCheckedAt: watchCheckedAt.toISOString(),
+    });
+    expect(list[0]).not.toHaveProperty("watchText");
+    expect(await update({ name: "Price alerts" })).not.toHaveProperty("watchText");
+    expect((await read()).watchText).toBe("Example plan");
+    await update({ watchUrl: "https://example.test/other" });
+    expect(await read()).toMatchObject({
+      watchText: null,
+      watchCheckedAt: null,
+      watchFailed: false,
+    });
+    await update({ watchUrl: null });
+    expect(await read()).toMatchObject({ watchUrl: null, crons: routine.crons });
+  });
+
   async function seedRun(
     owner: Awaited<ReturnType<typeof fixture>>,
     input: { id?: string; threadId?: string; status: string; error?: string; createdAt?: Date },

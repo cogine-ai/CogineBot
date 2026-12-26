@@ -2590,6 +2590,42 @@ msgstr "O Docker limita o acesso ao seu computador para maior segurança. Usar {
 msgid "Don’t have an account?"
 msgstr "Não tem uma conta?"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "Alterações na página da web"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "URL HTTPS pública"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "Remover verificação da página"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "Falha na última verificação"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "A primeira verificação salva o texto inicial. Depois, o Bot só é executado se o texto mudar."
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "Primeira verificação"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "Próxima verificação: {nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "Informe uma URL HTTPS pública."
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "Adicione uma programação recorrente para verificar a página."
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -6486,12 +6522,10 @@ msgstr "Não foi possível carregar as contas do ChatGPT"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "Desconectado localmente. A revogação remota não foi confirmada; desconecte o aplicativo nas configurações do ChatGPT."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "O limite de uso do seu plano do ChatGPT foi atingido. Verifique suas configurações de uso."
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "O uso do plano do ChatGPT não está disponível. Verifique suas configurações de uso ou reconecte o ChatGPT."
@@ -8688,3 +8722,27 @@ msgstr "Esta rotina mudou ou não está mais disponível."
 #: src/pages/shell/RoutineOfferCard.tsx:78
 msgid "Set up routine"
 msgstr "Configurar rotina"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "Histórico de versões"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "Restaurar esta versão?"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "Quem tiver o link verá esta versão."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "A versão atual ficará no histórico."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "A página mudou. Abra o histórico de versões novamente."
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "Não foi possível restaurar esta versão. Tente novamente."

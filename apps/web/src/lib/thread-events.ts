@@ -880,8 +880,9 @@ export function computerPanelNeedsScreen(
 export function computerPanelNeedsMaintenance(
   state: ComputerStatus["state"] | undefined,
   booting: boolean,
+  hasScreenError = false,
 ): boolean {
-  return !booting && (state === "error" || computerStateRequiresRecovery(state));
+  return !booting && (hasScreenError || state === "error" || computerStateRequiresRecovery(state));
 }
 
 export function reduceComputerStatus(

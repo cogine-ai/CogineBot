@@ -1,9 +1,9 @@
 import { Trans } from "@lingui/react/macro";
+import type { SerenityEndpointFieldError } from "@rakazo/core";
+import { SERENITY_ENDPOINT_PLACEHOLDER, serenityConnectionDraft } from "@rakazo/core";
 import { Button, Field, FieldError, FieldLabel, Input, Toggle } from "@rakazo/ui-web";
 import { useId, useState } from "react";
 import type { MemoryProviderSettingsFormProps } from "./registry";
-import type { SerenityEndpointFieldError } from "./serenity-settings";
-import { SERENITY_ENDPOINT_PLACEHOLDER, serenityConnectionDraft } from "./serenity-settings";
 
 export function SerenitySettingsForm({ busy, onConnect }: MemoryProviderSettingsFormProps) {
   const endpointId = useId();

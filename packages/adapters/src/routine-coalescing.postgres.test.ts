@@ -14,6 +14,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBackgroundJobHandlers } from "./background-job-handlers.js";
 import { createRunExecutor } from "./executor.js";
+import { FakeWebProvider } from "./fake-web.js";
 import { createJobReconciler } from "./job-reconciler.js";
 import { requireRoutineTrigger } from "./native-connectors/events/store.js";
 import { findPendingRoutineTick, routineTimerNonce } from "./routine-coalescing.js";
@@ -124,6 +125,113 @@ describePostgres("routine timer coalescing (PostgreSQL)", () => {
     }
     return { routine, config, create };
   }
+
+  it("gates scheduled runs on a complete webpage change and claims concurrent ticks once", async ({
+    onTestFinished,
+  }) => {
+    const { routine } = await fixture("Watch prices");
+    const where = { id: routine.id };
+    onTestFinished(async () => {
+      await system.routine.update({ where, data: { active: false, nextRunAt: null } });
+      await system.run.deleteMany({ where: { routineId: routine.id, status: "queued" } });
+    });
+    const read = () => system.routine.findUniqueOrThrow({ where });
+    const runs = () =>
+      system.run.findMany({ where: { routineId: routine.id }, include: { task: true } });
+    let now = new Date("2027-02-17T07:00:00Z");
+    const web = new FakeWebProvider();
+    const enqueue = vi.fn(async () => undefined);
+    const wakeups = createRunExecutor({
+      prisma: system,
+      web,
+      jobs: { enqueue },
+      routineClock: () => now,
+      events: { append: (event: Parameters<typeof appendEvent>[1]) => appendEvent(system, event) },
+    } as unknown as Parameters<typeof createRunExecutor>[0]);
+    const tick = async (copies = 1) => {
+      now = (await read()).nextRunAt!;
+      const time = now.toISOString();
+      await Promise.all(
+        Array.from({ length: copies }, () => wakeups.wakeRoutine(routine.id, time)),
+      );
+      const saved = await read();
+      expect(saved.nextRunAt!.getTime()).toBeGreaterThan(now.getTime());
+      expect(saved.watchCheckedAt).toEqual(now);
+      return saved;
+    };
+    await system.routine.update({
+      where,
+      data: { watchUrl: "https://example.test/prices", nextRunAt: now },
+    });
+    const deny = await system.actionApprovalRule.create({
+      data: {
+        spaceId,
+        createdByUserId: userId,
+        effect: "deny",
+        matchKind: "site",
+        matchValue: "example.test",
+      },
+    });
+    try {
+      expect(await tick()).toMatchObject({ watchFailed: true, watchText: null });
+      expect(web.lastFetch).toBeUndefined();
+    } finally {
+      await system.actionApprovalRule.delete({ where: { id: deny.id } });
+    }
+    const botWhere = { id: routine.botId };
+    await system.bot.update({ where: botWhere, data: { disabledBuiltinTools: ["web_fetch"] } });
+    try {
+      expect(await tick()).toMatchObject({ watchFailed: true, watchText: null });
+      expect(web.lastFetch).toBeUndefined();
+    } finally {
+      await system.bot.update({ where: botWhere, data: { disabledBuiltinTools: [] } });
+    }
+    web.fetchResult.text = "Plan 12";
+    expect(await tick()).toMatchObject({
+      watchText: "Plan 12",
+      lastRunAt: null,
+      watchFailed: false,
+    });
+    web.fetchResult.text = "Plan   12";
+    await tick();
+    web.fetchError = new Error("offline");
+    expect(await tick()).toMatchObject({
+      watchText: "Plan 12",
+      watchFailed: true,
+      lastRunAt: null,
+    });
+    expect(await runs()).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
+    web.fetchError = undefined;
+    web.fetchResult.text = "Plan 16";
+    expect(await tick(2)).toMatchObject({
+      watchText: "Plan 16",
+      watchFailed: false,
+      lastRunAt: now,
+    });
+    await tick();
+    const created = await runs();
+    expect(created).toHaveLength(1);
+    expect(created[0]?.task.prompt).toContain("Plan 12");
+    expect(created[0]?.task.prompt).toContain("Plan 16");
+    expect(created[0]?.task.routineInstructions).toBe("fixture");
+    const due = (await read()).nextRunAt!;
+    now = due;
+    const fetch = web.fetch.bind(web);
+    vi.spyOn(web, "fetch").mockImplementationOnce(async (...args) => {
+      await system.routine.update({
+        where,
+        data: { watchUrl: "https://example.test/new", watchText: null, watchCheckedAt: null },
+      });
+      return fetch(...args);
+    });
+    web.fetchResult.text = "Obsolete price";
+    await wakeups.wakeRoutine(routine.id, due.toISOString());
+    expect(await read()).toMatchObject({ watchText: null, watchCheckedAt: null });
+    expect(await runs()).toHaveLength(1);
+    expect(await tick()).toMatchObject({ watchText: "Obsolete price" });
+    expect(await runs()).toHaveLength(1);
+  });
 
   async function failingRoutine() {
     const { routine, create } = await fixture("failure pause fixture");
