@@ -9849,6 +9849,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ownerMessageIds: taskOwnerMessageIds,
               requestIds: args.requestIds,
               t3ThreadIds: args.t3ThreadIds,
+              activeRunId: runId,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
             });
