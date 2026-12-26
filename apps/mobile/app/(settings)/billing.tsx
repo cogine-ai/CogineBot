@@ -69,13 +69,13 @@ function Subscription({
   const state = useWorkResource(read);
   const [failed, setFailed] = useState(false);
   const status = state.data?.status;
-  const price = status?.price ? formatBillingPrice(status.price, locale) : null;
+  const price = status?.price ? formatBillingPrice(status.price, locale, t) : null;
   const date = status && billingDate(status);
   const day = date && new Date(date.at);
   const dateLabel =
     date?.kind === "trial" ? t("Trial ends") : date?.kind === "ends" ? t("Ends") : t("Renews");
   const labels = {
-    active: t("Active"),
+    active: t("Subscribed"),
     trialing: t("Trial"),
     past_due: t("Past due"),
     canceled: t("Cancelled"),

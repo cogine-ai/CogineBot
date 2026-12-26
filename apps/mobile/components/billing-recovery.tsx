@@ -284,7 +284,7 @@ function ScopedBillingRecovery({ enabled }: { enabled: boolean }) {
 
   const busy = view.pending || actionPending;
   const status = view.status;
-  const priceLabel = status?.price ? formatBillingPrice(status.price, locale) : null;
+  const priceLabel = status?.price ? formatBillingPrice(status.price, locale, t) : null;
   const showManagement =
     view.recovery === "subscription_required" || view.recovery === "billing_unavailable";
   const showPortal = Boolean(

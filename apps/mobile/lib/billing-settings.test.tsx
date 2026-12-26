@@ -134,7 +134,7 @@ const press = async (title: string, twice = false) => {
 };
 it("uses the current Space and only opens a portal on explicit input", async () => {
   await draw();
-  expect(node.textContent).toContain("Status Active");
+  expect(node.textContent).toContain("Status Subscribed");
   expect(node.textContent).toContain("Price $12.00 / 1 month");
   expect(node.textContent).toContain("Seats 3");
   expect(node.textContent).toContain("Renews");
@@ -152,7 +152,7 @@ it.each([{ canManage: false }, { hasCustomer: false }])(
   async (change) => {
     status = { ...initial, ...change, seats: 1, price: null, currentPeriodEndsAt: null };
     await draw();
-    expect(node.textContent).toContain("Status Active");
+    expect(node.textContent).toContain("Status Subscribed");
     expect(node.textContent).not.toMatch(/Manage billing|Price|Renews|Seats/);
   },
 );
