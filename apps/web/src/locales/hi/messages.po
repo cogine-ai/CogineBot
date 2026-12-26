@@ -7832,6 +7832,114 @@ msgid "Thinking"
 msgstr "सोच रहा है"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "मेमोरी में खोज जारी है"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "याद सेव की जा रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "याद हटाई जा रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "रूटीन का ड्राफ़्ट बनाया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "रूटीन देखे जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "रूटीन अपडेट किए जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "उपयोग देखा जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "काम देखे जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "काम अपडेट किए जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "कनेक्शन सेट किया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "सीक्रेट प्रबंधित किए जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "इमेज बनाई जा रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "इमेज में बदलाव किए जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "चार्ट बनाया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "पेज पर काम जारी है"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "स्क्रीनशॉट लिया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "स्किल पढ़ी जा रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "स्किल अपडेट की जा रही हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "टीम से तालमेल किया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "बॉट प्रबंधित किए जा रहे हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "प्राथमिकताएँ अपडेट की जा रही हैं"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "स्पेस बनाया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "मैसेज भेजा जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "जानकारी माँगी जा रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "कॉल समाप्त हो रही है"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "क्लाउड टास्क प्रबंधित किया जा रहा है"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "ऐप खोला जा रहा है"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "टूल का इस्तेमाल कर रहा है"
 

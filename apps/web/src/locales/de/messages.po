@@ -7888,6 +7888,114 @@ msgid "Thinking"
 msgstr "Denkt nach"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Erinnerungen werden durchsucht"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Erinnerung wird gespeichert"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Erinnerung wird gelöscht"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Routine wird entworfen"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Routinen werden geprüft"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Routinen werden aktualisiert"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Nutzung wird geprüft"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Aufgaben werden geprüft"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Aufgaben werden aktualisiert"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Verbindung wird eingerichtet"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Geheimnisse werden verwaltet"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Bild wird erstellt"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Bild wird bearbeitet"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Diagramm wird erstellt"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Seite wird bearbeitet"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Screenshot wird aufgenommen"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Skill wird gelesen"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Skills werden aktualisiert"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Abstimmung mit dem Team"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Bots werden verwaltet"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Einstellungen werden aktualisiert"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Bereich wird erstellt"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Nachricht wird gesendet"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Eingabe wird angefordert"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Anruf wird beendet"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Cloud-Aufgabe wird verwaltet"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "App wird geöffnet"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Tool wird verwendet"
 

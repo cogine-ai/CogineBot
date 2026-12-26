@@ -57,6 +57,31 @@ function status(snapshot: ThreadSnapshot, recovering = false) {
 }
 
 describe("conversation run status", () => {
+  it.each([
+    ["memorySearch", "memorySearch"],
+    ["routineDraft", "routineDraft"],
+    ["unknown_tool", "tool"],
+    ["constructor", "tool"],
+    [undefined, "tool"],
+  ])(
+    "displays only recognized tool activities on live events and snapshot replay",
+    (object, expected) => {
+      const snapshot = apply(
+        initial,
+        frame(1, "run.activity", {
+          attempt: 1,
+          stepId: 1,
+          phase: "start",
+          kind: "tool",
+          object,
+        }),
+      );
+      expect(status(snapshot)?.kind).toBe(expected);
+      expect(status(JSON.parse(JSON.stringify(snapshot)))?.kind).toBe(expected);
+      expect(status(snapshot, true)?.kind).toBe("working");
+    },
+  );
+
   it("keeps parallel calls matched by step and reports streaming replies", () => {
     const tools = apply(
       initial,
