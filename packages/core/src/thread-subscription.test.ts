@@ -957,7 +957,7 @@ describe("thread subscription recovery", () => {
     expect(onStatus.mock.calls).toEqual([["loading"]]);
   });
 
-  it("clears recovering promptly on a quiet resubscribe after a transport drop and advances cursor when untracked", async () => {
+  it("clears recovering promptly on a quiet resubscribe after a transport drop while preserving event replay", async () => {
     vi.useFakeTimers();
     const abort = new AbortController();
     let rejectNext!: (error: unknown) => void;
@@ -997,11 +997,16 @@ describe("thread subscription recovery", () => {
     expect(callbacks.refresh).toHaveBeenCalledTimes(1);
     expect(messages).toEqual(["before-drop", "reply-during-drop"]);
     expect(onStatus).toHaveBeenLastCalledWith("recovering", expect.any(TypeError));
-    // Resubscribe resolves cleanly on an idle stream with no heartbeat for 20s.
+    // Resubscribe resolves cleanly on an idle stream with no heartbeat for 20s,
+    // while keeping cursor anchored so event-only side effects (e.g. thread.call.ended) replay.
     await vi.advanceTimersByTimeAsync(250);
-    expect(callbacks.subscribe.mock.calls.map(([cursor]) => cursor)).toEqual([10, 15]);
+    expect(callbacks.subscribe.mock.calls.map(([cursor]) => cursor)).toEqual([10, 10]);
     expect(onStatus).toHaveBeenLastCalledWith("ready");
-    // Half-open detection remains active if the quiet stream never delivers a frame.
+    const callEnded = { ...event(11), type: "thread.call.ended" as const, payload: {} };
+    quietChannel.send(callEnded);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callbacks.onEvent).toHaveBeenCalledExactlyOnceWith(callEnded, head);
+    // Half-open detection remains active if the quiet stream never delivers another frame.
     await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
     expect(onStatus).toHaveBeenLastCalledWith("recovering");
     abort.abort();

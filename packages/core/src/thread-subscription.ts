@@ -111,18 +111,7 @@ export async function runThreadSubscription(options: {
       try {
         await options.refresh();
         if (signal.aborted) return;
-        const committed = options.currentSnapshot();
-        snapshotHealthy = coversHead(committed);
-        // Keep event-tracked cursors anchored until callbacks consume them, or when
-        // no event has been observed yet and there is no explicit resume checkpoint.
-        if (
-          committed &&
-          coversHead(committed) &&
-          !resume &&
-          (!tracksCursor || (!receivedEvent && consumedCursor === undefined))
-        ) {
-          cursor = Math.max(cursor, committed.cursor);
-        }
+        snapshotHealthy = coversHead(options.currentSnapshot());
         reportReady();
       } catch (error) {
         snapshotHealthy = false;
