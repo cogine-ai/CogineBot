@@ -3747,7 +3747,7 @@ test("settings offers OpenCode Go device-code subscription sign-in alongside API
   ).toBeVisible();
   await expect(settings.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
-  await captureScreenshot(page, testInfo, "opencode-go-oauth-device-code");
+  await captureScreenshot(page, testInfo, "a1-opencode-go-oauth-device-code");
 
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(signInButton).toBeVisible();
