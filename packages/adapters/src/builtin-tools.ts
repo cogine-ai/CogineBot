@@ -1589,7 +1589,7 @@ export const builtinAgentTools: ConnectorTool[] = [
         confidential: {
           type: "boolean",
           description:
-            "Mark this 1-on-1 teammate message as confidential. The recipient cannot forward it to other bots, hand it off into a group chat, or persist it into durable memory/holdings; replies back to you inherit confidentiality.",
+            "Private 1-on-1 message: recipient cannot forward, hand off to groups, or save to memory/holdings; replies inherit it.",
         },
         holdingId: {
           type: "string",
@@ -1635,7 +1635,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "handoff_to_bot",
     description:
-      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible handoff in the group thread — never include private 1-on-1 disclosures or confidential teammate details — and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
+      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible group handoff (never include private 1-on-1 details) and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
     inputSchema: {
       type: "object",
       properties: {

@@ -121,6 +121,9 @@ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
           block.kind === "bot_message_received"
             ? `from ${block.fromBotName}`
             : `to ${block.toBotName}`;
+        if (block.confidential) {
+          return `[${label}] [confidential teammate message omitted from history]`;
+        }
         const report = block.intent === "result" || block.intent === "status";
         return `[${label}] ${report ? teammateResultPreview(block.text) : block.text}`;
       }

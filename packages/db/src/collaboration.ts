@@ -246,13 +246,30 @@ export async function absorbQueuedPeerDeliveries(
     const parsed = MessageBlock.array().safeParse(blocks);
     return parsed.success ? botMessageContext(parsed.data) : undefined;
   };
-  if (isDirectPeerRun(recipient) && recipient.sourceMessageId) {
+  const recipientPeerSenders = new Set<string>();
+  const recipientConfidentialSenders = new Set<string>();
+  const recipientIsDirectPeer = isDirectPeerRun(recipient);
+  if (recipientIsDirectPeer && recipient.sourceMessageId) {
     const source = await tx.message.findUnique({
       where: { id: recipient.sourceMessageId },
       select: { blocks: true },
     });
-    if (peerContext(source?.blocks)?.handoff) return { absorbed: false, notices };
+    const sourcePeer = peerContext(source?.blocks);
+    if (sourcePeer?.handoff) return { absorbed: false, notices };
+    if (sourcePeer) {
+      recipientPeerSenders.add(sourcePeer.fromBotId);
+      if (sourcePeer.confidential) recipientConfidentialSenders.add(sourcePeer.fromBotId);
+    }
   }
+  const existingRecipientInputs = await loadDirectPeerInputs(tx, recipient);
+  for (const existing of existingRecipientInputs) {
+    const context = peerContext(existing.blocks);
+    if (!context) continue;
+    recipientPeerSenders.add(context.fromBotId);
+    if (context.confidential) recipientConfidentialSenders.add(context.fromBotId);
+  }
+  // Never absorb additional deliveries into a run that somehow already spans multiple confidential senders.
+  if (recipientConfidentialSenders.size > 1) return { absorbed: false, notices };
   const target = await tx.bot.findUniqueOrThrow({
     where: { id: recipient.botId },
     select: { disabledBuiltinTools: true },
@@ -260,7 +277,9 @@ export async function absorbQueuedPeerDeliveries(
   const canReply =
     recipient.trigger !== "created" && !target.disabledBuiltinTools.includes("message_bot");
   // A restricted direct recipient still needs its standalone reply path.
-  if (!canReply && isDirectPeerRun(recipient)) return { absorbed: false, notices };
+  if (!canReply && recipientIsDirectPeer) return { absorbed: false, notices };
+  const combinedSenders = new Set<string>(recipientPeerSenders);
+  const combinedConfidentialSenders = new Set<string>(recipientConfidentialSenders);
   const eligible = [];
   for (const delivery of queued) {
     const gate = await authorizeCollaborationRunStart(tx, delivery.id);
@@ -275,6 +294,27 @@ export async function absorbQueuedPeerDeliveries(
       contexts.some((context) => context && botMessageExpectsReply(context.intent, context.handoff))
     )
       continue;
+    const deliverySenders = new Set<string>();
+    const deliveryConfidentialSenders = new Set<string>();
+    for (const context of contexts) {
+      if (!context) continue;
+      deliverySenders.add(context.fromBotId);
+      if (context.confidential) deliveryConfidentialSenders.add(context.fromBotId);
+    }
+    // Keep confidential exchanges strictly isolated by single sender domain:
+    // never mix a confidential delivery into a non-peer run or across distinct senders.
+    const nextSenders = new Set<string>([...combinedSenders, ...deliverySenders]);
+    const nextConfidential = new Set<string>([
+      ...combinedConfidentialSenders,
+      ...deliveryConfidentialSenders,
+    ]);
+    if (nextConfidential.size > 0) {
+      if (!recipientIsDirectPeer || nextConfidential.size > 1 || nextSenders.size !== 1) continue;
+      const [onlySender] = nextConfidential;
+      if (!onlySender || !nextSenders.has(onlySender)) continue;
+    }
+    for (const senderId of deliverySenders) combinedSenders.add(senderId);
+    for (const senderId of deliveryConfidentialSenders) combinedConfidentialSenders.add(senderId);
     eligible.push({
       id: delivery.id,
       taskId: delivery.taskId,

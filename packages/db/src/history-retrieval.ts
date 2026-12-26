@@ -297,6 +297,25 @@ function visible(scope: HistoryScope, myChats = false, threadId?: string): Prism
   return Prisma.sql`
     ${myChats ? visibleOwnedChat(scope, threadId) : visibleThread(scope)}
     AND NOT (m.blocks @> '[{"subagentReply": {}}]'::jsonb)
+    AND NOT jsonb_path_exists(m.blocks, '$[*] ? ((@.kind == "bot_message_received" || @.kind == "bot_message_sent") && @.confidential == true)')
+    AND (
+      m.role <> 'bot'
+      OR m."runId" IS NULL
+      OR (
+        NOT EXISTS (
+          SELECT 1 FROM runs r
+          JOIN messages src ON src.id = r."sourceMessageId"
+          WHERE r.id = m."runId"
+            AND jsonb_path_exists(src.blocks, '$[*] ? (@.kind == "bot_message_received" && @.confidential == true)')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM messages peer_in
+          WHERE peer_in."runId" = m."runId"
+            AND peer_in."threadId" = m."threadId"
+            AND jsonb_path_exists(peer_in.blocks, '$[*] ? (@.kind == "bot_message_received" && @.confidential == true)')
+        )
+      )
+    )
     AND NOT (
       (
         jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "text" && exists(@.pageContext))')
@@ -362,6 +381,12 @@ export function historyMessageText(blocks: Prisma.JsonValue): string {
   )
     .flatMap((block) => {
       if (block.kind === "subagent") return [block.task, block.result ?? ""].filter(Boolean);
+      if (
+        (block.kind === "bot_message_received" || block.kind === "bot_message_sent") &&
+        block.confidential === true
+      ) {
+        return [];
+      }
       return [
         "text",
         "channel_message",

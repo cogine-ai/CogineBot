@@ -13923,8 +13923,13 @@ describe("confidential peer and group chat boundaries", () => {
         ["forget_memory", { id: "mem-1" }],
         ["holding_add", { title: "secret item" }],
         ["holding_update", { id: "h-1", title: "secret update" }],
+        [
+          "holding_close",
+          { id: "h-1", outcome: "done", summary: "secret summary", toBotId: "bot-c" },
+        ],
         ["scratchpad_add", { title: "secret legacy item" }],
         ["scratchpad_update", { itemId: "h-1", title: "secret legacy update" }],
+        ["scratchpad_complete", { itemId: "h-1", outcome: "done", summary: "secret summary" }],
       ] as const) {
         results.push({
           name,
@@ -13944,8 +13949,10 @@ describe("confidential peer and group chat boundaries", () => {
     for (const holdingTool of [
       "holding_add",
       "holding_update",
+      "holding_close",
       "scratchpad_add",
       "scratchpad_update",
+      "scratchpad_complete",
     ]) {
       expect(results.find((entry) => entry.name === holdingTool)?.result).toEqual({
         error: "Blocked: confidential teammate context cannot be saved to holdings.",
@@ -14063,5 +14070,73 @@ describe("confidential peer and group chat boundaries", () => {
     expect(capturedInstructions).toContain("private 1-on-1 context");
     expect(capturedInstructions).toContain("do NOT quote, reveal, or hint");
     expect(capturedInstructions).toContain("shared group thread");
+  });
+
+  it("omits confidential peer messages and confidential-turn bot replies from later owner turn history", async () => {
+    let capturedHistory: Array<{ role: string; content: string }> = [];
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedHistory = request.history;
+      yield { type: "done" as const, text: "Done" };
+    });
+    f.prisma.message.findMany.mockResolvedValue([
+      {
+        id: "msg-current-owner",
+        seq: 4,
+        role: "user",
+        runId: f.runRecord.id,
+        authorUserId: f.runRecord.userId,
+        createdAt: new Date("2026-12-26T00:04:00Z"),
+        blocks: [{ kind: "text", text: "What is next?" }],
+      },
+      {
+        id: "msg-conf-reply",
+        seq: 3,
+        role: "bot",
+        runId: "run-conf-peer",
+        authorUserId: null,
+        createdAt: new Date("2026-12-26T00:03:00Z"),
+        blocks: [{ kind: "text", text: "Private reply mentioning secret budget 1200" }],
+      },
+      {
+        id: "msg-conf-in",
+        seq: 2,
+        role: "user",
+        runId: "run-conf-peer",
+        authorUserId: null,
+        createdAt: new Date("2026-12-26T00:02:00Z"),
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-a",
+            fromBotName: "Bot A",
+            text: "Secret budget cap 1200",
+            intent: "result",
+            confidential: true,
+          },
+        ],
+      },
+      {
+        id: "msg-normal",
+        seq: 1,
+        role: "user",
+        runId: "run-normal",
+        authorUserId: f.runRecord.userId,
+        createdAt: new Date("2026-12-26T00:01:00Z"),
+        blocks: [{ kind: "text", text: "Regular public check-in" }],
+      },
+    ] as never);
+
+    await f.run();
+
+    const combined = capturedHistory.map((m) => m.content).join("\n");
+    expect(combined).toContain("Regular public check-in");
+    expect(combined).not.toContain("Secret budget cap 1200");
+    expect(combined).not.toContain("Private reply mentioning secret budget 1200");
+    expect(combined).toContain("confidential teammate message omitted from history");
+    expect(combined).toContain("confidential peer turn reply omitted from later history");
   });
 });

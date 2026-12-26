@@ -415,7 +415,10 @@ export async function messageBot(
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
-  if (confidentialSenders.size > 0 && (handoff || !confidentialSenders.has(target.id))) {
+  if (
+    confidentialSenders.size > 0 &&
+    (handoff || confidentialSenders.size > 1 || !confidentialSenders.has(target.id))
+  ) {
     return {
       ok: false as const,
       error:
@@ -603,7 +606,10 @@ export async function messageBot(
           ...requestContexts,
           ...txSourceContexts,
         ]);
-        if (txConfidentialSenders.size > 0 && (handoff || !txConfidentialSenders.has(target.id))) {
+        if (
+          txConfidentialSenders.size > 0 &&
+          (handoff || txConfidentialSenders.size > 1 || !txConfidentialSenders.has(target.id))
+        ) {
           return {
             ok: false as const,
             error:
@@ -1044,6 +1050,15 @@ export async function returnBotMessageOutcome(
     botMessageExpectsReply(context.intent, context.handoff),
   );
   if (!sources.length) return finish();
+  const confidentialSenders = confidentialPeerSenders(inbox);
+  if (
+    confidentialSenders.size > 1 ||
+    (confidentialSenders.size === 1 &&
+      sources.some((source) => !confidentialSenders.has(source.fromBotId)))
+  ) {
+    // Fail closed: never broadcast a combined outcome across distinct senders when confidential context is present.
+    return finish();
+  }
   const sent = await deps.prisma.message.findMany({
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },

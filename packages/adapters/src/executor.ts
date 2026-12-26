@@ -3424,17 +3424,70 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const discoveredPromise = lazyDiscovery ? Promise.resolve<ConnectorTool[]>([]) : discover();
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
+        const confidentialInboundMessageIds = messages
+          .filter(
+            (message) =>
+              message.id !== run.sourceMessageId &&
+              message.runId !== runId &&
+              Array.isArray(message.blocks) &&
+              (message.blocks as MessageBlock[]).some(
+                (block) => block.kind === "bot_message_received" && block.confidential === true,
+              ),
+          )
+          .map((message) => message.id);
+        const confidentialHistoryRunIds = new Set<string>();
+        for (const message of messages) {
+          if (
+            message.runId &&
+            message.runId !== runId &&
+            Array.isArray(message.blocks) &&
+            (message.blocks as MessageBlock[]).some(
+              (block) => block.kind === "bot_message_received" && block.confidential === true,
+            )
+          ) {
+            confidentialHistoryRunIds.add(message.runId);
+          }
+        }
+        if (
+          confidentialInboundMessageIds.length > 0 &&
+          typeof deps.prisma.run?.findMany === "function"
+        ) {
+          const wokenConfidentialRuns = await deps.prisma.run.findMany({
+            where: {
+              threadId: thread.id,
+              sourceMessageId: { in: confidentialInboundMessageIds },
+            },
+            select: { id: true },
+          });
+          for (const woken of wokenConfidentialRuns) {
+            if (woken.id !== runId) confidentialHistoryRunIds.add(woken.id);
+          }
+        }
         const pageHistoryIds = new Set<string>();
         const threadContext = threadContextForRun(
           run.trigger,
           {
             messages: [...messages].reverse().map<CompactedHistoryMessage>((message) => {
+              const omitConfidentialBotReply =
+                message.role === "bot" &&
+                Boolean(message.runId) &&
+                confidentialHistoryRunIds.has(message.runId!);
               const blocks = Array.isArray(message.blocks)
-                ? (message.blocks as MessageBlock[]).map((block) =>
-                    block.kind === "bot_message_received" || block.kind === "bot_message_sent"
-                      ? { ...block, text: redactSecrets(block.text, runSecrets) }
-                      : block,
-                  )
+                ? (message.blocks as MessageBlock[]).map((block) => {
+                    if (
+                      block.kind === "bot_message_received" ||
+                      block.kind === "bot_message_sent"
+                    ) {
+                      return { ...block, text: redactSecrets(block.text, runSecrets) };
+                    }
+                    if (omitConfidentialBotReply && block.kind === "text") {
+                      return {
+                        ...block,
+                        text: "[confidential peer turn reply omitted from later history]",
+                      };
+                    }
+                    return block;
+                  })
                 : message.blocks;
               const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
@@ -6080,8 +6133,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !connectorCall.route &&
             (name === "holding_add" ||
               name === "holding_update" ||
+              name === "holding_close" ||
               name === "scratchpad_add" ||
-              name === "scratchpad_update") &&
+              name === "scratchpad_update" ||
+              name === "scratchpad_complete") &&
             (await hasConfidentialPeerContext())
           ) {
             return {

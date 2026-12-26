@@ -258,7 +258,13 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
 
   let fromSeqExclusive = previousCursor ?? NOTHING_COMPACTED;
-  let batch: Array<{ seq: number; role: string; blocks: unknown }> = [];
+  let batch: Array<{
+    id?: string;
+    runId?: string | null;
+    seq: number;
+    role: string;
+    blocks: unknown;
+  }> = [];
   let bootstrappingLocalSummary = false;
   if (needsLocalBootstrap) {
     if (previousCursor < 0) {
@@ -269,7 +275,7 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
       where: { threadId, seq: { lte: previousCursor } },
       orderBy: { seq: "desc" },
       take: LEGACY_HISTORY_WINDOW_SIZE + 1,
-      select: { seq: true, role: true, blocks: true },
+      select: { id: true, runId: true, seq: true, role: true, blocks: true },
     });
     batch = bootstrapCandidates.reverse();
     if (batch.length > 0) {
@@ -298,7 +304,7 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
       where: { threadId, seq: { gt: range.fromSeqExclusive } },
       orderBy: { seq: "asc" },
       take: range.take,
-      select: { seq: true, role: true, blocks: true },
+      select: { id: true, runId: true, seq: true, role: true, blocks: true },
     });
     if (batch.some((message, index) => message.seq !== fromSeqExclusive + index + 1)) {
       logHistoryCompactPermanentFailure(threadId, "message_coverage_gap");
@@ -307,13 +313,40 @@ export async function compactHistory(deps: CompactHistoryDeps, threadId: string)
   }
   if (batch.length === 0) return;
 
+  const confidentialInboundIds: string[] = [];
+  const confidentialRunIds = new Set<string>();
+  for (const message of batch) {
+    const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
+    if (
+      blocks.some((block) => block.kind === "bot_message_received" && block.confidential === true)
+    ) {
+      if (message.id) confidentialInboundIds.push(message.id);
+      if (message.runId) confidentialRunIds.add(message.runId);
+    }
+  }
+  if (confidentialInboundIds.length > 0 && typeof deps.prisma.run?.findMany === "function") {
+    const wokenRuns = await deps.prisma.run.findMany({
+      where: { threadId, sourceMessageId: { in: confidentialInboundIds } },
+      select: { id: true },
+    });
+    for (const woken of wokenRuns) confidentialRunIds.add(woken.id);
+  }
+
   // Validate coverage on physical rows first. Only parent-visible turns consume transcript
   // space. A skipped row advances the cursor, but a message beyond the size limit must not.
   let lastSeq = batch[0]!.seq - 1;
   const parts: string[] = [];
   let length = 0;
   for (const message of batch) {
-    const blocks = message.blocks as MessageBlock[];
+    const rawBlocks = message.blocks as MessageBlock[];
+    const blocks =
+      message.role === "bot" && message.runId && confidentialRunIds.has(message.runId)
+        ? rawBlocks.map((block) =>
+            block.kind === "text"
+              ? { ...block, text: "[confidential peer turn reply omitted from history]" }
+              : block,
+          )
+        : rawBlocks;
     if (!blocks.some((block) => block.kind === "text" && block.subagentReply)) {
       const part = `${message.role}: ${blocksToAgentHistoryText(blocks)}`;
       length += (parts.length ? 2 : 0) + part.length;

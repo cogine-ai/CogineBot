@@ -29,6 +29,38 @@ function sql(mock: ReturnType<typeof db>["mock"], call = 0) {
   return mock.$queryRaw.mock.calls[call]![0] as Prisma.Sql;
 }
 describe("local history retrieval", () => {
+  it("omits confidential peer messages from extracted history text and search SQL", async () => {
+    expect(
+      historyMessageText([
+        { kind: "text", text: "visible line" },
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-a",
+          fromBotName: "Bot A",
+          text: "secret budget",
+          confidential: true,
+        },
+        {
+          kind: "bot_message_sent",
+          toBotId: "bot-b",
+          toBotName: "Bot B",
+          text: "secret follow-up",
+          confidential: true,
+        },
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-c",
+          fromBotName: "Bot C",
+          text: "normal peer update",
+        },
+      ]),
+    ).toBe("visible line\nnormal peer update");
+
+    const { mock, prisma } = db();
+    mock.$queryRaw.mockResolvedValue([]);
+    await searchHistory(prisma, scope, { query: "secret" });
+    expect(sql(mock).sql).toContain("@.confidential == true");
+  });
   it("retains an original before its linked outcomes when citations fill the card", () => {
     const reference = (messageId: string) => ({ threadId: "thread", messageId });
     const original = reference("original");

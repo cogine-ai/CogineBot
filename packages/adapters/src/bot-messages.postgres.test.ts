@@ -410,7 +410,7 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
     const botC = await db.prisma.bot.create({
       data: { spaceId: s.spaceId, userId: s.userId, name: "Bot C", color: "red" },
     });
-    await db.prisma.thread.create({
+    const threadC = await db.prisma.thread.create({
       data: { spaceId: s.spaceId, userId: s.userId, botId: botC.id },
     });
     const group = await db.prisma.chatGroup.create({
@@ -562,5 +562,88 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
         confidential: true,
       }),
     ]);
+
+    // Isolates confidential deliveries from distinct senders in absorbQueuedPeerDeliveries.
+    const taskC = await db.prisma.task.create({
+      data: {
+        spaceId: s.spaceId,
+        botId: botC.id,
+        threadId: threadC.id,
+        userId: s.userId,
+        status: "running",
+        prompt: "C",
+      },
+    });
+    const runC = await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        botId: botC.id,
+        threadId: threadC.id,
+        taskId: taskC.id,
+        userId: s.userId,
+        status: "running",
+        trigger: "user",
+        origin: "human",
+      },
+    });
+    const sendAtoB = await messageBot(
+      peerDeps,
+      runA,
+      { id: s.botId, name: "Bot A" },
+      { bot_id: botB.id, message: "Confidential from A", intent: "request", confidential: true },
+    );
+    const sendCtoB = await messageBot(
+      peerDeps,
+      runC,
+      { id: botC.id, name: "Bot C" },
+      { bot_id: botB.id, message: "Confidential from C", intent: "request", confidential: true },
+    );
+    expect(sendAtoB.ok).toBe(true);
+    expect(sendCtoB.ok).toBe(true);
+    const queuedOnB = await db.prisma.run.findMany({
+      where: { threadId: threadB.id, status: "queued", trigger: "bot_message" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    expect(queuedOnB.length).toBeGreaterThanOrEqual(2);
+    const firstConfidentialRun = queuedOnB[queuedOnB.length - 2]!;
+    const secondConfidentialRun = queuedOnB[queuedOnB.length - 1]!;
+    const { absorbQueuedPeerDeliveries } = await import("@rakazo/db");
+    const absorbResult = await db.prisma.$transaction((tx) =>
+      absorbQueuedPeerDeliveries(tx, firstConfidentialRun),
+    );
+    expect(absorbResult.absorbed).toBe(false);
+    const secondAfter = await db.prisma.run.findUniqueOrThrow({
+      where: { id: secondConfidentialRun.id },
+      select: { status: true },
+    });
+    expect(secondAfter.status).toBe("queued");
+
+    // Does not absorb a confidential delivery into a non-peer human run.
+    const humanTaskB = await db.prisma.task.create({
+      data: {
+        spaceId: s.spaceId,
+        botId: botB.id,
+        threadId: threadB.id,
+        userId: s.userId,
+        status: "running",
+        prompt: "Hi B",
+      },
+    });
+    const humanRunB = await db.prisma.run.create({
+      data: {
+        spaceId: s.spaceId,
+        botId: botB.id,
+        threadId: threadB.id,
+        taskId: humanTaskB.id,
+        userId: s.userId,
+        status: "running",
+        trigger: "user",
+        origin: "human",
+      },
+    });
+    const humanAbsorb = await db.prisma.$transaction((tx) =>
+      absorbQueuedPeerDeliveries(tx, humanRunB),
+    );
+    expect(humanAbsorb.absorbed).toBe(false);
   });
 });
