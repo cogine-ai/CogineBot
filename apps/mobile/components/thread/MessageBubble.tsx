@@ -733,11 +733,22 @@ function MessagePart({
     (block) => block.kind === "ask" && Boolean(block.actions?.length),
   );
   if (askBlock?.kind === "ask" && askBlock.actions?.length) {
+    const websiteAccessSpaceId =
+      bots.find((bot) => bot.id === cardBotId)?.spaceId ?? selectedSpaceId();
     return (
       <View style={{ gap: 8, width: "100%" }}>
         <ChoiceAskCard
           ask={askBlock}
           onManage={readOnly ? undefined : () => router.push("/approvals")}
+          onManageWebsiteAccess={
+            !readOnly && websiteAccessSpaceId
+              ? () =>
+                  router.push({
+                    pathname: "/space-settings",
+                    params: { spaceId: websiteAccessSpaceId },
+                  })
+              : undefined
+          }
           canAnswer={canAnswer}
           onAnswer={(answer) => onAnswer(message, answer)}
           actionProps={actionProps}

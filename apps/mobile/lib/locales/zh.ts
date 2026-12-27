@@ -2200,4 +2200,5 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Chat multimodal (/v1/chat/completions)": "对话多模态 (/v1/chat/completions)",
   "Selected image connection is unavailable.": "所选生图连接不可用。",
   "Could not save image model": "无法保存生图模型",
+  "Manage website access": "管理网站访问权限",
 };

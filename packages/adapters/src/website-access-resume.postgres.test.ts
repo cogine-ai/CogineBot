@@ -303,4 +303,41 @@ describePostgres("resumePendingWebsiteAccessApprovals (PostgreSQL)", () => {
       }),
     ).toEqual([]);
   });
+
+  it("paginates past older ineligible waiting_input runs so newer eligible website approvals still resume", async () => {
+    const t = await setup();
+
+    // Seed 3 older ineligible web_fetch runs + 1 newer eligible run, and scan with pageSize = 2.
+    await t.seedWaitingWebFetch({
+      trigger: "webhook",
+      url: "https://hook-1.example.net/a",
+      site: "example.net",
+    });
+    await t.seedWaitingWebFetch({
+      trigger: "webhook",
+      url: "https://hook-2.example.net/b",
+      site: "example.net",
+    });
+    await t.seedWaitingWebFetch({
+      trigger: "user",
+      approvalReason: "cross_chat_history",
+      url: "https://docs.example.org/c",
+      site: "example.org",
+    });
+    const newerEligible = await t.seedWaitingWebFetch({
+      trigger: "routine",
+      url: "https://hn.algolia.com/api/v1/newer",
+      site: "algolia.com",
+    });
+
+    const resumed = await resumePendingWebsiteAccessApprovals(t.deps, {
+      spaceId: t.spaceId,
+      userId: t.userId,
+      revision: 2,
+      pageSize: 2,
+    });
+    expect(resumed).toEqual([newerEligible.run.id]);
+    const row = await prisma.run.findUniqueOrThrow({ where: { id: newerEligible.run.id } });
+    expect(row.status).toBe("queued");
+  });
 });

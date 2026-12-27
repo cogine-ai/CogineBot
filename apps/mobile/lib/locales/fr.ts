@@ -2314,4 +2314,5 @@ export const FR_MESSAGES: Record<string, string> = {
   "This week": "Cette semaine",
   "This month": "Ce mois-ci",
   "Choose photo": "Choisir une photo",
+  "Manage website access": "Gérer l’accès aux sites web",
 };

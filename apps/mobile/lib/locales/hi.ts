@@ -2224,4 +2224,5 @@ export const HI_MESSAGES: Record<string, string> = {
   "This week": "इस सप्ताह",
   "This month": "इस महीने",
   "Choose photo": "फ़ोटो चुनें",
+  "Manage website access": "वेबसाइट एक्सेस प्रबंधित करें",
 };
