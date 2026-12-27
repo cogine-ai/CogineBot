@@ -84,6 +84,21 @@ it.each([true, false])(
   },
 );
 
+it("uses a temporary JSON file on iOS and only the chosen directory on Android", async () => {
+  const content = JSON.stringify({ version: 1, bot: { name: "研究" } });
+  const name = "research-export.json";
+  await shareDocument(name, content, "application/json", current);
+  expect(io.share).toHaveBeenCalledExactlyOnceWith(name, { mimeType: "application/json" });
+  expect(io.removeFolder).toHaveBeenCalledOnce();
+  io.platform.OS = "android";
+  const createFile = vi.fn(() => ({ write: io.write, delete: io.removeFile }));
+  io.pick.mockResolvedValue({ createFile });
+  await shareDocument(name, content, "application/json", current);
+  expect(createFile).toHaveBeenCalledExactlyOnceWith(name, "application/json");
+  expect(io.write).toHaveBeenNthCalledWith(2, content);
+  expect(io.share).toHaveBeenCalledOnce();
+});
+
 it("keeps the PDF private until sharing and protects it from overlapping Markdown exports", async () => {
   const pdf = new TextEncoder().encode("%PDF-1.7");
   io.share.mockImplementationOnce(async () => {

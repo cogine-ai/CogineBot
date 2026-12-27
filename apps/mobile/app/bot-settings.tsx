@@ -12,6 +12,7 @@ import {
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
   BOT_TITLE_MAX_LENGTH,
+  BotSettingsExportSchema,
   isBotInstructionsConflict,
   isReadAloudConflict,
   normalizeCreateBotProfile,
@@ -56,9 +57,11 @@ import { TeamAccessSection } from "../components/space-members";
 import { TeamMemorySection } from "../components/team-memory";
 import type { MobileBot, MobileMe, MobileModel, MobileModelCredential } from "../lib/api";
 import { rpc } from "../lib/api";
+import { artifactShareFileName } from "../lib/artifact-file";
 import { deviceVoices, setVoiceForBot, voiceForBot, voiceLabel } from "../lib/bot-voices";
 import { COMPUTER_LIFECYCLE_TIMEOUT_MS } from "../lib/computer";
 import { loadDeviceVoiceEnabled } from "../lib/device-voice";
+import { shareDocument } from "../lib/document-export";
 import { useI18n } from "../lib/i18n";
 import { mobileScopeKey, subscribeMobileScope } from "../lib/mobile-scope";
 import { thinkingLevelLabel } from "../lib/model-catalog";
@@ -127,6 +130,8 @@ function BotSettings({
   const [photoError, setPhotoError] = useState(false);
   const choosingPhoto = useRef(false);
   const saving = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  const exportRequest = useRef<symbol | null>(null);
   const [computerMode, setComputerMode] = useState<ComputerMode>("team");
   const [packageOpen, setPackageOpen] = useState(false);
   const [modelKey, setModelKey] = useState("");
@@ -456,11 +461,59 @@ function BotSettings({
     }
   }
 
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        exportRequest.current = null;
+        setExporting(false);
+      },
+      [],
+    ),
+  );
+
+  async function exportSettings() {
+    if (
+      !bot?.spaceId ||
+      bot.id !== botId ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      exportRequest.current ||
+      !settingsCurrent()
+    )
+      return;
+    const request = Symbol();
+    const current = () => exportRequest.current === request && settingsCurrent();
+    exportRequest.current = request;
+    setExporting(true);
+    try {
+      const result = await settingsRpc<unknown>("export/botSettings", { botId });
+      if (!current()) return;
+      const saved = BotSettingsExportSchema.parse(result);
+      const name = saved.bot.name.trim().toLowerCase().replace(/\s+/g, "-");
+      const mimeType = "application/json";
+      await shareDocument(
+        artifactShareFileName(`${name}-export`, mimeType),
+        JSON.stringify(saved, null, 2),
+        mimeType,
+        current,
+      );
+    } catch {
+      if (current()) Alert.alert(t("Could not export settings"));
+    } finally {
+      if (exportRequest.current === request) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
+    }
+  }
+
   async function save(confirmed = false) {
     if (
       !botId ||
       !bot ||
       bot.id !== botId ||
+      exportRequest.current ||
       pending ||
       choosingPhoto.current ||
       saving.current ||
@@ -765,7 +818,8 @@ function BotSettings({
   );
 
   const avatarChanged = !!bot && color !== bot.color;
-  const saveDisabled = !name.trim() || pending || pickingPhoto || !bot;
+  const saveDisabled = !name.trim() || pending || pickingPhoto || exporting || !bot;
+  const exportLabel = exporting ? t("Exporting…") : t("Export saved settings");
   const saveLabel = pending
     ? t("Saving…")
     : instructionsConflict
@@ -1047,13 +1101,7 @@ function BotSettings({
                     router.push({ pathname: "/bot-tools", params: { spaceId: bot.spaceId, botId } })
                   }
                 />
-                <View
-                  style={{
-                    height: StyleSheet.hairlineWidth,
-                    backgroundColor: native.separator,
-                    marginStart: 16,
-                  }}
-                />
+                <View style={styles.advancedDivider} />
                 <SettingsRow
                   accessibilityRole="button"
                   title={t("Credentials")}
@@ -1065,6 +1113,21 @@ function BotSettings({
                       params: { spaceId: bot.spaceId, botId },
                     })
                   }
+                />
+                <View style={styles.advancedDivider} />
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={exportLabel}
+                  accessibilityLabel={exportLabel}
+                  disabled={pending || pickingPhoto || exporting}
+                  trailing={
+                    <NativeSymbol
+                      ios="square.and.arrow.up"
+                      android="download-outline"
+                      color={native.secondaryLabel}
+                    />
+                  }
+                  onPress={() => void exportSettings()}
                 />
               </View>
             ) : null}
@@ -1147,6 +1210,11 @@ function catalogLabel(
 
 const styles = StyleSheet.create({
   advancedCard: { marginTop: 8, borderRadius: 14, overflow: "hidden" },
+  advancedDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: native.separator,
+    marginStart: 16,
+  },
   row: {
     minHeight: 44,
     flexDirection: "row",
