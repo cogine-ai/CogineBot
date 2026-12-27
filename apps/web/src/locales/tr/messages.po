@@ -853,6 +853,14 @@ msgstr ""
 msgid "Approval boundaries"
 msgstr "Onay sınırları"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Önemli arka plan işlemlerini onayla"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Bu arka plan işlemi için onayınız gerekiyor."
+
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
 msgstr "Onayla"

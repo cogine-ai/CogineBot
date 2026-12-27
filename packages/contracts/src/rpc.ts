@@ -1691,7 +1691,14 @@ export const appContract = {
   },
   autoReview: {
     get: oc.output(ActionAutoReviewSettingsSchema),
-    set: oc.input(z.object({ enabled: z.boolean() })).output(ActionAutoReviewSettingsSchema),
+    set: oc
+      .input(
+        z.union([
+          z.strictObject({ enabled: z.boolean() }),
+          z.strictObject({ confirmBackgroundActions: z.boolean() }),
+        ]),
+      )
+      .output(ActionAutoReviewSettingsSchema),
     getModel: oc.output(ApprovalModelSettingsSchema),
     modelOptions: oc.output(z.array(ApprovalModelOptionSchema)),
     setModel: oc.input(ApprovalModelSaveInputSchema).output(ApprovalModelSettingsSchema),

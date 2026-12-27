@@ -66,14 +66,21 @@ async function loadAutoReviewSettings(
   actor: Actor,
   codexCatalog: CodexLiveCatalog,
 ) {
-  const [preference, approval] = await Promise.all([
+  const [preference, member, approval] = await Promise.all([
     deps.prisma.actionAutoReviewPreference.findUnique({
       where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
       select: { enabled: true },
     }),
+    deps.prisma.spaceMember.findUnique({
+      where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
+      select: { confirmBackgroundActions: true },
+    }),
     effectiveApprovalModels(deps, actor, codexCatalog),
   ]);
-  const enabled = preference?.enabled ?? deploymentAutoReviewDefault(process.env);
+  const flags = {
+    enabled: preference?.enabled ?? deploymentAutoReviewDefault(process.env),
+    ...(member?.confirmBackgroundActions && { confirmBackgroundActions: true }),
+  };
   const boundCheckerAvailable = async (model: ApprovalModelChoice) => {
     const credential = await findBoundModelCredential(deps.prisma, actor, model);
     if (!credential) return false;
@@ -105,7 +112,7 @@ async function loadAutoReviewSettings(
     }
   };
   if (approval.model) {
-    if (await boundCheckerAvailable(approval.model)) return { enabled, checkerAvailable: true };
+    if (await boundCheckerAvailable(approval.model)) return { ...flags, checkerAvailable: true };
   } else if (!approval.missing.some(({ position }) => position === 0)) {
     const environmentAvailable = isAutoReviewCheckerConfigured({
       env: process.env,
@@ -123,12 +130,12 @@ async function loadAutoReviewSettings(
           select: { id: true },
         })
       : null;
-    if (environmentAvailable || credential) return { enabled, checkerAvailable: true };
+    if (environmentAvailable || credential) return { ...flags, checkerAvailable: true };
   }
   for (const backup of approval.backups ?? []) {
-    if (await boundCheckerAvailable(backup)) return { enabled, checkerAvailable: true };
+    if (await boundCheckerAvailable(backup)) return { ...flags, checkerAvailable: true };
   }
-  return { enabled, checkerAvailable: false };
+  return { ...flags, checkerAvailable: false };
 }
 
 export function createApprovalRoutes({
@@ -533,10 +540,20 @@ export function createApprovalRoutes({
       ),
       set: authed.autoReview.set.handler(async ({ context, input }) => {
         const { actor } = context;
-        const { enabled } = input;
         const scope = { spaceId: actor.spaceId, userId: actor.userId };
         const saved = await deps.prisma.$transaction(async (tx) => {
           await lockSpaceModelSelection(tx, scope, "write");
+          // Saving the background policy alone must not pin the inherited reviewer setting.
+          if ("confirmBackgroundActions" in input) {
+            const { confirmBackgroundActions } = input;
+            const [changed] = await tx.spaceMember.updateManyAndReturn({
+              where: { ...scope, confirmBackgroundActions: { not: confirmBackgroundActions } },
+              data: { confirmBackgroundActions, approvalModelRevision: { increment: 1 } },
+              select: { id: true, confirmBackgroundActions: true },
+            });
+            return changed;
+          }
+          const { enabled } = input;
           const select = { id: true, enabled: true } as const;
           // An explicit first save pins the preference, including the inherited value.
           const [created] = await tx.actionAutoReviewPreference.createManyAndReturn({

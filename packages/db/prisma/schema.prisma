@@ -321,6 +321,7 @@ model SpaceMember {
   approvalModelThinkingLevel String?
   approvalModelBackups Json @default("[]")
   approvalModelRevision Int              @default(0)
+  confirmBackgroundActions Boolean        @default(false)
   approvalModelOverride Boolean?
   approvalModelScopeHistory Json @default("[]")
   imageModelProvider String?

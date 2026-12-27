@@ -1078,6 +1078,9 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "O Android bloqueou as notificações.",
   Answer: "Resposta",
   Answered: "Respondido",
+  "This background action needs your confirmation.":
+    "Esta ação em segundo plano precisa da sua confirmação.",
+  "Confirm important background actions": "Confirmar ações importantes em segundo plano",
   Approve: "Aprovar",
   "Approve this server to let your agent use its tools.":
     "Aprove este servidor para permitir que seu agente use as ferramentas.",

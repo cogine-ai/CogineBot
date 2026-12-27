@@ -853,6 +853,14 @@ msgstr ""
 msgid "Approval boundaries"
 msgstr "Limites de aprovação"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirmar ações importantes em segundo plano"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Esta ação em segundo plano precisa da sua confirmação."
+
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
 msgstr "Aprovar"

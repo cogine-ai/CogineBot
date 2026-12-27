@@ -1121,6 +1121,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android заблокировал уведомления.",
   Answer: "Ответ",
   Answered: "Отвечено",
+  "This background action needs your confirmation.": "Подтвердите это фоновое действие.",
+  "Confirm important background actions": "Подтверждать важные фоновые действия",
   Approve: "Одобрить",
   "Approve this server to let your agent use its tools.":
     "Одобрите сервер, чтобы агент мог использовать его инструменты.",

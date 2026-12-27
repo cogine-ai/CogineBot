@@ -853,6 +853,14 @@ msgstr ""
 msgid "Approval boundaries"
 msgstr "अनुमोदन सीमाएं"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "बैकग्राउंड की ज़रूरी कार्रवाइयों की पुष्टि करें"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "बैकग्राउंड में इस कार्रवाई के लिए आपकी पुष्टि ज़रूरी है।"
+
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
 msgstr "अनुमोदित करें"

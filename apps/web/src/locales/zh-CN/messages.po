@@ -909,6 +909,14 @@ msgstr "应用配置已变更"
 msgid "Approval boundaries"
 msgstr "审批边界"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "后台重要操作需确认"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "这项后台操作需要你确认。"
+
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
 msgstr "批准"

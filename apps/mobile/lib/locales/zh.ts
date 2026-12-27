@@ -1071,6 +1071,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android 已阻止通知。",
   Answer: "回答",
   Answered: "已回答",
+  "This background action needs your confirmation.": "这项后台操作需要你确认。",
+  "Confirm important background actions": "后台重要操作需确认",
   Approve: "批准",
   "Approve this server to let your agent use its tools.":
     "批准此服务器后，Agent 才能使用它的工具。",

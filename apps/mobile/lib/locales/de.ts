@@ -1119,6 +1119,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Always allowed": "Immer erlaubt",
   Answer: "Antwort",
   Answered: "Beantwortet",
+  "This background action needs your confirmation.":
+    "Diese Hintergrundaktion erfordert deine Bestätigung.",
+  "Confirm important background actions": "Wichtige Hintergrundaktionen bestätigen",
   Approve: "Genehmigen",
   "Approve this server to let your agent use its tools.":
     "Genehmige diesen Server, damit dein Agent seine Tools nutzen kann.",

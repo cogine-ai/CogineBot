@@ -909,6 +909,14 @@ msgstr "Application settings changed"
 msgid "Approval boundaries"
 msgstr "Approval boundaries"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirm important background actions"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "This background action needs your confirmation."
+
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
 msgstr "Approve"
