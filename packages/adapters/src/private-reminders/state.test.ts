@@ -53,6 +53,15 @@ describe("private reminder checks", () => {
       { kind: "calendar", before: now + 2 * hour, after: now + 4 * hour },
     ]);
   });
+  it("renders a single pending item inline and groups a batch under one heading", () => {
+    const item = { kind: "commitment", title: "Cover" } as const;
+    expect(privateReminderText([item], "en", "UTC")).toBe("Pending for a day · Cover");
+    const facts = [item, { ...item, title: "Proof\n*copy*" }];
+    expect(privateReminderText(facts, "en", "UTC")).toBe(
+      "**Pending for a day · 2**\n\n- Cover\n- Proof \\*copy\\*",
+    );
+    expect(privateReminderText(facts, "zh-CN", "UTC")).toContain("**一天没进展的待办 · 2**");
+  });
   it("only reports new facts, without forwarding external text or repeating a calendar snapshot", () => {
     const agenda = [{ key: "event", start: now + hour }];
     const first = reminderFacts({}, now, { calendar: agenda, mail: [], commitments: [] });

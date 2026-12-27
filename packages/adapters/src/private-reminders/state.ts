@@ -83,14 +83,14 @@ export function reminderFacts(previous: unknown, now: number, input: ReminderInp
 }
 
 const labels: Record<string, [string, string, string]> = {
-  zh: ["这项约定已有一天没有进展", "收件箱里有标为紧急的未读邮件", "日程时间有变"],
+  zh: ["一天没进展的待办", "收件箱里有标为紧急的未读邮件", "日程时间有变"],
   en: ["Pending for a day", "Unread mail marked urgent", "Event rescheduled"],
   de: ["Seit einem Tag offen", "Ungelesene dringende E-Mail", "Termin verschoben"],
-  es: ["Pendiente desde hace un día", "Correo urgente sin leer", "Evento reprogramado"],
+  es: ["Sin avances desde hace un día", "Correo urgente sin leer", "Evento reprogramado"],
   fr: ["En attente depuis un jour", "E-mail urgent non lu", "Événement reprogrammé"],
   hi: ["एक दिन से लंबित", "बिना पढ़ा ज़रूरी ईमेल", "कार्यक्रम का समय बदला"],
   ko: ["하루 동안 대기 중인 항목", "읽지 않은 긴급 메일", "일정 변경"],
-  pt: ["Pendente há um dia", "E-mail urgente não lido", "Evento reagendado"],
+  pt: ["Sem progresso há um dia", "E-mail urgente não lido", "Evento reagendado"],
   ru: ["Без изменений уже сутки", "Непрочитанное срочное письмо", "Встреча перенесена"],
   tr: ["Bir gündür bekliyor", "Okunmamış acil e-posta", "Etkinlik saati değişti"],
 };
@@ -108,6 +108,7 @@ export function privateReminderText(facts: Fact[], locale: string, timeZone: str
     hourCycle: "h23",
   });
   const lines: string[] = [];
+  const titles: string[] = [];
   for (const fact of facts) {
     if (fact.kind === "commitment") {
       const title = fact.title
@@ -115,11 +116,14 @@ export function privateReminderText(facts: Fact[], locale: string, timeZone: str
         .trim()
         .slice(0, 100)
         .replace(/[\\`*_{}[\]()<>~|!#]/g, "\\$&");
-      lines.push(`${holding} · ${title}`);
+      titles.push(title);
     }
     if (fact.kind === "calendar")
       lines.push(`${calendar} · ${time.format(fact.before)} → ${time.format(fact.after)}`);
   }
+  if (titles.length === 1) lines.unshift(`${holding} · ${titles[0]}`);
+  if (titles.length > 1)
+    lines.unshift(`**${holding} · ${titles.length}**\n\n- ${titles.join("\n- ")}`);
   const count = facts.filter((f) => f.kind === "mail").length;
   if (count) lines.push(`${mail} · ${count}`);
   return lines.join("\n\n");
