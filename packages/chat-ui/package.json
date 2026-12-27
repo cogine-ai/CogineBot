@@ -18,6 +18,7 @@
     "./bot-settings": "./src/bot-settings.ts",
     "./computer-storage": "./src/computer-storage.ts",
     "./read-aloud": "./src/read-aloud.ts",
+    "./reply-chain": "./src/reply-chain.ts",
     "./history-sources": "./src/history-sources.ts",
     "./image-edits": "./src/image-edits.ts",
     "./delegated-approvals": "./src/delegated-approvals.ts"

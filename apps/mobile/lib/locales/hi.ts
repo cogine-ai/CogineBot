@@ -1,4 +1,6 @@
 export const HI_MESSAGES: Record<string, string> = {
+  "View replies": "जवाब देखें",
+  Replies: "जवाब",
   Annotate: "टिप्पणी करें",
   "Remove annotation": "टिप्पणी हटाएँ",
   "Add a comment": "टिप्पणी लिखें",

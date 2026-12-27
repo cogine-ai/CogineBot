@@ -64,6 +64,7 @@ export type MessageRowActions = {
   previewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   previewImage: (target: ImageArtifactPreviewTarget) => void;
   jump: (messageId: string) => void;
+  openChain?: (messageId: string) => void;
   dismissChoice: (messageId: string, question: string) => void;
   layout: (messageId: string, y: number, index: number) => void;
 };
@@ -548,6 +549,9 @@ export const MessageRow = memo(function MessageRow({
               author={replyAuthor}
               fallbackText={replyFallbackText}
               onJump={actions.jump}
+              onOpenReplyChain={
+                !readOnly && actions.openChain ? () => actions.openChain?.(message.id) : undefined
+              }
             />
           )}
           <MessageContextMenu

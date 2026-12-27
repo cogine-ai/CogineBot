@@ -95,6 +95,8 @@ export const Transcript = memo(function Transcript({
   onQuote,
   onReact,
   onJumpToMessage,
+  onOpenReplyChain,
+  initialScrollTop,
   onOpenPeerMessages,
   subagentDetails,
   selectedPeerReceiptId,
@@ -163,6 +165,8 @@ export const Transcript = memo(function Transcript({
   onQuote: (message: ThreadMessage, quote: string) => void;
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
+  onOpenReplyChain?: (messageId: string) => void;
+  initialScrollTop?: number;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
   subagentDetails?: SubagentDetails;
   selectedPeerReceiptId?: string;
@@ -186,7 +190,15 @@ export const Transcript = memo(function Transcript({
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
   const singleBotId = singleBot?.id;
   const [atEnd, setAtEnd] = useState(true);
-  const following = useRef(true);
+  const following = useRef(initialScrollTop == null);
+  const restoreTop = useRef(initialScrollTop);
+  useLayoutEffect(() => {
+    if (restoreTop.current != null && scrollRef.current) {
+      scrollRef.current.scrollTop = restoreTop.current;
+      following.current = transcriptIsNearEnd(scrollRef.current);
+      restoreTop.current = undefined;
+    }
+  }, [scrollRef]);
   const autoScrolling = useRef(false);
   const lastScrollTop = useRef<number | null>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -753,6 +765,7 @@ export const Transcript = memo(function Transcript({
                             : undefined
                         }
                         onJumpToMessage={onJumpToMessage}
+                        onOpenReplyChain={onOpenReplyChain}
                         onRefresh={onRefresh}
                         onImageEditSent={onImageEditSent}
                         onBotChanged={onBotChanged}

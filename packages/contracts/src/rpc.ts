@@ -843,6 +843,14 @@ export const appContract = {
         }),
       )
       .output(ThreadMessagePageSchema),
+    replyChain: oc
+      .input(
+        threadTarget.safeExtend({
+          messageId: Id,
+          before: z.number().int().nonnegative().max(2147483647).optional(),
+        }),
+      )
+      .output(ThreadMessagePageSchema),
     groupPeerReplies: oc
       .input(
         z.object({

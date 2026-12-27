@@ -402,6 +402,7 @@ export const MessageView = memo(function MessageView({
   mentionTargets,
   replyParent,
   onJumpToMessage,
+  onOpenReplyChain,
   onRefresh,
   onImageEditSent,
   onBotChanged,
@@ -450,6 +451,7 @@ export const MessageView = memo(function MessageView({
   mentionTargets: readonly ComposerMention[];
   replyParent?: ThreadMessage;
   onJumpToMessage?: (messageId: string) => void;
+  onOpenReplyChain?: (messageId: string) => void;
   onRefresh: () => Promise<void>;
   onImageEditSent?: (seq: number) => void;
   onBotChanged: () => Promise<void>;
@@ -566,6 +568,7 @@ export const MessageView = memo(function MessageView({
             t`Bot`)
       }
       onJump={readOnly ? undefined : onJumpToMessage}
+      onOpenReplyChain={readOnly ? undefined : onOpenReplyChain}
       className={alignedBot ? "" : undefined}
     />
   );

@@ -1,4 +1,6 @@
 export const KO_MESSAGES: Record<string, string> = {
+  "View replies": "답글 보기",
+  Replies: "답글",
   Annotate: "주석 달기",
   "Remove annotation": "주석 삭제",
   "Add a comment": "의견 추가",

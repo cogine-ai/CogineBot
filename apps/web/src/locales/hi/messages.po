@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "जवाब"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "जवाब देखें"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "टिप्पणी करें"
