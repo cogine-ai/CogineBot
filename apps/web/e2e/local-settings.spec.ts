@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { captureScreenshot } from "./helpers";
+import { captureScreenshot, searchProviderCatalog } from "./helpers";
 
 test("local settings open and save integrations without an app session", async ({
   page,
@@ -70,7 +70,8 @@ test("local settings open and save integrations without an app session", async (
   await expect(page.getByLabel("API key", { exact: true })).toHaveValue("");
   await captureScreenshot(page, testInfo, "local-server-integrations-logged-out");
   await page.getByRole("button", { name: "Models", exact: true }).click();
-  await expect(page.getByText("Models for the server owner’s default space.")).toBeVisible();
+  await searchProviderCatalog(page, "openai-compatible");
+  await page.getByTestId("model-provider-openai-compatible").click();
   await expect(page.getByLabel("OpenAI-compatible server URL")).toBeVisible();
   await captureScreenshot(page, testInfo, "local-server-models-logged-out");
 });
