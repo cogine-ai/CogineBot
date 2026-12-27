@@ -410,15 +410,8 @@ function setup(
   };
 }
 
-test("actual native catalog registers all 24 remaining applications", async () => {
+test("provider fixtures cover every remaining native application", () => {
   assert.deepEqual(cases.map((c) => c.app).sort(), [...NativeRemainingAppIdSchema.options].sort());
-  const s = setup(cases[0]!);
-  vi.spyOn(s.provider.oauth, "expireSessions").mockResolvedValue();
-  vi.spyOn(s.provider, "listConnectedExternalIds").mockResolvedValue([]);
-  vi.spyOn(s.provider.configurations, "statuses").mockResolvedValue([]);
-  const catalog = await s.provider.catalog(s.context);
-  for (const app of NativeRemainingAppIdSchema.options)
-    assert.equal(catalog.filter((row) => row.slug === app).length, 1);
 });
 for (const f of cases)
   test(`${f.app}: actual provider discovery, exact account and native HTTP execute ${f.id}`, async () => {

@@ -15,7 +15,6 @@ import NewBot from "../app/new";
 import type { ThreadComposerHandle } from "../components/thread-composer";
 import { ThreadComposer } from "../components/thread-composer";
 import { insertMobileBotExample, readMobileBotExample } from "./bot-template-examples";
-import { allowFocusPrompt, scheduleFocusPrompt } from "./focus-prompt";
 
 const testFileUrl = import.meta.url;
 
@@ -240,7 +239,6 @@ vi.mock("@expo/ui/community/menu", () => ({
     ),
 }));
 
-vi.mock("./focus-prompt", () => ({ allowFocusPrompt: vi.fn(), scheduleFocusPrompt: vi.fn() }));
 vi.mock("../components/sheet-header", () => ({
   trailingHeaderOptions: () => ({}),
   cancelHeaderOptions: (_label: string, close: () => void) => {
@@ -876,7 +874,7 @@ describe("native profile fields", () => {
   );
 
   it.each(["template", "blank"] as const)(
-    "creates the %s preview without scheduling the legacy focus flow",
+    "opens the new thread after creating a %s preview",
     async (mode) => {
       await act(async () => root.render(<NewBot />));
       const template = BOT_TEMPLATES[0]!;
@@ -889,8 +887,6 @@ describe("native profile fields", () => {
         params: { botId: "created-fixture", name },
       });
       expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me", "bots/create"]);
-      expect(allowFocusPrompt).not.toHaveBeenCalled();
-      expect(scheduleFocusPrompt).not.toHaveBeenCalled();
     },
   );
 

@@ -124,7 +124,6 @@ describe("production mobile OTA workflow", () => {
     expect(workflow).toMatch(
       /queue: \$\{\{ github\.ref == 'refs\/heads\/main' && 'max' \|\| 'single' \}\}\n {2}cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/,
     );
-    expect(workflow).toMatch(/cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/);
     expect(mobileJob).toContain(
       "group: mobile-production-update\n      queue: max\n      cancel-in-progress: false",
     );

@@ -878,7 +878,6 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
         deferredToolNames: new Set(["mcp__srv__delete_item"]),
       },
     );
-    expect(prompt).toBeDefined();
     expect(prompt).toContain(
       `${USE_TOOL}: ${JSON.stringify({ name: "mcp__srv__delete_item", arguments: { id: "42" } })}`,
     );

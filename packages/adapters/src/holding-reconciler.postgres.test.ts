@@ -265,7 +265,6 @@ describePostgres(
             toBotId: recipient.id,
           },
         );
-        expect("item" in closed).toBe(true);
         if (!("item" in closed) || !closed.handedOffHoldingId) throw new Error("expected handoff");
         const newHoldingId = closed.handedOffHoldingId;
 

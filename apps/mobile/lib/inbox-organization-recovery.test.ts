@@ -65,13 +65,11 @@ it("opens the editable new-Bot route instead of creating from the inbox action",
   const start = source.indexOf("  const runCreateAction = useCallback(");
   const end = source.indexOf("  useLayoutEffect", start);
   const router = { push: vi.fn() };
-  const createQuickBot = vi.fn();
   const state = { busy: false, recoveryId: null };
   const organizationBusy = { current: false };
   const scope = {
     useCallback: (fn: unknown) => fn,
     router,
-    createQuickBot,
     spaceActionRef: { current: state },
     organizationBusyRef: organizationBusy,
   };
@@ -83,7 +81,6 @@ it("opens the editable new-Bot route instead of creating from the inbox action",
   )(...Object.values(scope));
   run("bot");
   expect(router.push).toHaveBeenCalledExactlyOnceWith("/new");
-  expect(createQuickBot).not.toHaveBeenCalled();
   organizationBusy.current = true;
   run("bot");
   expect(router.push).toHaveBeenCalledOnce();

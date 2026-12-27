@@ -227,7 +227,7 @@ it("starts creation with all members and locks names and choices while creating"
     method === "bots/list" ? bots : pending.promise,
   );
   await render(<NewGroup />);
-  expect(field("Filter bots")).toBeDefined();
+  field("Filter bots");
   await fill("Name this group", "Team");
   await choose("Researcher");
   await choose("Writer");
@@ -534,7 +534,7 @@ it("waits for a pending Space selection to settle before loading either group ed
     fake.selecting = false;
     for (const listener of fake.listeners) listener();
   });
-  expect(field("Researcher")).toBeDefined();
+  field("Researcher");
   await act(async () => root.render(<div />));
   fake.rpc.mockClear();
   fake.selecting = true;

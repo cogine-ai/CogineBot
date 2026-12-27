@@ -139,7 +139,6 @@ describe("deriveMessageQuote", () => {
     const parent = Array.from({ length: 1200 }, () => "a").join("\n\n\n");
     const hint = Array.from({ length: 1200 }, () => "a").join(" ");
     const quote = deriveMessageQuote(textBlock(parent), hint, "markdown");
-    expect(quote).toBeDefined();
     expect(quote?.length).toBe(REPLY_QUOTE_MAX_LENGTH);
   });
 

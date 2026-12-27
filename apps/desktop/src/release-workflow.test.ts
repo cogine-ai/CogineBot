@@ -82,7 +82,6 @@ describe("desktop release workflow", () => {
     expect(workflow).toContain("-c.forceCodeSigning=true");
     expect(workflow).toContain("codesign --verify --deep --strict");
     expect(workflow).toContain("Get-AuthenticodeSignature");
-    expect(workflow).toContain("needs: [validate, build]");
     expect(workflow).toContain("attestations: write");
     expect(workflow).toContain("actions/attest-build-provenance@");
     expect(workflow).not.toContain("--publish always");

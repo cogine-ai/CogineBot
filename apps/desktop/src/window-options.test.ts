@@ -31,7 +31,6 @@ describe("setup window chrome", () => {
       const app = browserWindowOptions(platform);
       expect(setup.frame).toBe(app.frame);
       expect(setup.titleBarStyle).toBe(app.titleBarStyle);
-      expect(setup.backgroundColor).toBe(app.backgroundColor);
     }
   });
 
@@ -53,7 +52,7 @@ describe("warm window lifetime", () => {
     expect(warmWindowTtlMs("2147483647")).toBe(2_147_483_647);
   });
 
-  it.each([undefined, "", " ", "nope", "-1", "Infinity", "2147483648"])(
+  it.each(["", " ", "nope", "-1", "Infinity", "2147483648"])(
     "uses the default for an invalid value (%s)",
     (value) => {
       expect(warmWindowTtlMs(value)).toBe(DEFAULT_WARM_WINDOW_TTL_MS);

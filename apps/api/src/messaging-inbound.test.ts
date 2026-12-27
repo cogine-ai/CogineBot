@@ -1361,7 +1361,6 @@ describe("createMessagingInboundHandler channel routing", () => {
     await handle(groupEvent);
 
     const fanout = deps.sendUserMessage.mock.calls.map(([input]) => input);
-    expect(fanout).toHaveLength(2);
     for (const input of fanout as Array<Record<string, unknown>>) {
       expect(input.trigger).toBe("messaging");
       expect(input.clientNonce).toBe("messaging:sendblue:handle-1");

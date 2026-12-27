@@ -285,7 +285,6 @@ describe("native access recovery", () => {
     await render();
     expect(container.textContent).not.toContain("Start 7-day");
     expect(container.textContent).not.toContain("Subscribe");
-    expect(button("Retry")).not.toBeNull();
     expect(container.textContent).not.toContain("$12");
     await act(async () => button("Retry").click());
     expect(state.rpc.mock.calls.some(([procedure]) => procedure === "billing/checkout")).toBe(

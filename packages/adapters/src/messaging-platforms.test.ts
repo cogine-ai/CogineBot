@@ -313,7 +313,6 @@ describe("isMessagingEnabled", () => {
   });
 
   it("is disabled under vitest even with platforms configured", () => {
-    expect(process.env.VITEST).toBeTruthy();
     expect(isMessagingEnabled(messagingPlatformsFromEnv(fullEnv))).toBe(false);
   });
 

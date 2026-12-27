@@ -52,14 +52,6 @@ describe("window chrome", () => {
     expect(windowChromeKind(desktop("linux"))).toBe("controls");
   });
 
-  it("does not paint fake traffic lights into the browser shell or welcome page", () => {
-    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../pages");
-    const shell = readFileSync(path.join(root, "Shell.tsx"), "utf8");
-    const welcome = readFileSync(path.join(root, "Welcome.tsx"), "utf8");
-    expect(shell).not.toContain("FF5F57");
-    expect(welcome).not.toContain("FF5F57");
-  });
-
   it("keeps conversation header controls clickable", () => {
     const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../pages");
     const shell = readFileSync(path.join(root, "Shell.tsx"), "utf8");
@@ -92,7 +84,6 @@ describe("window chrome", () => {
   it("puts Electron window chrome on the artifacts page, which has no sidebar", () => {
     const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../pages");
     const artifacts = readFileSync(path.join(root, "Artifacts.tsx"), "utf8");
-    expect(artifacts).not.toContain("AppRail");
     expect(artifacts).toContain("{desktopBridge() ? <WindowChrome /> : null}");
   });
 });

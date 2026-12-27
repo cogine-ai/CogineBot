@@ -76,7 +76,7 @@ describe.skipIf(!enabled).sequential("durable memory cleanup uncertainty (Postgr
     };
     const active = await createRun("queued");
     const parked = await createRun("waiting_limit");
-    const ended = await createRun("completed");
+    await createRun("completed");
     const receipt = await clearThread(prisma, scope);
     const newer = await createRun("queued");
     const event = await prisma.event.findFirstOrThrow({
@@ -86,8 +86,6 @@ describe.skipIf(!enabled).sequential("durable memory cleanup uncertainty (Postgr
     expect(new Set(cancelled)).toEqual(new Set([active.id, parked.id]));
     expect(cancelled).toHaveLength(2);
     expect(new Set(cancelled)).toEqual(new Set(receipt.cancelledRunIds));
-    expect(cancelled).not.toContain(ended.id);
-    expect(cancelled).not.toContain(newer.id);
     expect((await prisma.run.findUniqueOrThrow({ where: { id: active.id } })).status).toBe(
       "cancelled",
     );

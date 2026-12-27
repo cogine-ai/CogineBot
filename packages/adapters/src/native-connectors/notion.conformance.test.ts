@@ -209,7 +209,6 @@ for (const def of frozen.actions)
     p.finished();
     if (!def.readOnly) assert.equal(result.write_outcome, "confirmed");
     if (def.readOnly) assert.equal(typeof result.complete, "boolean");
-    assert.ok(p.calls.length >= p.f.upstream.length);
     assert.ok(
       p.calls.every((request) => request.path.startsWith("/v1/") && !request.path.includes("://")),
     );

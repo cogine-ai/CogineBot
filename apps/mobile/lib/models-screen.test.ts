@@ -35,7 +35,6 @@ describe("Models settings form", () => {
     expect(row).toContain("styles.modelRow");
     expect(row).toContain("styles.chevron");
     expect(row).not.toContain("textDecorationLine");
-    expect(row).not.toContain("helpLabel");
     expect(screen).toContain('disclosureRow(t("Advanced")');
     expect(screen).not.toContain("helpLabel");
   });

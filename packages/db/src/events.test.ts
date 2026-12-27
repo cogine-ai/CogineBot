@@ -5319,7 +5319,6 @@ describe("steering connection selection metadata", () => {
     const { tx, prisma, task } = claimFixture([steering("missing", 1, ["deleted-target"])]);
     await claimSteering(prisma, claim);
     expect(task.connectionIds).toEqual(["gmail-1", "calendar-1", "deleted-target"]);
-    expect(task.connectionIds).not.toContain("gmail-2");
     expect(tx.connection.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: { in: ["gmail-1", "calendar-1", "deleted-target"] }, ...scope },

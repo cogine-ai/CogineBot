@@ -1440,14 +1440,26 @@ test("saves primary and backup approval thinking immediately and preserves a con
   const thinking = (label: string) =>
     panel.getByRole("combobox", { name: new RegExp(`^Thinking .* ${label}`) });
 
-  await panel.getByRole("switch", { name: "Only this space" }).click();
-  await primary.selectOption(key(0));
+  const scope = panel.getByRole("switch", { name: "Only this space" });
+  await scope.click();
+  await expect(scope).toBeChecked();
+
+  // Changing a connection and its thinking level are separate, revisioned writes.
+  const selectReviewer = async (picker: Locator, index: number) => {
+    const [save] = await Promise.all([
+      page.waitForResponse("**/rpc/autoReview/setModel"),
+      picker.selectOption(key(index)),
+    ]);
+    expect(save.status()).toBe(200);
+    await expect(scope).toBeEnabled();
+  };
+  await selectReviewer(primary, 0);
   await thinking("Reviewer A").selectOption("low");
   await expect.poll(current).toMatchObject({ model: { ...choice(0), thinkingLevel: "low" } });
-  await backups.selectOption(key(1));
+  await selectReviewer(backups, 1);
   await thinking("Reviewer B").selectOption("high");
   await expect.poll(current).toMatchObject({ backups: [{ ...choice(1), thinkingLevel: "high" }] });
-  await backups.selectOption(key(2));
+  await selectReviewer(backups, 2);
   const savedChoices = async () => {
     const { model, backups } = await current();
     return { model, backups };

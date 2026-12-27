@@ -11,7 +11,6 @@ const lanPut = {
 describe("botSecrets rpc contract", () => {
   it("wires list, put and remove", () => {
     expect(appContract.botSecrets.list).toBeTruthy();
-    expect(appContract.botSecrets.put).toBeTruthy();
     expect(appContract.botSecrets.remove).toBeTruthy();
     expect(appContract.botSecrets.put["~orpc"].inputSchema).toBe(BotSecretPutInput);
   });

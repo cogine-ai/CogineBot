@@ -121,7 +121,6 @@ describe("contracts", () => {
 
   it("preserves the encoding of ordinary sidebar group names", () => {
     const name = "Cafe\u0301";
-    expect(name).not.toBe(name.normalize("NFC"));
     expect(BotSectionNameSchema.parse(` ${name} `)).toBe(name);
     expect(UpdateBotSectionInput.parse({ sectionId: "work", name }).name).toBe(name);
     expect(
@@ -178,7 +177,6 @@ describe("contracts", () => {
       expect(RemovedBotSectionSchema.parse(snapshot).section.name).toBe(name);
       expect(RestoreBotSectionInput.safeParse(snapshot).success).toBe(false);
       expect(BotSectionStoredNameSchema.parse(` ${name} `)).toBe(name);
-      expect(BotSectionNameSchema.safeParse(name).success).toBe(false);
       expect(UpdateBotSectionInput.safeParse({ sectionId: "legacy", name }).success).toBe(false);
       expect(
         RestoreBotSectionNameInput.safeParse({

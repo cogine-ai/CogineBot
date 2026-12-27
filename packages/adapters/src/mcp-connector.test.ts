@@ -1402,7 +1402,6 @@ describe("MCP connector session cache", () => {
 
     const tools = await connector.discoverTools(context);
 
-    expect(tools).toHaveLength(3);
     expect(tools.map((tool) => tool.name)).toEqual([
       "connectors_search_tools",
       "connectors_load_tool",

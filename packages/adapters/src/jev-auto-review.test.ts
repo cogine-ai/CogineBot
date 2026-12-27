@@ -44,7 +44,6 @@ describe("JevAutoReviewProvider", () => {
     expect(seen).toHaveLength(1);
     const init = seen[0]?.init;
     expect(seen[0]?.url).toBe("https://api.typesafe.ai/v1/systemone");
-    expect(init).toBeDefined();
     expect(init?.redirect).toBe("error");
     const headers = init?.headers as Record<string, string> | undefined;
     expect(headers?.Authorization).toBe("Bearer ts-key");
