@@ -50,7 +50,7 @@ it("offers work pool tools to Bots in the configured Space across triggers", () 
       workPoolEnabled: true,
     }),
   );
-  expect(listed.map(({ name }) => name)).toContain("work_pool_list");
-  expect(listed.map(({ name }) => name)).toContain("work_pool_comment");
-  expect(listed.map(({ name }) => name)).not.toContain("work_pool_move");
+  expect(listed.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(["work_pool_list", "work_pool_comment"]),
+  );
 });

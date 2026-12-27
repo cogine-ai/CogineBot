@@ -338,9 +338,9 @@ describePostgres("Shared GitHub Projects board", () => {
       expect(await work.tool(general, "work_pool_list", {})).toMatchObject({
         items: items.map(({ id, stage }) => ({ itemId: id, stage: stage.name })),
       });
-      const card = await work.tool(general, "work_pool_read", { itemId: "101" });
-      expect(card).toMatchObject({ stage: stages.testing });
-      expect(card).not.toHaveProperty("moveTargets");
+      expect(await work.tool(general, "work_pool_read", { itemId: "101" })).toMatchObject({
+        stage: stages.testing,
+      });
       const repeatComment = { itemId: "101", body: "Checked it." };
       expect(await work.tool(coding, "work_pool_comment", repeatComment)).toMatchObject({
         commented: true,

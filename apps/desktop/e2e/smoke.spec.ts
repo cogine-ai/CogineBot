@@ -1,6 +1,7 @@
 import path from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import type { RakazoDesktop } from "@rakazo/contracts";
+import { desktopBridgeKeys } from "../test-fixtures/preload.js";
 
 const fixture = `<!doctype html>
 <html lang="en">
@@ -28,6 +29,8 @@ test("launches with a narrow preload bridge and an isolated renderer", async () 
 
       return {
         bridgeKeys: desktop ? Object.keys(desktop).sort() : [],
+        pointAndAskKeys: Object.keys(desktop?.pointAndAsk ?? {}).sort(),
+        exposesSetup: "rakazoSetup" in window,
         windowKeys: desktop ? Object.keys(desktop.window).sort() : [],
         updateKeys: desktop ? Object.keys(desktop.update).sort() : [],
         platform: desktop?.platform,
@@ -41,9 +44,11 @@ test("launches with a narrow preload bridge and an isolated renderer", async () 
       };
     });
 
-    expect(renderer.bridgeKeys).toEqual(["localSettings", "oauth", "platform", "update", "window"]);
-    expect(renderer.windowKeys).toEqual(["close", "minimize", "state", "toggleMaximize"]);
-    expect(renderer.updateKeys).toEqual(["check", "download", "install", "state"]);
+    expect(renderer.bridgeKeys).toEqual(desktopBridgeKeys.root);
+    expect(renderer.windowKeys).toEqual(desktopBridgeKeys.window);
+    expect(renderer.updateKeys).toEqual(desktopBridgeKeys.update);
+    expect(renderer.pointAndAskKeys).toEqual(desktopBridgeKeys.pointAndAsk);
+    expect(renderer.exposesSetup).toBe(false);
     expect(renderer.platform).toBe(process.platform);
     expect(renderer.state).toEqual({ minimized: false, maximized: false, fullScreen: false });
     // An unpackaged run has no update feed, and that is reported as a state rather than an error.
