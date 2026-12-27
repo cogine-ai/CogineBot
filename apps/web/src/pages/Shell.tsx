@@ -7628,7 +7628,8 @@ export function ShellPage() {
               </Button>
             </div>
           ) : !inNewChat &&
-            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
+            (threadDisconnected ||
+              (!active && !activeSnapshot && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
