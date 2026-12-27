@@ -18,6 +18,8 @@ function Workbench() {
   const { snapshot, starts, reload, failed } = useWorkbench();
   const [replayIds, setReplayIds] = useState<Set<string>>();
   const [selected, setSelected] = useState<string>();
+  const [requestId, setRequestId] = useState<string>();
+  const [caughtUp, setCaughtUp] = useState(false);
   const [exiting, setExiting] = useState<string>();
   const panel = useRef<HTMLElement>(null);
   const [target, setTarget] = useState<{ id: string }>();
@@ -39,8 +41,10 @@ function Workbench() {
   // Restore the full floor immediately, keeping only the inert panel until its exit ends.
   const detailId = selected ?? exiting;
   const selectedItem = snapshot?.items.find((item) => item.id === detailId);
-  const questions = snapshot?.questions.filter((q) => (q.itemId ?? q.messageId) === detailId) ?? [];
-  const botId = selectedItem?.botId ?? questions[0]?.botId;
+  const question = snapshot?.questions.find((q) =>
+    requestId ? q.messageId === requestId : (q.itemId ?? q.messageId) === detailId,
+  );
+  const botId = selectedItem?.botId ?? question?.botId;
   const related = useMemo(
     () => (selectedItem && snapshot ? forItem(snapshot.exchanges, selectedItem.id) : []),
     [selectedItem, snapshot],
@@ -49,8 +53,13 @@ function Workbench() {
   const focused = botId ? selected : undefined;
   const visible = focused ? snapshot?.bots.filter((bot) => peers.has(bot.id)) : snapshot?.bots;
   const select = (id?: string) => {
+    const request =
+      snapshot?.questions.find((q) => q.messageId === id) ??
+      snapshot?.questions.find((q) => q.itemId === id);
     setExiting(id ? undefined : selected);
-    setSelected(id);
+    setRequestId(request?.messageId);
+    setCaughtUp(false);
+    setSelected(request?.itemId ?? id);
   };
   useLayoutEffect(() => {
     if (!exiting) return;
@@ -63,12 +72,21 @@ function Workbench() {
       cancelled = true;
     };
   }, [exiting]);
+  // Move only when an authoritative refresh removes this exact question,
+  // including an answer from another device. A normal task stays selected.
+  useLayoutEffect(() => {
+    if (!requestId || !snapshot || question || failed) return;
+    const next = snapshot.questions[0];
+    setSelected(next?.itemId ?? next?.messageId);
+    setRequestId(next?.messageId);
+    setCaughtUp(!next);
+  }, [snapshot, question, requestId, failed]);
   useEffect(() => {
-    if (!selected || !snapshot) return;
+    if (!selected || !snapshot || requestId) return;
     const moved = snapshot.exchanges.find((e) => e.sourceItemId === selected);
     if (moved) setSelected(moved.itemId);
     else if (!botId) setSelected(undefined);
-  }, [snapshot, selected, botId]);
+  }, [snapshot, selected, botId, requestId]);
   return (
     <main
       style={skyPalette as CSSProperties}
@@ -80,13 +98,14 @@ function Workbench() {
         snapshot={snapshot}
         bots={snapshot?.bots ?? []}
         failed={failed}
+        caughtUp={caughtUp}
         playing={!!recording}
-        answer={(id) => {
+        answer={(question) => {
           if (recording) {
             starts.clear();
             setReplayIds(undefined);
           }
-          select(id);
+          select(question.messageId);
         }}
         locate={(id) => {
           select();
@@ -124,7 +143,7 @@ function Workbench() {
               ref={panel}
               exiting={!!exiting}
               item={selectedItem}
-              questions={questions}
+              question={failed || exiting ? undefined : question}
               botId={botId}
               refresh={() => reload.current()}
               data={snapshot}

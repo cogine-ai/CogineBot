@@ -4122,6 +4122,14 @@ msgstr "Only empty spaces can be deleted. Delete its bots and groups first."
 msgid "Only pages shared with this integration are available."
 msgstr "Only pages shared with this integration are available."
 
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "All caught up"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Open chat"
+
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
 #: src/pages/ScratchpadSection.tsx

@@ -1,11 +1,17 @@
-import type { BotExchange, BotWorkbench, MessageBlock } from "@rakazo/contracts";
+import { questionContext } from "@rakazo/chat-ui/question-context";
+import type {
+  BotExchange,
+  BotWorkbench,
+  MessageBlock,
+  ThreadMessagePage,
+  ThreadSnapshot,
+} from "@rakazo/contracts";
 import { detectedTimezone } from "@rakazo/contracts";
 import {
   askUserBatchQuestions,
   latestAnswerableAskMessageId,
   openThreadWindow,
 } from "@rakazo/core";
-import type { MobileMessagePage, MobileSnapshot } from "./api";
 import type { WorkRequest } from "./use-work-resource";
 
 type Ask = Extract<MessageBlock, { kind: "ask" }>;
@@ -22,6 +28,7 @@ function protectedAction(ask: Ask): "login" | "secret" | "approval" | undefined 
   if (
     ask.approvalEffectId ||
     ask.approvalDetails ||
+    ask.outgoingDraft ||
     ask.approvalReason ||
     ask.approvalScope ||
     ask.site ||
@@ -45,7 +52,7 @@ export async function readHoldingQuestion(
   waitingRunId: string,
   messageId?: string,
 ) {
-  let snapshot = await call<MobileSnapshot>("threads/get", {
+  let snapshot = await call<ThreadSnapshot>("threads/get", {
     botId,
     includeWaitingQuestions: true,
   });
@@ -54,14 +61,19 @@ export async function readHoldingQuestion(
     snapshot.olderCursor !== null &&
     !snapshot.messages.some((m) => m.id === messageId)
   ) {
-    const around = await call<MobileMessagePage>("threads/messages", {
+    const around = await call<ThreadMessagePage>("threads/messages", {
       botId,
       around: { messageId },
     });
     snapshot = openThreadWindow(snapshot, around).snapshot;
   }
   const id = latestAnswerableAskMessageId(snapshot, waitingRunId);
-  return snapshot.messages.find((message) => message.id === id);
+  const question = snapshot.messages.find((message) => message.id === id);
+  if (!question) return;
+  const context = inlineQuestions(question.blocks)
+    ? questionContext(snapshot, { botId, runId: waitingRunId, messageId: question.id })
+    : undefined;
+  return { ...question, context };
 }
 
 export function requestedQuestion(
@@ -153,6 +165,14 @@ function snapshot(call: WorkRequest) {
 
 export async function readPendingCount(call: WorkRequest) {
   return uniqueQuestions(await snapshot(call)).size;
+}
+
+/** Keep protected prompts in the original chat even when advancing the queue. */
+export async function nextHoldingQuestion(call: WorkRequest, answeredId: string) {
+  const { pending } = await readWorkbench(call);
+  for (const { target } of pending) {
+    if (target.pathname === "/holding" && target.params.messageId !== answeredId) return target;
+  }
 }
 
 export async function readWorkbench(call: WorkRequest) {

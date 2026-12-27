@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   exchangeTarget,
   inlineQuestions,
+  nextHoldingQuestion,
   projectWorkbench,
   readHoldingQuestion,
   readPendingCount,
@@ -71,6 +72,42 @@ describe("mobile workbench", () => {
     expect(inlineQuestions(question.blocks)).toHaveLength(2);
   });
 
+  it("projects only preceding visible messages and advances past protected or completed requests", async () => {
+    const anchor = { ...question, id: "m", seq: 4, role: "bot", threadId: "t" };
+    const text = {
+      id: "origin",
+      role: "user",
+      threadId: "t",
+      seq: 3,
+      blocks: [{ kind: "text", text: "Prefer the coast" }],
+    };
+    const read = vi.fn().mockResolvedValue({
+      threadId: "t",
+      messages: [text, anchor, { ...text, id: "later", seq: 5 }],
+      olderCursor: null,
+      activeRuns: [{ id: "run", status: "waiting_input" }],
+    });
+    const pending = await readHoldingQuestion(read, "a", "run", "m");
+    expect(pending?.context).toEqual([{ id: "origin", role: "user", text: "Prefer the coast" }]);
+    const login = {
+      ...question,
+      messageId: "protected",
+      runId: "private",
+      blocks: [{ kind: "ask", status: "pending", input: "secret", text: "Protected input" }],
+    };
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...work,
+        questions: [question, login, { ...question, messageId: "later", runId: "next" }],
+      })
+      .mockResolvedValueOnce({ ...work, questions: [login] });
+    expect(await nextHoldingQuestion(call, "m")).toMatchObject({
+      params: { runId: "next", messageId: "later" },
+    });
+    expect(await nextHoldingQuestion(call, "m")).toBeUndefined();
+  });
+
   it("opens an older task question outside the recent chat page while a newer run waits", async () => {
     const target = { id: "m", runId: "run", blocks: question.blocks, seq: 2 };
     const recent = {
@@ -118,6 +155,16 @@ describe("mobile workbench", () => {
       { kind: "ask", text: "private", input: "secret" },
       { kind: "ask", text: "private", approvalEffectId: "effect", approvalDetails: "private" },
       { kind: "ask", text: "private", reviewMode: "screen" },
+      {
+        kind: "ask",
+        text: "private",
+        outgoingDraft: {
+          revision: "revision",
+          account: "Mailbox",
+          to: "Recipient",
+          body: "Message",
+        },
+      },
       { kind: "ask", text: "private", loginRequestEffectId: "effect" },
       { kind: "ask", text: "private", status: "answered" },
       { kind: "ask", text: "private", purpose: "otp" },

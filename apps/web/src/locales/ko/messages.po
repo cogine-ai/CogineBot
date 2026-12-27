@@ -4044,6 +4044,14 @@ msgstr ""
 msgid "Only pages shared with this integration are available."
 msgstr ""
 
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "모두 처리됨"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "채팅 열기"
+
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
 #: src/pages/ScratchpadSection.tsx

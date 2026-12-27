@@ -4092,6 +4092,14 @@ msgstr ""
 msgid "Only pages shared with this integration are available."
 msgstr "仅可访问已共享给此集成的页面。"
 
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "已全部处理"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "打开聊天"
+
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
 #: src/pages/ScratchpadSection.tsx

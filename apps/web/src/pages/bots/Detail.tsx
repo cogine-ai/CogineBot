@@ -1,4 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { useQuestionContext } from "@rakazo/chat-ui/question-context";
 import type {
   BotExchange,
   BotWorkbench,
@@ -7,9 +8,10 @@ import type {
 } from "@rakazo/contracts";
 import { askUserBatchQuestions, t3SessionPhase } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
-import { X } from "lucide-react";
+import { ArrowUpRight, X } from "lucide-react";
 import type { Ref } from "react";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { rpc } from "../../lib/rpc";
 import { useT3SessionLabels } from "../../lib/use-t3-session-labels";
@@ -17,14 +19,32 @@ import type { Item, Question } from "./flow";
 
 import { useKindLabel } from "./use-kind-label";
 
-function Answer({ question, refresh }: { question: Question; refresh: () => Promise<void> }) {
+const readContext: Parameters<typeof useQuestionContext>[1] = (target, signal) =>
+  rpc.threads.messages(target, { signal });
+
+function Answer({
+  question,
+  refresh,
+  name,
+}: {
+  question: Question;
+  refresh: () => Promise<void>;
+  name: string;
+}) {
+  const { t } = useLingui();
+  const { entries, failed, retry } = useQuestionContext(question, readContext);
   const { botId, messageId, runId, blocks } = question;
   const batch = askUserBatchQuestions(blocks);
+  const [answered, setAnswered] = useState(false);
   const answer = async (text: string, username?: string, login?: WebsiteLoginAnswer) => {
-    await rpc.threads.answer({ botId, messageId, runId, answer: text, username, login });
-    await refresh().catch(() => undefined);
+    try {
+      await rpc.threads.answer({ botId, messageId, runId, answer: text, username, login });
+      setAnswered(true);
+    } finally {
+      await refresh().catch(() => undefined);
+    }
   };
-  return batch ? (
+  const card = batch ? (
     <AskBatchCard questions={batch} canAnswer onAnswer={answer} />
   ) : (
     blocks.map((block, index) =>
@@ -33,6 +53,50 @@ function Answer({ question, refresh }: { question: Question; refresh: () => Prom
       ) : null,
     )
   );
+  return (
+    <>
+      <section className="space-y-2">
+        {entries?.length ? (
+          <div className="space-y-2 rounded-xl bg-muted/60 px-3 py-2.5">
+            {entries.map((entry) => (
+              <p key={entry.id} dir="auto" className="text-[13px] leading-5 wrap-anywhere">
+                <span className="me-2 font-medium text-muted-foreground">
+                  {entry.role === "user" ? t`You` : name}
+                </span>
+                {entry.text}
+              </p>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <Link
+            className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
+            to={`/app/${encodeURIComponent(botId)}?m=${encodeURIComponent(messageId)}`}
+          >
+            <Trans>Open chat</Trans>
+            <ArrowUpRight aria-hidden="true" className="size-3.5" />
+          </Link>
+          {failed ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                retry();
+                void refresh().catch(() => undefined);
+              }}
+            >
+              <Trans>Retry</Trans>
+            </Button>
+          ) : !entries ? (
+            <span role="status">
+              <Trans>Loading…</Trans>
+            </span>
+          ) : null}
+        </div>
+      </section>
+      {entries && !answered ? card : null}
+    </>
+  );
 }
 
 export function Detail({
@@ -40,7 +104,7 @@ export function Detail({
   exiting,
   item,
   botId,
-  questions,
+  question,
   data,
   events,
   close,
@@ -50,7 +114,7 @@ export function Detail({
   exiting: boolean;
   item?: Item;
   botId: string;
-  questions: Question[];
+  question?: Question;
   data: BotWorkbench;
   events: BotExchange[];
   close: () => void;
@@ -117,9 +181,14 @@ export function Detail({
           <X />
         </Button>
       </div>
-      {questions.map((question) => (
-        <Answer key={question.messageId} question={question} refresh={refresh} />
-      ))}
+      {question ? (
+        <Answer
+          key={question.messageId}
+          question={question}
+          refresh={refresh}
+          name={name(botId) ?? t`Bot`}
+        />
+      ) : null}
       {item?.stageNote && <p>{item.stageNote}</p>}
       {item?.notes && (
         <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">{item.notes}</p>
