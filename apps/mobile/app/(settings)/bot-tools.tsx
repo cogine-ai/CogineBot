@@ -1,6 +1,7 @@
 import type { Bot, BuiltinToolName } from "@rakazo/contracts";
 import { BUILTIN_TOOL_NAMES, disabledBuiltinToolSet } from "@rakazo/contracts";
-import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { usePreventRemove } from "expo-router/react-navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from "react-native";
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "../../components/settings-group";
@@ -41,6 +42,7 @@ function mergeChanges(latest: string[], changes: Map<BuiltinToolName, boolean>) 
 function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   const { t } = useI18n();
   const router = useRouter();
+  const navigation = useNavigation();
   const { rpc, isCurrent } = useSpaceSettings(spaceId);
   const [query, setQuery] = useState("");
   const [initial, setInitial] = useState<Set<string> | null>();
@@ -48,6 +50,8 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
+  const prompting = useRef(false);
+  const [exitAfterSave, setExitAfterSave] = useState<() => void>();
 
   const read = useCallback(
     (bot: Bot) => {
@@ -79,7 +83,43 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
     };
   }, [attempt, botId, read, rpc, isCurrent]);
 
-  async function save() {
+  // The close button, swipe and system back can all remove the parent settings sheet.
+  usePreventRemove(changes.size > 0 && !exitAfterSave, ({ data }) => {
+    if (saving.current || prompting.current || !isCurrent()) return;
+    prompting.current = true;
+    const leave = () => navigation.dispatch(data.action);
+    Alert.alert(t("Save changes to tool access?"), undefined, [
+      {
+        text: t("Keep editing"),
+        style: "cancel",
+        onPress: () => {
+          prompting.current = false;
+        },
+      },
+      {
+        text: t("Discard"),
+        style: "destructive",
+        onPress: () => {
+          prompting.current = false;
+          if (isCurrent() && !saving.current) leave();
+        },
+      },
+      {
+        text: t("Save"),
+        onPress: () => {
+          prompting.current = false;
+          void save(leave);
+        },
+      },
+    ]);
+  });
+
+  // Release the native dismissal guard before navigating after a verified write.
+  useEffect(() => {
+    if (exitAfterSave && isCurrent()) exitAfterSave();
+  }, [exitAfterSave, isCurrent]);
+
+  async function save(exit = () => router.back()) {
     if (!initial || !changes.size || saving.current || !isCurrent()) return;
     saving.current = true;
     setPending(true);
@@ -91,7 +131,7 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
       const disabled = disabledBuiltinToolSet(saved);
       for (const [name, enabled] of changes)
         if (disabled.has(name) === enabled) throw new Error("Tool setting not applied");
-      if (isCurrent()) router.back();
+      if (isCurrent()) setExitAfterSave(() => exit);
     } catch {
       if (isCurrent()) Alert.alert(t("Could not save tool access"));
     } finally {

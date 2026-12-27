@@ -161,6 +161,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "无法更新记忆。",
   Decline: "拒绝",
   Discard: "放弃更改",
+  "Save changes to tool access?": "保存工具权限更改？",
+  "Keep editing": "继续编辑",
   "Discard changes?": "放弃更改？",
   "Discard and reload": "放弃更改并重新加载",
   "Each person returns to their own chat. Shared history stays separate.":

@@ -2,23 +2,31 @@
 
 import { BUILTIN_TOOL_NAMES } from "@rakazo/contracts";
 import type { ReactNode } from "react";
-import { act } from "react";
+import { act, useMemo } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import BotTools from "../app/(settings)/bot-tools";
 
+const leave = { type: "GO_BACK", target: "settings" };
+type Prevent = (event: { data: { action: typeof leave } }) => void;
+
 const state = vi.hoisted(() => ({
   id: "bot-a",
   rpc: vi.fn(),
-  isCurrent: () => true,
+  prevent: undefined as Prevent | undefined,
+  dispatch: vi.fn(),
   back: vi.fn(),
   alert: vi.fn(),
 }));
 
 vi.mock("./space-settings", () => ({
   useSpaceSettingsKey: (space: string) => space,
-  useSpaceSettings: () => state,
+  useSpaceSettings: () =>
+    useMemo(() => {
+      const id = state.id;
+      return { rpc: state.rpc, isCurrent: () => id === state.id };
+    }, []),
 }));
 vi.mock("./native", () => ({ native: {} }));
 vi.mock("../components/sheet-header", () => ({
@@ -30,7 +38,13 @@ vi.mock("../components/sheet-header", () => ({
     ),
   }),
 }));
+vi.mock("expo-router/react-navigation", () => ({
+  usePreventRemove: (dirty: boolean, onPrevent: Prevent) => {
+    state.prevent = dirty ? onPrevent : undefined;
+  },
+}));
 vi.mock("expo-router", () => ({
+  useNavigation: () => ({ dispatch: state.dispatch }),
   useLocalSearchParams: () => ({ spaceId: "space", botId: state.id }),
   useRouter: () => ({ back: state.back }),
   useIsFocused: () => true,
@@ -128,6 +142,7 @@ const search = (value: string) =>
 beforeEach(() => {
   vi.resetAllMocks();
   state.id = bot.id;
+  state.prevent = undefined;
   state.rpc.mockResolvedValue(bot);
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -205,3 +220,91 @@ it.each([
   await render();
   expect(find("web_search")).toBeNull();
 });
+
+type Choice = { text: string; style?: string; onPress?: () => void };
+const choose = (text: string) => {
+  const choices = state.alert.mock.calls.at(-1)?.[2] as Choice[] | undefined;
+  const button = choices?.find((choice) => choice.text === text);
+  expect(button).toBeDefined();
+  return act(async () => {
+    button?.onPress?.();
+  });
+};
+const close = async () => {
+  await act(async () => {
+    if (state.prevent) state.prevent({ data: { action: leave } });
+    else state.dispatch(leave);
+  });
+};
+
+it("leaves clean or reverted switches alone and protects a filtered draft on dismissal", async () => {
+  await render();
+  expect(state.prevent).toBeUndefined();
+  await toggle("remember");
+  await toggle("remember");
+  expect(state.prevent).toBeUndefined();
+  await toggle("web_search");
+  await search("remember");
+  await close();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  expect(state.alert).toHaveBeenCalledWith("Save changes to tool access?", undefined, [
+    expect.objectContaining({ text: "Keep editing", style: "cancel" }),
+    expect.objectContaining({ text: "Discard", style: "destructive" }),
+    expect.objectContaining({ text: "Save" }),
+  ]);
+  await choose("Keep editing");
+  await search("");
+  expect(find("web_search")!.checked).toBe(true);
+  await close();
+  await choose("Discard");
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(leave);
+  expect(state.rpc).toHaveBeenCalledTimes(1);
+});
+
+it("resumes the original dismissal only after a successful save and preserves a failed draft", async () => {
+  await render();
+  await toggle("remember");
+  state.rpc.mockResolvedValueOnce(bot).mockRejectedValueOnce(new Error("Offline"));
+  await close();
+  await choose("Save");
+  expect(state.alert).toHaveBeenLastCalledWith("Could not save tool access");
+  expect(state.dispatch).not.toHaveBeenCalled();
+  expect(find("remember")!.checked).toBe(false);
+  await close();
+  let complete!: (value: typeof bot) => void;
+  const update = new Promise<typeof bot>((resolve) => {
+    complete = resolve;
+  });
+  state.rpc.mockResolvedValueOnce(bot).mockReturnValueOnce(update);
+  await choose("Save");
+  expect(find("remember")!.disabled).toBe(true);
+  await close();
+  expect(state.alert).toHaveBeenCalledTimes(3);
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await act(async () =>
+    complete({
+      ...bot,
+      disabledBuiltinTools: [...bot.disabledBuiltinTools, "remember"],
+    }),
+  );
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(leave);
+  expect(state.back).not.toHaveBeenCalled();
+  expect(state.prevent).toBeUndefined();
+});
+
+it.each(["Save", "Discard"])(
+  "ignores %s from a prompt belonging to a previous Bot",
+  async (choice) => {
+    await render();
+    await toggle("remember");
+    await close();
+    state.id = "another-bot";
+    state.rpc.mockResolvedValue({ ...bot, id: state.id });
+    await render();
+    await choose(choice);
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(find("remember")!.checked).toBe(true);
+  },
+);

@@ -165,6 +165,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "Не удалось обновить память.",
   Decline: "Отклонить",
   Discard: "Отменить изменения",
+  "Save changes to tool access?": "Сохранить изменения доступа к инструментам?",
+  "Keep editing": "Продолжить редактирование",
   "Discard changes?": "Отменить изменения?",
   "Discard and reload": "Отменить изменения и загрузить заново",
   "Each person returns to their own chat. Shared history stays separate.":

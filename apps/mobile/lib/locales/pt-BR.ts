@@ -171,6 +171,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "Não foi possível atualizar a memória.",
   Decline: "Recusar",
   Discard: "Descartar",
+  "Save changes to tool access?": "Salvar alterações no acesso às ferramentas?",
+  "Keep editing": "Continuar editando",
   "Discard changes?": "Descartar alterações?",
   "Discard and reload": "Descartar e recarregar",
   "Each person returns to their own chat. Shared history stays separate.":

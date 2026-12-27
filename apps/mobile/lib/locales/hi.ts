@@ -168,6 +168,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "मेमोरी अपडेट नहीं हो सकी।",
   Decline: "अस्वीकार करें",
   Discard: "छोड़ें",
+  "Save changes to tool access?": "टूल की पहुँच में किए गए बदलाव सहेजें?",
+  "Keep editing": "संपादन जारी रखें",
   "Discard changes?": "बदलाव छोड़ें?",
   "Discard and reload": "बदलाव छोड़कर फिर लोड करें",
   "Each person returns to their own chat. Shared history stays separate.":
