@@ -3,13 +3,15 @@ import {
   McpConnectionHeadersSchema,
   McpRemoteEndpointSchema,
   McpServerConfigInput,
+  McpServerSchema,
   validateMcpStdioCredentials,
 } from "@rakazo/contracts";
 import { mcpServerConfig } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import { useRef, useState } from "react";
-import { Platform, Text, TextInput } from "react-native";
+import { Alert, Platform, Text, TextInput } from "react-native";
 import { mobileTokens } from "../lib/appearance";
+import { newClientNonce } from "../lib/client-nonce";
 import { t, useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { useSpaceSettings } from "../lib/space-settings";
@@ -32,17 +34,85 @@ function addError(error: unknown) {
   return t("Could not add MCP server");
 }
 
-export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSettings> }) {
+type SettingsClient = ReturnType<typeof useSpaceSettings>;
+
+function confirmExecutorToken({ name, hasSecret }: McpServer) {
+  return new Promise<boolean>((resolve) => {
+    Alert.alert(
+      hasSecret ? t("Replace access token?") : t("Save credentials"),
+      name,
+      [
+        { text: t("Cancel"), style: "cancel", onPress: () => resolve(false) },
+        {
+          text: hasSecret ? t("Replace key") : t("Save"),
+          style: hasSecret ? "destructive" : "default",
+          onPress: () => resolve(true),
+        },
+      ],
+      { onDismiss: () => resolve(false) },
+    );
+  });
+}
+
+async function saveExecutor(
+  client: SettingsClient,
+  input: Extract<McpServerConfigInput, { transport: "streamable_http" }>,
+) {
+  const servers = McpServerSchema.array().parse(await client.rpc("mcp/servers/list"));
+  const target = new URL(input.endpoint).href;
+  const matches = servers.filter(
+    (server) =>
+      server.spaceId === client.spaceId &&
+      server.transport === "streamable_http" &&
+      server.endpoint &&
+      new URL(server.endpoint).href === target,
+  );
+  if (matches.length > 1) return "ambiguous";
+  const server = matches[0];
+  if (!server) {
+    return client.rpc<McpServer>("mcp/servers/create", {
+      ...input,
+      slug: `executor-${newClientNonce()}`,
+    });
+  }
+  if (!input.secret) return server;
+  if (!(await confirmExecutorToken(server)) || !client.isCurrent()) return null;
+  // Bind the replacement to the reviewed target. Omitted headers keep their existing values.
+  const updated = await client.rpc<McpServer>("mcp/servers/update", {
+    id: server.id,
+    revision: server.revision,
+    config: {
+      slug: server.slug,
+      name: server.name,
+      description: server.description,
+      enabled: server.enabled,
+      transport: server.transport,
+      endpoint: server.endpoint,
+      secret: input.secret,
+    },
+  });
+  if (updated?.id !== server.id) throw new Error();
+  return updated;
+}
+
+export function McpServerForm({
+  client,
+  executor = false,
+}: {
+  client: SettingsClient;
+  executor?: boolean;
+}) {
   const router = useRouter();
   const { t } = useI18n();
   const [transport, setTransport] = useState<McpTransport>("streamable_http");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(executor ? "Executor" : "");
   const [endpoint, setEndpoint] = useState("");
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
   const [auth, setAuth] = useState("none");
   const [headerName, setHeaderName] = useState("Authorization");
   const [credential, setCredential] = useState("");
+  const credentialField = useRef<TextInput>(null);
   const [whole, setWhole] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,7 +123,12 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
     if (saving.current || !client.isCurrent()) return;
     if (!name.trim()) return setError(t("Add a server name."));
     if (stdio && !command.trim()) return setError(t("Add a stdio command."));
-    if (!stdio && !McpRemoteEndpointSchema.safeParse(endpoint.trim()).success)
+    // URL parsing accepts an unfinished port as the default port.
+    if (
+      !stdio &&
+      (!McpRemoteEndpointSchema.safeParse(endpoint.trim()).success ||
+        /^https?:\/\/[^/?#]+:(?:[/?#]|$)/i.test(endpoint.trim()))
+    )
       return setError(t("Enter a valid server URL."));
     if (auth !== "none" && !credential.trim())
       return setError(t("Enter a credential or choose no authentication."));
@@ -64,7 +139,11 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
       command,
       args,
       verbatimResults: whole,
-      secret: auth === "bearer" ? credential : undefined,
+      secret: executor
+        ? credential.trim() || undefined
+        : auth === "bearer"
+          ? credential
+          : undefined,
       headerName,
       headerValue: auth === "header" ? credential : undefined,
     });
@@ -80,13 +159,22 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
     setBusy(true);
     setError(null);
     try {
-      const created = await client.rpc<McpServer>("mcp/servers/create", input);
-      if (!client.isCurrent()) return;
+      const created =
+        executor && input.transport === "streamable_http"
+          ? await saveExecutor(client, input)
+          : await client.rpc<McpServer>("mcp/servers/create", input);
+      if (!client.isCurrent() || (executor && created === null)) return;
+      if (created === "ambiguous") return setError(t("Multiple servers use this URL."));
       if (!created?.id || created.spaceId !== client.spaceId) throw new Error();
+      // Clear the native secure field before navigation can unmount it.
+      credentialField.current?.clear();
       setCredential("");
       router.replace({ pathname: "/(settings)/mcp", params: { serverId: created.id } });
     } catch (reason) {
-      if (client.isCurrent()) setError(addError(reason));
+      if (!client.isCurrent()) return;
+      if (executor && reason instanceof Error && "status" in reason && reason.status === 409)
+        setError(t("Server changed. Reload settings to review it."));
+      else setError(executor ? t("Could not update this connection.") : addError(reason));
     } finally {
       saving.current = false;
       if (client.isCurrent()) setBusy(false);
@@ -109,6 +197,8 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="off"
+        importantForAutofill="no"
+        ref={kind === "secret" ? credentialField : undefined}
         secureTextEntry={kind === "secret"}
         editable={!busy}
         spellCheck={false}
@@ -132,6 +222,32 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
           color: native.label,
         }}
       />
+    );
+  }
+  const actions = (
+    <>
+      {error ? (
+        <Text accessibilityRole="alert" style={{ color: mobileTokens().destructive }}>
+          {error}
+        </Text>
+      ) : null}
+      <NativeActionButton
+        label={executor ? t("Connect Executor") : t("Add server")}
+        disabled={busy}
+        busy={busy}
+        onPress={() => void submit()}
+      />
+    </>
+  );
+  if (executor) {
+    return (
+      <>
+        <SettingsGroup>
+          {field(t("Server URL"), endpoint, setEndpoint, "url")}
+          {field(t("Access token (optional)"), credential, setCredential, "secret")}
+        </SettingsGroup>
+        {actions}
+      </>
     );
   }
   return (
@@ -217,17 +333,7 @@ export function McpServerForm({ client }: { client: ReturnType<typeof useSpaceSe
           }
         />
       </SettingsGroup>
-      {error ? (
-        <Text accessibilityRole="alert" style={{ color: mobileTokens().destructive }}>
-          {error}
-        </Text>
-      ) : null}
-      <NativeActionButton
-        label={t("Add server")}
-        disabled={busy}
-        busy={busy}
-        onPress={() => void submit()}
-      />
+      {actions}
     </>
   );
 }

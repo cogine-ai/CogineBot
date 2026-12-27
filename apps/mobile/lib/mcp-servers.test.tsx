@@ -26,7 +26,20 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
   useRouter: () => state.router,
 }));
-vi.mock("../components/native-segmented-control", () => ({ NativeSegmentedControl: () => null }));
+vi.mock("../components/native-segmented-control", () => ({
+  NativeSegmentedControl: ({
+    options,
+    onChange,
+  }: {
+    options: { value: string; label: string }[];
+    onChange: (choice: string) => void;
+  }) =>
+    options.map(({ value, label }) => (
+      <button key={value} type="button" onClick={() => onChange(value)}>
+        {label}
+      </button>
+    )),
+}));
 vi.mock("./settings-sheet", () => ({ closeSettingsSheet: vi.fn() }));
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: state.open }));
 vi.mock("./integrations-cache", () => ({
@@ -277,6 +290,197 @@ it("opens native server setup from Direct MCP without leaving the app", async ()
   expect(state.router.push).toHaveBeenCalledWith("/(settings)/mcp");
   expect(state.link).not.toHaveBeenCalled();
   expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+it("opens Executor setup natively and passes only the form choice to the route", async () => {
+  state.rpc.mockResolvedValueOnce({
+    canConfigure: true,
+    providers: [],
+    webUrl: "https://example.test/setup",
+  });
+  await act(async () => root.render(<IntegrationSetup />));
+  await press("Executor");
+  expect(node.textContent).not.toContain("Set up Executor on your server in the web app.");
+  expect(node.textContent).not.toContain("Skip");
+  expect(node.textContent).toContain("Continue");
+  await press("Add Executor");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { mode: "executor" },
+  });
+  expect(state.link).not.toHaveBeenCalled();
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+const executorURL = "https://executor.example.test/mcp";
+async function enterExecutor(url = executorURL, token?: string) {
+  await render({ mode: "executor" });
+  await type("Server URL", url);
+  if (token) await type("Access token (optional)", token);
+  await press("Connect Executor");
+}
+
+it.each([true, false])(
+  "creates an HTTP Executor only on submit (token supplied: %s)",
+  async (hasToken) => {
+    server = { ...server, endpoint: `${executorURL}?different=1` };
+    await enterExecutor(` ${executorURL} `, hasToken ? " example-only " : " ");
+    expect(field("Access token (optional)").type).toBe("password");
+    expect(node.textContent).not.toContain("STDIO");
+    expect(calls("mcp/servers/list")).toHaveLength(1);
+    const [, config, options] = calls("mcp/servers/create")[0]!;
+    expect(config).toMatchObject({
+      name: "Executor",
+      transport: "streamable_http",
+      endpoint: executorURL,
+      headers: {},
+    });
+    expect(config.secret).toBe(hasToken ? "example-only" : undefined);
+    expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+    expect(state.router.replace).toHaveBeenCalledWith({
+      pathname: "/(settings)/mcp",
+      params: { serverId: "one" },
+    });
+    expect(field("Access token (optional)").value).toBe("");
+    expect(calls("mcp/oauth/begin")).toHaveLength(0);
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+    expect(calls("mcp/servers/update")).toHaveLength(0);
+  },
+);
+
+it.each(["file:///mcp", "http://localhost:", "https://executor.example.test:/mcp"])(
+  "rejects an invalid or incomplete Executor target %s before looking up connections",
+  async (url) => {
+    await enterExecutor(url);
+    expect(node.textContent).toContain("Enter a valid server URL.");
+    expect(calls("mcp/servers/list")).toHaveLength(0);
+    expect(calls("mcp/servers/create")).toHaveLength(0);
+  },
+);
+
+it("opens a matching Executor without changing its saved connection", async () => {
+  server = { ...server, endpoint: "https://EXECUTOR.example.test:443/mcp", hasSecret: true };
+  await enterExecutor();
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.alert).not.toHaveBeenCalled();
+});
+
+it("keeps the form editable after declining a replacement without sending the token", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  const cancel = state.alert.mock.calls[0]?.[2].find(
+    (action: { style: string }) => action.style === "cancel",
+  );
+  await act(async () => cancel.onPress());
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+  await type("Access token (optional)", "");
+  await press("Connect Executor");
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+});
+
+it("does not send an Executor credential if discovery finishes after a space change", async () => {
+  let finish!: () => void;
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));
+  await enterExecutor(executorURL, "example-only");
+  await press("Connect Executor");
+  expect(calls("mcp/servers/list")).toHaveLength(1);
+  await switchAccount();
+  await act(async () => finish());
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+});
+
+it("offers to save the first Executor token without suggesting an existing one will be replaced", async () => {
+  server = { ...server, endpoint: executorURL };
+  await enterExecutor(executorURL, "example-only");
+  const [title, name, buttons] = state.alert.mock.calls[0]!;
+  expect([title, name]).toEqual(["Save credentials", "Notes"]);
+  const accept = buttons.find((action: { text: string }) => action.text === "Save");
+  state.rpc.mockResolvedValueOnce({ ...server, hasSecret: true, revision: 5 });
+  await act(async () => accept.onPress());
+  expect(calls("mcp/servers/update")[0]?.[1]).toMatchObject({ id: "one", revision: 4 });
+});
+
+it("confirms a replacement against the listed revision without replacing headers or preferences", async () => {
+  server = {
+    ...server,
+    endpoint: executorURL,
+    hasSecret: true,
+    enabled: false,
+    headerKeys: ["X-Test"],
+    verbatimResults: true,
+  };
+  await enterExecutor(executorURL, "example-only");
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.alert.mock.calls[0]?.slice(0, 2)).toEqual(["Replace access token?", "Notes"]);
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await act(async () => confirmation()());
+  const input = calls("mcp/servers/update")[0]?.[1];
+  expect(input).toMatchObject({
+    id: "one",
+    revision: 4,
+    config: {
+      name: "Notes",
+      slug: "notes",
+      transport: "streamable_http",
+      endpoint: executorURL,
+      enabled: false,
+      secret: "example-only",
+    },
+  });
+  expect(input.config).not.toHaveProperty("headers");
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  expect(field("Access token (optional)").value).toBe("");
+});
+
+it("keeps an Executor credential out of diagnostics and requires a new confirmation on conflict", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("private details"), { status: 409 }));
+  await act(async () => confirmation()());
+  expect(node.textContent).toContain("Server changed.");
+  expect(node.textContent).not.toContain("private details");
+  expect(node.textContent).not.toContain("example-only");
+  expect(state.router.replace).not.toHaveBeenCalled();
+  await press("Connect Executor");
+  expect(state.alert).toHaveBeenCalledTimes(2);
+  expect(calls("mcp/servers/update")).toHaveLength(1);
+});
+
+it("cannot apply an old Executor confirmation after the active account changes", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  const replace = confirmation();
+  await switchAccount();
+  await act(async () => replace());
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+});
+
+it("will not choose between two matching Executor connections", async () => {
+  const saved = { ...server, endpoint: executorURL };
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockResolvedValueOnce([saved, { ...saved, id: "two" }]);
+  await enterExecutor(executorURL, "example-only");
+  expect(node.textContent).toContain("Multiple servers use this URL.");
+  expect(state.alert).not.toHaveBeenCalled();
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
 });
 
 function directoryResponse(...urls: string[]) {

@@ -1513,8 +1513,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Get credentials": "Zugangsdaten abrufen",
   "Open web app": "Web-App öffnen",
   "Project ID": "Projekt-ID",
-  "Set up Executor on your server in the web app.":
-    "Richte Executor auf deinem Server in der Web-App ein.",
+  "Access token (optional)": "Zugriffstoken (optional)",
+  "Replace access token?": "Zugriffstoken ersetzen?",
+  "Multiple servers use this URL.": "Mehrere Server verwenden diese URL.",
   // app/(settings)/voice.tsx
   Connect: "Verbinden",
   "Connect a voice provider first.": "Verbinde zuerst einen Sprachanbieter.",

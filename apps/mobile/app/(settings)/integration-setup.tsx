@@ -116,13 +116,18 @@ export default function IntegrationSetup() {
         options={choices}
         value={choice}
       />
-      {choice === "direct" ? (
+      {!managed ? (
         <SettingsGroup>
           <SettingsRow
-            title={t("Add MCP server")}
+            title={choice === "executor" ? t("Add Executor") : t("Add MCP server")}
             accessibilityRole="button"
             chevron="right"
-            onPress={() => router.push({ pathname: "/(settings)/mcp", params: { mode: "add" } })}
+            onPress={() =>
+              router.push({
+                pathname: "/(settings)/mcp",
+                params: { mode: choice === "executor" ? "executor" : "add" },
+              })
+            }
           />
           <SettingsRow
             title={t("MCP servers")}
@@ -131,7 +136,7 @@ export default function IntegrationSetup() {
             onPress={() => router.push("/(settings)/mcp")}
           />
         </SettingsGroup>
-      ) : managed ? (
+      ) : (
         <>
           {configured ? <Text style={styles.text}>{t("Connected")}</Text> : null}
           {state?.canConfigure ? (
@@ -182,13 +187,8 @@ export default function IntegrationSetup() {
             <Text style={styles.text}>{t("Ask the server owner to configure this provider.")}</Text>
           ) : null}
         </>
-      ) : (
-        <>
-          <Text style={styles.text}>{t("Set up Executor on your server in the web app.")}</Text>
-          {button(t("Open web app"), () => void Linking.openURL(state.webUrl))}
-        </>
       )}
-      {choice !== "direct" ? (
+      {managed ? (
         <Text style={styles.text}>
           {t(
             "Application credentials and connection methods are managed in the web app. Account connections remain available in Apps.",
@@ -220,7 +220,7 @@ export default function IntegrationSetup() {
             !configured &&
             (!key.trim() || (choice === "pipedream" && (!clientId.trim() || !projectId.trim())))),
       )}
-      {choice !== "direct" ? button(t("Skip"), closeSettingsSheet, busy) : null}
+      {managed ? button(t("Skip"), closeSettingsSheet, busy) : null}
     </ScrollView>
   );
 }

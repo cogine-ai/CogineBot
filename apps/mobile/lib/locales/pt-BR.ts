@@ -1003,8 +1003,9 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Get credentials": "Obter credenciais",
   "Open web app": "Abrir aplicativo web",
   "Project ID": "ID do projeto",
-  "Set up Executor on your server in the web app.":
-    "Configure o Executor no servidor pelo aplicativo web.",
+  "Access token (optional)": "Token de acesso (opcional)",
+  "Replace access token?": "Substituir o token de acesso?",
+  "Multiple servers use this URL.": "Vários servidores usam esta URL.",
   "Cloud agent": "Agente na nuvem",
   "Command variable": "Variável de comando",
   "Pull request": "Solicitação de pull",
