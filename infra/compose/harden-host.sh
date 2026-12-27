@@ -197,7 +197,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install "${ufw_install_options[@]}" -y --no-install-recommends \
+ufw_install_options+=(-y --no-install-recommends)
+apt-get install "${ufw_install_options[@]}" \
   apparmor \
   apparmor-utils \
   auditd \
