@@ -2057,6 +2057,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Add header": "Добавить заголовок",
   "Header name": "Имя заголовка",
   "Header value": "Значение заголовка",
+  "OAuth status unavailable": "Статус OAuth недоступен",
   "Connection status unavailable.": "Статус подключения недоступен.",
 
   Enabled: "Включено",

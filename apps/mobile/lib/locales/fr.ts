@@ -2028,6 +2028,7 @@ export const FR_MESSAGES: Record<string, string> = {
   "Add header": "Ajouter un en-tête",
   "Header name": "Nom de l'en-tête",
   "Header value": "Valeur de l'en-tête",
+  "OAuth status unavailable": "État OAuth indisponible",
   "Connection status unavailable.": "État de la connexion indisponible.",
   Enabled: "Activé",
   Disabled: "Désactivé",

@@ -1995,6 +1995,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Add header": "添加请求头",
   "Header name": "请求头名称",
   "Header value": "请求头值",
+  "OAuth status unavailable": "OAuth 授权状态暂不可用",
   "Connection status unavailable.": "连接状态暂不可用。",
 
   Enabled: "已启用",
