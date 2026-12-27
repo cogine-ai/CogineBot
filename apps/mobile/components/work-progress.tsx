@@ -1,4 +1,3 @@
-import type { HoldingListItem } from "@rakazo/contracts";
 import { useRouter } from "expo-router";
 import { memo, useCallback } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -7,7 +6,7 @@ import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 import type { ThreadPeerReplies } from "../lib/work-progress";
-import { chatProgress } from "../lib/work-progress";
+import { chatProgress, readChatWork } from "../lib/work-progress";
 import { NativeSymbol } from "./native-symbol";
 import { Chevron } from "./row-accessories";
 
@@ -20,15 +19,17 @@ export const WorkProgress = memo(function WorkProgress({
 }) {
   const router = useRouter();
   const { t } = useI18n();
+  const needsRunLookup = peers?.needsRunLookup ?? false;
   const { data, valid, stale } = useWorkResource(
     useCallback(
-      (call: WorkRequest) => call<HoldingListItem[]>("holdings/list", { botId, openOnly: true }),
-      [botId],
+      (call: WorkRequest) => readChatWork(call, botId, needsRunLookup),
+      [botId, needsRunLookup],
     ),
     workRefreshDelay,
   );
   if (!valid) return null;
-  const progress = data && !stale ? chatProgress(botId, data, peers) : undefined;
+  const progress =
+    data && !stale ? chatProgress(botId, data.items, peers, data.activity) : undefined;
   return (
     <Pressable
       accessibilityRole="button"
