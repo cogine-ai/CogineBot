@@ -25,7 +25,7 @@ export function canPreviewComputerFile(path: string, size: number) {
   // Preserve direct download for familiar binary formats. Plain files need no extension.
   return (
     size <= MAX_COMPUTER_TEXT_FILE_BYTES &&
-    !/\.(?:pdf|docx?|xlsx?|pptx?|zip|gz|bz2|xz|7z|rar|tar|mp[34]|mov|wav|m4[av]|heic|avif|bin)$/i.test(
+    !/\.(?:pdf|docx?|xlsx?|pptx?|zip|gz|bz2|xz|7z|rar|tar|mp[34]|mov|wav|m4[av]|heic|avif|bmp|tiff?|ico|bin)$/i.test(
       path,
     )
   );

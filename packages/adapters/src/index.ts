@@ -248,6 +248,7 @@ export * from "./web-limits.js";
 export * from "./web-provider-factory.js";
 export * from "./web-ssrf.js";
 export * from "./web-tools.js";
+export * from "./website-access-resume.js";
 export * from "./work-pool.js";
 export * from "./work-pool-assignment-wakes.js";
 export * from "./work-pool-config.js";

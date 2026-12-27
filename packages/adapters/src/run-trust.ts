@@ -61,7 +61,7 @@ type WebsiteTrustRun = {
 
 const MAX_WEBSITE_TRUST_HANDOFFS = 10;
 
-async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRun) {
+export async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRun) {
   let child = run;
   const visited = new Set([run.id]);
   let sites: Set<string> | undefined;

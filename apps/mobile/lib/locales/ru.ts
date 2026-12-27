@@ -1040,8 +1040,9 @@ export const RU_MESSAGES: Record<string, string> = {
   "Up to date": "Установлена последняя версия",
   Updated: "Обновлено",
   "Local changes prevent this update.": "Локальные изменения мешают обновлению.",
-  "Set up Executor on your server in the web app.":
-    "Настройте Executor на сервере в веб-приложении.",
+  "Access token (optional)": "Токен доступа (необязательно)",
+  "Replace access token?": "Заменить токен доступа?",
+  "Multiple servers use this URL.": "Этот URL используют несколько серверов.",
   "Space default": "Пространство по умолчанию",
   "Stop all workers and confirm that provider operations have stopped before releasing this computer.":
     "Остановите всех воркеров и убедитесь, что операции провайдера остановлены, прежде чем освобождать этот компьютер.",
@@ -1941,6 +1942,25 @@ export const RU_MESSAGES: Record<string, string> = {
   "Connect machine": "Подключить машинную учётную запись",
   "Connect integration": "Подключить интеграцию",
   "Calendar event": "Событие календаря",
+  "Notion events": "События Notion",
+  "Remove the subscription in Notion separately.": "Отдельно удалите подписку в Notion.",
+  "Stop subscription?": "Остановить подписку?",
+  "Waiting for Notion": "Ожидание ответа Notion",
+  "Verify in Notion": "Подтвердить в Notion",
+  "Waiting for first signed event": "Ожидание первого подписанного события",
+  "Receiving events": "События поступают",
+  "Notion events require a public HTTPS address.":
+    "Для событий Notion нужен общедоступный HTTPS-адрес.",
+  "Add subscription": "Добавить подписку",
+  "Integration ID": "ID интеграции",
+  "Add this URL to Webhooks in Notion.": "Добавьте этот URL в раздел Webhooks в Notion.",
+  "Stop subscription": "Остановить подписку",
+  "Show verification token": "Показать токен подтверждения",
+  "Use ID from event": "Взять ID из события",
+  "Verified in Notion": "Подтверждено в Notion",
+  "Check the integration ID.": "Проверьте ID интеграции.",
+  "Stop the current subscription first.": "Сначала остановите текущую подписку.",
+  "Enable events": "Включить события",
   "Notion event": "Событие Notion",
   Application: "Приложение",
   User: "Пользователь",
@@ -2058,6 +2078,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Add header": "Добавить заголовок",
   "Header name": "Имя заголовка",
   "Header value": "Значение заголовка",
+  "OAuth status unavailable": "Статус OAuth недоступен",
   "Connection status unavailable.": "Статус подключения недоступен.",
 
   Enabled: "Включено",
@@ -2330,4 +2351,5 @@ export const RU_MESSAGES: Record<string, string> = {
   "Selected image connection is unavailable.":
     "Выбранное подключение для генерации изображений недоступно.",
   "Could not save image model": "Не удалось сохранить модель изображений",
+  "Manage website access": "Настроить доступ к сайтам",
 };

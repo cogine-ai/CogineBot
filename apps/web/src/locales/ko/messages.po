@@ -8920,3 +8920,7 @@ msgstr "OpenCode로 로그인"
 msgctxt "peer confidential"
 msgid "Private"
 msgstr "비공개"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "웹사이트 액세스 관리"

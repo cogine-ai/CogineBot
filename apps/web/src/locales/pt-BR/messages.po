@@ -8920,3 +8920,7 @@ msgstr "Entrar com OpenCode"
 msgctxt "peer confidential"
 msgid "Private"
 msgstr "Confidencial"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Gerenciar acesso a sites"

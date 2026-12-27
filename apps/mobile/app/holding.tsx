@@ -247,7 +247,21 @@ export default function Holding() {
                 />
               ) : ask ? (
                 ask.actions?.length ? (
-                  <ChoiceAskCard key={question?.id} ask={ask} canAnswer onAnswer={answer} />
+                  <ChoiceAskCard
+                    key={question?.id}
+                    ask={ask}
+                    canAnswer
+                    onAnswer={answer}
+                    onManageWebsiteAccess={
+                      owner?.spaceId
+                        ? () =>
+                            router.push({
+                              pathname: "/space-settings",
+                              params: { spaceId: owner.spaceId },
+                            })
+                        : undefined
+                    }
+                  />
                 ) : (
                   <AskBlock
                     actionProps={{}}

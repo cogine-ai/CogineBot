@@ -11,6 +11,7 @@ const settingsScreens = new Set([
   "bot-tools",
   "change-password",
   "integration-setup",
+  "notion-events",
   "integrations",
   "messaging",
   "slack-workspaces",

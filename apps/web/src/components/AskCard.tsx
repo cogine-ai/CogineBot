@@ -298,10 +298,12 @@ export function AskCard({
   block,
   canAnswer,
   onAnswer,
+  onManageWebsiteAccess,
 }: {
   block: AskBlock;
   canAnswer: boolean;
   onAnswer: (text: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
+  onManageWebsiteAccess?: () => void;
 }) {
   const { t } = useLingui();
   const [editing, setEditing] = useState(false);
@@ -486,17 +488,32 @@ export function AskCard({
         </div>
       ) : null}
       {block.approvalReason || block.backgroundConfirmation ? (
-        <p className="mt-2 text-sm text-muted-foreground">
-          {block.backgroundConfirmation ? (
-            <Trans>This background action needs your confirmation.</Trans>
-          ) : block.approvalReason === "cross_chat_history" ? (
-            <Trans>
-              This run read history from other chats, so this action still needs confirmation.
-            </Trans>
-          ) : (
-            <Trans>This website needs approval before it can be accessed.</Trans>
-          )}
-        </p>
+        <div className="mt-2 space-y-1">
+          <p className="text-sm text-muted-foreground">
+            {block.backgroundConfirmation ? (
+              <Trans>This background action needs your confirmation.</Trans>
+            ) : block.approvalReason === "cross_chat_history" ? (
+              <Trans>
+                This run read history from other chats, so this action still needs confirmation.
+              </Trans>
+            ) : (
+              <Trans>This website needs approval before it can be accessed.</Trans>
+            )}
+          </p>
+          {block.approvalReason === "new_website" &&
+          !answered &&
+          canAnswer &&
+          onManageWebsiteAccess ? (
+            <button
+              type="button"
+              data-testid="manage-website-access-link"
+              onClick={onManageWebsiteAccess}
+              className="text-xs font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Trans>Manage website access</Trans>
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {block.detail && !secretInput && !block.botSettings ? (
         <pre

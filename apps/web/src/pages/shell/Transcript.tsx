@@ -108,6 +108,7 @@ export const Transcript = memo(function Transcript({
   modelConnected,
   onConnectModel,
   onReviewMcp,
+  onManageWebsiteAccess,
   onAddRoutine,
   canSpeakBot,
   speakingMessageId,
@@ -176,6 +177,7 @@ export const Transcript = memo(function Transcript({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
+  onManageWebsiteAccess?: () => void;
   onAddRoutine: AddRoutine;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;
@@ -760,6 +762,7 @@ export const Transcript = memo(function Transcript({
                         modelConnected={modelConnected}
                         onConnectModel={onConnectModel}
                         onReviewMcp={onReviewMcp}
+                        onManageWebsiteAccess={onManageWebsiteAccess}
                         onAddRoutine={onAddRoutine}
                         voiceReady={
                           !readOnly &&

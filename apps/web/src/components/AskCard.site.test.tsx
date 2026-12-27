@@ -98,3 +98,83 @@ it("renders Allow web lookups for this run and its answered label", async () => 
     vi.unstubAllGlobals();
   }
 });
+
+it("shows Manage website access shortcut only on pending new_website cards when permitted", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const answer = vi.fn(async () => {});
+  const manage = vi.fn();
+  const newSite: AskBlock = {
+    kind: "ask",
+    text: "Review before web_fetch",
+    approvalReason: "new_website",
+    site: "algolia.com",
+    status: "pending",
+    approvalEffectId: "effect-site",
+    actions: [
+      { id: "allow", label: "Allow once" },
+      { id: "always", label: "Always allow algolia.com" },
+      { id: "deny", label: "Deny" },
+    ],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <AskCard block={newSite} canAnswer onAnswer={answer} onManageWebsiteAccess={manage} />,
+      ),
+    );
+    const link = container.querySelector('[data-testid="manage-website-access-link"]');
+    expect(link?.textContent).toBe("Manage website access");
+    await act(async () => (link as HTMLButtonElement).click());
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    // Hidden when answered
+    await act(async () =>
+      root.render(
+        <AskCard
+          block={{ ...newSite, status: "answered", answer: "allow" }}
+          canAnswer={false}
+          onAnswer={answer}
+          onManageWebsiteAccess={manage}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-testid="manage-website-access-link"]')).toBeNull();
+
+    // Hidden for cross_chat_history
+    await act(async () =>
+      root.render(
+        <AskCard
+          block={{ ...newSite, approvalReason: "cross_chat_history" }}
+          canAnswer
+          onAnswer={answer}
+          onManageWebsiteAccess={manage}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-testid="manage-website-access-link"]')).toBeNull();
+
+    await act(async () =>
+      root.render(
+        <AskCard
+          block={{
+            ...newSite,
+            approvalReason: undefined,
+            backgroundConfirmation: true,
+            site: undefined,
+          }}
+          canAnswer
+          onAnswer={answer}
+          onManageWebsiteAccess={manage}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-testid="manage-website-access-link"]')).toBeNull();
+    expect(container.textContent).toContain("This background action needs your confirmation.");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

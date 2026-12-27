@@ -675,6 +675,8 @@ describe("computer screen", () => {
     return { view, press };
   }
 
+  const binaryImages = ["diagram.bmp", "scan.TIF", "page.tiff", "favicon.ico"];
+
   function respondWithFiles(live: boolean, load: (method: string, path: string) => unknown) {
     rpc.mockImplementation(async (method: string, input: { path: string }) => {
       if (method === "skills/list") return [];
@@ -694,6 +696,12 @@ describe("computer screen", () => {
               { path: "Notes/map.PNG", kind: "file", size: 12 },
               { path: "Notes/large.txt", kind: "file", size: 2 * 1024 * 1024 + 1 },
               { path: "Notes/archive.zip", kind: "file", size: 123 },
+              { path: "Notes/README", kind: "file", size: 18 },
+              ...binaryImages.map((name) => ({
+                path: `Notes/${name}`,
+                kind: "file",
+                size: 128,
+              })),
             ];
       if (method === "computer/readFile" || method === "computer/downloadFile")
         return load(method, input.path);
@@ -749,6 +757,33 @@ describe("computer screen", () => {
       expect(view.querySelector('[aria-label="Preview archive.zip"]')).toBeNull();
       expect(view.querySelector('[aria-label="Download archive.zip"]')).not.toBeNull();
       expect(view.querySelector('[aria-label="Download large.txt"]')).not.toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    "downloads unsupported image formats directly and still previews extensionless text (live=%s)",
+    async (live) => {
+      respondWithFiles(live, (method, path) =>
+        method === "computer/downloadFile"
+          ? { path, contentBase64: "Qk0AAA==" }
+          : { path, content: "Example" },
+      );
+      const { view, press } = await openFileList(live);
+      await press("Notes");
+      for (const name of binaryImages) {
+        expect(view.querySelector(`[aria-label="Preview ${name}"]`)).toBeNull();
+        expect(view.querySelectorAll(`[aria-label="Download ${name}"]`)).toHaveLength(1);
+      }
+      await press("Download diagram.bmp");
+      expect(calls("computer/readFile")).toHaveLength(0);
+      expect(calls("computer/downloadFile")[0]?.[1]).toEqual({
+        botId: "bot-1",
+        path: "Notes/diagram.bmp",
+        source: live ? undefined : "saved",
+      });
+      expect(nativeFiles.share).toHaveBeenCalledOnce();
+      await press("Preview README");
+      expect(view.querySelector("section")?.textContent).toContain("Example");
     },
   );
 

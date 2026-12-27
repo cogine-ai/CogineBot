@@ -409,6 +409,7 @@ export const MessageView = memo(function MessageView({
   modelConnected,
   onConnectModel,
   onReviewMcp,
+  onManageWebsiteAccess,
   onAddRoutine,
   voiceReady,
   speaking,
@@ -457,6 +458,7 @@ export const MessageView = memo(function MessageView({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
+  onManageWebsiteAccess?: () => void;
   onAddRoutine: AddRoutine;
   voiceReady: boolean;
   speaking: boolean;
@@ -1156,6 +1158,7 @@ Tell me what you’re building and I’ll set them up.`
                 block={block}
                 canAnswer={canAnswer}
                 onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
+                onManageWebsiteAccess={onManageWebsiteAccess}
               />
             );
           }
