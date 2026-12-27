@@ -60,11 +60,9 @@ export default function McpSettings() {
       </ScrollView>
     );
   if (!target) return <ActivityIndicator />;
-  const adding = mode === "add";
+  const form = mode === "add" || mode === "executor" ? mode : undefined;
   const id = typeof serverId === "string" ? serverId : undefined;
-  return (
-    <McpPage key={adding ? "add" : `server:${id ?? ""}`} spaceId={target} adding={adding} id={id} />
-  );
+  return <McpPage key={form ?? `server:${id ?? ""}`} spaceId={target} form={form} id={id} />;
 }
 
 function transportLabel(server: McpServer) {
@@ -78,7 +76,16 @@ function statusText(server: McpServer) {
   return server.hasSecret ? t("Credential saved") : undefined;
 }
 
-function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id?: string }) {
+function McpPage({
+  spaceId,
+  form,
+  id,
+}: {
+  spaceId: string;
+  form?: "add" | "executor";
+  id?: string;
+}) {
+  const adding = form !== undefined;
   const client = useSpaceSettings(spaceId);
   const { rpc, isCurrent } = client;
   const { t } = useI18n();
@@ -217,7 +224,14 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   return (
     <>
       <Stack.Screen
-        options={{ title: adding ? t("Add MCP server") : (server?.name ?? t("MCP servers")) }}
+        options={{
+          title:
+            form === "executor"
+              ? t("Add Executor")
+              : adding
+                ? t("Add MCP server")
+                : (server?.name ?? t("MCP servers")),
+        }}
       />
       <ScrollView
         style={{ flex: 1, backgroundColor: native.groupedPage }}
@@ -237,7 +251,7 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
           </Text>
         ) : null}
         {adding ? (
-          <McpServerForm client={client} />
+          <McpServerForm client={client} executor={form === "executor"} />
         ) : !rows ? (
           notice ? (
             <SettingsGroup>{button(t("Retry"), refresh)}</SettingsGroup>

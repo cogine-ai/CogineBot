@@ -976,8 +976,9 @@ export const ES_MESSAGES: Record<string, string> = {
   "Get credentials": "Obtener credenciales",
   "Open web app": "Abrir aplicación web",
   "Project ID": "ID del proyecto",
-  "Set up Executor on your server in the web app.":
-    "Configura Executor en tu servidor desde la aplicación web.",
+  "Access token (optional)": "Token de acceso (opcional)",
+  "Replace access token?": "¿Reemplazar el token de acceso?",
+  "Multiple servers use this URL.": "Varios servidores usan esta URL.",
   "Cloud agent": "Agente en la nube",
   "Command variable": "Variable de comando",
   "Pull request": "Solicitud de incorporación",

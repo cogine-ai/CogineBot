@@ -980,8 +980,9 @@ export const FR_MESSAGES: Record<string, string> = {
   "Get credentials": "Obtenir les identifiants",
   "Open web app": "Ouvrir l’application web",
   "Project ID": "ID du projet",
-  "Set up Executor on your server in the web app.":
-    "Configurez Executor sur votre serveur depuis l’application web.",
+  "Access token (optional)": "Jeton d’accès (facultatif)",
+  "Replace access token?": "Remplacer le jeton d’accès ?",
+  "Multiple servers use this URL.": "Plusieurs serveurs utilisent cette URL.",
   "Cloud agent": "Agent cloud",
   "Command variable": "Variable de commande",
   "Pull request": "Demande de fusion",

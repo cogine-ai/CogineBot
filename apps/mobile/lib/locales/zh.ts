@@ -962,7 +962,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Get credentials": "获取凭据",
   "Open web app": "打开网页应用",
   "Project ID": "项目 ID",
-  "Set up Executor on your server in the web app.": "请在网页应用中为服务器设置 Executor。",
+  "Access token (optional)": "访问令牌（可选）",
+  "Replace access token?": "替换访问令牌？",
+  "Multiple servers use this URL.": "多个服务器使用这个地址。",
 
   "Cloud agent": "云端智能体",
   "Command variable": "命令变量",

@@ -961,8 +961,9 @@ export const TR_MESSAGES: Record<string, string> = {
   "Get credentials": "Kimlik bilgilerini al",
   "Open web app": "Web uygulamasını aç",
   "Project ID": "Proje kimliği",
-  "Set up Executor on your server in the web app.":
-    "Web uygulamasında sunucunuzun Executor ayarlarını yapın.",
+  "Access token (optional)": "Erişim belirteci (isteğe bağlı)",
+  "Replace access token?": "Erişim belirteci değiştirilsin mi?",
+  "Multiple servers use this URL.": "Birden fazla sunucu bu URL’yi kullanıyor.",
   "Cloud agent": "Bulut ajanı",
   "Command variable": "Komut değişkeni",
   "Pull request": "Çekme isteği",
