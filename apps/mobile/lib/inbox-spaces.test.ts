@@ -94,6 +94,44 @@ describe("spaceInboxItems", () => {
     expect(inboxNeedsCreateHint([])).toBe(false);
   });
 
+  it("only moves owned siblings in the same visible section of the same space", () => {
+    const work = space({
+      bots: [
+        bot,
+        { ...bot, id: "child-a", parentBotId: bot.id },
+        { ...bot, id: "pinned", pinned: true },
+        {
+          ...bot,
+          id: "guest",
+          chatAccess: { kind: "member", grant: null, canWithdraw: true, revision: "1" },
+        },
+        { ...bot, id: "child-b", parentBotId: bot.id },
+        { ...bot, id: "other" },
+        { ...bot, id: "research", sectionId: "s" },
+      ],
+      botSections: [{ id: "s", name: "Work", position: 0, createdAt: "", updatedAt: "" }],
+    });
+    const other = space({ id: "other-space", bots: [{ ...bot, id: "elsewhere" }] });
+    const moves = (collapsed?: Set<string>) =>
+      Object.fromEntries(
+        spaceInboxItems([work, other], collapsed)
+          .filter((item) => item.type === "bot")
+          .map((item) => [item.bot.id, item.moves]),
+      );
+    expect(moves()).toStrictEqual({
+      [bot.id]: { down: "other" },
+      other: { up: bot.id },
+      "child-a": { down: "child-b" },
+      "child-b": { up: "child-a" },
+      pinned: undefined,
+      guest: undefined,
+      research: undefined,
+      elsewhere: undefined,
+    });
+    expect(moves(new Set([bot.id]))).not.toHaveProperty("child-a");
+    expect(moves(new Set([bot.id]))[bot.id]).toEqual({ down: "other" });
+  });
+
   it("renders space actions once, separate from pinned and named bot sections", () => {
     const work = space({
       bots: [

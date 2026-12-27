@@ -1106,14 +1106,21 @@ export function createRepos(prisma: PrismaClient) {
           },
           select: { id: true },
         });
-        const existing = new Set(bots.map((bot) => bot.id));
-        if (existing.size !== botIds.length || botIds.some((id) => !existing.has(id))) {
+        const requested = new Set(botIds);
+        if (bots.length !== botIds.length || bots.some(({ id }) => !requested.has(id))) {
           throw new IsolationError();
         }
-        // ponytail: rosters are small; switch to one SQL CASE update only if this becomes hot.
-        await Promise.all(
-          botIds.map((id, position) => tx.bot.update({ where: { id }, data: { position } })),
-        );
+        // Prisma's @updatedAt would make every conversation look newly active.
+        const count = await tx.$executeRaw`
+          UPDATE public.bots AS bot
+          SET position = (requested.ordinality - 1)::integer
+          FROM unnest(${botIds}::text[]) WITH ORDINALITY AS requested(id, ordinality)
+          WHERE bot.id = requested.id
+            AND bot."spaceId" = ${actor.spaceId} AND bot."userId" = ${actor.userId}
+            AND bot."archivedAt" IS NULL
+            AND NOT (bot."sharedChat" AND bot."teamAccessKey" IS NOT NULL)
+        `;
+        if (count !== botIds.length) throw new IsolationError();
       });
     },
 

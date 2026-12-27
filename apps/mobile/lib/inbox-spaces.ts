@@ -10,6 +10,8 @@ import {
   selectSpace,
 } from "./api";
 import { t } from "./i18n";
+import type { BotMoves } from "./inbox-organization";
+import { siblingBotMoves } from "./inbox-organization";
 
 export type InboxSpace = Pick<
   MobileSpace,
@@ -23,6 +25,7 @@ export type InboxSpaceItem =
   | {
       type: "bot";
       bot: MobileBot | SpaceBot;
+      moves?: BotMoves;
       depth: number;
       hasChildren: boolean;
     }
@@ -94,11 +97,16 @@ export function spaceInboxItems(
         });
       }
       if (collapsed) continue;
-      for (const row of nestRosterByParent(group.bots, collapsedParentIds)) {
+      const rows = nestRosterByParent(group.bots, collapsedParentIds);
+      const moves = siblingBotMoves(
+        rows.filter(({ item }) => item.type === "bot" && item.bot.chatAccess?.kind !== "member"),
+      );
+      for (const row of rows) {
         if (row.item.type === "bot") {
           items.push({
             type: "bot",
             bot: row.item.bot,
+            moves: moves.get(row.item.id),
             depth: row.depth,
             hasChildren: row.hasChildren,
           });

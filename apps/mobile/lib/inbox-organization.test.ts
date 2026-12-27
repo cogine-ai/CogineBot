@@ -62,6 +62,21 @@ describe("native inbox organization", () => {
     expect(chatOrganizationActions(target, [])[0]?.title).toBe("分组");
   });
 
+  it("only offers available bot moves, using the existing native section labels", () => {
+    activateUiLocale("zh-CN");
+    const actions = chatOrganizationActions(target, sections, { up: "previous" });
+    expect(actions.find((action) => action.id === "up")).toMatchObject({
+      title: "上移",
+      image: "arrow.up",
+    });
+    expect(actions.some((action) => action.id === "down")).toBe(false);
+    expect(
+      chatOrganizationActions(target, []).some(
+        (action) => action.id === "up" || action.id === "down",
+      ),
+    ).toBe(false);
+  });
+
   it("offers one localized duplicate action with or without sections", () => {
     activateUiLocale("zh-CN");
     for (const list of [[], sections]) {
