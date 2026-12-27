@@ -49,17 +49,15 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
-// Measured worker seconds for long specs, rounded to minutes. Generated
-// scenarios in these files make source size a poor predictor of runtime.
+// Specs averaging at least four worker minutes on CI, in seconds rounded
+// to the nearest minute. Generated cases make their size a poor predictor.
 const webTimings = new Map([
   ["model-settings", 720],
-  ["chat-reliability", 480],
+  ["chat-reliability", 600],
   ["space-settings", 360],
   ["onboarding-design", 300],
   ["pages", 300],
   ["peer-messages", 240],
-  ["group-member-settings", 180],
-  ["group-chat-creation", 180],
 ]);
 
 function webGroups() {
@@ -71,9 +69,10 @@ function webGroups() {
     if (!/^[a-z0-9-]+\.spec\.ts$/.test(file)) throw new Error(`Unexpected spec name: ${file}`);
     const spec = file.slice(0, -".spec.ts".length);
     const extra = spec === "board" || spec === "onboarding-model-skip";
-    // Estimate new files at about five worker seconds per KB. A separate
+    // Round to whole KB so small edits rarely reshuffle the matrix. A separate
     // backend for an extra spec costs about 30 seconds with two workers.
-    const weight = webTimings.get(spec) ?? 5 * (1 + statSync(new URL(file, directory)).size / 1024);
+    const weight =
+      webTimings.get(spec) ?? 5 * (1 + Math.round(statSync(new URL(file, directory)).size / 1024));
     files.push({ spec, extra, weight: weight + (extra ? 60 : 0) });
   }
 
