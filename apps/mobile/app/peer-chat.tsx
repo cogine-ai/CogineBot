@@ -3,6 +3,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
+import { PeerPrivacyLabel } from "../components/peer-privacy-label";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkScreen } from "../components/work-screen";
 import type { MobileBot } from "../lib/api";
@@ -129,10 +130,21 @@ function PeerViewer({
               gap: 5,
             }}
           >
-            <Text style={{ color: native.secondaryLabel, fontSize: 13 }}>
-              {m.direction === "sent" ? (source?.name ?? t("Bot")) : name} ·{" "}
-              {new Date(m.createdAt).toLocaleString()}
-            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                columnGap: 6,
+                rowGap: 2,
+              }}
+            >
+              {m.confidential ? <PeerPrivacyLabel color={native.secondaryLabel} /> : null}
+              <Text style={{ color: native.secondaryLabel, fontSize: 13 }}>
+                {m.direction === "sent" ? (source?.name ?? t("Bot")) : name} ·{" "}
+                {new Date(m.createdAt).toLocaleString()}
+              </Text>
+            </View>
             <View
               style={{
                 borderRadius: 16,
