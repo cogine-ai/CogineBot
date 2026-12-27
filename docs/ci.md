@@ -51,8 +51,13 @@ entire Web E2E lane.
 - The existing Linux desktop job runs all desktop specs in its virtual
   display, including the packaged protocol checks. Keep real Electron
   windows off the developer desktop during routine local validation.
-- Six Web jobs run the selected browser specs with Playwright sharding.
-  Board localization uses a separate harness invocation.
+- Six Web jobs discover the specs in `apps/web/e2e`. The router assigns
+  whole files to the lightest group first, using approximate worker seconds
+  for long specs and file sizes for the rest. To rebalance, sum the test
+  durations per file across shards and use the median of several full runs.
+  Board and first-run model checks each need a separate harness invocation.
+  The fake browser jobs keep failure traces with screenshots and DOM snapshots
+  instead of encoding a separate video for every test.
 - Successful PR screenshots are collected across Web shards, then all existing
   acceptance screenshot groups are required and published under their existing
   names. Missing required screenshots still fail validation. Intermediate shard

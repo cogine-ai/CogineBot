@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -213,6 +221,21 @@ test("unsafe paths and empty comparisons cannot suppress checks", () => {
   ]) {
     assert.deepEqual(selected(routeChangedPaths([file])), laneNames, JSON.stringify(file));
   }
+});
+
+test("web groups cover every spec exactly once with separate harness settings", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const directory = fileURLToPath(new URL("../apps/web/e2e/", import.meta.url));
+  const files = globSync("**/*.spec.ts", { cwd: directory });
+  const extra = jobs.flatMap(({ extra }) => extra ?? []);
+  assert.deepEqual(extra.sort(), ["board", "onboarding-model-skip"]);
+  const selected = [...jobs.flatMap(({ specs }) => specs), ...extra].map(
+    (spec) => `${spec}.spec.ts`,
+  );
+  assert.deepEqual(selected.sort(), files.sort());
+  for (const { specs } of jobs) assert.ok(specs.length > 0);
 });
 
 test("full matrix preserves all partitions and execution limits", () => {
