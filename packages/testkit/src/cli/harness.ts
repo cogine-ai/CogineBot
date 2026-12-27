@@ -124,18 +124,19 @@ async function main() {
     process.env.SIGNUP_ALLOWLIST = "";
     process.env.CI = "1";
 
-    if (container) {
-      execSync(
-        integration ? "pnpm --filter @rakazo/db exec prisma migrate deploy" : "pnpm db:migrate",
-        {
-          stdio: "inherit",
-          env: process.env,
-          cwd: integration ? path.resolve("packages/db") : undefined,
-        },
-      );
+    if (integration) {
+      execSync("pnpm --filter @rakazo/db exec prisma migrate deploy", {
+        stdio: "inherit",
+        env: process.env,
+        cwd: path.resolve("packages/db"),
+      });
     } else {
-      // Prisma prints the datasource address during migrations.
-      await runProcess("pnpm", ["db:migrate"], process.env, { signal, quiet: true });
+      // The client was generated before opening the database. Run just the API migration
+      // and keep local datasource addresses out of the output.
+      await runProcess("pnpm", ["--filter", "@rakazo/api", "db:migrate"], process.env, {
+        signal,
+        quiet: !container,
+      });
     }
 
     if (integration && container) {
@@ -181,6 +182,7 @@ async function main() {
         process.env.INTEGRATION_CONCURRENCY,
         concurrentSuites.length,
       );
+      const vitest = path.resolve("node_modules/vitest/vitest.mjs");
       const runSuite = async (
         { suite, index }: { suite: string; index: number },
         buffered: boolean,
@@ -216,10 +218,9 @@ async function main() {
             createdPeer = true;
           }
           await runProcess(
-            "pnpm",
+            process.execPath,
             [
-              "exec",
-              "vitest",
+              vitest,
               "run",
               suite,
               // Share transformed source only within this job. Each suite still gets a new process and database.
