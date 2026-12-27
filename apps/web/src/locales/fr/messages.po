@@ -13,14 +13,6 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
-#: src/components/ApprovalRulesSettings.tsx
-msgid "Confirm important background actions"
-msgstr "Confirmer les actions importantes en arrière-plan"
-
-#: src/components/AskCard.tsx
-msgid "This background action needs your confirmation."
-msgstr "Cette action en arrière-plan nécessite votre confirmation."
-
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Annoter"
@@ -852,6 +844,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Limites d'approbation"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirmer les actions importantes en arrière-plan"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Cette action en arrière-plan nécessite votre confirmation."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"

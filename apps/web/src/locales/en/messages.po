@@ -13,14 +13,6 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
-#: src/components/ApprovalRulesSettings.tsx
-msgid "Confirm important background actions"
-msgstr "Confirm important background actions"
-
-#: src/components/AskCard.tsx
-msgid "This background action needs your confirmation."
-msgstr "This background action needs your confirmation."
-
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Annotate"
@@ -908,6 +900,14 @@ msgstr "Application settings changed"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Approval boundaries"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirm important background actions"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "This background action needs your confirmation."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"

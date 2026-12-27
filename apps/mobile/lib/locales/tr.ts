@@ -1,6 +1,4 @@
 export const TR_MESSAGES: Record<string, string> = {
-  "This background action needs your confirmation.": "Bu arka plan işlemi için onayınız gerekiyor.",
-  "Confirm important background actions": "Önemli arka plan işlemlerini onayla",
   Annotate: "Not ekle",
   "Remove annotation": "Notu kaldır",
   "Add a comment": "Yorum ekle",
@@ -1068,6 +1066,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android bildirimleri engelledi.",
   Answer: "Yanıtla",
   Answered: "Yanıtlandı",
+  "This background action needs your confirmation.": "Bu arka plan işlemi için onayınız gerekiyor.",
+  "Confirm important background actions": "Önemli arka plan işlemlerini onayla",
   Approve: "Onayla",
   "Approve this server to let your agent use its tools.":
     "Ajanınızın araçlarını kullanabilmesi için bu sunucuyu onaylayın.",

@@ -1,6 +1,4 @@
 export const KO_MESSAGES: Record<string, string> = {
-  "This background action needs your confirmation.": "이 백그라운드 작업은 확인이 필요합니다.",
-  "Confirm important background actions": "중요한 백그라운드 작업 확인",
   Annotate: "주석 달기",
   "Remove annotation": "주석 삭제",
   "Add a comment": "의견 추가",
@@ -1055,6 +1053,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android에서 알림을 차단했습니다.",
   Answer: "답변",
   Answered: "응답함",
+  "This background action needs your confirmation.": "이 백그라운드 작업은 확인이 필요합니다.",
+  "Confirm important background actions": "중요한 백그라운드 작업 확인",
   Approve: "승인",
   "Approve this server to let your agent use its tools.":
     "에이전트가 도구를 사용하도록 이 서버를 승인하세요.",

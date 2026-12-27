@@ -1,6 +1,4 @@
 export const HI_MESSAGES: Record<string, string> = {
-  "This background action needs your confirmation.": "बैकग्राउंड में इस कार्रवाई के लिए आपकी पुष्टि ज़रूरी है।",
-  "Confirm important background actions": "बैकग्राउंड की ज़रूरी कार्रवाइयों की पुष्टि करें",
   Annotate: "टिप्पणी करें",
   "Remove annotation": "टिप्पणी हटाएँ",
   "Add a comment": "टिप्पणी लिखें",
@@ -1043,6 +1041,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android ने सूचनाएँ अवरुद्ध कीं।",
   Answer: "उत्तर",
   Answered: "उत्तर दिया गया",
+  "This background action needs your confirmation.": "बैकग्राउंड में इस कार्रवाई के लिए आपकी पुष्टि ज़रूरी है।",
+  "Confirm important background actions": "बैकग्राउंड की ज़रूरी कार्रवाइयों की पुष्टि करें",
   Approve: "मंज़ूर करें",
   "Approve this server to let your agent use its tools.":
     "एजेंट को इसके टूल इस्तेमाल करने देने के लिए सर्वर मंज़ूर करें।",

@@ -13,14 +13,6 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
-#: src/components/ApprovalRulesSettings.tsx
-msgid "Confirm important background actions"
-msgstr "Подтверждать важные фоновые действия"
-
-#: src/components/AskCard.tsx
-msgid "This background action needs your confirmation."
-msgstr "Подтвердите это фоновое действие."
-
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Комментировать"
@@ -852,6 +844,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Границы одобрения"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Подтверждать важные фоновые действия"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Подтвердите это фоновое действие."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"

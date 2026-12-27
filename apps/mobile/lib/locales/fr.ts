@@ -1,7 +1,4 @@
 export const FR_MESSAGES: Record<string, string> = {
-  "This background action needs your confirmation.":
-    "Cette action en arrière-plan nécessite votre confirmation.",
-  "Confirm important background actions": "Confirmer les actions importantes en arrière-plan",
   Annotate: "Annoter",
   "Remove annotation": "Supprimer l’annotation",
   "Add a comment": "Ajouter un commentaire",
@@ -1088,6 +1085,9 @@ export const FR_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android a bloqué les notifications.",
   Answer: "Répondre",
   Answered: "Répondu",
+  "This background action needs your confirmation.":
+    "Cette action en arrière-plan nécessite votre confirmation.",
+  "Confirm important background actions": "Confirmer les actions importantes en arrière-plan",
   Approve: "Approuver",
   "Approve this server to let your agent use its tools.":
     "Approuvez ce serveur pour permettre à votre agent d’utiliser ses outils.",
