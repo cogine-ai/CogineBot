@@ -12,6 +12,8 @@ import type { HoldingReconcilerDeps } from "./holding-reconciler.js";
 import { DEFAULT_STANDING_CADENCE_MINUTES } from "./holding-tools.js";
 
 export const DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR = 6;
+export const SAME_BOT_COMPUTER_LEASE_DEFER_MS = 60_000;
+const MIN_COMPUTER_LEASE_DEFER_MS = 5_000;
 
 export type HoldingBudgetConfig = {
   maxWakesPerBotHour: number;
@@ -175,6 +177,37 @@ export function createHoldingTimerPrecheck(
           return { decision: "skip", nextWakeAt: null };
         }
       }
+    }
+
+    // Defer background holding timer wakes while another in-flight run of this exact Bot holds
+    // its computer execution lease (avoids self-inflicted ComputerBusyError churn on both team
+    // and dedicated computers without blocking sibling bots on the same team computer).
+    const activeComputerLease = await tx.computerExecutionLease.findFirst({
+      where: {
+        botId: holding.botId,
+        expiresAt: { gt: now },
+      },
+      orderBy: [{ expiresAt: "asc" }],
+      select: { runId: true, expiresAt: true },
+    });
+    if (activeComputerLease) {
+      const retryAt = new Date(
+        Math.max(
+          now.getTime() + MIN_COMPUTER_LEASE_DEFER_MS,
+          Math.min(
+            activeComputerLease.expiresAt.getTime(),
+            now.getTime() + SAME_BOT_COMPUTER_LEASE_DEFER_MS,
+          ),
+        ),
+      );
+      getLogger().info("holding.deferred_computer_busy", {
+        holdingId: holding.id,
+        botId: holding.botId,
+        spaceId: holding.spaceId,
+        blockingRunId: activeComputerLease.runId,
+        retryAt: retryAt.toISOString(),
+      });
+      return { decision: "defer", retryAt };
     }
 
     const hourCutoff = new Date(now.getTime() - 60 * 60_000);

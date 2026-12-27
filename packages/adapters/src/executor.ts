@@ -12220,7 +12220,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           error:
             computerMode === "dedicated"
               ? "Your dedicated computer is still busy with another in-flight run of this bot. Stop calling computer tools and do not message other bots; end your turn."
-              : "Computer is still busy. Stop retrying computer tools in this turn.",
+              : "Your computer session is still busy (another in-flight run of this bot or a computer state transition holds the lock). Stop retrying computer tools in this turn.",
         });
         let consecutiveComputerBusyErrors = 0;
         let lastComputerBusyError: ComputerBusyError | undefined;
