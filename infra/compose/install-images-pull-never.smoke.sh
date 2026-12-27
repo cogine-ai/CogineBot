@@ -3,23 +3,14 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 src="$root/install-images.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-# BSD grep needs -e so patterns starting with -- are not flags.
-g() { grep -F -e "$1" "$src" >/dev/null || fail "missing $1"; }
-g '--pull-never)'
-g '--offline)'
-g 'RAKAZO_PULL_NEVER'
-g 'Skipping image pull'
-g '--pull never'
-g 'cannot enforce pull-never on this Compose version'
-g '${up_pull_args[@]+"${up_pull_args[@]}"}'
-g 'HTTP_PROXY/HTTPS_PROXY'
-g '[--prepare-only] [--local] [--pull-never] [--offline]'
+# Modern Bash on Linux CI cannot reproduce the empty-array error in Bash 3.2.
+grep -F '${up_pull_args[@]+"${up_pull_args[@]}"}' "$src" >/dev/null || fail "Bash 3.2 array guard"
 set +e
 out="$(bash "$src" --not-a-flag 2>&1)"
 code=$?
 set -e
 [[ "$code" -eq 2 ]] || fail "expected exit 2 for unknown flag, got $code"
-[[ "$out" == *"Usage: bash install-images.sh"* ]] || fail "usage missing from stderr"
+[[ "$out" == *"Usage: bash install-images.sh [--prepare-only] [--local] [--pull-never] [--offline]"* ]] || fail "usage missing from stderr"
 bash -n "$src" || fail "bash -n failed"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/install-images-smoke.XXXXXX")"
@@ -144,6 +135,7 @@ if [[ " $* " == *" --help "* ]]; then
   echo "--retry-all-errors"
   exit 0
 fi
+[[ "${STUB_DOWNLOAD_FAILURE:-}" == 1 ]] && exit 1
 out=""
 prev=""
 for a in "$@"; do
@@ -196,9 +188,15 @@ has_compose_pull() {
 }
 
 has_up_pull_never() {
-  grep -F -e 'VERB=up' "$1/docker.log" >/dev/null \
-    && grep -F -e ' --pull never' "$1/docker.log" >/dev/null
+  grep -Eq '^docker compose .* up (.* )?--pull never( |$)' "$1/docker.log"
 }
+
+setup_work "$tmp/download-failure"
+if download_out="$(STUB_DOWNLOAD_FAILURE=1 run_install "$tmp/download-failure" 2>&1)"; then
+  fail "failed download accepted"
+fi
+[[ "$download_out" == *"Set HTTP_PROXY/HTTPS_PROXY in the shell or .env (NO_PROXY for localhost)"* ]] ||
+  fail "download failure should explain proxy settings"
 
 # Flags accepted: --offline takes the local/pull-never path (no curl, no compose pull).
 setup_work "$tmp/offline"
@@ -207,7 +205,6 @@ offline_out="$(run_install "$tmp/offline" --offline 2>&1)"
 offline_code=$?
 set -e
 [[ "$offline_code" -eq 0 ]] || fail "--offline exited $offline_code: $offline_out"
-[[ "$offline_out" != *"Usage: bash install-images.sh"* ]] || fail "--offline was rejected as unknown"
 [[ "$offline_out" == *"Using local docker-compose.images.yml"* ]] || fail "--offline did not keep local compose file"
 [[ "$offline_out" == *"Using local .env.images.example"* ]] || fail "--offline did not keep local env example"
 [[ "$offline_out" == *"Skipping image pull"* ]] || fail "--offline did not skip image pull"
@@ -223,10 +220,14 @@ pull_never_out="$(run_install "$tmp/pull-never" --pull-never 2>&1)"
 pull_never_code=$?
 set -e
 [[ "$pull_never_code" -eq 0 ]] || fail "--pull-never exited $pull_never_code: $pull_never_out"
-[[ "$pull_never_out" != *"Usage: bash install-images.sh"* ]] || fail "--pull-never was rejected as unknown"
 [[ "$pull_never_out" == *"Skipping image pull"* ]] || fail "--pull-never did not skip image pull"
 has_compose_pull "$tmp/pull-never" && fail "--pull-never should not run compose pull"
 has_up_pull_never "$tmp/pull-never" || fail "--pull-never should pass --pull never to compose up"
+
+setup_work "$tmp/env"
+RAKAZO_PULL_NEVER=1 run_install "$tmp/env" --local >/dev/null
+has_compose_pull "$tmp/env" && fail "RAKAZO_PULL_NEVER should skip compose pull"
+has_up_pull_never "$tmp/env" || fail "RAKAZO_PULL_NEVER should apply to compose up"
 
 # Old Compose without up --pull: warn and continue instead of hard-fail.
 setup_work "$tmp/old"
@@ -279,9 +280,11 @@ has_up_pull_never "$tmp/public-retry" || fail "recovered install should not pull
 [[ ! -e "$(cat "$tmp/public-retry/docker.log.retry-dir")" ]] || fail "temporary config still exists"
 [[ "$(cat "$DOCKER_CONFIG/config.json")" == "$config" ]] || fail "source config changed"
 export STUB_IMAGES='private.example.invalid/team/app:stable'
-if run_install "$tmp/private-no-retry" --local >/dev/null 2>&1; then
+if private_out="$(run_install "$tmp/private-no-retry" --local 2>&1)"; then
   fail "private image should retain the original Docker error"
 fi
+[[ "$private_out" == *"could not pull images"* && "$private_out" == *"registry-mirrors"* ]] ||
+  fail "image pull failure should explain registry mirrors"
 [[ "$(grep -c 'VERB=pull' "$tmp/private-no-retry/docker.log")" == 1 ]] || fail "private image was retried"
 
 echo "ok"
