@@ -681,6 +681,7 @@ export const ZH_MESSAGES: Record<string, string> = {
     "{provider}拒绝了 API 密钥。请检查连接设置。",
   "{provider} took too long to respond. Try again.": "{provider}响应超时。请重试。",
   "{summary} Resets {date}.": "{summary} 将于{date}重置。",
+  Template: "模板",
   "Blank bot": "空白机器人",
   "Try example": "试用示例",
   "Open bot": "打开机器人",

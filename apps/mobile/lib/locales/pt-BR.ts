@@ -672,6 +672,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} demorou demais para responder. Tente novamente.",
   "{summary} Resets {date}.": "{summary} Será redefinido em {date}.",
+  Template: "Modelo",
   "Blank bot": "Bot em branco",
   "Try example": "Experimentar exemplo",
   "Open bot": "Abrir bot",

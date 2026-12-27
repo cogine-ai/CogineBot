@@ -726,6 +726,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} hat zu lange zum Antworten gebraucht. Versuche es erneut.",
   "{summary} Resets {date}.": "{summary} Zurücksetzung am {date}.",
+  Template: "Vorlage",
   "Blank bot": "Leerer Bot",
   "Try example": "Beispiel ausprobieren",
   "Open bot": "Bot öffnen",

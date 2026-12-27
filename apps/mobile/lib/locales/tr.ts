@@ -665,6 +665,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} çok geç yanıt verdi. Tekrar deneyin.",
   "{summary} Resets {date}.": "{summary} Sıfırlanma tarihi: {date}.",
+  Template: "Şablon",
   "Blank bot": "Boş bot",
   "Try example": "Örneği dene",
   "Open bot": "Botu aç",

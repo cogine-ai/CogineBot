@@ -710,6 +710,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} не ответил вовремя. Повторите попытку.",
   "{summary} Resets {date}.": "{summary} Сброс: {date}.",
+  Template: "Шаблон",
   "Blank bot": "Пустой бот",
   "Try example": "Попробовать пример",
   "Open bot": "Открыть бота",

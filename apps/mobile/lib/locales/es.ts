@@ -678,6 +678,7 @@ export const ES_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} tardó demasiado en responder. Vuelve a intentarlo.",
   "{summary} Resets {date}.": "{summary} Se restablece el {date}.",
+  Template: "Plantilla",
   "Blank bot": "Bot en blanco",
   "Try example": "Probar ejemplo",
   "Open bot": "Abrir bot",
