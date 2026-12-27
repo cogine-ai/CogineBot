@@ -12,6 +12,7 @@ import {
   addCallInstruction,
   canAddCallInstruction,
   endCall,
+  getSnapshot,
   toggleMute,
   toggleTranscript,
   useCallSession,
@@ -59,6 +60,9 @@ export function CallCard() {
   }, [onCall]);
 
   if (!call) return null;
+  const { prompt } = call;
+  const caption = call.caption === prompt?.text ? "" : call.caption;
+  const openChat = prompt && (prompt.kind === "chat" || call.muted || Boolean(caption));
   return (
     <GlassSurface
       shape="roundedRectangle"
@@ -136,12 +140,32 @@ export function CallCard() {
           style={styles.instruction}
         />
       ) : null}
+      {prompt?.kind === "question" && !call.transcriptOpen ? (
+        <Text numberOfLines={3} style={[styles.question, { color: tokens.foreground }]}>
+          {prompt.text}
+        </Text>
+      ) : null}
+      {openChat ? (
+        <NativeActionButton
+          label={t("Hang up and open chat")}
+          prominence="plain"
+          onPress={() => {
+            if (getSnapshot()?.prompt !== prompt) return;
+            endCall();
+            router.navigate({
+              pathname: "/thread",
+              params: { botId: call.botId, name: call.botName },
+            });
+          }}
+          style={styles.instruction}
+        />
+      ) : null}
       {call.transcriptOpen ? (
         <View style={[styles.transcript, { borderTopColor: tokens.border }]}>
           {call.exchanges.slice(-TRANSCRIPT_LINES).map((exchange, index) => (
             <Text
               key={`${exchange.role}-${index + 1}-${exchange.text.slice(0, 24)}`}
-              numberOfLines={1}
+              numberOfLines={prompt && exchange === call.exchanges.at(-1) ? 3 : 1}
               style={[
                 styles.line,
                 { color: exchange.role === "bot" ? tokens.foreground : tokens.mutedForeground },
@@ -150,9 +174,9 @@ export function CallCard() {
               {exchange.text}
             </Text>
           ))}
-          {call.caption || (call.heard && call.phase !== "thinking") ? (
+          {caption || (call.heard && call.phase !== "thinking") ? (
             <Text numberOfLines={1} style={[styles.line, { color: tokens.mutedForeground }]}>
-              {call.caption || call.heard}
+              {caption || call.heard}
             </Text>
           ) : null}
         </View>
@@ -278,6 +302,7 @@ const styles = StyleSheet.create({
   initialText: { fontSize: 13, fontWeight: "600" },
   actions: { flexDirection: "row", justifyContent: "center", gap: 12, marginTop: 12 },
   instruction: { alignSelf: "center", marginTop: 8 },
+  question: { marginTop: 12, fontSize: 15, textAlign: "center", writingDirection: "auto" },
   buttonFallback: { borderWidth: StyleSheet.hairlineWidth },
   transcript: { marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, gap: 5 },
   line: { fontSize: 13, writingDirection: "auto" },

@@ -1,5 +1,6 @@
 import type { ThreadMessage } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
+import { askUserActions } from "./answerable-ask.js";
 import {
   groupVoiceChats,
   isCallRunWorking,
@@ -121,6 +122,91 @@ describe("groupVoiceChats", () => {
     expect(items[1]?.kind).toBe("message");
   });
 
+  it("keeps a pending question actionable outside the transcript even after hang-up", () => {
+    const turn = message({ role: "user", callId: "call", runId: "work" });
+    const question = message({
+      role: "bot",
+      runId: "work",
+      blocks: [{ kind: "ask", text: "Which city?", status: "pending" }],
+    });
+    const marker = message({
+      role: "bot",
+      callId: "call",
+      blocks: [{ kind: "voice_call", callId: "call", title: "Trip", farewell: "" }],
+    });
+    expect(latestCallReply([turn, question], "call")).toMatchObject({
+      kind: "question",
+      message: question,
+      text: "Which city?",
+    });
+    expect(groupVoiceChats([turn, question, marker])).toMatchObject([
+      { kind: "voiceChat", messages: [turn, marker], marker },
+      { kind: "message", message: question },
+    ]);
+    expect(latestCallReply([turn, question, marker], "call")).toBeUndefined();
+    const answered = message({
+      ...question,
+      blocks: [{ kind: "ask", text: "Which city?", status: "answered", answer: "Lima" }],
+    });
+    // Chat records the selection on the card itself, without a spoken user message.
+    expect(groupVoiceChats([turn, answered, marker])).toMatchObject([
+      { kind: "voiceChat", messages: [turn, marker], marker },
+      { kind: "message", message: answered },
+    ]);
+    const answer = message({ role: "user", callId: "call", runId: "work" });
+    expect(groupVoiceChats([turn, answered, answer, marker])).toMatchObject([
+      { kind: "voiceChat", messages: [turn, answered, answer, marker] },
+    ]);
+  });
+
+  it("keeps an older parallel run's question from displacing the current one", () => {
+    const turn = message({ role: "user", runId: "first", callId: "call" });
+    const followUp = message({ role: "user", runId: "second", callId: "call" });
+    const ask = message({
+      role: "bot",
+      runId: "second",
+      blocks: [{ kind: "ask", text: "Which day?", status: "pending" }],
+    });
+    const other = message({
+      role: "bot",
+      runId: "first",
+      blocks: [{ kind: "ask", text: "Allow?", reviewMode: "screen", status: "pending" }],
+    });
+    expect(latestCallReply([turn, followUp, ask, other], "call")).toMatchObject({
+      kind: "question",
+      message: ask,
+    });
+  });
+
+  it("only offers voice answers for ordinary single questions", () => {
+    const turn = message({ role: "user", callId: "call", runId: "work" });
+    const ask = { kind: "ask", text: "Which day?", status: "pending" } as const;
+    const reply = (blocks: ThreadMessage["blocks"]) =>
+      latestCallReply([turn, message({ role: "bot", runId: "work", blocks })], "call");
+    expect(
+      reply([
+        {
+          ...ask,
+          actions: askUserActions(["Next Monday", "Friday"], false),
+        },
+      ]),
+    ).toMatchObject({
+      kind: "question",
+      text: "Which day? Next Monday, Friday",
+    });
+    for (const blocks of [
+      [{ ...ask, input: "secret" as const }],
+      [{ ...ask, loginRequestEffectId: "login" }],
+      [{ ...ask, approvalEffectId: "approval" }],
+      [{ ...ask, actions: [{ id: "allow", label: "Allow" }] }],
+      [{ ...ask, actions: askUserActions(["Tuesday"], true) }],
+      [{ ...ask, actions: askUserActions(["Tuesday"], false, 0) }],
+      [ask, { ...ask, text: "What time?" }],
+    ]) {
+      expect(reply(blocks)).toMatchObject({ kind: "chat" });
+    }
+  });
+
   it("leaves on-screen approvals in chat while preserving the call transcript and marker", () => {
     const callTurn = message({ role: "user", callId: "call-1", runId: "run-1" });
     const ordinaryAsk = message({
@@ -128,6 +214,7 @@ describe("groupVoiceChats", () => {
       runId: "run-1",
       blocks: [{ kind: "ask", text: "Which period?", status: "answered", answer: "May" }],
     });
+    const spokenAnswer = message({ role: "user", callId: "call-1", runId: "run-1" });
     const screenReview = message({
       role: "bot",
       runId: "run-1",
@@ -149,23 +236,22 @@ describe("groupVoiceChats", () => {
     });
     const wrapUp = message({ role: "bot", runId: "run-1" });
 
-    const items = groupVoiceChats([callTurn, ordinaryAsk, screenReview, marker, wrapUp]);
+    const spoken = [callTurn, ordinaryAsk, spokenAnswer];
+    const items = groupVoiceChats([...spoken, screenReview, marker, wrapUp]);
 
     expect(items).toMatchObject([
-      { kind: "voiceChat", messages: [callTurn, ordinaryAsk, marker], marker },
+      { kind: "voiceChat", messages: [...spoken, marker], marker },
       { kind: "message", message: screenReview },
       { kind: "message", message: wrapUp },
     ]);
-    expect(latestCallReply([callTurn, ordinaryAsk, screenReview], "call-1")).toEqual({
+    expect(latestCallReply([...spoken, screenReview], "call-1")).toEqual({
       kind: "screenReview",
       message: screenReview,
     });
-    expect(
-      latestCallReply([callTurn, ordinaryAsk, screenReview, marker], "call-1"),
-    ).toBeUndefined();
-    expect(
-      latestCallReply([callTurn, ordinaryAsk, { ...screenReview, runId: "typed-run" }], "call-1"),
-    ).toEqual({ kind: "spoken", message: ordinaryAsk });
+    expect(latestCallReply([...spoken, screenReview, marker], "call-1")).toBeUndefined();
+    expect(latestCallReply([...spoken, { ...screenReview, runId: "typed-run" }], "call-1")).toEqual(
+      { kind: "spoken", message: ordinaryAsk },
+    );
   });
 
   it("leaves a typed message and its reply out of the card even on the call's run", () => {
