@@ -391,6 +391,8 @@ test("configured server owners manage providers from settings", async ({ page },
   const settings = page.getByTestId("user-settings");
   const link = settings.getByRole("link", { name: "Server integrations", exact: true });
   await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", "/integrations/setup");
+  await expect(link).not.toHaveAttribute("type", "button");
   await captureScreenshot(page, testInfo, "server-integrations-settings");
   await link.click();
   await expect(page.getByRole("heading", { name: "Server integrations" })).toBeVisible();
