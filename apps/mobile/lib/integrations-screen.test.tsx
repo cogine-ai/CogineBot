@@ -821,6 +821,80 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   expect(container.textContent).toContain("New space appAdd");
 });
 
+it("shows a matching Executor settings shortcut only after the current owner check", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.some(([path]) => path === "integrationSetup/get")).toBe(false);
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "  eXecUtOr ");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
+  });
+  expect(
+    state.rpc.mock.calls.some(
+      ([path]) => path === "integrationSetup/save" || path === "mcp/servers/create",
+    ),
+  ).toBe(false);
+  await press("Connected");
+  expect(container.textContent).not.toContain("Server integrations");
+});
+
+it.each([false, null, "true"])(
+  "does not offer server settings without explicit permission (%j)",
+  async (canConfigure) => {
+    await render();
+    await act(async () => resolveCatalog([item]));
+    state.rpc.mockResolvedValueOnce({ canConfigure });
+    await fillSource("Search apps", "Executor");
+    expect(container.textContent).not.toContain("Server integrations");
+    expect(container.textContent).toContain("No apps match your search.");
+  },
+);
+
+it("fails closed on a failed permission check and keeps ordinary results available", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockRejectedValueOnce(new Error("internal diagnostic"));
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("internal diagnostic");
+  expect(container.textContent).not.toContain("Server integrations");
+  await fillSource("Search apps", "Example");
+  expect(container.textContent).toContain("Example app");
+});
+
+it("does not offer setup to an account-only flow", async () => {
+  state.params = { accountOnly: "1" };
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("Server integrations");
+});
+
+it("ignores an owner result that arrives after the scope changed", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  let grant!: (v: { canConfigure: boolean }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((resolve) => {
+      grant = resolve;
+    }),
+  );
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await act(async () => {
+    state.importEpoch += 1;
+    state.scopeChanged?.();
+    grant({ canConfigure: true });
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
 it("opens MCP management from the app list and its search without installing a tool source", async () => {
   await render();
   await act(async () => resolveCatalog([item]));

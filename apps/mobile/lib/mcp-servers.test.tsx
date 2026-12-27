@@ -8,7 +8,7 @@ import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
 const state = vi.hoisted(() => ({
-  params: {} as { serverId?: string; mode?: string },
+  params: {} as { serverId?: string; mode?: string; provider?: string },
   generation: 0,
   selection: "space" as string | null,
   scope: vi.fn(),
@@ -290,6 +290,42 @@ it("opens native server setup from Direct MCP without leaving the app", async ()
   expect(state.router.push).toHaveBeenCalledWith("/(settings)/mcp");
   expect(state.link).not.toHaveBeenCalled();
   expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+it("selects Executor from a search hint only after checking server permission", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: true, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).toContain("Add Executor");
+  expect(node.textContent).not.toContain("Add MCP server");
+  expect(calls("integrationSetup/get")).toHaveLength(1);
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+  expect(state.router.push).not.toHaveBeenCalled();
+});
+
+it("rejects a stale Executor shortcut when the server no longer allows configuration", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
+});
+
+it("rechecks configuration rights if the session changes during setup", async () => {
+  state.params = { provider: "executor" };
+  let resolve!: (result: { canConfigure: boolean; providers: [] }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await act(async () => root.render(<IntegrationSetup />));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await switchAccount();
+  await act(async () => resolve({ canConfigure: true, providers: [] }));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(calls("integrationSetup/get")).toHaveLength(2);
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
 });
 
 it("opens Executor setup natively and passes only the form choice to the route", async () => {

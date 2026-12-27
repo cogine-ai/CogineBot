@@ -3,6 +3,7 @@ import type {
   Connection,
   ConnectionCatalogItem,
   GithubRepositories,
+  IntegrationSetupState,
   MessagingInstallations,
   NativeAppId,
   NativeBeginInput,
@@ -183,6 +184,7 @@ export default function Integrations() {
         invalidateSourceReview();
         messagingRequest.current?.abort();
         setSlackTarget(null);
+        setExecutorAccess(null);
         setSlackError(false);
         setCredential("");
         setSourceKind(null);
@@ -257,12 +259,43 @@ export default function Integrations() {
     (app) => catalogFilter === "all" || connectionAppSummary(app, connections).isConnected,
   );
   const renderedApps = catalogApps.slice(0, visibleCount);
-  const showMcp = t("MCP servers").toLowerCase().includes(query.trim().toLowerCase());
+  const searchTerm = query.trim().toLowerCase();
+  const showMcp = t("MCP servers").toLowerCase().includes(searchTerm);
+  const matchesExecutor =
+    catalogFilter === "all" &&
+    accountOnly !== "1" &&
+    !detailKey &&
+    !!searchTerm &&
+    "executor".includes(searchTerm);
+  const [executorAccess, setExecutorAccess] = useState<ReturnType<
+    typeof captureMobileScope
+  > | null>();
+  useFocusEffect(
+    useCallback(() => {
+      if (!matchesExecutor) return;
+      const scope = captureMobileScope();
+      const controller = new AbortController();
+      const { signal } = controller;
+      const finish = (allowed: boolean) => {
+        if (!signal.aborted && isMobileScopeCurrent(scope))
+          setExecutorAccess(allowed ? scope : null);
+      };
+      void rpc<IntegrationSetupState>("integrationSetup/get", {}, { signal }).then(
+        (setup) => finish(setup?.canConfigure === true),
+        () => finish(false),
+      );
+      return () => {
+        controller.abort();
+        setExecutorAccess(undefined);
+      };
+    }, [matchesExecutor]),
+  );
+  const showExecutor = matchesExecutor && executorAccess && isMobileScopeCurrent(executorAccess);
   const messagingTarget = cacheScope.current;
   const showMessaging =
     !!messagingTarget &&
     isIntegrationsScopeCurrent(messagingTarget) &&
-    t("External messaging").toLowerCase().includes(query.trim().toLowerCase());
+    t("External messaging").toLowerCase().includes(searchTerm);
 
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
@@ -1375,6 +1408,21 @@ export default function Integrations() {
                 onPress={() => router.push("/(settings)/mcp")}
               />
             ) : null}
+            {showExecutor ? (
+              <SettingsRow
+                title="Executor"
+                detail={t("Server integrations")}
+                accessibilityRole="button"
+                chevron="right"
+                onPress={() => {
+                  if (mounted.current && isMobileScopeCurrent(executorAccess))
+                    router.push({
+                      pathname: "/integration-setup",
+                      params: { provider: "executor" },
+                    });
+                }}
+              />
+            ) : null}
             {showMessaging && messagingTarget ? (
               <SettingsRow
                 title={t("External messaging")}
@@ -1507,7 +1555,8 @@ export default function Integrations() {
             {catalogReady &&
             catalog.length > 0 &&
             !catalogApps.length &&
-            !((showMcp || showMessaging) && query.trim()) ? (
+            !(matchesExecutor && executorAccess !== null) &&
+            !((showMcp || showMessaging) && searchTerm) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>

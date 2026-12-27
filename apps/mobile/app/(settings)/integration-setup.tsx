@@ -1,6 +1,6 @@
 import type { IntegrationSetupState } from "@rakazo/contracts";
-import { useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
@@ -9,15 +9,22 @@ import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
+import { mobileScopeKey, subscribeMobileScope } from "../../lib/mobile-scope";
 import { native, useThemedStyles } from "../../lib/native";
 import { closeSettingsSheet } from "../../lib/settings-sheet";
 
 export default function IntegrationSetup() {
+  const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  return <SetupForm key={scope} />;
+}
+
+function SetupForm() {
+  const { provider } = useLocalSearchParams<{ provider?: string }>();
   const router = useRouter();
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
   const [state, setState] = useState<IntegrationSetupState | null>(null);
-  const [choice, setChoice] = useState("direct");
+  const [choice, setChoice] = useState(provider === "executor" ? "executor" : "direct");
   const [key, setKey] = useState("");
   const [clientId, setClientId] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -35,7 +42,7 @@ export default function IntegrationSetup() {
     void rpc<IntegrationSetupState>("integrationSetup/get")
       .then((setup) => {
         if (!mounted.current) return;
-        if (!setup.canConfigure) {
+        if (setup.canConfigure !== true) {
           router.replace("/integrations");
           return;
         }
