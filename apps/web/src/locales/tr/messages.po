@@ -13,14 +13,6 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
-#: src/pages/bots/Toolbar.tsx
-msgid "All caught up"
-msgstr "Tümü tamamlandı"
-
-#: src/pages/bots/Detail.tsx
-msgid "Open chat"
-msgstr "Sohbeti aç"
-
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Not ekle"
@@ -4043,6 +4035,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Tümü tamamlandı"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Sohbeti aç"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

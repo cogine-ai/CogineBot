@@ -13,14 +13,6 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: src/pages/bots/Toolbar.tsx
-msgid "All caught up"
-msgstr "Todo al día"
-
-#: src/pages/bots/Detail.tsx
-msgid "Open chat"
-msgstr "Abrir chat"
-
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"
@@ -4043,6 +4035,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Todo al día"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Abrir chat"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
