@@ -89,7 +89,7 @@ function connectionText(health: McpServer["health"]) {
 }
 
 function authorizationText(server: McpServer) {
-  if (server.oauthStatus === "unknown") return t("Connection status unavailable.");
+  if (server.oauthStatus === "unknown") return t("OAuth status unavailable");
   if (server.oauthStatus === "connected") return t("OAuth connected");
   if (server.oauthStatus === "reconnect") return t("OAuth expired");
   return server.hasSecret ? t("Credential saved") : undefined;

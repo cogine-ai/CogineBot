@@ -1992,6 +1992,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Add header": "Üst bilgi ekle",
   "Header name": "Üstbilgi adı",
   "Header value": "Üstbilgi değeri",
+  "OAuth status unavailable": "OAuth durumu kullanılamıyor",
   "Connection status unavailable.": "Bağlantı durumu kullanılamıyor.",
   Enabled: "Etkin",
   Disabled: "Devre dışı",

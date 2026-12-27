@@ -1969,6 +1969,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Add header": "헤더 추가",
   "Header name": "헤더 이름",
   "Header value": "헤더 값",
+  "OAuth status unavailable": "OAuth 상태를 확인할 수 없음",
   "Connection status unavailable.": "연결 상태를 확인할 수 없습니다.",
   Enabled: "활성화됨",
   Disabled: "비활성화됨",

@@ -2006,6 +2006,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Add header": "Adicionar cabeçalho",
   "Header name": "Nome do Cabeçalho",
   "Header value": "Valor do cabeçalho",
+  "OAuth status unavailable": "Status do OAuth indisponível",
   "Connection status unavailable.": "Status da conexão indisponível.",
   Enabled: "Ativado",
   Disabled: "Desativado",

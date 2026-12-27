@@ -771,9 +771,15 @@ it("does not start overlapping checks or refresh the wrong Space", async () => {
 });
 
 it("checks unknown status and handles a server without OAuth", async () => {
-  server = { ...server, oauthStatus: "unknown", hasSecret: true };
+  server = {
+    ...server,
+    health: { ...unchecked, status: "ok", toolCount: 2 },
+    oauthStatus: "unknown",
+    hasSecret: true,
+  };
   await render({ serverId: "one" });
-  expect(node.textContent).toContain("Connection status unavailable.");
+  expect(node.textContent).toContain("Reachable · 2 tools · OAuth status unavailable");
+  expect(node.textContent).not.toContain("Connection status unavailable.");
   expect(node.textContent).not.toContain("Credential saved");
   expect(node.textContent).not.toContain("No OAuth connection");
   expect(calls("mcp/oauth/begin")).toHaveLength(0);
