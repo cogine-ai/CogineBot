@@ -825,6 +825,7 @@ import {
 import { taskCatalogFromTool } from "./task-catalog.js";
 import {
   loadTaskOwnerMessages,
+  missingOwnerMessageIds,
   ownerWaitingTaskLines,
   runHasTaskContext,
   taskOwnerMessageContext,
@@ -2876,14 +2877,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? taskOwnerMessageContext(taskOwnerMessages)
           : undefined;
         const taskOwnerMessageIds = taskOwnerMessages.map(({ id }) => id);
-        if (taskOwnerMessageIds.some((id) => !run.ownerMessageIds?.includes(id))) {
+        const newOwnerMessageIds = missingOwnerMessageIds(taskOwnerMessageIds, run.ownerMessageIds);
+        if (newOwnerMessageIds.length) {
           await deps.prisma.run.updateMany({
             where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
-            data: {
-              ownerMessageIds: {
-                push: taskOwnerMessageIds.filter((id) => !run.ownerMessageIds?.includes(id)),
-              },
-            },
+            data: { ownerMessageIds: { push: newOwnerMessageIds } },
           });
         }
         const acceptedPageMessageIds = new Set(
@@ -12062,8 +12060,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       t3Route.resourceId !== continuation?.serverId ||
                       dispatchCall.args.threadId !== continuation?.t3ThreadId
                         ? taskOwnerMessageIds
-                        : taskOwnerMessageIds.filter(
-                            (id) => !continuation?.ownerMessageIds?.includes(id),
+                        : missingOwnerMessageIds(
+                            taskOwnerMessageIds,
+                            continuation?.ownerMessageIds,
                           ),
                     requestRunId,
                   },

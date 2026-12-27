@@ -13,15 +13,19 @@ export async function loadTaskOwnerMessages(
   scope: Scope,
   ids: readonly (string | null | undefined)[],
 ): Promise<OwnerMessage[]> {
-  const candidates = [...new Set(ids.filter((id): id is string => Boolean(id)))];
-  if (!candidates.length) return [];
-  const answers = candidates.filter((id) => id.startsWith("answer:")).map((id) => id.slice(7));
-  const messageIds = candidates.filter((id) => !id.startsWith("answer:"));
+  const messageIds = new Set<string>();
+  const answers = new Set<string>();
+  for (const id of ids) {
+    if (!id) continue;
+    if (id.startsWith("answer:")) answers.add(id.slice(7));
+    else messageIds.add(id);
+  }
+  if (!messageIds.size && !answers.size) return [];
   const [rows, decisionEvents] = await Promise.all([
-    messageIds.length
+    messageIds.size
       ? db.message.findMany({
           where: {
-            id: { in: messageIds },
+            id: { in: [...messageIds] },
             role: "user",
             authorUserId: scope.userId,
             thread: { spaceId: scope.spaceId, userId: scope.userId },
@@ -29,10 +33,10 @@ export async function loadTaskOwnerMessages(
           select: { id: true, blocks: true, createdAt: true, seq: true },
         })
       : [],
-    answers.length
+    answers.size
       ? db.event.findMany({
           where: {
-            id: { in: answers },
+            id: { in: [...answers] },
             spaceId: scope.spaceId,
             thread: { userId: scope.userId },
             type: "thread.message.updated",
@@ -44,7 +48,7 @@ export async function loadTaskOwnerMessages(
   ]);
   return [
     ...rows
-      .filter(({ id }) => messageIds.includes(id))
+      .filter(({ id }) => messageIds.has(id))
       .map(({ id, blocks, createdAt, seq }) => ({
         id,
         createdAt,
@@ -83,6 +87,14 @@ export async function loadTaskOwnerMessages(
       a.seq - b.seq ||
       a.id.localeCompare(b.id),
   );
+}
+
+export function missingOwnerMessageIds(
+  ids: readonly string[],
+  existing: readonly string[] | undefined,
+): string[] {
+  const known = new Set(existing);
+  return ids.filter((id) => !known.has(id));
 }
 
 export function taskOwnerMessageContext(messages: readonly OwnerMessage[]): string | undefined {
