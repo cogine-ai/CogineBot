@@ -4016,6 +4016,30 @@ msgstr "没有仍在运行的任务"
 msgid "Nothing remembered yet"
 msgstr "暂无记忆"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "主 Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "切换后，原主 Bot 的主动提醒会关闭。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "主动提醒"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "提醒我本对话中一天没进展的待办。每天最多检查 4 次。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "紧急邮件"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "日程改期"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "通知"

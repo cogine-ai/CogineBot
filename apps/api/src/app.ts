@@ -64,6 +64,7 @@ import {
   ExpoPushProvider,
   editOutgoingDraft,
   endSessionPushToken,
+  enqueueDuePrivateReminders,
   GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
@@ -743,6 +744,7 @@ async function buildApp(
     native.slackEventHooks,
   );
   const jobHandlers = createBackgroundJobHandlers({
+    reminderProvider: native,
     nativeEvents,
     executor,
     prisma,
@@ -773,6 +775,7 @@ async function buildApp(
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
         reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
+        reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
         reconcileSignalPools: async () => {
           await reconcilePendingSignals({ prisma, jobs });
         },

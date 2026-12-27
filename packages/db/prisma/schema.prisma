@@ -308,6 +308,9 @@ model SpaceMember {
   member           Member                 @relation(fields: [organizationId, userId], references: [organizationId, userId], onDelete: Cascade)
   role             String                 @default("member")
   createdAt        DateTime
+  primaryAssistant Json                   @default("{}")
+  reminderHistory  Json                   @default("{}")
+  nextReminderAt   DateTime?
   modelPreferences SpaceModelPreference[]
   modelOAuthSessions ModelOAuthSession[]
   voicePreferences SpaceVoicePreference[]
@@ -549,6 +552,7 @@ model Bot {
   description       String            @default("")
   instructions      String            @default("")
   teamAccessVersion Int @default(0)
+  privateReminderGeneration Int @default(0)
   deletionPending Boolean @default(false)
   teamAccessKey     String?
   /// The original user continues to own their private session and resources after handover.

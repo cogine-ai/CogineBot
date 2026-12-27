@@ -1578,6 +1578,14 @@ export const DE_MESSAGES: Record<string, string> = {
   More: "Mehr",
   "Needs attention": "Aufmerksamkeit erforderlich",
   "Notification settings": "Benachrichtigungseinstellungen",
+  "Primary Bot": "Primärer Bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Beim Wechsel werden die Erinnerungen des bisherigen primären Bots deaktiviert.",
+  "Proactive reminders": "Proaktive Erinnerungen",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Erinnere mich an Aufgaben in diesem Chat, die seit einem Tag ruhen. Bis zu vier Prüfungen täglich.",
+  "Urgent email": "Dringende E-Mails",
+  "Schedule changes": "Terminverschiebungen",
   Notifications: "Benachrichtigungen",
   Organic: "Organisch",
   "Questions, approvals, takeover": "Fragen, Freigaben, Übernahme",

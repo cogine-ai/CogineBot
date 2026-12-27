@@ -130,6 +130,7 @@ export function createJobReconciler(
     reconcileHoldings?: () => Promise<void>;
     reconcileHoldingPullRequests?: () => Promise<void>;
     reconcileSignalPools?: () => Promise<void>;
+    reconcilePrivateReminders?: () => Promise<void>;
     reconcileUsageChecks?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
     auditRetentionDays?: number;
@@ -242,6 +243,7 @@ export function createJobReconciler(
           deps.reconcileHoldingPullRequests,
           deps.reconcileSignalPools,
           deps.reconcileUsageChecks,
+          deps.reconcilePrivateReminders,
           deps.reconcileComputerUpdates,
           deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
