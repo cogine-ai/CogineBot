@@ -879,6 +879,65 @@ const unchecked = {
   checkedAt: null,
 } as const;
 
+it.each(["ok", "error"] as const)(
+  "qualifies a saved %s result with its check time in the list and details",
+  async (status) => {
+    const checkedAt = "2024-09-20T01:02:00Z";
+    const date = new Intl.DateTimeFormat("en-US", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(new Date(checkedAt));
+    server = {
+      ...server,
+      health: { ...unchecked, status, checkedAt, toolCount: 7 },
+      oauthStatus: "reconnect",
+    };
+    for (const params of [{}, { serverId: "one" }]) {
+      await render(params);
+      expect(node.textContent).toContain("Last check");
+      expect(node.textContent).toContain(date);
+      expect(node.textContent).toContain(
+        status === "ok" ? "Reachable · 7 tools" : "Could not connect",
+      );
+      expect(node.textContent).toContain("OAuth expired");
+    }
+    expect(calls("mcp/servers/check")).toHaveLength(0);
+    expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  },
+);
+
+it.each([null, "invalid"])(
+  "keeps an undated result historical without inventing a date (%s)",
+  async (checkedAt) => {
+    server = { ...server, health: { ...unchecked, status: "ok", checkedAt } };
+    await render();
+    expect(node.textContent).toContain("Last check");
+    expect(node.textContent).toContain("Reachable");
+    expect(node.textContent).not.toMatch(/Invalid Date|1970|just now/i);
+  },
+);
+
+it("distinguishes an unchecked configuration and replaces the time after a manual test", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("No check recorded");
+  const checkedAt = "2025-05-14T11:52:00Z";
+  const probe = { ...unchecked, status: "error" as const, checkedAt };
+  state.rpc.mockImplementationOnce(async () => {
+    server = { ...server, health: probe };
+    return probe;
+  });
+  await press("Test connection");
+  expect(node.textContent).not.toContain("No check recorded");
+  expect(node.textContent).toContain("Could not connect");
+  expect(node.textContent).toContain(
+    new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeStyle: "short" }).format(
+      new Date(checkedAt),
+    ),
+  );
+  expect(calls("mcp/servers/check")).toHaveLength(1);
+});
+
 it("only contacts an enabled server after a tap and reads back the saved health", async () => {
   server = { ...server, health: unchecked };
   await render({ serverId: "one" });

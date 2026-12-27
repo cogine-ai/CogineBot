@@ -2012,6 +2012,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Add header": "Üst bilgi ekle",
   "Header name": "Üstbilgi adı",
   "Header value": "Üstbilgi değeri",
+  "Last check": "Son kontrol",
+  "No check recorded": "Kontrol kaydı yok",
   "OAuth status unavailable": "OAuth durumu kullanılamıyor",
   "Connection status unavailable.": "Bağlantı durumu kullanılamıyor.",
   Enabled: "Etkin",
