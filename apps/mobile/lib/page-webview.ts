@@ -38,10 +38,9 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
       Math.ceil(height) * Math.ceil(width) <= 64000000;
   }
 
-  // The frame keeps its phone viewport for vh/vw and responsive layout.
-  // Invert the child's print scale so the PDF preserves its actual dimensions.
-  function preparePrint() {
-    if (!printable || !matchMedia("print").matches) return null;
+  function printRequest(command) {
+    const capture = command === "rakazo-page:capture";
+    if (!printable || matchMedia("print").matches === capture) return null;
     return new Promise((resolve) => {
       const { port1, port2 } = new MessageChannel();
       const timer = setTimeout(() => finish(null), 3000);
@@ -51,6 +50,8 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
         resolve(size);
       }
       port1.onmessage = ({ data }) => {
+        if (capture) return finish(data === true && !matchMedia("print").matches);
+        // Invert the child's print scale without changing its layout viewport.
         const w = preview.clientWidth, h = preview.clientHeight;
         if (!Array.isArray(data) || !validSize(data[0], data[1]) || !w || !h ||
             !matchMedia("print").matches) return finish(null);
@@ -58,13 +59,14 @@ export const NATIVE_PAGE_SHELL = `<!DOCTYPE html><meta http-equiv="Content-Secur
         preview.style.setProperty("--page-scale", "scale(" + width / w + "," + height / h + ")");
         requestAnimationFrame(() => finish([width, height]));
       };
-      preview.contentWindow.postMessage("rakazo-page:print", "*", [port2]);
+      preview.contentWindow.postMessage(command, "*", [port2]);
     });
   }
 
   // Only the native host can call this across the inner document's opaque origin.
   window.coginePage = {
-    preparePrint,
+    capturePrintPosition: () => printRequest("rakazo-page:capture"),
+    preparePrint: () => printRequest("rakazo-page:print"),
     mount(nextInstance, html, key) {
       if (instance !== null) return;
       instance = nextInstance;
@@ -146,13 +148,20 @@ const printLayout = `
     position = null;
   });
   addEventListener("message", ({ source, data, ports }) => {
-    if (source !== parent || data !== "rakazo-page:print" || !ports[0]) return;
+    if (source !== parent || !ports[0]) return;
     const port = ports[0];
+    if (data === "rakazo-page:capture") {
+      if (paper.matches) return port.postMessage(false);
+      position = [window.scrollX, window.scrollY];
+      return port.postMessage(true);
+    }
+    if (data !== "rakazo-page:print") return;
     let previousWidth = 0, previousHeight = 0;
     function measure() {
       if (!paper.matches) return port.postMessage(null);
-      if (!position) {
-        position = [window.scrollX, window.scrollY];
+      if (!previousWidth && !previousHeight) {
+        // Older native renderers go straight to measurement.
+        position ??= [window.scrollX, window.scrollY];
         window.scrollTo(0, 0);
       }
       const width = Math.max(root.scrollWidth, document.body.scrollWidth);

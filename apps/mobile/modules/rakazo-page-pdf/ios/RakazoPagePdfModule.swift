@@ -24,6 +24,15 @@ public final class RakazoPagePdfModule: Module {
       page.url?.absoluteString == "about:blank" || page.url?.absoluteString == "about:blank/"
     else { throw PagePrintFailure() }
 
+    // Print CSS can shorten the document and clamp the reading position immediately.
+    let captured = try await page.callAsyncJavaScript(
+      "return await window.coginePage.capturePrintPosition()",
+      arguments: [:], in: nil, contentWorld: .page
+    )
+    guard captured as? Bool == true, UIApplication.shared.applicationState == .active,
+      page.isDescendant(of: container), page.window != nil, !page.isLoading, page.mediaType == nil
+    else { throw PagePrintFailure() }
+
     page.mediaType = "print"
     defer { page.mediaType = nil }
     // Wait for the shell to measure print content at the original viewport.
