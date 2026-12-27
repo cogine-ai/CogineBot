@@ -294,7 +294,10 @@ describeWithDatabase("structured @ mention targets", () => {
     const routineAttempt = await raw(app, bob, "routines/testRun", { routineId: routine.id });
     expect(routineAttempt.status).toBeGreaterThanOrEqual(400);
 
+    const connectorNonce = `connector-${stamp}`;
+    const groupNonce = `group-${stamp}`;
     const connectionAttempt = await raw(app, bob, "threads/send", {
+      clientNonce: connectorNonce,
       botId: bobBot.id,
       text: "use connector",
       mentions: [{ kind: "connector", id: started.connectionId }],
@@ -302,13 +305,24 @@ describeWithDatabase("structured @ mention targets", () => {
     expect(connectionAttempt.status).toBeGreaterThanOrEqual(400);
 
     const groupAttempt = await raw(app, bob, "threads/send", {
+      clientNonce: groupNonce,
       groupId: group.id,
       text: "intrude",
     });
-    expect(groupAttempt.status).toBeGreaterThanOrEqual(400);
+    expect(groupAttempt.status).toBe(403);
 
-    const routineRuns = await prisma.run.count({ where: { botId: adaBot.id, trigger: "routine" } });
-    expect(routineRuns).toBe(0);
+    // An error response alone cannot rule out a partially committed send.
+    const messages = await prisma.message.count({
+      where: { clientNonce: { in: [connectorNonce, groupNonce] } },
+    });
+    expect(messages).toBe(0);
+    const runs = await prisma.run.count({
+      where: {
+        botId: { in: [adaBot.id, adaBotB.id, bobBot.id] },
+        trigger: { in: ["routine", "user"] },
+      },
+    });
+    expect(runs).toBe(0);
   });
 });
 
