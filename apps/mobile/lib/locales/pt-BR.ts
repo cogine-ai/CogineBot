@@ -1,4 +1,6 @@
 export const PT_BR_MESSAGES: Record<string, string> = {
+  "View replies": "Ver respostas",
+  Replies: "Respostas",
   Annotate: "Anotar",
   "Remove annotation": "Remover anotação",
   "Add a comment": "Adicionar comentário",

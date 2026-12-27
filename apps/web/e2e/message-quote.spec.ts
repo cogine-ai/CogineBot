@@ -134,6 +134,34 @@ test("selecting a text span quotes it into a reply", async ({ page }, testInfo) 
   await parentPreview.click();
   await expect(sourceRow).toBeInViewport();
 
+  const unrelated = `separate-budget-${stamp}`;
+  await composer.fill(unrelated);
+  await composer.press("Enter");
+  await expect(
+    transcript.getByTestId("message-user-bubble").filter({ hasText: unrelated }),
+  ).toBeVisible();
+  await composer.fill("Unsent thought");
+  await replyRow.getByRole("button", { name: "View replies" }).click();
+  await expect(page.getByRole("button", { name: "Back to chat", exact: true })).toBeVisible();
+  await expect(sourceRow).toBeVisible();
+  await expect(replyRow).toBeVisible();
+  await expect(transcript).not.toContainText(unrelated);
+  await captureScreenshot(page, testInfo, "message-reply-chain");
+  await page.getByRole("button", { name: "Back to chat", exact: true }).click();
+  await expect(transcript).toContainText(unrelated);
+  await expect(composer).toHaveValue("Unsent thought");
+  await replyRow.getByRole("button", { name: "View replies" }).click();
+  await expect(replyRow).toBeVisible();
+  const continuation = `follow-up-${stamp}`;
+  await composer.fill(continuation);
+  await composer.press("Enter");
+  const continued = transcript
+    .locator("[data-message-id]")
+    .filter({ has: page.getByTestId("message-user-bubble").filter({ hasText: continuation }) });
+  await expect(continued).toHaveCount(1);
+  await expect(continued.getByTestId("reply-parent-preview")).toBeVisible();
+  await expect(transcript).not.toContainText(unrelated);
+
   // The excerpt is persisted — it still renders after a full reload.
   await page.reload();
   const reloadedRow = transcript

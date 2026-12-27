@@ -10,11 +10,24 @@ export class ThreadJumpAnchor {
   private targetId: string | null = null;
   private layoutY: number | null = null;
   private clearance = 0;
+  private resumeOffset: number | null = null;
 
   begin(messageId: string | null): void {
     this.targetId = messageId;
     this.layoutY = null;
     this.clearance = 0;
+    this.resumeOffset = null;
+  }
+
+  /** A dragged history page loses its native scroll position when replies replace it. */
+  resumeAfterReplies(offset: number): void {
+    if (!this.holds()) this.resumeOffset = Math.max(0, offset);
+  }
+
+  onContentLayout(headerClearance: number): number | null {
+    const offset = this.resumeOffset ?? this.align(headerClearance);
+    this.resumeOffset = null;
+    return offset;
   }
 
   release(): void {

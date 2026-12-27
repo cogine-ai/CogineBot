@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Respuestas"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Ver respuestas"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"

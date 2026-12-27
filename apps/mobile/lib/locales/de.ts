@@ -1,4 +1,6 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "View replies": "Antworten anzeigen",
+  Replies: "Antworten",
   "Version history": "Versionsverlauf",
   "Restore this version?": "Diese Version wiederherstellen?",
   "Anyone with the link will see this version.": "Alle mit dem Link sehen dann diese Version.",

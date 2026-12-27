@@ -1,4 +1,6 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "View replies": "Показать ответы",
+  Replies: "Ответы",
   "Version history": "История версий",
   "Restore this version?": "Восстановить эту версию?",
   "Anyone with the link will see this version.": "Все, у кого есть ссылка, увидят эту версию.",

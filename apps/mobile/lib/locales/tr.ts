@@ -1,4 +1,6 @@
 export const TR_MESSAGES: Record<string, string> = {
+  "View replies": "Yanıtları göster",
+  Replies: "Yanıtlar",
   Annotate: "Not ekle",
   "Remove annotation": "Notu kaldır",
   "Add a comment": "Yorum ekle",

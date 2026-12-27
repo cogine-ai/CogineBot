@@ -1,4 +1,6 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "View replies": "查看回复串",
+  Replies: "回复串",
   "Version history": "版本历史",
   "Restore this version?": "恢复此版本？",
   "Anyone with the link will see this version.": "有链接的人都将看到这个版本。",

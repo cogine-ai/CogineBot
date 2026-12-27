@@ -2,6 +2,7 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
+import { useReplyChain } from "@rakazo/chat-ui/reply-chain";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -114,6 +115,7 @@ import {
 } from "@rakazo/ui-web";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bell,
   Box,
@@ -4065,13 +4067,67 @@ export function ShellPage() {
     transcriptMessages,
     readDelegatedApprovals,
   );
+  const readReplyChain = useCallback(
+    (messageId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc.threads.replyChain(
+        { ...(groupId ? { groupId } : { botId: transcriptBotId! }), messageId, before },
+        { signal },
+      ),
+    [groupId, transcriptBotId],
+  );
+  const chainScope =
+    draftScopeKey && activeSnapshot && session.data?.session.id
+      ? JSON.stringify([
+          draftScopeKey,
+          session.data.session.id,
+          currentSpaceSelectionGeneration(),
+          activeSnapshot.threadId,
+          activeSnapshot.clearGeneration,
+          activeSnapshot.memberGrant,
+        ])
+      : undefined;
+  const chain = useReplyChain(
+    chainScope,
+    activeSnapshot?.threadId,
+    activeSnapshot?.messages,
+    readReplyChain,
+  );
+  const chainReturn = useRef<{ scope: string; top: number } | undefined>(undefined);
+  const openReplyChain = useCallback(
+    (id: string) => {
+      if (!chainScope) return;
+      chainReturn.current = { scope: chainScope, top: messageScroll.current?.scrollTop ?? 0 };
+      chain.open(id);
+    },
+    [chainScope, chain.open],
+  );
+  useLayoutEffect(() => {
+    if (!chain.active) chainReturn.current = undefined;
+  }, [chain.active]);
   const displayMessages = useMemo(
     () =>
-      inGroup || showBotMessages
-        ? transcriptMessages
-        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
-    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
+      chain.active
+        ? conversationMessages(chain.messages)
+        : inGroup || showBotMessages
+          ? transcriptMessages
+          : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [
+      chain.active,
+      chain.messages,
+      delegatedApprovals,
+      inGroup,
+      showBotMessages,
+      transcriptMessages,
+    ],
   );
+  useLayoutEffect(() => {
+    if (
+      chain.active &&
+      scrollRequest &&
+      !chain.messages.some((m) => m.id === scrollRequest.messageId)
+    )
+      chain.close();
+  }, [chain.active, chain.messages, chain.close, scrollRequest]);
   const activeHelper = selectedHelper ? findSubagent(displayMessages, selectedHelper) : undefined;
   useLayoutEffect(() => {
     if (helperSelection && !activeHelper) setHelperSelection(null);
@@ -4836,7 +4892,7 @@ export function ShellPage() {
       )
         return false;
       const submitted = readComposerDraft(originThreadKey);
-      if (submitted.version !== submittedVersion) return false;
+      if (submitted.version !== submittedVersion || (chain.active && !chain.target)) return false;
       const attachments = submitted.attachments;
       const replyIssue = subagentReplyIssue(submitted.replyTarget, {
         attachments: attachments.length,
@@ -4895,12 +4951,15 @@ export function ShellPage() {
           routineIds: plan.routineIds,
           attachments,
           replyToMessageId: reroutedToGroup ? undefined : submitted.replyTarget?.id,
+          replyChainId: reroutedToGroup || submitted.replyTarget ? undefined : chain.anchor,
           replyQuote,
         }),
         {
           replyToMessageId: reroutedToGroup
             ? undefined
-            : (pageReply.replyToMessageId ?? submitted.replyTarget?.id),
+            : (pageReply.replyToMessageId ??
+              submitted.replyTarget?.id ??
+              (plan.trimmed === USAGE_COMMAND ? undefined : chain.target?.id)),
           fromPage: pageReply.replyToMessageId && !submitted.replyTarget?.id ? true : undefined,
           pageContext: pageReply.pageContext,
         },
@@ -5139,6 +5198,9 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      chain.anchor,
+      chain.target,
+      chain.active,
       memberGrant,
       sharedChat,
       bootstrapMe?.spaceId,
@@ -7653,6 +7715,32 @@ export function ShellPage() {
               </Button>
             </div>
           ) : null}
+          {chain.active ? (
+            <div className="conversation-gutter flex h-10 shrink-0 items-center gap-2 border-b border-border text-sm">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t`Back to chat`}
+                title={t`Back to chat`}
+                onClick={chain.close}
+              >
+                <ArrowLeft className="size-4 rtl:rotate-180" />
+              </Button>
+              <span className="font-medium">
+                <Trans>Replies</Trans>
+              </span>
+              {chain.loading ? (
+                <span role="status" className="text-xs text-muted-foreground">
+                  <Trans>Loading…</Trans>
+                </span>
+              ) : null}
+              {chain.failed ? (
+                <Button size="sm" variant="outline" onClick={chain.retry}>
+                  <Trans>Retry now</Trans>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {inNewChat ? (
             <div data-testid="pending-group-chat" className="min-h-0 flex-1" />
           ) : !active && !activeGroup && initialBotsLoaded ? (
@@ -7675,7 +7763,12 @@ export function ShellPage() {
             </div>
           ) : (
             <Transcript
-              key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              key={chain.anchor ?? activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              initialScrollTop={
+                !chain.active && chainScope && chainReturn.current?.scope === chainScope
+                  ? chainReturn.current.top
+                  : undefined
+              }
               scrollRef={messageScroll}
               paused={peerFullPage || (computerOpen && !besideComputer)}
               preserveFollowingOnPause={computerOpen && !peerFullPage}
@@ -7704,21 +7797,26 @@ export function ShellPage() {
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               hasOlder={
-                activeSnapshot?.olderCursor != null ||
-                currentHoldingTimeline?.olderRunCursor != null
+                chain.active
+                  ? chain.hasOlder
+                  : activeSnapshot?.olderCursor != null ||
+                    currentHoldingTimeline?.olderRunCursor != null
               }
               loadingOlder={
-                loadingOlder ||
-                (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
+                chain.active
+                  ? chain.loadingOlder
+                  : loadingOlder ||
+                    (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
               }
               holdingItems={currentOnHand?.items}
-              holdingActivity={holdingActivity}
+              holdingActivity={chain.active ? undefined : holdingActivity}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              workingStatus={workingStatus}
+              workingStatus={chain.active ? undefined : workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={async () => {
+                if (chain.active) return chain.loadOlder();
                 const [messages, runs] = await Promise.all([loadOlder(), loadOlderHoldingRuns()]);
                 return Boolean(messages || runs);
               }}
@@ -7738,6 +7836,7 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
+              onOpenReplyChain={chain.active || !chainScope ? undefined : openReplyChain}
               subagentDetails={subagentDetails}
               selectedPeerReceiptId={peerConversation?.receiptId}
               onOpenPeerMessages={(peer, trigger) => {
@@ -7830,6 +7929,7 @@ export function ShellPage() {
               onScreenQuestionSent={imageMessageSent}
               disabled={
                 !draftScopeKey ||
+                (chain.active && !chain.target) ||
                 Boolean(recordingSkill) ||
                 (inNewChat && pendingChat.botIds.length === 0)
               }
@@ -7858,6 +7958,7 @@ export function ShellPage() {
               runErrorId={displayedRunErrorId}
               onAddKey={() => openSettings("models")}
               imageAdmissionMessages={activeSnapshot?.messages}
+              chainTargetId={chain.target?.id}
               imageSendRefusal={
                 imageSendRefusal?.draftKey === draftScopeKey &&
                 imageSendRefusal?.version === composerDraft.version

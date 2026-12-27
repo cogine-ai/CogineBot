@@ -1,6 +1,6 @@
 import type { ReplyPreview } from "@rakazo/contracts";
 import { replyLabel } from "@rakazo/core";
-import { Pressable, Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { mobileTokens } from "../lib/appearance";
 import type { MobileArtifactTarget } from "../lib/artifact-open";
 import { t } from "../lib/i18n";
@@ -15,6 +15,7 @@ export function ReplyLine({
   fallbackText,
   threadTarget,
   onJump,
+  onOpenReplyChain,
 }: {
   targetId?: string;
   quote?: string;
@@ -23,6 +24,7 @@ export function ReplyLine({
   fallbackText?: string;
   threadTarget?: MobileArtifactTarget;
   onJump?: (id: string) => void;
+  onOpenReplyChain?: () => void;
 }) {
   if (!targetId && quote == null) return null;
   const unavailable = preview === null || !targetId;
@@ -33,7 +35,8 @@ export function ReplyLine({
     { photo: t("Photo"), attachment: t("Attachment") },
   );
   const tokens = mobileTokens();
-  return (
+  const showReplies = !unavailable && onOpenReplyChain != null;
+  const line = (
     <Pressable
       accessibilityRole={unavailable ? "text" : "button"}
       onPress={
@@ -43,7 +46,13 @@ export function ReplyLine({
               if (targetId) onJump?.(targetId);
             }
       }
-      style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 6 }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        flexShrink: 1,
+        marginBottom: showReplies ? 0 : 6,
+      }}
     >
       {unavailable ? null : (
         <NativeSymbol
@@ -64,5 +73,25 @@ export function ReplyLine({
         {unavailable ? t("Original message unavailable") : `${author}: ${text}`}
       </Text>
     </Pressable>
+  );
+  if (!showReplies) return line;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
+      {line}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("View replies")}
+        onPress={onOpenReplyChain}
+        hitSlop={6}
+        style={{ padding: 4 }}
+      >
+        <NativeSymbol
+          ios="bubble.left.and.bubble.right"
+          android="chatbubbles-outline"
+          color={tokens.mutedForeground}
+          size={16}
+        />
+      </Pressable>
+    </View>
   );
 }
