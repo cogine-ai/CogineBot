@@ -332,6 +332,24 @@ postgres("private reminder consent and delivery", () => {
     expect(await prisma.run.count({ where: { threadId: t.scope.threadId } })).toBe(0);
   });
 
+  it("continues past already reported commitments with the same update time", async () => {
+    const t = await setup();
+    const items = Array.from({ length: 11 }, (_, i) => ({
+      ...t.scope,
+      title: `Draft ${i + 1} pending`,
+      updatedAt: at(-26),
+    }));
+    await db.prisma.scratchpadItem.createMany({ data: items });
+    await t.enable();
+    await t.check();
+    expect(Object.keys((await t.history()).seen)).toHaveLength(10);
+    await t.check(3);
+    await t.check(6);
+    expect((await t.history()).checks.map((c) => c.result)).toEqual(["sent", "sent"]);
+    const replies = await t.replies();
+    for (const item of items) expect(replies.split(item.title)).toHaveLength(2);
+  });
+
   it("uses selected reads only, deduplicates mail and rescheduling and charges quiet and failed checks", async () => {
     const t = await setup();
     const { provider, sample, calls } = offline();

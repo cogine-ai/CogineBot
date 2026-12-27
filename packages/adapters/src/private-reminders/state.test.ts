@@ -27,6 +27,15 @@ describe("private reminder checks", () => {
     expect(beginReminderCheck(first, now + hour, auth, "retry")?.checks).toEqual(first.checks);
     expect(beginReminderCheck(first, now + hour, "new", "next")?.checks).toHaveLength(2);
   });
+  it("reports a postponement discovered after the original start exactly once", () => {
+    const before = now - hour;
+    const after = now + 2 * hour;
+    const input = { calendar: [{ key: "meeting", start: after }], mail: [], commitments: [] };
+    const next = reminderFacts({ calendar: { meeting: before, expired: before } }, now, input);
+    expect(next.facts).toEqual([{ kind: "calendar", before, after }]);
+    expect(next.state.calendar).toEqual({ meeting: after });
+    expect(reminderFacts(next.state, now + hour, input).facts).toEqual([]);
+  });
   it("keeps unexpired baselines for other calendars when one account fails", () => {
     const previous = { calendar: { one: now + hour, two: now + 2 * hour, expired: now - hour } };
     const first = reminderFacts(previous, now, {

@@ -68,16 +68,17 @@ export function reminderFacts(previous: unknown, now: number, input: ReminderInp
     state.seen[key] = now;
     facts.push({ kind: "mail" });
   }
-  // A partial page or a failed source must not erase another account's baseline.
-  state.calendar = Object.fromEntries(
-    Object.entries(state.calendar).filter(([, start]) => start > now),
-  );
+  // The original start may have passed between checks for a postponed event.
   for (const { key, start: after } of input.calendar ?? []) {
     const before = state.calendar[key];
     if (before !== undefined && before !== after && after > now)
       facts.push({ kind: "calendar", before, after });
     if (after > now) state.calendar[key] = after;
   }
+  // A partial page or a failed source must not erase another account's baseline.
+  state.calendar = Object.fromEntries(
+    Object.entries(state.calendar).filter(([, start]) => start > now),
+  );
   return { facts, state };
 }
 

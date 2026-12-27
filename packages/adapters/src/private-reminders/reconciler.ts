@@ -91,40 +91,57 @@ async function eligibleTime(store: Tx, scope: OwnerThreadScope, now: Date) {
   return { timezone };
 }
 
-async function openCommitments(store: Tx, scope: OwnerThreadScope, now: Date) {
+async function openCommitments(
+  store: Tx,
+  scope: OwnerThreadScope,
+  now: Date,
+  seen: ReminderHistory["seen"],
+) {
   const { spaceId, userId, botId, threadId } = scope;
   // Timers, handoffs, stalled-item notices and work-pool conclusions already have delivery paths.
-  const rows = await store.scratchpadItem.findMany({
-    where: {
-      spaceId,
-      userId,
-      botId,
-      threadId,
-      kind: "held",
-      status: "open",
-      forBotId: null,
-      handoffFromItemId: null,
-      workPoolItemId: null,
-      pullRequestUrl: null,
-      nextWakeAt: null,
-      wakeRunId: null,
-      attentionAt: null,
-      readyPushAt: null,
-      updatedAt: {
-        gt: new Date(now.getTime() - 7 * REMINDER_DAY),
-        lte: new Date(now.getTime() - REMINDER_DAY),
-      },
+  const where = {
+    spaceId,
+    userId,
+    botId,
+    threadId,
+    kind: "held",
+    status: "open",
+    forBotId: null,
+    handoffFromItemId: null,
+    workPoolItemId: null,
+    pullRequestUrl: null,
+    nextWakeAt: null,
+    wakeRunId: null,
+    attentionAt: null,
+    readyPushAt: null,
+    updatedAt: {
+      gt: new Date(now.getTime() - 7 * REMINDER_DAY),
+      lte: new Date(now.getTime() - REMINDER_DAY),
     },
-    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-    take: 10,
-    select: { id: true, title: true, updatedAt: true },
-  });
-  return rows.map((row) => ({
-    key: createHash("sha256")
-      .update(JSON.stringify([row.id, row.updatedAt]))
-      .digest("hex"),
-    title: row.title,
-  }));
+  };
+  const commitments: ReminderInputs["commitments"] = [];
+  // Limit the number of new reminders, even when the first page was already delivered.
+  const limit = 10;
+  let cursor: string | undefined;
+  while (commitments.length < limit) {
+    const rows = await store.scratchpadItem.findMany({
+      where,
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: limit,
+      select: { id: true, title: true, updatedAt: true },
+    });
+    for (const row of rows) {
+      const key = createHash("sha256")
+        .update(JSON.stringify([row.id, row.updatedAt]))
+        .digest("hex");
+      if (!Object.hasOwn(seen, key)) commitments.push({ key, title: row.title });
+      if (commitments.length === limit) break;
+    }
+    if (rows.length < limit) break;
+    cursor = rows.at(-1)!.id;
+  }
+  return commitments;
 }
 
 async function activeSources(store: Tx, scope: OwnerThreadScope, settings: Assistant) {
@@ -160,10 +177,7 @@ async function reserve(tx: Tx, payload: Payload, now: Date) {
   const state = beginReminderCheck(history, now.getTime(), revision, randomUUID());
   if (!state) return defer(new Date(history.checks[0]!.at + REMINDER_DAY));
   const sources = await activeSources(tx, target, settings);
-  if (
-    !sources.length &&
-    !(await openCommitments(tx, target, now)).some((item) => !Object.hasOwn(state.seen, item.key))
-  )
+  if (!sources.length && !(await openCommitments(tx, target, now, state.seen)).length)
     return defer(new Date(now.getTime() + 30 * 60_000));
   const lease = new Date(now.getTime() + LEASE_MS);
   await tx.spaceMember.update({
@@ -215,7 +229,10 @@ async function deliver(
     });
     return;
   }
-  const inputs: ReminderInputs = { commitments: await openCommitments(tx, target, now), mail: [] };
+  const inputs: ReminderInputs = {
+    commitments: await openCommitments(tx, target, now, valid.history.seen),
+    mail: [],
+  };
   const active = await activeSources(tx, target, settings);
   const rules = active.length ? await reminderReadRules(tx, target) : [];
   let successful = 0;
