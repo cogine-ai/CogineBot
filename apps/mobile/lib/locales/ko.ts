@@ -117,6 +117,7 @@ export const KO_MESSAGES: Record<string, string> = {
   Status: "상태",
   Priority: "우선순위",
   "Clear filters": "필터 지우기",
+  "No matching tasks": "일치하는 작업 없음",
   "No tasks": "작업 없음",
   "Create a bot first": "먼저 봇을 만드세요",
   "In progress": "진행 중",

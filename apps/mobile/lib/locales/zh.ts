@@ -109,6 +109,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   Status: "状态",
   Priority: "优先级",
   "Clear filters": "清除筛选",
+  "No matching tasks": "没有匹配的任务",
   "No tasks": "暂无任务",
   "Create a bot first": "请先创建 Bot",
   "In progress": "进行中",

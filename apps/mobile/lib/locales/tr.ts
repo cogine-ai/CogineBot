@@ -116,6 +116,7 @@ export const TR_MESSAGES: Record<string, string> = {
   Status: "Durum",
   Priority: "Öncelik",
   "Clear filters": "Filtreleri temizle",
+  "No matching tasks": "Eşleşen görev yok",
   "No tasks": "Görev yok",
   "Create a bot first": "Önce bir bot oluşturun",
   "In progress": "Devam ediyor",
