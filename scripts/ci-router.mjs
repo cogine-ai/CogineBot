@@ -49,21 +49,17 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
-// Median worker seconds for long specs, rounded to minutes. Generated
+// Measured worker seconds for long specs, rounded to minutes. Generated
 // scenarios in these files make source size a poor predictor of runtime.
 const webTimings = new Map([
-  ["model-settings", 1020],
-  ["chat-reliability", 720],
-  ["onboarding-design", 360],
+  ["model-settings", 720],
+  ["chat-reliability", 480],
   ["space-settings", 360],
+  ["onboarding-design", 300],
   ["pages", 300],
-  ["peer-messages", 300],
-  ["choice-card", 240],
-  ["group-member-settings", 240],
-  ["composer-send-failure", 180],
+  ["peer-messages", 240],
+  ["group-member-settings", 180],
   ["group-chat-creation", 180],
-  ["onboarding-conversation", 180],
-  ["routine-crud", 180],
 ]);
 
 function webGroups() {
