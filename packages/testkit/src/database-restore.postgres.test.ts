@@ -259,13 +259,13 @@ postgres("custom archive recovery into a different cluster and database identity
     return clientWork(target.url, work);
   }
 
-  async function verify(urls = [targetRuntimeUrl]) {
-    // A recently closed fixture client can still have a PostgreSQL backend. A separate
-    // idle check races the verifier, so wait on its own writer check instead.
+  async function withIdleTarget<T>(work: () => Promise<T>): Promise<T> {
+    // A closed fixture client can briefly retain a PostgreSQL backend. A separate
+    // idle probe races the operation, so retry only when its own writer check fails.
     const deadline = Date.now() + 1000;
     for (;;) {
       try {
-        return await verifyDatabaseRestore(target.url, urls);
+        return await work();
       } catch (error) {
         if (
           !(error instanceof Error) ||
@@ -278,9 +278,17 @@ postgres("custom archive recovery into a different cluster and database identity
     }
   }
 
+  function prepare(urls: string[] = []) {
+    return withIdleTarget(() => prepareDatabaseRestore(target.url, urls));
+  }
+
+  function verify(urls = [targetRuntimeUrl]) {
+    return withIdleTarget(() => verifyDatabaseRestore(target.url, urls));
+  }
+
   async function restoreTarget() {
     if (restored) return;
-    await prepareDatabaseRestore(target.url, [targetRuntimeUrl]);
+    await prepare([targetRuntimeUrl]);
     const toc = (
       await successful(tool(target, "pg_restore", ["--list"], archive, false))
     ).toString();
@@ -322,7 +330,9 @@ postgres("custom archive recovery into a different cluster and database identity
       ),
     );
     expect(sql.length).toBeGreaterThan(0);
-    const authority = await databaseRestoreFence(target.url, [targetRuntimeUrl]);
+    const authority = await withIdleTarget(() =>
+      databaseRestoreFence(target.url, [targetRuntimeUrl]),
+    );
     expect(authority).toContain("restore_authority_fence");
     const transfer = await readFile(
       new URL("../../../scripts/restore-transfer-fence.sql", import.meta.url),
@@ -802,7 +812,7 @@ postgres("custom archive recovery into a different cluster and database identity
         );
         granted = true;
       });
-      await expect(prepareDatabaseRestore(target.url, [targetRuntimeUrl])).rejects.toThrow(
+      await expect(prepare([targetRuntimeUrl])).rejects.toThrow(
         "The restored database has authority outside the selected owner and runtime roles",
       );
       expect(
@@ -854,14 +864,14 @@ postgres("custom archive recovery into a different cluster and database identity
         }
       });
     }
-    await expect(prepareDatabaseRestore(target.url, [targetRuntimeUrl])).resolves.toBeUndefined();
+    await expect(prepare([targetRuntimeUrl])).resolves.toBeUndefined();
   }, 20_000);
 
   it("rejects a login-enabled restore grant role without silently repairing it", async () => {
-    await prepareDatabaseRestore(target.url);
+    await prepare();
     await targetWork((client) => client.query(`ALTER ROLE ${escapeIdentifier(targetGroup)} LOGIN`));
     try {
-      await expect(prepareDatabaseRestore(target.url)).rejects.toThrow(
+      await expect(prepare()).rejects.toThrow(
         "The restore runtime grant role must be an unused restricted NOLOGIN role",
       );
       expect(
@@ -876,7 +886,7 @@ postgres("custom archive recovery into a different cluster and database identity
         client.query(`ALTER ROLE ${escapeIdentifier(targetGroup)} NOLOGIN`),
       );
     }
-    await expect(prepareDatabaseRestore(target.url)).resolves.toBeUndefined();
+    await expect(prepare()).resolves.toBeUndefined();
   }, 20_000);
 
   it("restores tenant content, authenticated system access and queued work before accepting the destination", async () => {
