@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -229,7 +237,7 @@ test("full matrix preserves all partitions and execution limits", () => {
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "web").map(({ shard }) => shard),
-    ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
+    ["1/1", "1/5", "2/5", "3/5", "4/5", "5/5"],
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane.startsWith("shell-")).map(({ lane }) => lane),
@@ -250,6 +258,33 @@ test("full matrix preserves all partitions and execution limits", () => {
     assert.equal(typeof entry.check, "string");
     assert.equal(typeof entry.shard, "string");
     assert.equal(entry.timeout, executionLimits[entry.lane]);
+  }
+});
+
+test("web partitions keep source-only fixtures and module routes on the dev server", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const [dev, ...preview] = jobs;
+  assert.equal(dev.preview, false);
+  assert.ok(preview.every((job) => job.preview && job.spec === preview[0].spec));
+  const directory = new URL("../apps/web/e2e/", import.meta.url);
+  const matches = (job, file) => new RegExp(job.spec).test(`/e2e/${file}`);
+  const files = readdirSync(directory).filter((file) => file.endsWith(".spec.ts"));
+  for (const file of files) {
+    const onDev = matches(dev, file);
+    const onPreview = matches(preview[0], file);
+    assert.ok(!(onDev && onPreview), file);
+    if (onPreview) {
+      const source = readFileSync(new URL(file, directory), "utf8");
+      assert.doesNotMatch(source, /\/e2e\/fixtures\/|\/@fs|\\\.tsx/u, file);
+    }
+  }
+  for (const file of ["load-failure", "pages", "avatar-editor", "conversation-cards"]) {
+    assert.ok(matches(dev, `${file}.spec.ts`), file);
+  }
+  for (const file of ["workspace-shell", "chat-reliability", "model-settings", "t3-session"]) {
+    assert.ok(matches(preview[0], `${file}.spec.ts`), file);
   }
 });
 

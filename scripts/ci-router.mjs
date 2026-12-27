@@ -49,6 +49,109 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
+// These specs access Vite source modules, fixture HTML, or development-only viewer aliases.
+const devSpecs = [
+  "avatar-editor",
+  "avatar-motion",
+  "chat-copy",
+  "chat-progress-messages",
+  "consequential-approval",
+  "conversation-cards",
+  "load-failure",
+  "markdown-diagram",
+  "markdown-table",
+  "pages",
+  "stuck-work",
+];
+const previewSpecs = [
+  "account-profile",
+  "activity-list",
+  "app-bundles",
+  "artifact-preview",
+  "artifacts-tab",
+  "auth-lifecycle",
+  "avatar-studio",
+  "avatar-style",
+  "billing-paywall",
+  "bot-credentials",
+  "bot-crud",
+  "bot-organization",
+  "bot-packages",
+  "bot-templates",
+  "bot-timeline",
+  "bot-workbench",
+  "chat-reliability",
+  "choice-card",
+  "collapsible-sidebar-sections",
+  "composer-history",
+  "composer-paste",
+  "composer-send-failure",
+  "computer-needs-you-card",
+  "computer-storage",
+  "computer-update",
+  "connector-accounts",
+  "continuous-chat",
+  "deployment-transfer",
+  "desktop-shell",
+  "failure-recovery",
+  "failure-recovery-auth",
+  "github-plugins",
+  "golden",
+  "graphql-integrations",
+  "group-chat-creation",
+  "group-chats",
+  "group-member-settings",
+  "input-accessibility",
+  "integration-setup",
+  "knowledge-panel",
+  "login-card",
+  "mcp-approval-card",
+  "mcp-oauth",
+  "mcp-results",
+  "mention-picker-keyboard",
+  "message-hover-actions",
+  "message-jump",
+  "message-quote",
+  "messaging-settings",
+  "model-settings",
+  "native-batch2",
+  "native-connectors",
+  "native-event-authoring",
+  "native-notion-webhook",
+  "native-remaining",
+  "new-bot-ux",
+  "on-hand",
+  "onboarding-conversation",
+  "onboarding-design",
+  "onboarding-model-auto-skip",
+  "onboarding-model-labels",
+  "onboarding-model-required",
+  "openapi-import",
+  "page-browser",
+  "peer-messages",
+  "resizable-side-panel",
+  "routine-crud",
+  "routine-execution",
+  "run-failure",
+  "run-status",
+  "secret-card",
+  "settings-shell",
+  "sidebar-account",
+  "sidebar-density",
+  "sidebar-reporting-tree",
+  "sidebar-roster-title",
+  "sidebar-work-status",
+  "single-bot-chat-layout",
+  "space-settings",
+  "spaces",
+  "t3-session",
+  "takeover-release",
+  "teach-task",
+  "team-computer",
+  "ui-appearance",
+  "workspace-shell",
+];
+
 function plan(lanes, reason) {
   const selected = new Set(lanes);
   const result = Object.fromEntries(laneNames.map((name) => [name, selected.has(name)]));
@@ -73,8 +176,18 @@ function plan(lanes, reason) {
     }
   }
   if (result.web) {
-    for (let shard = 1; shard <= 6; shard += 1) {
-      add(`Selected fake web E2E (${shard}/6)`, "web", 35, `${shard}/6`);
+    const web = (index, specs, shard, preview) =>
+      include.push({
+        check: `Selected fake web E2E (${index}/6)`,
+        lane: "web",
+        timeout: 35,
+        shard,
+        preview,
+        spec: `(^|/)(${specs.join("|")})\\.spec\\.ts$`,
+      });
+    web(1, devSpecs, "1/1", false);
+    for (let shard = 1; shard <= 5; shard += 1) {
+      web(shard + 1, previewSpecs, `${shard}/5`, true);
     }
   }
   return {
