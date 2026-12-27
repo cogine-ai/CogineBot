@@ -14,6 +14,18 @@ export const BROWSER_APPLICATIONS = new Set([
   "google-chrome-stable",
   "rakazo-browser",
 ]);
+export const TERMINAL_APPLICATIONS = new Set([
+  "terminal",
+  "xterm",
+  "gnome-terminal",
+  "org.gnome.terminal",
+  "xfce4-terminal",
+  "debian-xterm",
+  "x-terminal-emulator",
+  "konsole",
+  "alacritty",
+  "kitty",
+]);
 export interface DesktopEnvironment {
   homeDir: string;
   workspaceDir: string;

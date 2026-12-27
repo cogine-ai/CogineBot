@@ -108,19 +108,36 @@ export function isProjectWorkspacePath(value: string): boolean {
   return value.startsWith("project://") || isDockerWorkspaceAliasPath(value);
 }
 
+export function normalizeRequestedWorkspacePath(value: string): string {
+  if (value.startsWith("project://")) {
+    return `project://${stripLeadingDotSegments(value.slice("project://".length))}`;
+  }
+  return stripLeadingDotSegments(value);
+}
+
+function stripLeadingDotSegments(value: string): string {
+  let current = value;
+  while (current === "." || current.startsWith("./") || current.startsWith(".\\")) {
+    current = current === "." ? "" : current.slice(2);
+    while (current.startsWith("/") || current.startsWith("\\")) current = current.slice(1);
+  }
+  return current;
+}
+
 export function resolveBotWorkspacePath(
   scope: ComputerMode,
   botId: string,
   requestedPath: string,
 ): string {
-  if (isProjectWorkspacePath(requestedPath)) {
+  const normalizedRequest = normalizeRequestedWorkspacePath(requestedPath);
+  if (isProjectWorkspacePath(normalizedRequest)) {
     // Validate traversal segments (e.g. `/workspace/../...` or `project://../...`) at the boundary.
-    normalizeProjectWorkspacePath(requestedPath);
-    return requestedPath;
+    normalizeProjectWorkspacePath(normalizedRequest);
+    return normalizedRequest;
   }
-  if (scope !== "team") return requestedPath;
-  const explicitRootPath = stripVirtualWorkspaceRoot(requestedPath);
-  const normalized = normalizeWorkspacePath(explicitRootPath ?? requestedPath);
+  if (scope !== "team") return normalizedRequest;
+  const explicitRootPath = stripVirtualWorkspaceRoot(normalizedRequest);
+  const normalized = normalizeWorkspacePath(explicitRootPath ?? normalizedRequest);
   if (explicitRootPath !== null || isTeamRootPath(normalized)) return normalized;
   return path.posix.join(teamBotWorkspaceDirectory(botId), normalized);
 }
@@ -178,8 +195,9 @@ export function displayBotWorkspacePath(
 }
 
 function isBotRelativeRequest(value: string): boolean {
-  if (stripVirtualWorkspaceRoot(value) !== null) return false;
-  return !isTeamRootPath(normalizeWorkspacePath(value));
+  const normalizedRequest = normalizeRequestedWorkspacePath(value);
+  if (stripVirtualWorkspaceRoot(normalizedRequest) !== null) return false;
+  return !isTeamRootPath(normalizeWorkspacePath(normalizedRequest));
 }
 
 function isTeamRootPath(value: string): boolean {
