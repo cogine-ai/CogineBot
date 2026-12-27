@@ -1,4 +1,6 @@
 export const TR_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.": "Bu arka plan işlemi için onayınız gerekiyor.",
+  "Confirm important background actions": "Önemli arka plan işlemlerini onayla",
   Annotate: "Not ekle",
   "Remove annotation": "Notu kaldır",
   "Add a comment": "Yorum ekle",

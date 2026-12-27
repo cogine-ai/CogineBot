@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirmar acciones importantes en segundo plano"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Esta acción en segundo plano requiere tu confirmación."
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"

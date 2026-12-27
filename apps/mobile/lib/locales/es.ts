@@ -1,4 +1,7 @@
 export const ES_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.":
+    "Esta acción en segundo plano requiere tu confirmación.",
+  "Confirm important background actions": "Confirmar acciones importantes en segundo plano",
   Annotate: "Anotar",
   "Remove annotation": "Eliminar anotación",
   "Add a comment": "Añade un comentario",

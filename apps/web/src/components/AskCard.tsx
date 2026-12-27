@@ -485,9 +485,11 @@ export function AskCard({
             : block.credential.origin}
         </div>
       ) : null}
-      {block.approvalReason ? (
+      {block.approvalReason || block.backgroundConfirmation ? (
         <p className="mt-2 text-sm text-muted-foreground">
-          {block.approvalReason === "cross_chat_history" ? (
+          {block.backgroundConfirmation ? (
+            <Trans>This background action needs your confirmation.</Trans>
+          ) : block.approvalReason === "cross_chat_history" ? (
             <Trans>
               This run read history from other chats, so this action still needs confirmation.
             </Trans>

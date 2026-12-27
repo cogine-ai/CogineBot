@@ -1,4 +1,6 @@
 export const HI_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.": "बैकग्राउंड में इस कार्रवाई के लिए आपकी पुष्टि ज़रूरी है।",
+  "Confirm important background actions": "बैकग्राउंड की ज़रूरी कार्रवाइयों की पुष्टि करें",
   Annotate: "टिप्पणी करें",
   "Remove annotation": "टिप्पणी हटाएँ",
   "Add a comment": "टिप्पणी लिखें",

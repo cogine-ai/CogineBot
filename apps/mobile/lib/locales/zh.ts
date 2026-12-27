@@ -1,4 +1,6 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.": "这项后台操作需要你确认。",
+  "Confirm important background actions": "后台重要操作需确认",
   "Version history": "版本历史",
   "Restore this version?": "恢复此版本？",
   "Anyone with the link will see this version.": "有链接的人都将看到这个版本。",

@@ -1,4 +1,6 @@
 export const KO_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.": "이 백그라운드 작업은 확인이 필요합니다.",
+  "Confirm important background actions": "중요한 백그라운드 작업 확인",
   Annotate: "주석 달기",
   "Remove annotation": "주석 삭제",
   "Add a comment": "의견 추가",

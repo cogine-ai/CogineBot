@@ -118,12 +118,12 @@ export function ApprovalRulesSettings() {
     }
   }
 
-  async function toggleAutoReview(enabled: boolean) {
+  async function savePolicy(input: Parameters<typeof rpc.autoReview.set>[0]) {
     if (!scopeCurrent() || loading || savingAutoReview) return;
     setSavingAutoReview(true);
     setError(null);
     try {
-      const next = await rpc.autoReview.set({ enabled });
+      const next = await rpc.autoReview.set(input);
       if (!scopeCurrent()) return;
       setAutoReview(next);
     } catch (err) {
@@ -160,6 +160,19 @@ export function ApprovalRulesSettings() {
           />
         </SettingsRow>
         <SettingsRow>
+          <span>
+            <Trans>Confirm important background actions</Trans>
+          </span>
+          <Switch
+            aria-label={t`Confirm important background actions`}
+            checked={autoReview?.confirmBackgroundActions ?? false}
+            disabled={loading || savingAutoReview || !autoReview}
+            onCheckedChange={(confirmBackgroundActions) =>
+              void savePolicy({ confirmBackgroundActions })
+            }
+          />
+        </SettingsRow>
+        <SettingsRow>
           <div>
             <Label htmlFor={autoReviewId}>
               <Trans>Flag unexpected actions</Trans>
@@ -175,7 +188,7 @@ export function ApprovalRulesSettings() {
             data-testid="auto-review-toggle"
             checked={autoReview?.enabled ?? false}
             disabled={loading || savingAutoReview || !autoReview}
-            onCheckedChange={(checked) => void toggleAutoReview(checked)}
+            onCheckedChange={(checked) => void savePolicy({ enabled: checked })}
           />
         </SettingsRow>
       </SettingsGroup>

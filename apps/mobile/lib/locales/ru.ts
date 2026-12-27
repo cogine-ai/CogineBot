@@ -1,4 +1,6 @@
 export const RU_MESSAGES: Record<string, string> = {
+  "This background action needs your confirmation.": "Подтвердите это фоновое действие.",
+  "Confirm important background actions": "Подтверждать важные фоновые действия",
   "Version history": "История версий",
   "Restore this version?": "Восстановить эту версию?",
   "Anyone with the link will see this version.": "Все, у кого есть ссылка, увидят эту версию.",

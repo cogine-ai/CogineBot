@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "중요한 백그라운드 작업 확인"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "이 백그라운드 작업은 확인이 필요합니다."
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "주석 달기"
