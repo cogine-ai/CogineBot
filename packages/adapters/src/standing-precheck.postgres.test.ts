@@ -294,5 +294,95 @@ describePostgres(
         await reconcileHoldings({ prisma, jobs: t.jobs, events: t.events }, t1),
       ).toBeGreaterThanOrEqual(0);
     });
+
+    it("defers a holding timer wake while the same bot holds a live computer execution lease without blocking sibling bots", async () => {
+      const t = await setup();
+      const siblingBot = await prisma.bot.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          name: "SiblingBot",
+          color: "green",
+        },
+      });
+      const siblingThread = await prisma.thread.create({
+        data: { spaceId: t.spaceId, userId: t.userId, botId: siblingBot.id },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          kind: "desktop",
+          scope: "team",
+          scopeKey: `team:${t.spaceId}`,
+          homeKey: `home-${randomUUID()}`,
+          state: "running",
+        },
+      });
+
+      const now = new Date("2026-12-27T12:00:00.000Z");
+      const leaseExpiresAt = new Date(now.getTime() + 4 * 60_000);
+      await prisma.computerExecutionLease.create({
+        data: {
+          computerId: computer.id,
+          botId: t.botId,
+          runId: `in-flight-${randomUUID()}`,
+          fence: 1,
+          expiresAt: leaseExpiresAt,
+        },
+      });
+
+      const ownHolding = await prisma.scratchpadItem.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: t.botId,
+          threadId: t.threadId,
+          title: "Read hunter draft",
+          status: "open",
+          nextWakeAt: new Date(now.getTime() - 1_000),
+        },
+      });
+      const siblingHolding = await prisma.scratchpadItem.create({
+        data: {
+          spaceId: t.spaceId,
+          userId: t.userId,
+          botId: siblingBot.id,
+          threadId: siblingThread.id,
+          title: "Sibling independent check",
+          status: "open",
+          nextWakeAt: new Date(now.getTime() - 1_000),
+        },
+      });
+
+      const deps = {
+        prisma,
+        jobs: t.jobs,
+        events: t.events,
+        notifications: t.notifications,
+        beforeTimerWake: createHoldingTimerPrecheck(),
+      };
+
+      // Same bot's holding is deferred while its own computer lease is live.
+      expect(await processHoldingWake(deps, ownHolding.id, now)).toBe("acted");
+      expect(await prisma.run.count({ where: { holdingId: ownHolding.id } })).toBe(0);
+
+      // Sibling bot on the same team computer is NOT blocked by the first bot's lease.
+      expect(await processHoldingWake(deps, siblingHolding.id, now)).toBe("acted");
+      expect(await prisma.run.count({ where: { holdingId: siblingHolding.id } })).toBe(1);
+
+      // Once the first bot's lease is released/expired, its holding wakes immediately without a false wake-budget note.
+      await prisma.computerExecutionLease.updateMany({
+        where: { computerId: computer.id, botId: t.botId },
+        data: { expiresAt: new Date(now.getTime() + 30_000) },
+      });
+      const afterRelease = new Date(now.getTime() + 60_000);
+      expect(await processHoldingWake(deps, ownHolding.id, afterRelease)).toBe("acted");
+      const wakeRun = await prisma.run.findFirstOrThrow({
+        where: { holdingId: ownHolding.id },
+        include: { task: true },
+      });
+      expect(wakeRun.task.prompt).not.toContain("wake budget reached");
+    });
   },
 );
