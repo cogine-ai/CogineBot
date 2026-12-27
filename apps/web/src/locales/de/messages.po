@@ -3952,6 +3952,30 @@ msgstr "Nichts läuft mehr"
 msgid "Nothing remembered yet"
 msgstr "Noch nichts gemerkt"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Primärer Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Beim Wechsel werden die Erinnerungen des bisherigen primären Bots deaktiviert."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proaktive Erinnerungen"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Erinnere mich an Aufgaben in diesem Chat, die seit einem Tag ruhen. Bis zu vier Prüfungen täglich."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Dringende E-Mails"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Terminverschiebungen"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Benachrichtigungen"

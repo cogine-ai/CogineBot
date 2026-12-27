@@ -49,6 +49,7 @@ function handlers(received: string[] = []): BackgroundJobHandlers {
     "cloud_agent.poll": noop,
     "t3.thread.watch": noop,
     "holding.wake": noop,
+    "reminder.check": noop,
     "signal.pool.drain": noop,
   };
 }

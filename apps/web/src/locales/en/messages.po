@@ -4030,6 +4030,30 @@ msgstr "Nothing is still running"
 msgid "Nothing remembered yet"
 msgstr "Nothing remembered yet"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Primary Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Switching turns off reminders for your previous primary Bot."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proactive reminders"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Remind me about items idle for a day in this chat. Up to four checks a day."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Urgent email"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Schedule changes"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Notifications"

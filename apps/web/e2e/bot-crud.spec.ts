@@ -257,6 +257,41 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
   await captureScreenshot(page, testInfo, "31-deleted-bot-fallback");
 });
 
+test("private reminders require a separate opt-in for the primary Bot", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `private-reminders-${Date.now()}@rakazo.test`,
+    "password12",
+    "Reminder Settings",
+  );
+  await completeOnboarding(page);
+  await page.waitForURL(/\/app\/[^/]+$/);
+  const open = () =>
+    page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
+  const settings = page.getByTestId("bot-settings");
+  const primary = settings.getByRole("switch", { name: "Primary Bot", exact: true });
+  const enabled = settings.getByRole("switch", { name: "Proactive reminders", exact: true });
+  await open();
+  await expect(primary).not.toBeChecked();
+  await expect(enabled).toHaveCount(0);
+  await primary.click();
+  await expect(enabled).not.toBeChecked();
+  await enabled.click();
+  await expect(enabled).toBeChecked();
+  await page.reload();
+  await open();
+  await expect(primary).toBeChecked();
+  await expect(enabled).toBeChecked();
+  await enabled.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "bot-settings-private-reminders");
+  await primary.click();
+  await expect(enabled).toHaveCount(0);
+  await primary.click();
+  await expect(enabled).not.toBeChecked();
+});
+
 test("keeps the shared Bot notification setting across live updates and other saves", async ({
   page,
 }, testInfo) => {

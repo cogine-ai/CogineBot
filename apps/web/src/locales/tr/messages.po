@@ -3952,6 +3952,30 @@ msgstr "Hâlâ çalışan bir şey yok"
 msgid "Nothing remembered yet"
 msgstr "Henüz hatırlanan bir şey yok"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Birincil bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Değiştirince önceki birincil botun hatırlatmaları kapanır."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proaktif hatırlatmalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Bu sohbette bir gündür ilerlemeyen işleri hatırlat. Günde en fazla dört kontrol."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Acil e-postalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Program değişiklikleri"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Bildirimler"

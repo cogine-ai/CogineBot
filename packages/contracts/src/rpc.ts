@@ -274,6 +274,7 @@ import {
   PluginSearchResultSchema,
   PluginUninstallInputSchema,
 } from "./plugins.js";
+import { PrivateReminderChange, PrivateReminders } from "./private-reminders.js";
 import { MessageReactionSchema } from "./reactions.js";
 import { RoutineOfferDraft } from "./routine-offer.js";
 import { RoutineWebpageUrl } from "./routine-webpage.js";
@@ -751,6 +752,10 @@ export const appContract = {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
+    privateReminders: oc.input(botId).output(PrivateReminders.nullable()),
+    setPrivateReminders: oc
+      .input(botId.extend({ revision: Id, change: PrivateReminderChange }))
+      .output(PrivateReminders),
     get: oc.input(botId).output(BotSchema),
     audience: oc.input(botId.extend({ spaceId: Id })).output(BotAudienceSchema),
     teamMemory: oc.input(TeamMemoryInput).output(TeamMemorySchema),

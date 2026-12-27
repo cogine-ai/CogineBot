@@ -1427,6 +1427,14 @@ export const FR_MESSAGES: Record<string, string> = {
   "Not now": "Pas maintenant",
   "Now using {label}.": "Utilise désormais {label}.",
   Now: "Maintenant",
+  "Primary Bot": "Bot principal",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Ce changement désactive les rappels de votre ancien bot principal.",
+  "Proactive reminders": "Rappels proactifs",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Me rappeler les tâches de cette discussion sans avancée depuis un jour. Quatre vérifications par jour au maximum.",
+  "Urgent email": "E-mails urgents",
+  "Schedule changes": "Changements d’horaire",
   Notifications: "Notifications",
   "No longer active": "Plus actif",
   "Notification settings": "Paramètres des notifications",

@@ -1405,6 +1405,14 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Not now": "暂不",
   "Now using {label}.": "正在使用 {label}。",
   Now: "现在",
+  "Primary Bot": "主 Bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "切换后，原主 Bot 的主动提醒会关闭。",
+  "Proactive reminders": "主动提醒",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "提醒我本对话中一天没进展的待办。每天最多检查 4 次。",
+  "Urgent email": "紧急邮件",
+  "Schedule changes": "日程改期",
   Notifications: "通知",
   "No longer active": "已失效",
   "Notification settings": "通知设置",

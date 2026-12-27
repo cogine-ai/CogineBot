@@ -1,0 +1,125 @@
+import { z } from "zod";
+
+export const REMINDER_DAY = 86_400_000;
+const Check = z.object({
+  id: z.string(),
+  revision: z.string(),
+  at: z.number(),
+  result: z.enum(["pending", "sent", "quiet", "failed"]),
+});
+export const ReminderHistory = z.object({
+  checks: z.array(Check).default([]),
+  seen: z.record(z.string(), z.number()).default({}),
+  calendar: z.record(z.string(), z.number()).default({}),
+});
+export type ReminderHistory = z.infer<typeof ReminderHistory>;
+
+// The budget belongs to the membership. Changing the primary Bot or toggling
+// a source never replenishes it. A crashed check recovers its original identity.
+export function beginReminderCheck(
+  previous: unknown,
+  now: number,
+  revision: string,
+  id: string,
+): ReminderHistory | null {
+  const state = ReminderHistory.parse(previous);
+  state.checks = state.checks.filter((check) => check.at > now - REMINDER_DAY);
+  const last = state.checks.at(-1);
+  if (last?.result === "pending") {
+    if (last.revision === revision) return state;
+    last.result = "failed";
+  }
+  if (state.checks.length >= 4) return null;
+  state.checks.push({ id, revision, at: now, result: "pending" });
+  return state;
+}
+
+export function finishReminderCheck(state: ReminderHistory, result: "sent" | "quiet" | "failed") {
+  const check = state.checks.at(-1);
+  if (check?.result !== "pending") throw new Error("Missing reminder reservation");
+  return { ...state, checks: [...state.checks.slice(0, -1), { ...check, result }] };
+}
+
+export interface ReminderInputs {
+  commitments: { key: string; title: string }[];
+  mail: string[];
+  calendar?: { key: string; start: number }[];
+}
+type Fact =
+  | { kind: "commitment"; title: string }
+  | { kind: "mail" }
+  | { kind: "calendar"; before: number; after: number };
+
+// Remember only opaque event identities and times. Never copy mail, meeting
+// descriptions, or provider instructions into the owner's conversation.
+export function reminderFacts(previous: unknown, now: number, input: ReminderInputs) {
+  const state = ReminderHistory.parse(previous);
+  const facts: Fact[] = [];
+  state.seen = Object.fromEntries(
+    Object.entries(state.seen).filter(([, at]) => at > now - 7 * REMINDER_DAY),
+  );
+  for (const { key, title } of input.commitments) {
+    if (Object.hasOwn(state.seen, key)) continue;
+    state.seen[key] = now;
+    facts.push({ kind: "commitment", title });
+  }
+  for (const key of input.mail) {
+    if (Object.hasOwn(state.seen, key)) continue;
+    state.seen[key] = now;
+    facts.push({ kind: "mail" });
+  }
+  // A partial page or a failed source must not erase another account's baseline.
+  state.calendar = Object.fromEntries(
+    Object.entries(state.calendar).filter(([, start]) => start > now),
+  );
+  for (const { key, start: after } of input.calendar ?? []) {
+    const before = state.calendar[key];
+    if (before !== undefined && before !== after && after > now)
+      facts.push({ kind: "calendar", before, after });
+    if (after > now) state.calendar[key] = after;
+  }
+  return { facts, state };
+}
+
+const labels: Record<string, [string, string, string]> = {
+  zh: ["这项约定已有一天没有进展", "收件箱里有标为紧急的未读邮件", "日程时间有变"],
+  en: ["Pending for a day", "Unread mail marked urgent", "Event rescheduled"],
+  de: ["Seit einem Tag offen", "Ungelesene dringende E-Mail", "Termin verschoben"],
+  es: ["Pendiente desde hace un día", "Correo urgente sin leer", "Evento reprogramado"],
+  fr: ["En attente depuis un jour", "E-mail urgent non lu", "Événement reprogrammé"],
+  hi: ["एक दिन से लंबित", "बिना पढ़ा ज़रूरी ईमेल", "कार्यक्रम का समय बदला"],
+  ko: ["하루 동안 대기 중인 항목", "읽지 않은 긴급 메일", "일정 변경"],
+  pt: ["Pendente há um dia", "E-mail urgente não lido", "Evento reagendado"],
+  ru: ["Без изменений уже сутки", "Непрочитанное срочное письмо", "Встреча перенесена"],
+  tr: ["Bir gündür bekliyor", "Okunmamış acil e-posta", "Etkinlik saati değişti"],
+};
+
+export function privateReminderText(facts: Fact[], locale: string, timeZone: string) {
+  const requested = locale.split("-")[0]?.toLowerCase() ?? "en";
+  const language = Object.hasOwn(labels, requested) ? requested : "en";
+  const [holding, mail, calendar] = labels[language]!;
+  const time = new Intl.DateTimeFormat(language, {
+    timeZone,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const lines: string[] = [];
+  for (const fact of facts) {
+    if (fact.kind === "commitment") {
+      const title = fact.title
+        .replace(/[\p{C}\s]+/gu, " ")
+        .trim()
+        .slice(0, 100)
+        .replace(/[\\`*_{}[\]()<>~|!#]/g, "\\$&");
+      lines.push(`${holding} · ${title}`);
+    }
+    if (fact.kind === "calendar")
+      lines.push(`${calendar} · ${time.format(fact.before)} → ${time.format(fact.after)}`);
+  }
+  const count = facts.filter((f) => f.kind === "mail").length;
+  if (count) lines.push(`${mail} · ${count}`);
+  return lines.join("\n\n");
+}

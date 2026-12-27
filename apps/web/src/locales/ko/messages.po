@@ -3952,6 +3952,30 @@ msgstr "실행 중인 작업 없음"
 msgid "Nothing remembered yet"
 msgstr "아직 기억한 내용이 없습니다"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "기본 봇"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "변경하면 이전 기본 봇의 알림이 꺼집니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "선제 알림"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "이 채팅에서 하루 동안 진행이 없는 일을 알려 줍니다. 하루 최대 4회 확인합니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "긴급 메일"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "일정 변경"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "알림"

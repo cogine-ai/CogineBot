@@ -3952,6 +3952,30 @@ msgstr "कुछ भी नहीं चल रहा"
 msgid "Nothing remembered yet"
 msgstr "अभी तक कुछ याद नहीं किया गया"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "मुख्य बॉट"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "बदलने पर पिछले मुख्य बॉट के रिमाइंडर बंद हो जाएंगे।"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "सक्रिय रिमाइंडर"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "इस चैट में एक दिन से रुके काम याद दिलाएँ। दिन में ज़्यादा से ज़्यादा चार बार जाँचें।"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "ज़रूरी ईमेल"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "समय में बदलाव"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "सूचनाएं"

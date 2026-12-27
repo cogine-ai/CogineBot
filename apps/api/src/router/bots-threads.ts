@@ -6,6 +6,7 @@ import {
   archiveBot,
   CHATGPT_OAUTH_PROVIDER,
   ComputerCheckpointChangedError,
+  changePrivateReminders,
   compatibleThinkingLevels,
   createVoiceProvider,
   defaultCatalogModelId,
@@ -16,6 +17,7 @@ import {
   listPiCatalog,
   loadStoredModelSecret,
   persistPreparedSecret,
+  readPrivateReminders,
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
@@ -673,6 +675,18 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
+      privateReminders: authed.bots.privateReminders.handler(({ context, input }) =>
+        readPrivateReminders(deps.prisma, context.actor, input.botId),
+      ),
+      setPrivateReminders: authed.bots.setPrivateReminders.handler(async ({ context, input }) => {
+        try {
+          return await changePrivateReminders(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof ChatRevisionConflict)
+            throw new ORPCError("CONFLICT", { message: error.message });
+          throw error;
+        }
+      }),
       holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
         summarizeBotHoldings(deps.prisma, context.actor),
       ),

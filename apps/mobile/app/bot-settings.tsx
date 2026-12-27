@@ -50,6 +50,7 @@ import { MenuPicker, MenuPickerMenu } from "../components/menu-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
+import { PrivateRemindersSection } from "../components/private-reminders";
 import { Chevron } from "../components/row-accessories";
 import { SettingsRow } from "../components/settings-group";
 import { trailingHeaderOptions } from "../components/sheet-header";
@@ -959,6 +960,13 @@ function BotSettings({
             }
           }}
         />
+        {bot?.spaceId &&
+          bot.id === botId &&
+          (!bot.chatAccess || (bot.chatAccess.kind === "creator" && !bot.chatAccess.shared)) &&
+          !shared &&
+          !managedTeam && (
+            <PrivateRemindersSection botId={botId} rpc={settingsRpc} disabled={pending} />
+          )}
         <View style={[styles.row, { marginTop: 20 }]}>
           <Text style={[styles.rowLabel, { color: tokens.mutedForeground }]}>
             {t("Read replies aloud")}

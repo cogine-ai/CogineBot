@@ -1404,6 +1404,14 @@ export const TR_MESSAGES: Record<string, string> = {
   "Not now": "Şimdi değil",
   "Now using {label}.": "Artık {label} kullanılıyor.",
   Now: "Şimdi",
+  "Primary Bot": "Birincil bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Değiştirince önceki birincil botun hatırlatmaları kapanır.",
+  "Proactive reminders": "Proaktif hatırlatmalar",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Bu sohbette bir gündür ilerlemeyen işleri hatırlat. Günde en fazla dört kontrol.",
+  "Urgent email": "Acil e-postalar",
+  "Schedule changes": "Program değişiklikleri",
   Notifications: "Bildirimler",
   "No longer active": "Artık etkin değil",
   "Notification settings": "Bildirim ayarları",

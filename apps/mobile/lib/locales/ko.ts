@@ -1389,6 +1389,14 @@ export const KO_MESSAGES: Record<string, string> = {
   "Not now": "나중에",
   "Now using {label}.": "이제 {label} 사용 중입니다.",
   Now: "지금",
+  "Primary Bot": "기본 봇",
+  "Switching turns off reminders for your previous primary Bot.":
+    "변경하면 이전 기본 봇의 알림이 꺼집니다.",
+  "Proactive reminders": "선제 알림",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "이 채팅에서 하루 동안 진행이 없는 일을 알려 줍니다. 하루 최대 4회 확인합니다.",
+  "Urgent email": "긴급 메일",
+  "Schedule changes": "일정 변경",
   Notifications: "알림",
   "No longer active": "이미 종료된 요청입니다",
   "Notification settings": "알림 설정",

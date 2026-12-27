@@ -31,6 +31,8 @@ import {
   nativeTriggerScope,
   verifyRoutineRetryNativeSource,
 } from "./native-connectors/events/store.js";
+import type { ReminderProvider } from "./native-connectors/private-reminders.js";
+import { processPrivateReminder } from "./private-reminders/reconciler.js";
 import { pauseRoutineAfterRepeatedFailures } from "./routine-failure-pause.js";
 import type { SignalPoolDrainOptions } from "./signal-pool.js";
 import { processSignalPoolDrain } from "./signal-pool.js";
@@ -75,6 +77,7 @@ export function createBackgroundJobHandlers(deps: {
   /** Reads a watched T3 thread; without it a watch job has nothing to look at. */
   t3Watch?: Omit<T3PollDeps, "prisma" | "jobs" | "events">;
   notifications?: Pick<NotificationProvider, "send">;
+  reminderProvider?: ReminderProvider;
   holdingBeforeTimerWake?: HoldingReconcilerDeps["beforeTimerWake"];
   signalPoolOptions?: Pick<SignalPoolDrainOptions, "activeHours" | "maxWakesPerBotHour">;
   nativeEvents?: Pick<NativeRoutineEventService, "poll" | "notionSignal"> &
@@ -259,6 +262,15 @@ export function createBackgroundJobHandlers(deps: {
         payload.holdingId,
       );
     }),
+    "reminder.check": asOwner(
+      ({ memberId }: { memberId: string }) =>
+        deps.prisma.spaceMember.findUnique({ where: { id: memberId }, select: OWNER }),
+      (payload) =>
+        processPrivateReminder(
+          { prisma: deps.prisma, events: deps.events, provider: deps.reminderProvider },
+          payload,
+        ),
+    ),
     "signal.pool.drain": asOwner(signalBot, async (payload) => {
       await processSignalPoolDrain(
         { prisma: deps.prisma, jobs: deps.jobs },

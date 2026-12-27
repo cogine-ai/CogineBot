@@ -1458,6 +1458,14 @@ export const RU_MESSAGES: Record<string, string> = {
   "Not now": "Не сейчас",
   "Now using {label}.": "Сейчас используется {label}.",
   Now: "Сейчас",
+  "Primary Bot": "Основной бот",
+  "Switching turns off reminders for your previous primary Bot.":
+    "При смене основного бота напоминания предыдущего отключатся.",
+  "Proactive reminders": "Проактивные напоминания",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Напоминать о задачах в этом чате без изменений за сутки. До четырёх проверок в день.",
+  "Urgent email": "Срочные письма",
+  "Schedule changes": "Перенос встреч",
   Notifications: "Уведомления",
   "No longer active": "Больше не активно",
   "Notification settings": "Настройки уведомлений",
