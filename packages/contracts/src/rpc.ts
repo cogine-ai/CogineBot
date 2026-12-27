@@ -120,6 +120,7 @@ import {
   IntegrationCatalogResultSchema,
   LarkMessagingConfigInputSchema,
   LarkMessagingConfigSummarySchema,
+  MCP_BOT_SELECTION_LIMIT,
   McpBotScopeSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
@@ -1393,7 +1394,7 @@ export const appContract = {
             allowServerGuidance: z.boolean().optional(),
             approvedGuidanceHash: z.string().min(1).max(128).nullable().optional(),
             botScope: McpBotScopeSchema.optional(),
-            botIds: z.array(Id).max(200).optional(),
+            botIds: z.array(Id).max(MCP_BOT_SELECTION_LIMIT).optional(),
           }),
         )
         .output(McpServerSchema),
