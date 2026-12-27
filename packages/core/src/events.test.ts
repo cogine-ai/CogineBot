@@ -980,6 +980,14 @@ describe("createStreamingRedactor", () => {
 });
 
 describe("sanitizeUtf16ForJson", () => {
+  it("preserves pairs surrounded by orphaned surrogates in long event text", () => {
+    const prefix = "a".repeat(65_535);
+    const text = `${prefix}\uD800😀\uDFFF字符\uDBFF\uDFFF\uDC00\uD800`;
+    expect(sanitizeJsonValue({ text })).toEqual({
+      text: `${prefix}\uFFFD😀\uFFFD字符\u{10FFFF}\uFFFD\uFFFD`,
+    });
+  });
+
   it("keeps complete surrogate pairs and replaces unpaired surrogates", () => {
     expect(sanitizeUtf16ForJson("😀")).toBe("😀");
     expect(sanitizeUtf16ForJson("a\uD83D")).toBe("a\uFFFD");

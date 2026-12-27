@@ -552,6 +552,10 @@ function endsWithHighSurrogate(value: string): boolean {
  * Replace unpaired UTF-16 surrogates so the string is safe for JSON (Postgres rejects them).
  */
 export function sanitizeUtf16ForJson(value: string): string {
+  // Avoid rebuilding large tool results one code unit at a time on ES2024 runtimes.
+  const text = value as string & { toWellFormed?: () => string };
+  if (typeof text.toWellFormed === "function") return text.toWellFormed();
+
   let result = "";
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
