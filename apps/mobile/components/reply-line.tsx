@@ -35,54 +35,63 @@ export function ReplyLine({
     { photo: t("Photo"), attachment: t("Attachment") },
   );
   const tokens = mobileTokens();
+  const showReplies = !unavailable && onOpenReplyChain != null;
+  const line = (
+    <Pressable
+      accessibilityRole={unavailable ? "text" : "button"}
+      onPress={
+        unavailable
+          ? undefined
+          : () => {
+              if (targetId) onJump?.(targetId);
+            }
+      }
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        flexShrink: 1,
+        marginBottom: showReplies ? 0 : 6,
+      }}
+    >
+      {unavailable ? null : (
+        <NativeSymbol
+          ios="arrowshape.turn.up.left"
+          android="arrow-undo"
+          size={12}
+          color={tokens.mutedForeground}
+        />
+      )}
+      {unavailable ? null : (
+        <ReplyThumbnail attachment={preview?.attachment} threadTarget={threadTarget} />
+      )}
+      <Text
+        numberOfLines={1}
+        selectable={false}
+        style={{ flexShrink: 1, color: tokens.mutedForeground, fontSize: 12.5 }}
+      >
+        {unavailable ? t("Original message unavailable") : `${author}: ${text}`}
+      </Text>
+    </Pressable>
+  );
+  if (!showReplies) return line;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
+      {line}
       <Pressable
-        accessibilityRole={unavailable ? "text" : "button"}
-        onPress={
-          unavailable
-            ? undefined
-            : () => {
-                if (targetId) onJump?.(targetId);
-              }
-        }
-        style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 }}
+        accessibilityRole="button"
+        accessibilityLabel={t("View replies")}
+        onPress={onOpenReplyChain}
+        hitSlop={6}
+        style={{ padding: 4 }}
       >
-        {unavailable ? null : (
-          <NativeSymbol
-            ios="arrowshape.turn.up.left"
-            android="arrow-undo"
-            size={12}
-            color={tokens.mutedForeground}
-          />
-        )}
-        {unavailable ? null : (
-          <ReplyThumbnail attachment={preview?.attachment} threadTarget={threadTarget} />
-        )}
-        <Text
-          numberOfLines={1}
-          selectable={false}
-          style={{ flexShrink: 1, color: tokens.mutedForeground, fontSize: 12.5 }}
-        >
-          {unavailable ? t("Original message unavailable") : `${author}: ${text}`}
-        </Text>
+        <NativeSymbol
+          ios="bubble.left.and.bubble.right"
+          android="chatbubbles-outline"
+          color={tokens.mutedForeground}
+          size={16}
+        />
       </Pressable>
-      {!unavailable && onOpenReplyChain ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("View replies")}
-          onPress={onOpenReplyChain}
-          hitSlop={6}
-          style={{ padding: 4 }}
-        >
-          <NativeSymbol
-            ios="bubble.left.and.bubble.right"
-            android="chatbubbles-outline"
-            color={tokens.mutedForeground}
-            size={16}
-          />
-        </Pressable>
-      ) : null}
     </View>
   );
 }

@@ -1636,7 +1636,11 @@ function Thread({
         ),
       ...(chain.active
         ? trailingHeaderOptions(t("Done"), () => {
-            returningToChat.current = true;
+            if (jumpScrollTarget.current || pinnedAroundRef.current) {
+              jumpAnchor.current.resumeAfterReplies(pinnedScrollMetrics.current.offset);
+            } else {
+              returningToChat.current = true;
+            }
             chain.close();
           })
         : readOnly
@@ -3719,7 +3723,7 @@ function Thread({
               }}
               onContentSizeChange={(_, height) => {
                 pinnedScrollMetrics.current.content = height;
-                const jumpOffset = jumpAnchor.current.align(headerHeight + 24);
+                const jumpOffset = jumpAnchor.current.onContentLayout(headerHeight + 24);
                 if (jumpOffset != null) scrollPinnedTo(jumpOffset);
                 const armedAt = joinPinnedAfterLayout.current;
                 if (armedAt != null && height !== armedAt) {
