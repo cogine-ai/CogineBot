@@ -10416,3 +10416,7 @@ msgstr "使用 OpenCode 登录"
 msgctxt "peer confidential"
 msgid "Private"
 msgstr "私密"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "管理网站访问权限"

@@ -2296,4 +2296,5 @@ export const KO_MESSAGES: Record<string, string> = {
   "This week": "이번 주",
   "This month": "이번 달",
   "Choose photo": "사진 선택",
+  "Manage website access": "웹사이트 액세스 관리",
 };

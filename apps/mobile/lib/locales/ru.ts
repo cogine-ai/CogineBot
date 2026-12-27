@@ -2328,4 +2328,5 @@ export const RU_MESSAGES: Record<string, string> = {
   "Selected image connection is unavailable.":
     "Выбранное подключение для генерации изображений недоступно.",
   "Could not save image model": "Не удалось сохранить модель изображений",
+  "Manage website access": "Настроить доступ к сайтам",
 };

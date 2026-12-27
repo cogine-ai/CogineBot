@@ -2320,4 +2320,5 @@ export const TR_MESSAGES: Record<string, string> = {
   "This week": "Bu hafta",
   "This month": "Bu ay",
   "Choose photo": "Fotoğraf seç",
+  "Manage website access": "Web sitesi erişimini yönet",
 };

@@ -7762,6 +7762,11 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
+              onManageWebsiteAccess={
+                currentSpace?.canManageCollaboration
+                  ? () => openSettings("confirmations")
+                  : undefined
+              }
               onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
