@@ -29,7 +29,12 @@ export function PrivateRemindersSection({
   if (failed)
     return (
       <SettingsGroup>
-        <SettingsRow title={t("Primary Bot")} value={t("Reload")} onPress={reload} />
+        <SettingsRow
+          title={t("Primary Bot")}
+          value={t("Reload")}
+          accessibilityRole="button"
+          onPress={reload}
+        />
       </SettingsGroup>
     );
   if (!settings) return null;

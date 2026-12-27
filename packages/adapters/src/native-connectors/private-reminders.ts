@@ -5,10 +5,12 @@ import { resolveActionApprovalDetail } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { runAsSystemInTransaction, Prisma as Sql } from "@rakazo/db";
 import { z } from "zod";
+import { localPartsInTimeZone } from "../active-hours.js";
 import {
   connectionAuthorizationRevision,
   connectorAccountRevision,
 } from "../connector-account-binding.js";
+import type { ReminderInputs } from "../private-reminders/state.js";
 import { REMINDER_DAY } from "../private-reminders/state.js";
 import { calendarActions } from "./calendar.js";
 import { NativeRoutineEventError, nativeEventConnectionSnapshot } from "./events/store.js";
@@ -134,12 +136,15 @@ export async function lockReminderSources(
 
 const mailPage = z.object({ messages: z.array(z.object({ id: z.string().min(1) })).max(10) });
 const calendarPage = z.object({
+  timeZone: z.string().optional(),
   items: z
     .array(
       z.object({
         id: z.string().min(1),
         status: z.string().optional(),
-        start: z.object({ dateTime: z.string().optional() }).optional(),
+        start: z
+          .object({ dateTime: z.string().optional(), date: z.iso.date().optional() })
+          .optional(),
       }),
     )
     .max(30),
@@ -232,16 +237,25 @@ export async function readReminderSource(
         tool: tool.name,
         items: mailPage.parse(event.data).messages.map((m) => digest(key, m.id)),
       } as const;
-    return {
-      kind,
-      tool: tool.name,
-      items: calendarPage.parse(event.data).items.flatMap((item) => {
-        const start = Date.parse(item.start?.dateTime ?? "");
-        return item.status !== "cancelled" && start > now
-          ? [{ key: digest(key, since, item.id), start }]
-          : [];
-      }),
-    } as const;
+    const page = calendarPage.parse(event.data);
+    // Date-only events are calendar days, not instants in the owner's time zone.
+    const today = localPartsInTimeZone(new Date(now), page.timeZone).dateKey;
+    const lastDay = localPartsInTimeZone(
+      new Date(now + 2 * REMINDER_DAY - 1),
+      page.timeZone,
+    ).dateKey;
+    const items: NonNullable<ReminderInputs["calendar"]> = [];
+    for (const item of page.items) {
+      if (item.status === "cancelled" || !item.start) continue;
+      const start = item.start.date ?? Date.parse(item.start.dateTime ?? "");
+      if (
+        typeof start === "string"
+          ? start > today && start <= lastDay
+          : start > now && start < now + 2 * REMINDER_DAY
+      )
+        items.push({ key: digest(key, since, item.id), start });
+    }
+    return { kind, tool: tool.name, items } as const;
   }
   throw new Error("Reminder read failed");
 }

@@ -294,9 +294,12 @@ export async function processPrivateReminder(
   if (!job) return;
   const { check, target } = job;
   const results = new Map<string, Awaited<ReturnType<typeof readReminderSource>>>();
-  const signal = AbortSignal.timeout(30_000);
   for (const source of job.sources) {
-    if (!provider || signal.aborted) break;
+    if (!provider) break;
+    // Give each account its own deadline and leave half the lease for validation and delivery.
+    const signal = AbortSignal.timeout(
+      Math.min(30_000, Math.floor(LEASE_MS / (2 * job.sources.length))),
+    );
     const recheck = async () => {
       signal.throwIfAborted();
       if (

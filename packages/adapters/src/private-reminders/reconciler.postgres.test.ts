@@ -181,7 +181,14 @@ postgres("private reminder consent and delivery", () => {
 
   function offline() {
     const calls: { url: URL; method: string }[] = [];
-    const sample = { urgent: false, failed: false, start: at(20), during: async () => {} };
+    const sample = {
+      urgent: false,
+      failed: false,
+      day: "",
+      today: "2026-06-17",
+      start: at(20),
+      during: async () => {},
+    };
     const provider = new NativeConnectorProvider(
       db.prisma,
       new EncryptedSecretStore("fixture-key"),
@@ -208,11 +215,15 @@ postgres("private reminder consent and delivery", () => {
                   : [],
               });
             return Response.json({
+              timeZone: "Pacific/Kiritimati",
               items: [
+                ...(sample.day ? [{ id: "today", start: { date: sample.today } }] : []),
                 {
                   id: "private-event",
                   summary: "Do not forward this",
-                  start: { dateTime: sample.start.toISOString() },
+                  start: sample.day
+                    ? { date: sample.day }
+                    : { dateTime: sample.start.toISOString() },
                 },
               ],
             });
@@ -348,6 +359,55 @@ postgres("private reminder consent and delivery", () => {
     expect((await t.history()).checks.map((c) => c.result)).toEqual(["sent", "sent"]);
     const replies = await t.replies();
     for (const item of items) expect(replies.split(item.title)).toHaveLength(2);
+  });
+
+  it("checks the next selected source after an earlier read times out", async () => {
+    const t = await setup();
+    const { sample, provider, calls } = offline();
+    await t.connect("gmail");
+    await t.connect("google-calendar");
+    const { sources } = await t.enable();
+    for (const kind of ["mail", "calendar"])
+      await t.set({ kind: "source", key: sources.find((s) => s.kind === kind)!.key, value: true });
+    const slow = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(slow.signal);
+    sample.during = async () => {
+      if (!slow.signal.aborted) {
+        slow.abort();
+        throw slow.signal.reason;
+      }
+    };
+    try {
+      await t.check(0, provider);
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(calls[0]?.url.pathname).toMatch(/\/messages$/);
+    expect(calls.at(-1)?.url.pathname).toMatch(/\/calendars\/primary\/events$/);
+    expect(Object.values((await t.history()).calendar)).toEqual([sample.start.getTime()]);
+  });
+
+  it("reports an all-day move in calendar dates after a failed read across midnight", async () => {
+    const t = await setup();
+    const { sample, provider } = offline();
+    await t.connect("google-calendar");
+    const { sources } = await t.enable();
+    await t.set({ kind: "source", key: sources[0]!.key, value: true });
+    // 09:00 UTC is 23:00 on June 17 in this calendar. Today's event is already underway.
+    sample.day = "2026-06-18";
+    await t.check(0, provider);
+    expect(Object.values((await t.history()).calendar)).toEqual(["2026-06-18"]);
+    sample.failed = true;
+    await t.check(3, provider);
+    sample.failed = false;
+    sample.today = "2026-06-18";
+    sample.day = "2026-06-19";
+    await t.check(6, provider);
+    await t.check(9, provider);
+    expect(t.notify).toHaveBeenCalledTimes(1);
+    expect(Object.values((await t.history()).calendar)).toEqual(["2026-06-19"]);
+    expect(await t.replies()).toContain("Event rescheduled · Jun 18 → Jun 19");
+    expect(await t.replies()).not.toContain("00:00");
   });
 
   it("uses selected reads only, deduplicates mail and rescheduling and charges quiet and failed checks", async () => {

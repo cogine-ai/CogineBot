@@ -110,8 +110,20 @@ vi.mock("react-native", () => {
         value,
         onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value),
       }),
-    Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
-      createElement("button", { type: "button", onClick: onPress }, children),
+    Pressable: ({
+      children,
+      onPress,
+      accessibilityRole,
+    }: {
+      children?: ReactNode;
+      onPress: () => void;
+      accessibilityRole?: string;
+    }) =>
+      createElement(
+        "button",
+        { type: "button", role: accessibilityRole, onClick: onPress },
+        children,
+      ),
   };
 });
 vi.mock("./native", () => ({
@@ -232,6 +244,29 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("exposes a button to reload unavailable private reminder settings", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    const read = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({
+      primary: false,
+      enabled: false,
+      revision: "loaded",
+      sources: [],
+    });
+    mocks.rpc.mockImplementation(async (proc: string, input) => {
+      if (proc === "bots/get") return { ...(await normal(proc)), spaceId: "studio" };
+      if (proc === "bots/privateReminders") return read();
+      return normal(proc, input);
+    });
+    await render();
+    const reload = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((row) =>
+      row.textContent?.includes("Reload"),
+    );
+    expect(reload).toBeDefined();
+    await act(async () => reload!.click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('input[aria-label="Primary Bot"]')).not.toBeNull();
+  });
 
   it("saves private reminder consent independently of the mobile profile form", async () => {
     const normal = mocks.rpc.getMockImplementation()!;

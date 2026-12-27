@@ -31,13 +31,19 @@ describe("private reminder checks", () => {
     const before = now - hour;
     const after = now + 2 * hour;
     const input = { calendar: [{ key: "meeting", start: after }], mail: [], commitments: [] };
-    const next = reminderFacts({ calendar: { meeting: before, expired: before } }, now, input);
+    const next = reminderFacts(
+      { calendar: { meeting: before, expired: now - 50 * hour } },
+      now,
+      input,
+    );
     expect(next.facts).toEqual([{ kind: "calendar", before, after }]);
     expect(next.state.calendar).toEqual({ meeting: after });
     expect(reminderFacts(next.state, now + hour, input).facts).toEqual([]);
   });
   it("keeps unexpired baselines for other calendars when one account fails", () => {
-    const previous = { calendar: { one: now + hour, two: now + 2 * hour, expired: now - hour } };
+    const previous = {
+      calendar: { one: now + hour, two: now + 2 * hour, expired: now - 50 * hour },
+    };
     const first = reminderFacts(previous, now, {
       calendar: [{ key: "one", start: now + hour }],
       mail: [],
@@ -61,6 +67,41 @@ describe("private reminder checks", () => {
       "**Pending for a day · 2**\n\n- Cover\n- Proof \\*copy\\*",
     );
     expect(privateReminderText(facts, "zh-CN", "UTC")).toContain("**一天没进展的待办 · 2**");
+  });
+  it("escapes block markers in a list and preserves plain titles", () => {
+    const titles = ["1. Draft", "---", "+ Notes", "2) Review"];
+    const result = privateReminderText(
+      titles.map((title) => ({ kind: "commitment", title })),
+      "en",
+      "UTC",
+    );
+    expect(result.split("\n").slice(2)).toEqual([
+      "- 1\\. Draft",
+      "- \\-\\-\\-",
+      "- \\+ Notes",
+      "- 2\\) Review",
+    ]);
+  });
+  it("keeps a missed calendar start for recovery and discards stale baselines", () => {
+    const before = now - hour;
+    const after = now + 10 * hour;
+    const previous = { calendar: { event: before, stale: now - 50 * hour } };
+    const failed = reminderFacts(previous, now, { mail: [], commitments: [] });
+    expect(failed.facts).toEqual([]);
+    expect(failed.state.calendar).toEqual({ event: before });
+    expect(
+      reminderFacts(previous, now + 3 * hour, {
+        commitments: [],
+        mail: [],
+        calendar: [{ key: "stale", start: after }],
+      }).facts,
+    ).toEqual([]);
+    const next = reminderFacts(failed.state, now + 3 * hour, {
+      mail: [],
+      commitments: [],
+      calendar: [{ key: "event", start: after }],
+    });
+    expect(next.facts).toEqual([{ kind: "calendar", before, after }]);
   });
   it("only reports new facts, without forwarding external text or repeating a calendar snapshot", () => {
     const agenda = [{ key: "event", start: now + hour }];

@@ -7,10 +7,12 @@ const Check = z.object({
   at: z.number(),
   result: z.enum(["pending", "sent", "quiet", "failed"]),
 });
+const CalendarStart = z.union([z.number(), z.iso.date()]);
+type CalendarStart = z.infer<typeof CalendarStart>;
 export const ReminderHistory = z.object({
   checks: z.array(Check).default([]),
   seen: z.record(z.string(), z.number()).default({}),
-  calendar: z.record(z.string(), z.number()).default({}),
+  calendar: z.record(z.string(), CalendarStart).default({}),
 });
 export type ReminderHistory = z.infer<typeof ReminderHistory>;
 
@@ -43,12 +45,12 @@ export function finishReminderCheck(state: ReminderHistory, result: "sent" | "qu
 export interface ReminderInputs {
   commitments: { key: string; title: string }[];
   mail: string[];
-  calendar?: { key: string; start: number }[];
+  calendar?: { key: string; start: CalendarStart }[];
 }
 type Fact =
   | { kind: "commitment"; title: string }
   | { kind: "mail" }
-  | { kind: "calendar"; before: number; after: number };
+  | { kind: "calendar"; before: CalendarStart; after: CalendarStart };
 
 // Remember only opaque event identities and times. Never copy mail, meeting
 // descriptions, or provider instructions into the owner's conversation.
@@ -68,17 +70,20 @@ export function reminderFacts(previous: unknown, now: number, input: ReminderInp
     state.seen[key] = now;
     facts.push({ kind: "mail" });
   }
+  // Allow one lookahead window to recover after a partial or failed calendar read.
+  state.calendar = Object.fromEntries(
+    Object.entries(state.calendar).filter(
+      ([, start]) =>
+        (typeof start === "string" ? Date.parse(start) : start) > now - 2 * REMINDER_DAY,
+    ),
+  );
   // The original start may have passed between checks for a postponed event.
   for (const { key, start: after } of input.calendar ?? []) {
     const before = state.calendar[key];
-    if (before !== undefined && before !== after && after > now)
-      facts.push({ kind: "calendar", before, after });
-    if (after > now) state.calendar[key] = after;
+    if (typeof after === "number" && after <= now) continue;
+    if (before !== undefined && before !== after) facts.push({ kind: "calendar", before, after });
+    state.calendar[key] = after;
   }
-  // A partial page or a failed source must not erase another account's baseline.
-  state.calendar = Object.fromEntries(
-    Object.entries(state.calendar).filter(([, start]) => start > now),
-  );
   return { facts, state };
 }
 
@@ -107,6 +112,13 @@ export function privateReminderText(facts: Fact[], locale: string, timeZone: str
     minute: "2-digit",
     hourCycle: "h23",
   });
+  const date = new Intl.DateTimeFormat(language, {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+  });
+  const format = (start: CalendarStart) =>
+    typeof start === "string" ? date.format(Date.parse(start)) : time.format(start);
   const lines: string[] = [];
   const titles: string[] = [];
   for (const fact of facts) {
@@ -115,11 +127,11 @@ export function privateReminderText(facts: Fact[], locale: string, timeZone: str
         .replace(/[\p{C}\s]+/gu, " ")
         .trim()
         .slice(0, 100)
-        .replace(/[\\`*_{}[\]()<>~|!#]/g, "\\$&");
+        .replace(/[\\`*_{}[\]()<>~|!#.+\-=]/g, "\\$&");
       titles.push(title);
     }
     if (fact.kind === "calendar")
-      lines.push(`${calendar} · ${time.format(fact.before)} → ${time.format(fact.after)}`);
+      lines.push(`${calendar} · ${format(fact.before)} → ${format(fact.after)}`);
   }
   if (titles.length === 1) lines.unshift(`${holding} · ${titles[0]}`);
   if (titles.length > 1)
