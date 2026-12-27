@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
+import { NotionEventLinks } from "../../components/notion-event-links";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { rpc } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
@@ -195,6 +196,7 @@ export default function IntegrationSetup() {
           )}
         </Text>
       ) : null}
+      <NotionEventLinks disabled={busy} />
       <NativeActionButton
         label={t("Application settings on the web")}
         prominence="quiet"
