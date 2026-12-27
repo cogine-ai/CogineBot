@@ -84,10 +84,48 @@ import { errorText } from "../../lib/user-error";
 /** Render account settings, including the entry point for voice configuration. */
 export default function Account() {
   const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  return <AccountSettings key={scope} />;
+  const { t } = useI18n();
+  const [signingOutFrom, setSigningOutFrom] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  async function handleSignOut() {
+    if (signingOutFrom !== null) return;
+    setSigningOutFrom(scope);
+    setSignOutError(null);
+    try {
+      if (await signOut()) {
+        replaceWithSignIn();
+        return;
+      }
+    } catch (err) {
+      setSignOutError(errorText(err, t("Could not sign out")));
+    }
+    setSigningOutFrom(null);
+  }
+
+  // Clearing the session and the selected Space both invalidate the settings
+  // scope. Do not mount another set of account queries on the way out.
+  if (signingOutFrom !== null && signingOutFrom !== scope)
+    return <ActivityIndicator style={{ flex: 1 }} />;
+  return (
+    <AccountSettings
+      key={scope}
+      onSignOut={handleSignOut}
+      signingOut={signingOutFrom !== null}
+      signOutError={signOutError}
+    />
+  );
 }
 
-function AccountSettings() {
+function AccountSettings({
+  onSignOut,
+  signingOut,
+  signOutError,
+}: {
+  onSignOut: () => Promise<void>;
+  signingOut: boolean;
+  signOutError: string | null;
+}) {
   const { t, locale } = useI18n();
   const router = useRouter();
   const { focus } = useLocalSearchParams<{ focus?: string }>();
@@ -102,7 +140,8 @@ function AccountSettings() {
   const [deletePassword, setDeletePassword] = useState("");
   const [localeSaving, setLocaleSaving] = useState(false);
   const [localeError, setLocaleError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [actionPending, setPending] = useState(false);
+  const pending = actionPending || signingOut;
   const deletionDisabled =
     pending ||
     (security?.hasPassword
@@ -114,7 +153,6 @@ function AccountSettings() {
   const [notificationsReady, setNotificationsReady] = useState(Platform.OS !== "android");
   const [notificationPending, setNotificationPending] = useState(false);
   const [notificationError, setNotificationError] = useState<string | null>(null);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [archivedBots, setArchivedBots] = useState<MobileBot[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -207,17 +245,6 @@ function AccountSettings() {
       };
     }, []),
   );
-
-  async function handleSignOut() {
-    setPending(true);
-    setSignOutError(null);
-    try {
-      if (await signOut()) replaceWithSignIn();
-    } catch (err) {
-      setSignOutError(errorText(err, t("Could not sign out")));
-      setPending(false);
-    }
-  }
 
   async function updateNotifications(next: LiveNotificationSettings) {
     const previous = notifications;
@@ -560,7 +587,7 @@ function AccountSettings() {
             disabled={pending}
             fill
             label={t("Sign out")}
-            onPress={() => void handleSignOut()}
+            onPress={() => void onSignOut()}
             prominence="secondary"
           />
           <SettingsGroup>
@@ -611,7 +638,7 @@ function AccountSettings() {
             onPress={requestDeletion}
             title={t("Delete account")}
             trailing={
-              pending ? <ActivityIndicator color={mobileTokens().destructive} /> : undefined
+              actionPending ? <ActivityIndicator color={mobileTokens().destructive} /> : undefined
             }
           />
           {!deleteOpen && deleteError ? (

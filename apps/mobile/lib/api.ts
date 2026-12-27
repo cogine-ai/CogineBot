@@ -1170,6 +1170,9 @@ export async function rpc<T>(
       };
       if (
         unauthorized &&
+        // A view can refresh between clearing the session and clearing its Space.
+        // Without a bearer, a 401 says nothing about access to that Space.
+        requestHeaders.authorization &&
         requestSessionGeneration === currentSessionGeneration() &&
         requestApiBase === currentApiBase() &&
         requestApiGeneration === currentApiBaseGeneration() &&
@@ -1219,7 +1222,8 @@ export async function rpc<T>(
           }
           await rpc("spaces/list", {}, recoveryOptions);
         } catch (retryError) {
-          if (!selectedSpaceId()) {
+          // Sign-out can explicitly clear the selection while the probe is pending.
+          if (!selectedSpaceId() && spaceSelectionGeneration === preparedDraft.spaceGeneration) {
             cachedSpaceId = previousSpaceId;
             bumpSpaceSelectionGeneration();
           }
