@@ -1,5 +1,6 @@
 import {
   BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES,
+  TERMINAL_APPLICATIONS as DOCKER_TERMINAL_ALIASES,
   MAX_DESKTOP_DISPLAY,
   resetDesktopRuntimeCommand,
   shellQuote,
@@ -47,7 +48,10 @@ export const computerActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("focus"), application: z.string(), uri: z.string().optional() }),
 ]);
 
-export { BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES } from "@rakazo/core/node/desktop-runtime";
+export {
+  BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES,
+  TERMINAL_APPLICATIONS as DOCKER_TERMINAL_ALIASES,
+} from "@rakazo/core/node/desktop-runtime";
 
 export function assertRequestIdentity(
   botId: string | undefined,
@@ -436,7 +440,10 @@ export function containerActionStep(
       target,
     ];
   } else {
-    const browser = DOCKER_BROWSER_ALIASES.has(action.application.toLowerCase());
+    const normalizedApp = action.application.trim().toLowerCase();
+    const browser = DOCKER_BROWSER_ALIASES.has(normalizedApp);
+    const terminal = !browser && DOCKER_TERMINAL_ALIASES.has(normalizedApp);
+    const targetApp = browser ? "rakazo-browser" : terminal ? "xterm" : action.application;
     argv = [
       "env",
       `DISPLAY=${display}`,
@@ -444,7 +451,7 @@ export function containerActionStep(
       // focus routes through the image wrapper, which raises a matching window
       // by WM_CLASS or execs the allowlisted launcher to spawn one.
       ...(action.kind === "focus" ? ["rakazo-focus-or-launch"] : []),
-      browser ? "rakazo-browser" : action.application,
+      targetApp,
       ...(action.uri ? [action.uri] : []),
     ];
   }
