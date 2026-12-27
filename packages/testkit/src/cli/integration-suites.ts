@@ -11,6 +11,9 @@ export const integrationPatterns = [
   "packages/testkit/src/connections.test.ts",
   "packages/testkit/src/executor-lifecycle.test.ts",
   "packages/testkit/src/journeys.test.ts",
+  "packages/testkit/src/mention-targets.test.ts",
+  "packages/testkit/src/messaging.test.ts",
+  "packages/testkit/src/runs-list.test.ts",
   "packages/testkit/src/search.test.ts",
   "packages/testkit/src/voice.test.ts",
 ];

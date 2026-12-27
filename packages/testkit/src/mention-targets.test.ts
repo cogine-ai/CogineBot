@@ -21,9 +21,10 @@ describeWithDatabase("structured @ mention targets", () => {
   let app: App;
   let prisma: AppHandles["prisma"];
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const dataDir = mkdtempSync(path.join(tmpdir(), "rakazo-mention-targets-"));
+  let dataDir: string;
 
   beforeAll(async () => {
+    dataDir = mkdtempSync(path.join(tmpdir(), "rakazo-mention-targets-"));
     const { createApp } = await import("../../../apps/api/src/app.ts");
     handles = await createApp({
       databaseUrl: process.env.DATABASE_URL!,
@@ -38,8 +39,11 @@ describeWithDatabase("structured @ mention targets", () => {
   });
 
   afterAll(async () => {
-    await handles?.stop();
-    rmSync(dataDir, { recursive: true, force: true });
+    try {
+      await handles?.stop();
+    } finally {
+      if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it("starts a routine test run on the owning bot", async () => {

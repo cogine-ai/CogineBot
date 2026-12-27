@@ -16,6 +16,8 @@ The source-check jobs use GitHub-hosted Ubuntu runners, Node.js 24.22.3, and pnp
 | Selected fake web E2E | The official `pnpm test:e2e` harness with `--sandbox=fake --runtime=scripted` and file groups discovered by [the CI router](../scripts/ci-router.mjs). It starts a disposable PostgreSQL container, local API, and headless Chromium. The optional ticket board stays disabled unless explicitly enabled for its dedicated checks. |
 | Linux desktop protocol integration | The desktop suite in Xvfb/Openbox covers first-run setup, local stack controls with a fake Docker CLI, renderer isolation, window dragging and real `xdg-open` dispatch to packaged and development launchers. It uses isolated profiles and local fixtures, captures screenshots and publishes no installers. |
 
+Use `*.postgres.test.ts` for new database suites under an app or package source directory. The integration harness discovers them automatically. Older journey suites keep their original filenames in `packages/testkit/src/cli/integration-suites.ts` so existing `--spec` filters still work.
+
 Each dependency-based lane performs `pnpm install --frozen-lockfile --ignore-scripts`. The unit, typecheck, web build and desktop jobs explicitly generate Prisma clients. The integration and browser harnesses handle client generation and migration of their disposable databases. The native desktop lane explicitly runs the pinned Electron install script and packages and opens Electron only in its disposable virtual-display session. The other lanes do not run dependency lifecycle scripts, the Electron installer or desktop application. No source-check lane runs a mobile emulator or sandbox computer image.
 
 The native lane enables unprivileged user namespaces in its disposable runner for
