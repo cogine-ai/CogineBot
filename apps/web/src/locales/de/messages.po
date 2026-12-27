@@ -8968,3 +8968,7 @@ msgstr "Mit OpenCode anmelden"
 msgctxt "peer confidential"
 msgid "Private"
 msgstr "Vertraulich"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Website-Zugriff verwalten"

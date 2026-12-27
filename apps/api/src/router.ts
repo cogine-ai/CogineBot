@@ -18,6 +18,7 @@ import {
   prepareApiInstall,
   prepareGraphqlInstall,
   resolveBotWorkspacePath,
+  resumePendingWebsiteAccessApprovals,
   sanitizeComposioError,
   savePushToken,
   toComputerRef,
@@ -399,11 +400,27 @@ export function createRouter(deps: RouterDeps) {
         runAsSystem("update website access for the verified Space owner", async () => {
           if (!context.sessionId) throw new ORPCError("FORBIDDEN");
           try {
-            return await updateSpaceWebsiteAccessForMember(deps.prisma, {
+            const saved = await updateSpaceWebsiteAccessForMember(deps.prisma, {
               currentSpaceId: context.actor.spaceId,
               userId: context.actor.userId,
               ...input,
             });
+            if (saved.allowAllWebsites && saved.revision > input.revision) {
+              await resumePendingWebsiteAccessApprovals(
+                { prisma: deps.prisma, events: deps.events, jobs: deps.jobs },
+                {
+                  spaceId: saved.spaceId,
+                  userId: context.actor.userId,
+                  revision: saved.revision,
+                },
+              ).catch((resumeError) => {
+                getLogger().warn("website access auto-resume failed", {
+                  spaceId: saved.spaceId,
+                  error: resumeError,
+                });
+              });
+            }
+            return saved;
           } catch (error) {
             if (error instanceof CannotChangeWebsiteAccessError)
               throw new ORPCError("FORBIDDEN", { message: error.message });

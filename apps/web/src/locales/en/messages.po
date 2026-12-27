@@ -9365,3 +9365,7 @@ msgstr "Sign in with OpenCode"
 msgctxt "peer confidential"
 msgid "Private"
 msgstr "Private"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Manage website access"
