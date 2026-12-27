@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "已全部处理"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "打开聊天"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "批注"

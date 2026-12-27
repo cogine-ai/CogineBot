@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Todo al día"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Abrir chat"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"

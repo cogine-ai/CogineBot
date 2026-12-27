@@ -192,13 +192,20 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await questions.getByRole("button", { name: /Vera/ }).click();
   await expect(page.getByRole("slider")).toHaveCount(0);
   const panel = page.getByRole("complementary");
-  await expect(panel.getByText("Vera", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Vera", { exact: true }).first()).toBeVisible();
+  await expect(panel).toContainText("ask me which city to use");
+  await expect(panel.getByRole("link", { name: "Open chat" })).toHaveAttribute(
+    "href",
+    /\/app\/[^?]+\?m=.+/,
+  );
+  await captureScreenshot(page, testInfo, "bot-workbench-context");
   await panel.getByRole("button", { name: "Edit first" }).click();
   await panel.getByRole("textbox", { name: "Answer" }).fill("Paris");
   await captureScreenshot(page, testInfo, "bot-workbench-answer");
   await panel.getByRole("button", { name: "Send answer" }).click();
   const remaining = page.getByRole("button", { name: "Needs you · Noah" });
   await expect(remaining).toBeVisible();
+  await expect(panel.getByText("Noah", { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(remaining).toBeVisible();
   // A sky-blue avatar needs a visible edge even while waiting for an answer.
@@ -209,9 +216,10 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(cat).not.toHaveCSS("stroke", "none");
   await captureScreenshot(page, testInfo, "bot-workbench-remaining");
   await remaining.click();
-  await expect(panel.getByText("Noah", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Noah", { exact: true }).first()).toBeVisible();
   await panel.getByRole("button", { name: "Send it" }).click();
   await expect(remaining).toHaveCount(0);
+  await expect(page.getByText("All caught up", { exact: true })).toBeVisible();
   await expect(panel).toHaveCount(0);
   for (const name of ["Iris", "Otto", "Spark", "Juno"]) await addBot(name);
   await page.getByRole("button", { name: "10 Bots", exact: true }).click();
