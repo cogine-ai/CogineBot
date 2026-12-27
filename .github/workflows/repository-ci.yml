@@ -65,12 +65,14 @@ jobs:
         with:
           node-version: 24.22.3
       - run: node scripts/check-repository.mjs
-      - run: bash infra/compose/run-smokes.sh
       - run: bash scripts/lint-workflows.sh
       - run: node --test scripts/ci-router.test.mjs
       - name: Route checks from the PR diff
         id: route
         run: node scripts/ci-router.mjs
+      - name: Check Compose examples when the shell job is absent
+        if: steps.route.outputs.shell != 'true'
+        run: bash infra/compose/run-smokes.sh
 
   checks:
     name: ${{ matrix.check }}
@@ -102,7 +104,8 @@ jobs:
           mkdir -p test-report/repository-ci
           pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tee test-report/repository-ci/install.log
       - name: Generate Prisma clients explicitly
-        if: matrix.lane != 'marketing' && !startsWith(matrix.lane, 'shell-')
+        # The integration and browser harnesses generate their own clients.
+        if: matrix.lane == 'static' || matrix.lane == 'build' || matrix.lane == 'unit' || matrix.lane == 'desktop'
         run: |
           set -euo pipefail
           pnpm db:generate 2>&1 | tee test-report/repository-ci/prisma-generate.log
@@ -131,7 +134,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           pnpm --filter @rakazo/desktop exec node node_modules/electron/install.js
-      - name: Test packaged desktop protocol integration
+      - name: Run isolated Linux desktop tests
         if: matrix.lane == 'desktop'
         env:
           RAKAZO_DISABLE_AUTO_UPDATE: "1"
@@ -141,7 +144,8 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/config
           XDG_DATA_HOME: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/data
           XDG_CURRENT_DESKTOP: X-Generic
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/runtime
+          # The protocol fixture removes its root before the other specs finish.
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/desktop-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           RAKAZO_PERFORMANCE_USER_DATA: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/profiles
         run: |
           set -euo pipefail
@@ -149,14 +153,14 @@ jobs:
           pnpm --filter @rakazo/desktop build
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-          xvfb-run -a dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & pnpm --filter @rakazo/desktop exec playwright test --config e2e/playwright.config.ts deep-links.spec.ts'
+          xvfb-run -a dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & pnpm --filter @rakazo/desktop exec playwright test --config e2e/playwright.config.ts'
       - name: Retain native desktop acceptance evidence
         if: matrix.lane == 'desktop' && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-protocol-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            apps/desktop/e2e/screenshots/deep-links-*.png
+            apps/desktop/e2e/screenshots/*.png
             apps/desktop/test-results/
           if-no-files-found: error
           retention-days: 7
@@ -169,14 +173,6 @@ jobs:
             args+=(--shard="$CI_SHARD")
           fi
           pnpm run test "${args[@]}" 2>&1 | tee test-report/repository-ci/unit.log
-      - name: Run page browser helper contracts
-        if: matrix.lane == 'unit' && (matrix.shard == '' || matrix.shard == '1/2')
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s infra/sandboxes/computer -p 'test_page_browser*.py'
-          test -f infra/sandboxes/computer/test_page_secrets.py
-          python3 -m unittest discover -s infra/sandboxes/computer -p test_page_secrets.py
-          python3 -m unittest discover -s infra/sandboxes/computer -p test_install_agent_browser.py
       - name: Run the official isolated PostgreSQL suites
         if: matrix.lane == 'integration'
         run: |

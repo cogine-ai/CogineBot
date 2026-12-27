@@ -98,6 +98,7 @@ test("deployment and every shell suite select static and shell", () => {
     "scripts/restore-page-share-fence.sql",
     "scripts/install-ci-cjk-fonts.mjs",
     "packages/testkit/src/deploy-script.test.ts",
+    "packages/testkit/src/deploy-script-fixture.ts",
     "packages/testkit/src/firewall-script.test.ts",
     "packages/testkit/src/backup-scripts.test.ts",
     "packages/testkit/src/compose.backup.test.ts",
