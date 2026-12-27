@@ -102,6 +102,7 @@ export default function Computer() {
   const booting = bootingCount > 0;
   const switching = switchingCount > 0;
   const [computerOpen, setComputerOpen] = useState(false);
+  const [filesTarget, setFilesTarget] = useState<string | null>(null);
   const autoBooted = useRef<string | null>(null);
   const screenWebViewRef = useRef<WebView>(null);
   const keyboardGate = useRef({
@@ -308,6 +309,7 @@ export default function Computer() {
     setScreenError(null);
     setError(null);
     setReadyTarget(null);
+    setFilesTarget(null);
     setBootingCount(0);
     setSwitchingCount(0);
     setComputerOpen(false);
@@ -520,6 +522,23 @@ export default function Computer() {
   }, [powerUnavailable, capPaused]);
   const saveProgress = computer?.workspaceSaveProgress;
   const saveFailure = computer?.state === "running" ? computer.workspaceSaveFailure : undefined;
+  const liveFiles = computer?.state === "running" && computer.botId === botId;
+  const filesKey = `${targetKey}:${computer?.kind}:${computer?.mode}:${liveFiles ? "live" : "saved"}`;
+  const filesOpen = filesTarget === filesKey;
+  const offerUpload =
+    liveFiles &&
+    !saveFailure &&
+    viewVisible &&
+    !switching &&
+    !booting &&
+    !computerOpen &&
+    !teaching.busy &&
+    !recording &&
+    !composing;
+  const takeFileControl = () =>
+    void bootComputer({ takeControl: true, overlay: false, onlyIfRunning: true }).catch(
+      () => undefined,
+    );
   const saveFailureText = saveFailure
     ? {
         disk_space: t("Not enough disk space to save the workspace."),
@@ -647,7 +666,10 @@ export default function Computer() {
             takeoverRequested={computer?.takeoverRequested ?? false}
             onRelease={releaseComputer}
           />
-        ) : viewVisible && !powerUnavailable && !teaching.busy ? (
+        ) : viewVisible &&
+          !powerUnavailable &&
+          !teaching.busy &&
+          !(filesOpen && liveFiles && !saveFailure) ? (
           <NativeActionButton
             label={t("Take control")}
             prominence="secondary"
@@ -699,14 +721,21 @@ export default function Computer() {
         </View>
       ) : null}
       {botId &&
-      (saveFailure ||
+      focused &&
+      !recording &&
+      !composing &&
+      (liveFiles ||
         computer?.state === "suspended" ||
         savedStoppedComputer ||
         computerStateRequiresRecovery(computer?.state)) ? (
         <ComputerSavedFiles
-          key={`${targetKey}:${saveFailure ? "live" : "saved"}`}
+          key={filesKey}
           botId={botId}
-          live={Boolean(saveFailure)}
+          open={filesOpen}
+          onOpenChange={(open) => setFilesTarget(open ? filesKey : null)}
+          live={liveFiles}
+          canUpload={offerUpload && directControl}
+          onTakeControl={offerUpload ? takeFileControl : undefined}
         />
       ) : null}
       {!composing ? (
@@ -828,6 +857,19 @@ export default function Computer() {
                   ) : null}
                 </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  {liveFiles && !recording && viewVisible ? (
+                    <GlassIconButton
+                      accessibilityLabel={t("View files")}
+                      ios="folder"
+                      android="folder-outline"
+                      size={36}
+                      iconSize={18}
+                      onPress={() => {
+                        setComputerOpen(false);
+                        setFilesTarget(filesKey);
+                      }}
+                    />
+                  ) : null}
                   {recording ? (
                     <>
                       {recordingReady ? (

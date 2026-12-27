@@ -13,17 +13,30 @@ const rpc = vi.hoisted(() => vi.fn());
 const push = vi.hoisted(() => vi.fn());
 vi.mock("../components/settings-group", () => ({
   SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  SettingsRow: ({ title, onPress }: { title: string; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
-      {title}
-    </button>
-  ),
+  SettingsRow: ({
+    title,
+    onPress,
+    accessibilityRole,
+  }: {
+    title: string;
+    onPress?: () => void;
+    accessibilityRole?: string;
+  }) =>
+    onPress ? (
+      <button type="button" role={accessibilityRole} onClick={onPress}>
+        {title}
+      </button>
+    ) : (
+      <span>{title}</span>
+    ),
 }));
 vi.mock("./space-request-context", () => ({
   spaceRequestContext: async () => ({ headers: { "x-rakazo-space-id": "workspace" } }),
 }));
 
 const nativeFiles = vi.hoisted(() => ({
+  pick: vi.fn(),
+  base64: vi.fn(),
   createDirectory: vi.fn(),
   deleteDirectory: vi.fn(),
   createFile: vi.fn(),
@@ -31,6 +44,8 @@ const nativeFiles = vi.hoisted(() => ({
   share: vi.fn(async () => undefined),
 }));
 
+vi.mock("expo-document-picker", () => ({ getDocumentAsync: nativeFiles.pick }));
+vi.mock("expo-file-system/legacy", () => ({ readAsStringAsync: nativeFiles.base64 }));
 vi.mock("expo-file-system", () => ({
   Directory: class {
     exists = true;
@@ -530,6 +545,7 @@ describe("computer screen", () => {
       ["computer/files", { botId: "bot-1", path: "", source: undefined }, expect.anything()],
     ]);
     expect(view.textContent).toContain("report.txt");
+    expect(view.textContent).not.toContain("Choose files");
   });
 
   it("shows the saved bytes and completed files during the stopping state", async () => {
@@ -609,6 +625,7 @@ describe("computer screen", () => {
           expect.objectContaining({ signal: expect.any(AbortSignal) }),
         ],
       ]);
+      expect(view.textContent).not.toContain("Choose files");
       expect(nativeFiles.writeFile).toHaveBeenCalledExactlyOnceWith("c2F2ZWQ=", {
         encoding: "base64",
       });
@@ -625,6 +642,206 @@ describe("computer screen", () => {
       }
     },
   );
+
+  describe("live computer files", () => {
+    const controlled = { ...botWorking, controlHolder: "user", controlBotId: "bot-1" } as const;
+    const note = { name: "notes.txt", uri: "file:///picked/notes.txt", size: 4 };
+    const report = { name: "report.pdf", uri: "content://picker/report.pdf", size: 4 };
+
+    function workspace(status: ComputerStatus = controlled, files: string[] = []) {
+      rpc.mockImplementation(async (method: string, input) => {
+        if (method === "skills/list") return [];
+        if (method === "computer/status") return status;
+        if (method === "computer/screenUrl")
+          return { url: status.screenAvailable ? "https://screen.example.test/embed" : null };
+        if (method === "computer/files")
+          return input.path === ""
+            ? [{ path: "reports", kind: "dir" }]
+            : files.map((name) => ({ path: `reports/${name}`, kind: "file", size: 4 }));
+        if (method === "computer/uploadFile") {
+          const name = input.path.split("/").at(-1);
+          if (!files.includes(name)) files.push(name);
+          return { ok: true };
+        }
+        return {};
+      });
+      nativeFiles.base64.mockResolvedValue("ZGF0YQ==");
+      nativeFiles.pick.mockResolvedValue({ canceled: false, assets: [note] });
+    }
+
+    async function press(view: HTMLElement, label: string) {
+      const action = Array.from(view.querySelectorAll("button")).find(
+        (item) => item.textContent === label,
+      );
+      if (!action) throw new Error(`Missing ${label}`);
+      await act(async () => action.click());
+      await settle();
+    }
+
+    async function openFiles() {
+      const view = await render();
+      await press(view, "View files");
+      expect(
+        Array.from(view.querySelectorAll('button[role="button"]')).some(
+          (row) => row.textContent === "reports",
+        ),
+      ).toBe(true);
+      await press(view, "reports");
+      return view;
+    }
+
+    it("previews selected names and uploads one at a time into the current folder", async () => {
+      workspace();
+      nativeFiles.pick.mockResolvedValueOnce({ canceled: false, assets: [note, report] });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(nativeFiles.pick).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
+      expect(view.textContent).toContain("notes.txt");
+      expect(view.textContent).toContain("report.pdf");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile").map(([, body]) => body)).toEqual([
+        { botId: "bot-1", path: "reports/notes.txt", contentBase64: "ZGF0YQ==" },
+        { botId: "bot-1", path: "reports/report.pdf", contentBase64: "ZGF0YQ==" },
+      ]);
+      expect(calls("computer/files").at(-1)?.[1]).toMatchObject({
+        path: "reports",
+        botId: "bot-1",
+      });
+      expect(view.textContent).toContain("notes.txt");
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("keeps file selection local until explicit control and submission", async () => {
+      workspace(botWorking);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Upload");
+      expect(takeControlButtons(view)).toHaveLength(1);
+      expect(calls("computer/takeover")).toEqual([]);
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+      await press(view, "Cancel");
+      expect(view.textContent).not.toContain("notes.txt");
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("requires confirmation for an existing name and bounds reads to the chosen length plus one", async () => {
+      workspace(controlled, ["notes.txt"]);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Upload");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      await press(view, "Replace");
+      expect(nativeFiles.base64).toHaveBeenCalledExactlyOnceWith(note.uri, {
+        encoding: "base64",
+        position: 0,
+        length: 5,
+      });
+      expect(calls("computer/uploadFile")).toHaveLength(1);
+      expect(view.textContent).not.toContain("Replace");
+    });
+
+    it("keeps unread or changed files for retry without resubmitting finished files", async () => {
+      workspace();
+      nativeFiles.pick.mockResolvedValueOnce({ canceled: false, assets: [note, report] });
+      nativeFiles.base64.mockResolvedValueOnce("ZGF0YQ==").mockResolvedValueOnce("MTIzNDU=");
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile")).toHaveLength(1);
+      expect(view.textContent).toContain("File changed");
+      expect(view.textContent).not.toContain("notes.txt");
+      expect(view.textContent).toContain("report.pdf");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile").map(([, body]) => body.path)).toEqual([
+        "reports/notes.txt",
+        "reports/report.pdf",
+      ]);
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("rejects duplicate destinations and unsupported URIs before reading any selection", async () => {
+      workspace();
+      nativeFiles.pick
+        .mockResolvedValueOnce({ canceled: false, assets: [note, { ...report, name: note.name }] })
+        .mockResolvedValueOnce({
+          canceled: false,
+          assets: [{ ...note, uri: "https://example.test/notes.txt" }],
+        });
+      const view = await openFiles();
+      for (let index = 0; index < 2; index++) {
+        await press(view, "Choose files");
+        expect(view.textContent).toContain("Could not upload file");
+      }
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("never wakes a stopped computer to take file control when no screen URL is available", async () => {
+      workspace({ ...botWorking, screenAvailable: false });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Take control");
+      expect(calls("computer/takeover")).toHaveLength(1);
+      for (const [, input] of calls("computer/boot"))
+        expect(input).toMatchObject({ onlyIfRunning: true });
+      expect(calls("computer/uploadFile")).toHaveLength(0);
+    });
+
+    it("rechecks names after selection and never silently replaces a new file", async () => {
+      const files: string[] = [];
+      workspace(controlled, files);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      files.push("notes.txt");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile")).toEqual([]);
+      expect(view.textContent).toContain("Replace");
+      await press(view, "Cancel");
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("handles cancellation, invalid names and oversized files without reading bytes", async () => {
+      workspace();
+      nativeFiles.pick
+        .mockResolvedValueOnce({ canceled: true })
+        .mockResolvedValueOnce({ canceled: false, assets: [{ ...note, name: "../outside.txt" }] })
+        .mockResolvedValueOnce({
+          canceled: false,
+          assets: [{ ...note, size: 10 * 1024 * 1024 + 1 }],
+        });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Could not upload file");
+      await press(view, "Choose files");
+      expect(view.textContent).toContain("Could not upload file");
+      await press(view, "Choose files");
+      expect(view.textContent).toContain("File is too large to upload.");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("discards an upload after its screen is closed while the file is being read", async () => {
+      workspace();
+      let finish!: (content: string) => void;
+      nativeFiles.base64.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      expect(nativeFiles.base64).toHaveBeenCalledOnce();
+      act(() => root?.unmount());
+      root = undefined;
+      finish("ZGF0YQ==");
+      await settle();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+  });
 
   it("takes control only from the Take control button", async () => {
     respond(botWorking);
