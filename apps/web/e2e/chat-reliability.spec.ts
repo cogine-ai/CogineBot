@@ -1409,8 +1409,8 @@ async function highlighted(page: Page, name: string) {
 }
 
 /** Keep an actual ORPC-decoded SSE body open without a server, model or heartbeat sleeps. */
-async function controlledStream(page: Page) {
-  await page.addInitScript(() => {
+async function controlledStream(page: Page, { deferFirstHeartbeat = false } = {}) {
+  await page.addInitScript((deferFirstHeartbeat) => {
     const nativeFetch = window.fetch.bind(window);
     const openStreams = new Map<ReadableStreamDefaultController<Uint8Array>, string>();
     let failed: boolean | number = false;
@@ -1494,11 +1494,13 @@ async function controlledStream(page: Page) {
             payload: {},
             createdAt: "2026-10-17T00:00:00.000Z",
           };
-          controller.enqueue(
-            new TextEncoder().encode(
-              `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
-            ),
-          );
+          if (!deferFirstHeartbeat || requests > 1) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
+              ),
+            );
+          }
           request.signal.addEventListener(
             "abort",
             () => {
@@ -1513,7 +1515,7 @@ async function controlledStream(page: Page) {
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     };
-  });
+  }, deferFirstHeartbeat);
   const fail = (failed: boolean | number) =>
     page.evaluate(
       (value) =>
@@ -2385,7 +2387,7 @@ for (const scenario of [
     page,
   }, testInfo) => {
     const { state, errors, unknown } = await mockChat(page);
-    const stream = await controlledStream(page);
+    const stream = await controlledStream(page, { deferFirstHeartbeat: scenario.group });
     const targetId = scenario.group ? "crew" : "chief";
     const threadId = `thread-${targetId}`;
     if (scenario.group)
@@ -2440,8 +2442,12 @@ for (const scenario of [
     if (scenario.group) {
       await page.goto(`/app/g/${targetId}`);
       await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+      await expect.poll(stream.activeTargets).toContain(`group:${targetId}`);
+      await expect(page.getByTestId("transcript")).toContainText("Earlier message 149.");
     } else await ready(page);
     await expect(page.getByTestId("connection-status")).toHaveCount(0);
+    if (scenario.group && !scenario.clear)
+      await captureScreenshot(page, testInfo, "idle-group-before-heartbeat");
     if (scenario.expanded)
       await page.getByRole("button", { name: "Load earlier messages", exact: true }).click();
     const transcript = page.getByTestId("transcript");
