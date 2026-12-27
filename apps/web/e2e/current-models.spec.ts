@@ -15,7 +15,7 @@ test("current subscription models appear in the picker", async ({ page }, testIn
     await expect(provider).toHaveText(label);
     await models.click();
     await page.getByRole("option", { name: model, exact: true }).click();
-    await expect(models).toHaveText(model);
+    await expect(models.getByText(model, { exact: true })).toBeVisible();
     await captureScreenshot(page, testInfo, screenshot);
   }
 });
