@@ -192,6 +192,7 @@ function Editor({ source }: { source: Source }) {
   const [modelFailure, setModelFailure] = useState(false);
   const [modelAttempt, retryModels] = useState(0);
   const [slack, setSlack] = useState(false);
+  const [hasLinkedMessaging, setHasLinkedMessaging] = useState(false);
   const [secret, setSecret] = useState("");
   const [configured, setConfigured] = useState(bot.webhookConfigured);
   const [busy, setBusy] = useState(false);
@@ -239,9 +240,16 @@ function Editor({ source }: { source: Source }) {
     const { signal } = controller;
     const opts = { requestContext, signal };
     void Promise.all([
-      rpc<{ providers: string[] }>("messaging/status", {}, opts)
-        .then((r) => r.providers.includes("slack"))
-        .catch(() => false),
+      rpc<{ providers: string[]; identities?: { provider: string }[] }>(
+        "messaging/status",
+        {},
+        opts,
+      )
+        .then((r) => ({
+          slack: r.providers.includes("slack"),
+          linked: (r.identities?.length ?? 0) > 0,
+        }))
+        .catch(() => ({ slack: false, linked: false })),
       rpc<{ available: boolean; workspaces: { botId: string; status: string }[] }>(
         "messaging/installations/list",
         {},
@@ -253,8 +261,11 @@ function Editor({ source }: { source: Source }) {
             r.workspaces.some((row) => row.botId === bot.id && row.status === "active"),
         )
         .catch(() => false),
-    ]).then((values) => {
-      if (!signal.aborted) setSlack(values.some(Boolean));
+    ]).then(([status, installedSlack]) => {
+      if (!signal.aborted) {
+        setSlack(status.slack || installedSlack);
+        setHasLinkedMessaging(status.linked);
+      }
     });
     return () => controller.abort();
   }, [bot.id, routine?.groupScoped, requestContext]);
@@ -483,6 +494,13 @@ function Editor({ source }: { source: Source }) {
               value={draft.notify}
               onChange={(notify) => change({ notify })}
             />
+            {!routine?.groupScoped && (hasLinkedMessaging || draft.deliverToMessaging) ? (
+              <SettingsSwitch
+                label={t("Send replies to linked chat")}
+                value={draft.deliverToMessaging}
+                onChange={(deliverToMessaging) => change({ deliverToMessaging })}
+              />
+            ) : null}
           </SettingsGroup>
           {models ? (
             <RoutineModelFields

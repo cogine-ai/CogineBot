@@ -266,11 +266,19 @@ export function createRoutineRoutes({
     }
     const bot = await repos.getBot(context.actor, input.botId);
     // A retry is scoped to the original owner, thread, offer and complete reviewed input.
+    // Omit default/false deliverToMessaging so pre-upgrade offer retries preserve their key.
+    const { deliverToMessaging, ...offerBaseInput } = input;
+    const offerHashInput = deliverToMessaging ? input : offerBaseInput;
     const id = input.offerMessageId
       ? "offer_" +
         createHash("sha256")
           .update(
-            JSON.stringify([context.actor.spaceId, context.actor.userId, bot.thread?.id, input]),
+            JSON.stringify([
+              context.actor.spaceId,
+              context.actor.userId,
+              bot.thread?.id,
+              offerHashInput,
+            ]),
           )
           .digest("hex")
       : undefined;
@@ -375,6 +383,7 @@ export function createRoutineRoutes({
               crons: input.crons,
               timezone: input.timezone,
               notify: input.notify,
+              deliverToMessaging: input.deliverToMessaging ?? false,
               active: input.active,
               webhookEnabled: input.webhookEnabled,
               webhookFilter: input.webhookFilter ?? undefined,
@@ -553,10 +562,14 @@ export function createRoutineRoutes({
               ((input.webhookEnabled === true && !current.webhookEnabled) ||
                 (input.githubEnabled === true && !current.githubEnabled) ||
                 (input.messageProvider != null &&
-                  input.messageProvider !== current.messageProvider))
+                  input.messageProvider !== current.messageProvider) ||
+                (input.deliverToMessaging === true && !current.deliverToMessaging))
             ) {
               throw new ORPCError("BAD_REQUEST", {
-                message: "This trigger requires a routine in the Bot's direct conversation.",
+                message:
+                  input.deliverToMessaging === true && !current.deliverToMessaging
+                    ? "Messaging delivery requires a routine in the Bot's direct conversation."
+                    : "This trigger requires a routine in the Bot's direct conversation.",
               });
             }
             if (deps.billing && active && !needsBillingAdmission) {
@@ -668,6 +681,7 @@ export function createRoutineRoutes({
                   ...watch,
                   ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
+                  deliverToMessaging: input.deliverToMessaging,
                   webhookEnabled: input.webhookEnabled,
                   webhookFilter: webhookFilter === null ? Prisma.DbNull : webhookFilter,
                   githubEnabled: input.githubEnabled,
@@ -692,6 +706,18 @@ export function createRoutineRoutes({
                 if (isRecordNotFound(error)) throw new ORPCError("NOT_FOUND");
                 throw error;
               });
+            if (!current.deliverToMessaging && input.deliverToMessaging === true) {
+              // Mark already-finished runs before opt-in as mirrored so recovery never replays history.
+              await tx.run.updateMany({
+                where: {
+                  routineId: row.id,
+                  trigger: "routine",
+                  status: { in: ["completed", "failed"] },
+                  messagingMirroredAt: null,
+                },
+                data: { messagingMirroredAt: new Date() },
+              });
+            }
             if (preparedNative !== undefined)
               await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative);
             else await requireRoutineTrigger(tx, context.actor, row.id);

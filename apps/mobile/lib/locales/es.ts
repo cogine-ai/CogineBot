@@ -2394,4 +2394,5 @@ export const ES_MESSAGES: Record<string, string> = {
   "This month": "Este mes",
   "Choose photo": "Elegir foto",
   "Manage website access": "Administrar el acceso a sitios web",
+  "Send replies to linked chat": "Enviar respuestas al chat vinculado",
 };

@@ -2338,4 +2338,5 @@ export const KO_MESSAGES: Record<string, string> = {
   "This month": "이번 달",
   "Choose photo": "사진 선택",
   "Manage website access": "웹사이트 액세스 관리",
+  "Send replies to linked chat": "연결된 채팅으로 답장 보내기",
 };

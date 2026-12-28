@@ -1555,6 +1555,8 @@ model Routine {
   timezone       String    @default("UTC")
   active         Boolean   @default(false)
   notify         Boolean   @default(true)
+  /// When true, substantive replies from direct routine runs mirror to the owner's linked messaging DM.
+  deliverToMessaging Boolean @default(false)
   webhookEnabled Boolean   @default(false)
   webhookFilter  Json?
   githubEnabled  Boolean   @default(false)

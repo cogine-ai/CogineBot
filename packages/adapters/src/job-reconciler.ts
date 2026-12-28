@@ -338,7 +338,13 @@ export function createJobReconciler(
         }),
         deps.prisma.run.findMany({
           where: {
-            trigger: "messaging",
+            OR: [
+              { trigger: "messaging" },
+              {
+                trigger: "routine",
+                routine: { deliverToMessaging: true, groupScoped: false },
+              },
+            ],
             status: { in: ["completed", "failed"] },
             messagingMirroredAt: null,
           },

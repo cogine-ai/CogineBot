@@ -69,6 +69,8 @@ function createFakeSurface(sendError?: Error) {
 function createDeps(overrides: {
   run?: unknown;
   identity?: Record<string, unknown> | null;
+  identities?: Array<Record<string, unknown>>;
+  isSpaceMember?: boolean;
   messages?: unknown[];
   outboundRows?: unknown[];
   existingOutbox?: unknown;
@@ -80,10 +82,14 @@ function createDeps(overrides: {
   // Stateful identity row so a cached dmThreadId is visible to later reads.
   const identityRow =
     overrides.identity === null ? null : { ...identity, ...(overrides.identity ?? {}) };
+  const identityRows = overrides.identities ?? (identityRow ? [identityRow] : []);
   const prisma = {
     run: {
       findUnique: vi.fn(async (): Promise<unknown> => overrides.run ?? messagingRun),
       updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    spaceMember: {
+      findUnique: vi.fn(async () => (overrides.isSpaceMember === false ? null : { id: "sm-1" })),
     },
     message: {
       findUnique: vi.fn(async () => null),
@@ -96,6 +102,7 @@ function createDeps(overrides: {
     },
     messagingIdentity: {
       findUnique: vi.fn(async () => identityRow),
+      findMany: vi.fn(async () => identityRows),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         if (identityRow && typeof data.dmThreadId === "string") {
           identityRow.dmThreadId = data.dmThreadId;
@@ -1551,5 +1558,282 @@ describe("mirrorMessagingOutbound waiting_input notices", () => {
     const dmNotice = groupDeps.rows.find((row) => row.idempotencyKey === "ask:m-group-ask");
     expect(String(dmNotice?.body)).toContain("Open CogineBot to review");
     expect(String(dmNotice?.body)).not.toContain("Reply directly here");
+  });
+});
+
+describe("routine messaging delivery", () => {
+  const larkIdentity = {
+    id: "mi-lark",
+    provider: "lark",
+    address: "ou_owner",
+    dmThreadId: "lark:oc_dm",
+    userId: "user-1",
+    spaceId: "ws-personal",
+    botId: "bot-chief",
+    outboundSinceInbound: 0,
+    lastInboundAt: new Date("2026-12-28T01:00:00Z"),
+    createdAt: new Date("2026-12-20T00:00:00Z"),
+  };
+
+  function routineRun(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "run-routine-1",
+      spaceId: "ws-markets",
+      userId: "user-1",
+      botId: "bot-markets",
+      routineId: "rt-1",
+      trigger: "routine",
+      status: "completed",
+      sourceMessage: null,
+      thread: null,
+      bot: { name: "全球市场研究哨", archivedAt: null },
+      routine: {
+        id: "rt-1",
+        spaceId: "ws-markets",
+        botId: "bot-markets",
+        userId: "user-1",
+        deliverToMessaging: true,
+        groupScoped: false,
+      },
+      ...overrides,
+    };
+  }
+
+  it("mirrors opted-in cross-Space routine replies to the owner's linked Feishu DM with bot prefix", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-brief",
+          blocks: [{ kind: "text", text: "## 盘前简报\n标普 500 收涨 0.4%" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        kind: "dm",
+        identityId: "mi-lark",
+        threadId: "lark:oc_dm",
+        provider: "lark",
+        idempotencyKey: "msg:m-brief",
+        body: "[全球市场研究哨]\n## 盘前简报\n标普 500 收涨 0.4%",
+      }),
+    ]);
+    expect(deps.prisma.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "run-routine-1", trigger: "routine" },
+      data: { messagingMirroredAt: expect.any(Date) },
+    });
+  });
+
+  it("omits redundant prefix when the routine belongs to the identity's own bot", async () => {
+    const deps = createDeps({
+      run: routineRun({
+        spaceId: "ws-personal",
+        botId: "bot-chief",
+        bot: { name: "Chief", archivedAt: null },
+        routine: {
+          id: "rt-chief",
+          spaceId: "ws-personal",
+          botId: "bot-chief",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+      messages: [{ id: "m-chief", blocks: [{ kind: "text", text: "All checks green." }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        identityId: "mi-lark",
+        body: "All checks green.",
+      }),
+    ]);
+  });
+
+  it("skips routine runs when deliverToMessaging is false, groupScoped is true, or owner left Space", async () => {
+    const disabled = createDeps({
+      run: routineRun({
+        routine: {
+          id: "rt-1",
+          spaceId: "ws-markets",
+          botId: "bot-markets",
+          userId: "user-1",
+          deliverToMessaging: false,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+    });
+    await mirrorMessagingOutbound(disabled, "run-routine-1");
+    expect(disabled.rows).toEqual([]);
+    expect(disabled.prisma.run.updateMany).not.toHaveBeenCalled();
+
+    const groupScoped = createDeps({
+      run: routineRun({
+        routine: {
+          id: "rt-1",
+          spaceId: "ws-markets",
+          botId: "bot-markets",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: true,
+        },
+      }),
+      identities: [larkIdentity],
+    });
+    await mirrorMessagingOutbound(groupScoped, "run-routine-1");
+    expect(groupScoped.rows).toEqual([]);
+    expect(groupScoped.prisma.run.updateMany).not.toHaveBeenCalled();
+
+    const removedMember = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      isSpaceMember: false,
+    });
+    await mirrorMessagingOutbound(removedMember, "run-routine-1");
+    expect(removedMember.rows).toEqual([]);
+  });
+
+  it("never mirrors confidential blocks from a routine run", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-secret",
+          blocks: [{ kind: "text", text: "Private peer secret", confidential: true }],
+        },
+        {
+          id: "m-public",
+          blocks: [{ kind: "text", text: "Public summary" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-public",
+        body: "[全球市场研究哨]\nPublic summary",
+      }),
+    ]);
+  });
+
+  it("sends cross-bot waiting_input confirmation notices without misleading direct-reply or CANCEL instructions", async () => {
+    const deps = createDeps({
+      run: routineRun({ status: "waiting_input" }),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Allow web_fetch to example.com?" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "ask:m-ask",
+        body: "[全球市场研究哨] Waiting for your confirmation in CogineBot: Allow web_fetch to example.com?. Open CogineBot to review.",
+      }),
+    ]);
+    expect(deps.prisma.run.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("prefers an established dmThreadId over an uninitialized identity when resolving owner DM", async () => {
+    const uninitialized = {
+      ...larkIdentity,
+      id: "mi-empty",
+      provider: "telegram",
+      dmThreadId: null,
+      createdAt: new Date("2026-12-01T00:00:00Z"),
+    };
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [uninitialized, larkIdentity],
+      messages: [{ id: "m-1", blocks: [{ kind: "text", text: "Ping" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows[0]?.identityId).toBe("mi-lark");
+  });
+
+  it("skips a routine run already stamped with messagingMirroredAt so stale queued jobs never replay pre-opt-in history", async () => {
+    const deps = createDeps({
+      run: routineRun({ messagingMirroredAt: new Date("2026-12-28T02:00:00Z") }),
+      identities: [larkIdentity],
+      messages: [{ id: "m-old", blocks: [{ kind: "text", text: "Old report" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([]);
+  });
+
+  it("omits CANCEL instructions even for same-bot routine waiting_input notices", async () => {
+    const deps = createDeps({
+      run: routineRun({
+        spaceId: "ws-personal",
+        botId: "bot-chief",
+        status: "waiting_input",
+        bot: { name: "Chief", archivedAt: null },
+        routine: {
+          id: "rt-chief",
+          spaceId: "ws-personal",
+          botId: "bot-chief",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-chief-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Approve external fetch?" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "ask:m-chief-ask",
+        body: "Waiting for your confirmation in CogineBot: Approve external fetch?. Open CogineBot to review.",
+      }),
+    ]);
+  });
+
+  it("carries the cross-bot label on attachment-only routine replies", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-img",
+          blocks: [{ kind: "image", artifactId: "art-1" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-img",
+        artifactId: "art-1",
+        status: "file_pending",
+        body: "[全球市场研究哨]",
+      }),
+    ]);
+  });
+
+  it("breaks equal-timestamp identity ties deterministically by id", async () => {
+    const second = { ...larkIdentity, id: "mi-b", provider: "telegram", dmThreadId: "telegram:dm" };
+    const first = { ...larkIdentity, id: "mi-a", provider: "lark", dmThreadId: "lark:oc_dm" };
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [second, first],
+      messages: [{ id: "m-tie", blocks: [{ kind: "text", text: "Tie check" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows[0]?.identityId).toBe("mi-a");
   });
 });

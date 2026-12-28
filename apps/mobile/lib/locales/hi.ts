@@ -2314,4 +2314,5 @@ export const HI_MESSAGES: Record<string, string> = {
   "This month": "इस महीने",
   "Choose photo": "फ़ोटो चुनें",
   "Manage website access": "वेबसाइट एक्सेस प्रबंधित करें",
+  "Send replies to linked chat": "जुड़े चैट पर उत्तर भेजें",
 };

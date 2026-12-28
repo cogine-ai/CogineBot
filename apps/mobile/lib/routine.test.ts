@@ -163,6 +163,14 @@ describe("mobile routine drafts", () => {
     draft.name = "Later";
     expect(routineChanges(draft, "UTC", original)).toEqual({ name: "Later" });
   });
+
+  it("includes deliverToMessaging only when changed", () => {
+    const original = routine({ crons: ["5 * * * *"], deliverToMessaging: false });
+    const unchanged = newRoutineDraft(original);
+    expect(routineChanges(unchanged, "UTC", original)).toEqual({});
+    unchanged.deliverToMessaging = true;
+    expect(routineChanges(unchanged, "UTC", original)).toEqual({ deliverToMessaging: true });
+  });
 });
 
 describe("routineStatusLine", () => {

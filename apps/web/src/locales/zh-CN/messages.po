@@ -10473,3 +10473,11 @@ msgstr "私密"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "管理网站访问权限"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "将回复推送到 {0}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "将回复推送到已连接的聊天"

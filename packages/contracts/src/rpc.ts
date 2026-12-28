@@ -1156,6 +1156,7 @@ export const appContract = {
             timezone: TimeZoneSchema.optional(),
             active: z.boolean().optional(),
             notify: z.boolean().optional(),
+            deliverToMessaging: z.boolean().optional(),
             webhookEnabled: z.boolean().optional(),
             webhookFilter: WebhookFilterSchema.nullish(),
             githubEnabled: z.boolean().optional(),

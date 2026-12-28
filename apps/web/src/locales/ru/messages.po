@@ -9037,3 +9037,11 @@ msgstr "Модель по умолчанию"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "Выбрать модель"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "Отправлять ответы в {0}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "Отправлять ответы в подключённый чат"

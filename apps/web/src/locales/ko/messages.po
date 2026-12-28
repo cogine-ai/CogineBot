@@ -8981,3 +8981,11 @@ msgstr "기본 모델"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "모델 선택"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "{0}(으)로 답장 보내기"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "연결된 채팅으로 답장 보내기"

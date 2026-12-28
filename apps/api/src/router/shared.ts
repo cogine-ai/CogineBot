@@ -982,6 +982,7 @@ export function mapRoutine(
     timezone: string;
     active: boolean;
     notify: boolean;
+    deliverToMessaging?: boolean;
     webhookEnabled: boolean;
     webhookFilter?: unknown;
     githubEnabled: boolean;
@@ -1016,6 +1017,7 @@ export function mapRoutine(
     timezone: row.timezone,
     active: row.active,
     notify: row.notify,
+    deliverToMessaging: row.deliverToMessaging ?? false,
     webhookEnabled: row.webhookEnabled,
     webhookFilter: row.webhookFilter == null ? null : WebhookFilterSchema.parse(row.webhookFilter),
     githubEnabled: row.githubEnabled,
