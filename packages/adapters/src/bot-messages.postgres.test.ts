@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { BOT_MESSAGE_SPACE_UNATTENDED_BUDGET } from "./bot-message-guardrails.js";
+import {
+  BILLING_BREAKER_WINDOW_MS,
+  BOT_MESSAGE_SPACE_UNATTENDED_BUDGET,
+  hasRecentSpaceBillingExhaustion,
+} from "./bot-message-guardrails.js";
 import { loadWhileYouWaitedSummary, messageBot, returnBotMessageOutcome } from "./bot-messages.js";
 import { handoffToGroupBot } from "./group-handoff.js";
 import {
@@ -213,6 +217,55 @@ describe.skipIf(!runPostgres)("peer admission & notify_owner durability (Postgre
     });
     expect(second).toEqual({ ok: true, notified: false, deduplicated: true, kind: "ready" });
     expect(await db.prisma.message.count({ where: { threadId: s.threadX.id } })).toBe(2);
+  });
+
+  it("keeps billing failures visible through unrelated failures until recovery or expiry", async () => {
+    const s = await seed();
+    const other = await seed();
+    const common = { spaceId: s.spaceId, userId: s.userId, botId: s.botId, threadId: s.threadX.id };
+    const task = await db.prisma.task.create({
+      data: { ...common, status: "failed", prompt: "Retry" },
+    });
+    const run = { ...common, taskId: task.id, trigger: "routine" };
+    const now = new Date();
+    const failedAt = new Date(+now - 60000);
+    await db.prisma.run.create({
+      data: { ...run, status: "failed", updatedAt: failedAt, error: "402 Payment Required" },
+    });
+    let count = 0;
+    for (const total of [0, 9, 10, 100]) {
+      if (total > count)
+        await db.prisma.run.createMany({
+          data: Array.from({ length: total - count }, () => ({
+            ...run,
+            status: "failed" as const,
+            updatedAt: now,
+            error: "503 Service Unavailable",
+          })),
+        });
+      count = total;
+      expect(
+        await hasRecentSpaceBillingExhaustion(db.prisma, s.spaceId, now, {
+          activeCallerStartedAt: failedAt,
+        }),
+        String(total),
+      ).toBe(true);
+    }
+    expect(await hasRecentSpaceBillingExhaustion(db.prisma, other.spaceId, now)).toBe(false);
+    expect(
+      await hasRecentSpaceBillingExhaustion(db.prisma, s.spaceId, now, {
+        activeCallerStartedAt: now,
+      }),
+    ).toBe(false);
+    expect(
+      await hasRecentSpaceBillingExhaustion(
+        db.prisma,
+        s.spaceId,
+        new Date(+failedAt + BILLING_BREAKER_WINDOW_MS + 1),
+      ),
+    ).toBe(false);
+    await db.prisma.run.create({ data: { ...run, status: "completed", updatedAt: now } });
+    expect(await hasRecentSpaceBillingExhaustion(db.prisma, s.spaceId, now)).toBe(false);
   });
 
   it("enforces autonomous fan-out cap, unattended Space budget, and 402 billing circuit breaker in PostgreSQL", async () => {

@@ -167,7 +167,12 @@ import {
   stableJsonValue,
   toolEffectIdempotencyKey,
 } from "@rakazo/core/node/approval-effect-key";
-import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
+import type {
+  PrismaClient,
+  RunLease,
+  ThreadEvents,
+  WorkPoolOwnerNotificationClaim,
+} from "@rakazo/db";
 import {
   appendEventInTransaction,
   authorizeCollaborationRunStart,
@@ -583,6 +588,7 @@ import {
 import { nativeCheckpointRecovery } from "./native-connectors/effect.js";
 import { verifyRoutineRetryNativeSource } from "./native-connectors/events/store.js";
 import {
+  claimWorkPoolToolNotification,
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   notifyOwnerFromTool,
   ownerNoticeBlock,
@@ -11459,16 +11465,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   note: "The progress budget is used. Include outstanding news in your final reply if you can still send one.",
                 });
               }
-              let wpUpdateKey:
-                | {
-                    spaceId: string;
-                    poolId: string;
-                    itemId: string;
-                    conclusionVersion: string;
-                    conclusionKind: string;
-                    recipientUserId: string;
-                  }
-                | undefined;
+              let wpUpdateClaim: WorkPoolOwnerNotificationClaim | undefined;
               if (run.workPoolPoolId && run.workPoolItemId && !isConversationalRun(run.trigger)) {
                 const headSha = await deps.workPool
                   ?.resolveConclusionHeadSha?.(run.workPoolItemId, context.signal)
@@ -11501,7 +11498,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       note: "An owner update for this work pool item version was already sent.",
                     });
                   }
-                  wpUpdateKey = key;
+                  wpUpdateClaim = claimed.claim;
                 }
               }
               let published = false;
@@ -11526,23 +11523,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   if (published) recordPublishedProgress(text, nonce);
                 }
               } catch (error) {
-                if (wpUpdateKey) {
-                  await releaseWorkPoolOwnerNotification(
-                    deps.prisma,
-                    wpUpdateKey,
-                    bot.id,
-                    runId,
-                  ).catch(() => undefined);
+                if (wpUpdateClaim) {
+                  await releaseWorkPoolOwnerNotification(deps.prisma, wpUpdateClaim).catch(
+                    () => undefined,
+                  );
                 }
                 throw error;
               }
-              if (!published && wpUpdateKey) {
-                await releaseWorkPoolOwnerNotification(
-                  deps.prisma,
-                  wpUpdateKey,
-                  bot.id,
-                  runId,
-                ).catch(() => undefined);
+              if (!published && wpUpdateClaim) {
+                await releaseWorkPoolOwnerNotification(deps.prisma, wpUpdateClaim).catch(
+                  () => undefined,
+                );
               }
               if (published && !isConversationalRun(run.trigger)) {
                 const preview = completionNotificationPreview(text);
@@ -11554,27 +11545,24 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     botId: bot.id,
                     threadId: thread.id,
                   });
-                  if (wpUpdateKey) {
+                  if (wpUpdateClaim) {
                     await settleWorkPoolOwnerNotificationPush(
                       deps.prisma,
-                      wpUpdateKey,
-                      bot.id,
+                      wpUpdateClaim,
                       pushed ? "sent" : "skipped",
                     ).catch(() => undefined);
                   }
-                } else if (wpUpdateKey) {
+                } else if (wpUpdateClaim) {
                   await settleWorkPoolOwnerNotificationPush(
                     deps.prisma,
-                    wpUpdateKey,
-                    bot.id,
+                    wpUpdateClaim,
                     "skipped",
                   ).catch(() => undefined);
                 }
-              } else if (published && wpUpdateKey) {
+              } else if (published && wpUpdateClaim) {
                 await settleWorkPoolOwnerNotificationPush(
                   deps.prisma,
-                  wpUpdateKey,
-                  bot.id,
+                  wpUpdateClaim,
                   "skipped",
                 ).catch(() => undefined);
               }
@@ -11620,24 +11608,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                           conclusionKind: kind === "ready" ? "conclusion" : kind,
                           recipientUserId: run.userId,
                         };
-                        const { claimed } = await claimWorkPoolOwnerNotification(deps.prisma, {
-                          ...key,
-                          botId: bot.id,
+                        return claimWorkPoolToolNotification(
+                          deps.prisma,
+                          key,
+                          bot.id,
+                          thread.id,
                           runId,
-                        });
-                        if (!claimed) return { claimed: false };
-                        return {
-                          claimed: true,
-                          settlePush: (pushed) =>
-                            settleWorkPoolOwnerNotificationPush(
-                              deps.prisma,
-                              key,
-                              bot.id,
-                              pushed ? "sent" : "skipped",
-                            ),
-                          release: () =>
-                            releaseWorkPoolOwnerNotification(deps.prisma, key, bot.id, runId),
-                        };
+                        );
                       },
                     }
                   : {}),
@@ -11673,7 +11650,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     [ownerNoticeBlock(kind, text)],
                     true,
                     nonce,
-                    { allowBackgroundText: true },
+                    { allowBackgroundText: true, workPoolKey: meta.workPoolKey },
                   );
                 },
                 sendNotification: async (mappedKind, text) =>
@@ -13797,16 +13774,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? botMessageOutcomeFromMidTurn(text, midTurnUserTexts)
               : null;
           const reportNote = workPoolReportNote(reportStatus);
-          let wpCompletionKey:
-            | {
-                spaceId: string;
-                poolId: string;
-                itemId: string;
-                conclusionVersion: string;
-                conclusionKind: string;
-                recipientUserId: string;
-              }
-            | undefined;
+          let wpCompletionClaim: WorkPoolOwnerNotificationClaim | undefined;
           let wpCompletionSuppressed = false;
           if (
             !isConversationalRun(run.trigger) &&
@@ -13839,7 +13807,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 runId,
               });
               if (claimed.claimed) {
-                wpCompletionKey = key;
+                wpCompletionClaim = claimed.claim;
               } else {
                 wpCompletionSuppressed = true;
                 blocks.length = 0;
@@ -13892,24 +13860,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
             });
           } catch (error) {
-            if (wpCompletionKey) {
-              await releaseWorkPoolOwnerNotification(
-                deps.prisma,
-                wpCompletionKey,
-                bot.id,
-                runId,
-              ).catch(() => undefined);
+            if (wpCompletionClaim) {
+              await releaseWorkPoolOwnerNotification(deps.prisma, wpCompletionClaim).catch(
+                () => undefined,
+              );
             }
             throw error;
           }
           if (!completed) {
-            if (wpCompletionKey) {
-              await releaseWorkPoolOwnerNotification(
-                deps.prisma,
-                wpCompletionKey,
-                bot.id,
-                runId,
-              ).catch(() => undefined);
+            if (wpCompletionClaim) {
+              await releaseWorkPoolOwnerNotification(deps.prisma, wpCompletionClaim).catch(
+                () => undefined,
+              );
             }
             return;
           }
@@ -13938,19 +13900,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
               botId: bot.id,
               threadId: thread.id,
             });
-            if (wpCompletionKey) {
+            if (wpCompletionClaim) {
               await settleWorkPoolOwnerNotificationPush(
                 deps.prisma,
-                wpCompletionKey,
-                bot.id,
+                wpCompletionClaim,
                 pushed ? "sent" : "skipped",
               ).catch(() => undefined);
             }
-          } else if (wpCompletionKey) {
+          } else if (wpCompletionClaim) {
             await settleWorkPoolOwnerNotificationPush(
               deps.prisma,
-              wpCompletionKey,
-              bot.id,
+              wpCompletionClaim,
               "skipped",
             ).catch(() => undefined);
           }
@@ -14368,7 +14328,7 @@ async function notifyRun(
       botId: run.botId,
       signal: new AbortController().signal,
     })
-    .then(() => true)
+    .then((result) => result !== "undeliverable")
     .catch((error) => {
       getLogger().error("run notification", error);
       return false;

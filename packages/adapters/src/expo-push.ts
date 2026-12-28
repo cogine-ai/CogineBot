@@ -393,8 +393,8 @@ export class ExpoPushProvider implements NotificationProvider {
     return Boolean(await this.deliverableToken(userId));
   }
 
-  async send(message: NotificationMessage, context: AdapterContext): Promise<void> {
-    await this.deliver(message, context);
+  async send(message: NotificationMessage, context: AdapterContext): Promise<ExpoPushDelivery> {
+    return this.deliver(message, context);
   }
 
   /**
@@ -430,7 +430,12 @@ export class ExpoPushProvider implements NotificationProvider {
       throw new Error("Expo push returned an invalid response.");
     }
     const failure = expoPushErrorMessage(body, response.status);
-    if (!failure) return "delivered";
+    if (!failure) {
+      if (!expoPushTickets(body).some((ticket) => ticket.status === "ok")) {
+        throw new Error("Expo push returned an invalid response.");
+      }
+      return "delivered";
+    }
     getLogger().error(failure);
     throw new Error(failure);
   }
