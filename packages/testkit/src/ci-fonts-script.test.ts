@@ -88,6 +88,9 @@ function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), "ci fonts script "));
   directories.push(root);
   const bin = path.join(root, "bin");
+  const cache = path.join(root, "font cache");
+  const home = path.join(root, "home");
+  const installed = path.join(root, "system fonts");
   const temporary = path.join(root, "temporary metadata");
   const source = path.join(root, "runner sources.sources");
   const trace = path.join(root, "calls.jsonl");
@@ -116,10 +119,11 @@ function fixture() {
     "fs.appendFileSync(process.env.CI_FONT_TRACE,JSON.stringify(call)+'\\n');",
     "const fault=process.env.CI_FONT_FAULT;",
     "if(name==='apt-get'&&((args.at(-1)==='update'&&fault==='update')||(args.includes('install')&&fault==='install')))process.exit(42);",
+    "if(name==='fc-query'){if(fault==='corrupt')process.exit(1);console.log('Noto Sans CJK SC');}",
     "if(name==='fc-match'){if(fault==='font')process.exit(43);console.log('Synthetic font boundary');}",
     "if(name==='pnpm'){if(JSON.stringify(args)!==JSON.stringify(['--filter','@rakazo/web','exec','playwright','install','chromium']))process.exit(93);if(fault==='browser')process.exit(44);}",
   ].join("\n");
-  for (const name of ["sudo", "apt-get", "fc-match", "pnpm"]) {
+  for (const name of ["sudo", "apt-get", "fc-query", "fc-match", "pnpm"]) {
     const file = path.join(bin, name);
     writeFileSync(file, stub);
     chmodSync(file, 0o755);
@@ -127,8 +131,17 @@ function fixture() {
   return {
     root,
     source,
+    home,
+    cache,
+    installed,
     temporary,
-    run(contents: string | null = runnerSources, fault = "", mask = "", helperArgs?: string[]) {
+    run(
+      contents: string | null = runnerSources,
+      fault = "",
+      mask = "",
+      helperArgs?: string[],
+      cacheEnabled = false,
+    ) {
       if (contents === null) rmSync(source, { force: true });
       else writeFileSync(source, contents);
       const before = existsSync(source)
@@ -136,16 +149,20 @@ function fixture() {
         : null;
       const original =
         "node scripts/install-ci-cjk-fonts.mjs /etc/apt/sources.list.d/ubuntu.sources";
-      const mapped = workflowBody().replace(
-        original,
-        [process.execPath, helper, ...(helperArgs ?? [source])].map(shellQuote).join(" "),
-      );
+      const mapped = workflowBody()
+        .replace("/usr/share/fonts/opentype/noto", installed)
+        .replace(
+          original,
+          [process.execPath, helper, ...(helperArgs ?? [source])].map(shellQuote).join(" "),
+        );
       const result = spawnSync("bash", ["-c", (mask ? "umask " + mask + "\n" : "") + mapped], {
         cwd: root,
         env: {
           ...process.env,
           PATH: bin + path.delimiter + process.env.PATH,
           TMPDIR: temporary,
+          HOME: home,
+          CI_FONT_CACHE: cacheEnabled ? cache : "",
           CI_FONT_TRACE: trace,
           CI_FONT_FAULT: fault,
         },
@@ -171,6 +188,57 @@ function fixture() {
 }
 
 describe("browser CI font source selection", () => {
+  const fonts = [
+    "NotoSansCJK-Regular.ttc",
+    "NotoSansCJK-Bold.ttc",
+    "NotoSerifCJK-Regular.ttc",
+    "NotoSerifCJK-Bold.ttc",
+  ];
+  function populate(directory: string) {
+    mkdirSync(directory, { recursive: true });
+    for (const file of fonts) writeFileSync(path.join(directory, file), file);
+  }
+
+  it("reuses a complete font set without APT and still installs the browser", () => {
+    const f = fixture();
+    populate(f.cache);
+    const result = f.run(runnerSources, "", "", undefined, true);
+    expect(result.status).toBe(0);
+    expect(result.calls.map((call) => call.name)).toEqual([
+      "fc-query",
+      "fc-query",
+      "fc-query",
+      "fc-query",
+      "fc-match",
+      "pnpm",
+    ]);
+    for (const file of fonts)
+      expect(readFileSync(path.join(f.home, ".local/share/fonts", file), "utf8")).toBe(file);
+  });
+
+  it.each(["missing", "partial", "corrupt"])(
+    "recovers from a %s cache through the normal Ubuntu install",
+    (fault) => {
+      const f = fixture();
+      populate(f.installed);
+      if (fault !== "missing") populate(f.cache);
+      if (fault === "partial") rmSync(path.join(f.cache, fonts[0]!));
+      const result = f.run(runnerSources, fault, "", undefined, true);
+      expect(result.status).toBe(0);
+      expect(result.calls.filter((call) => call.name === "apt-get")).toHaveLength(2);
+      if (fault === "missing") expect(readdirSync(f.cache).sort()).toEqual([...fonts].sort());
+      expect(existsSync(path.join(f.home, ".local/share/fonts"))).toBe(false);
+    },
+  );
+
+  it("keeps the system installation when the package layout changes", () => {
+    const f = fixture();
+    const result = f.run(runnerSources, "", "", undefined, true);
+    expect(result.status).toBe(0);
+    expect(existsSync(f.cache)).toBe(false);
+    expect(result.calls.at(-1)?.name).toBe("pnpm");
+  });
+
   it("normalizes documented regional and security Ubuntu sources to the private HTTPS selection", () => {
     const contents = runnerSources
       .replace("URIs: " + mirror, "URIs: http://us-west-2.ec2.archive.ubuntu.com/ubuntu/")

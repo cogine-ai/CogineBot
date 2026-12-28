@@ -182,12 +182,51 @@ jobs:
         run: |
           set -euo pipefail
           pnpm test:integration -- --sandbox=fake --runtime=scripted --shard="$CI_SHARD" 2>&1 | tee test-report/repository-ci/integration.log
+      - name: Identify the runner image for font reuse
+        if: matrix.lane == 'web'
+        id: font-image
+        run: echo "version=${ImageOS:-unknown}-${ImageVersion:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+      - name: Reuse Ubuntu CJK fonts for this runner image
+        if: matrix.lane == 'web'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/ci-noto-cjk
+          key: noto-cjk-v1-${{ runner.arch }}-${{ steps.font-image.outputs.version }}-${{ hashFiles('scripts/install-ci-cjk-fonts.mjs') }}
       - name: Install Chromium and CJK fonts
         if: matrix.lane == 'web'
         timeout-minutes: 5
+        env:
+          CI_FONT_CACHE: ${{ runner.temp }}/ci-noto-cjk
         run: |
           set -euo pipefail
-          node scripts/install-ci-cjk-fonts.mjs /etc/apt/sources.list.d/ubuntu.sources 2>&1 | tee test-report/repository-ci/cjk-fonts-install.log
+          fonts=(Noto{Sans,Serif}CJK-{Regular,Bold}.ttc)
+          cached_fonts_ready() {
+            [[ -d "${CI_FONT_CACHE:-}" && ! -L "$CI_FONT_CACHE" ]] || return 1
+            for file in "${fonts[@]}"; do
+              local font="$CI_FONT_CACHE/$file"
+              [[ -f "$font" && ! -L "$font" ]] || return 1
+              fc-query --format '%{family}\n' "$font" | grep -E 'Noto (Sans|Serif) CJK SC' >/dev/null || return 1
+            done
+          }
+          if cached_fonts_ready; then
+            # Only install cached font data in the unprivileged user's font directory.
+            mkdir -p "$HOME/.local/share/fonts"
+            cp "${fonts[@]/#/$CI_FONT_CACHE/}" "$HOME/.local/share/fonts/"
+          else
+            node scripts/install-ci-cjk-fonts.mjs /etc/apt/sources.list.d/ubuntu.sources 2>&1 | tee test-report/repository-ci/cjk-fonts-install.log
+            # A different package layout can still serve the tests without populating a cache.
+            system_fonts="/usr/share/fonts/opentype/noto"
+            if [[ -n "${CI_FONT_CACHE:-}" && ! -e "$CI_FONT_CACHE" && ! -L "$CI_FONT_CACHE" ]]; then
+              sources=()
+              for file in "${fonts[@]}"; do
+                if [[ -f "$system_fonts/$file" ]]; then sources+=("$system_fonts/$file"); fi
+              done
+              if [[ ${#sources[@]} -eq ${#fonts[@]} ]]; then
+                mkdir -p "$CI_FONT_CACHE"
+                cp "${sources[@]}" "$CI_FONT_CACHE/"
+              fi
+            fi
+          fi
           fc-match 'sans-serif:lang=zh-cn' 2>&1 | tee -a test-report/repository-ci/cjk-fonts-install.log
           pnpm --filter @rakazo/web exec playwright install chromium 2>&1 | tee test-report/repository-ci/chromium-install.log
       - name: Install the pinned page browser engine
