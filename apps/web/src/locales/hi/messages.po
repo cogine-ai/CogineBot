@@ -8981,3 +8981,11 @@ msgstr "डिफ़ॉल्ट मॉडल"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "मॉडल चुनें"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "{0} पर उत्तर भेजें"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "जुड़े चैट पर उत्तर भेजें"

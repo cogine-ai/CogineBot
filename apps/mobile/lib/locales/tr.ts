@@ -2361,4 +2361,5 @@ export const TR_MESSAGES: Record<string, string> = {
   "This month": "Bu ay",
   "Choose photo": "Fotoğraf seç",
   "Manage website access": "Web sitesi erişimini yönet",
+  "Send replies to linked chat": "Yanıtları bağlı sohbete gönder",
 };

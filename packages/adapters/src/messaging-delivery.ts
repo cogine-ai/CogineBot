@@ -16,6 +16,7 @@ import {
   isOrdinaryTextAnswerableAsk,
   nextBotMessageHop,
   projectExternalPageMessages,
+  sanitizeMessagingLabel,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
@@ -63,6 +64,8 @@ type IdentityRow = {
   spaceId?: string;
   userId?: string;
   botId?: string;
+  lastInboundAt?: Date | null;
+  createdAt?: Date;
 };
 
 /**
@@ -94,6 +97,17 @@ export async function mirrorMessagingOutbound(
     include: {
       sourceMessage: true,
       thread: { select: { externalConversation: { select: { provider: true } } } },
+      routine: {
+        select: {
+          id: true,
+          spaceId: true,
+          botId: true,
+          userId: true,
+          deliverToMessaging: true,
+          groupScoped: true,
+        },
+      },
+      bot: { select: { name: true, archivedAt: true } },
     },
   });
   if (!run) return;
@@ -106,11 +120,14 @@ export async function mirrorMessagingOutbound(
   ) {
     await mirrorRun(deps, run);
   }
+  const routineDeliverEnabled =
+    run.trigger === "routine" &&
+    Boolean(run.routine?.deliverToMessaging && !run.routine.groupScoped);
   // A running snapshot can precede the final reply even if the Run settles
   // before this write. Only a snapshot already terminal acknowledges its mirror.
-  if (run.trigger === "messaging" && terminal) {
+  if ((run.trigger === "messaging" || routineDeliverEnabled) && terminal) {
     await deps.prisma.run.updateMany({
-      where: { id: runId, trigger: "messaging" },
+      where: { id: runId, trigger: run.trigger },
       data: { messagingMirroredAt: new Date() },
     });
   }
@@ -187,10 +204,19 @@ async function delegatedRouteAllowsLegacyMirror(
   return false;
 }
 
-async function mirrorRun(
-  deps: MessagingDeliveryDeps,
-  run: Prisma.RunGetPayload<{ include: { sourceMessage: true } }>,
-): Promise<void> {
+type MirrorableRun = Prisma.RunGetPayload<{ include: { sourceMessage: true } }> & {
+  routine?: {
+    id: string;
+    spaceId: string;
+    botId: string;
+    userId: string;
+    deliverToMessaging: boolean;
+    groupScoped: boolean;
+  } | null;
+  bot?: { name: string; archivedAt: Date | null } | null;
+};
+
+async function mirrorRun(deps: MessagingDeliveryDeps, run: MirrorableRun): Promise<void> {
   if (run.trigger === "messaging") {
     const sourceBlocks = (run.sourceMessage?.blocks ?? []) as MessageBlock[];
     const channelBlock = sourceBlocks.find(
@@ -226,9 +252,12 @@ async function mirrorRun(
       }
       return;
     }
+  } else if (run.trigger === "routine") {
+    await mirrorRoutineRun(deps, run);
+    return;
   } else if (run.trigger !== "bot_message") {
-    // Mirror inbound messaging runs and delegated bot_message replies only.
-    // Do not push in-app user/routine runs out to the linked chat.
+    // Mirror inbound messaging runs, delegated bot_message replies, and opted-in routines only.
+    // Do not push ordinary in-app user/holding runs out to the linked chat.
     return;
   }
 
@@ -258,13 +287,118 @@ async function mirrorRun(
   }
 }
 
+function messageHasConfidentialBlock(blocks: unknown): boolean {
+  return (
+    Array.isArray(blocks) &&
+    blocks.some(
+      (block) =>
+        Boolean(block) &&
+        typeof block === "object" &&
+        (block as { confidential?: unknown }).confidential === true,
+    )
+  );
+}
+
+async function resolveRoutineMessagingIdentity(
+  prisma: PrismaClient,
+  target: { spaceId: string; userId: string; botId: string },
+): Promise<IdentityRow | null> {
+  const candidates = await prisma.messagingIdentity.findMany({
+    where: { userId: target.userId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const owned = candidates.filter((row) => row.userId === target.userId);
+  if (!owned.length) return null;
+  owned.sort((a, b) => {
+    const exactDiff = Number(b.botId === target.botId) - Number(a.botId === target.botId);
+    if (exactDiff !== 0) return exactDiff;
+    const threadDiff = Number(Boolean(b.dmThreadId)) - Number(Boolean(a.dmThreadId));
+    if (threadDiff !== 0) return threadDiff;
+    const spaceDiff = Number(b.spaceId === target.spaceId) - Number(a.spaceId === target.spaceId);
+    if (spaceDiff !== 0) return spaceDiff;
+    const inboundDiff = (b.lastInboundAt?.getTime() ?? -1) - (a.lastInboundAt?.getTime() ?? -1);
+    if (inboundDiff !== 0) return inboundDiff;
+    const createdDiff = (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0);
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return owned[0] ?? null;
+}
+
+async function mirrorRoutineRun(deps: MessagingDeliveryDeps, run: MirrorableRun): Promise<void> {
+  if (run.messagingMirroredAt) return;
+  const routine = run.routine;
+  if (!routine?.deliverToMessaging || routine.groupScoped) return;
+  if (
+    routine.spaceId !== run.spaceId ||
+    routine.userId !== run.userId ||
+    routine.botId !== run.botId
+  )
+    return;
+  if (run.bot?.archivedAt) return;
+
+  // Routine runs may live in a different Space from the owner's linked messaging identity.
+  // Re-verify active Space membership and resolve strictly the routine owner's own identity.
+  return runAsSystem(
+    "mirror routine replies to the owner's linked messaging identity",
+    async () => {
+      const member = await deps.prisma.spaceMember.findUnique({
+        where: { spaceId_userId: { spaceId: routine.spaceId, userId: routine.userId } },
+        select: { id: true },
+      });
+      if (!member) return;
+
+      const identity = await resolveRoutineMessagingIdentity(deps.prisma, {
+        spaceId: routine.spaceId,
+        userId: routine.userId,
+        botId: routine.botId,
+      });
+      if (!identity) return;
+
+      const rawMessages = await deps.prisma.message.findMany({
+        where: { runId: run.id, role: "bot" },
+        orderBy: { seq: "asc" },
+      });
+      const messages = rawMessages.filter(
+        (message) => !messageHasConfidentialBlock(message.blocks),
+      );
+      if (!messages.length) return;
+
+      const crossBot = identity.botId !== run.botId;
+      const botLabel = crossBot ? sanitizeMessagingLabel(run.bot?.name ?? "") || "Bot" : null;
+      const dmRoute: Route = {
+        kind: "dm",
+        identityId: identity.id,
+        threadId: identity.dmThreadId ?? undefined,
+        provider: identity.provider,
+      };
+      const projected = projectExternalPageMessages(messages).map(({ message, text }) => ({
+        message,
+        text: text && botLabel ? `[${botLabel}]\n${text}` : text,
+      }));
+      await enqueueReplyParts(deps, projected, dmRoute, {
+        attachmentBody: botLabel ? `[${botLabel}]` : undefined,
+      });
+      if (run.status === "waiting_input") {
+        // Inbound CANCEL commands exclude routine runs in messaging-inbound.ts,
+        // so never advertise direct reply or CANCEL for routine confirmation notices.
+        await enqueueActionNeededNotices(deps, messages, run.status, dmRoute, {
+          allowDirectReply: false,
+          allowCancelReply: false,
+          prefix: botLabel ? `[${botLabel}] ` : undefined,
+        });
+      }
+    },
+  );
+}
+
 const MAX_IM_ASK_OPTIONS = 8;
 const MAX_IM_ASK_OPTION_LENGTH = 60;
 
 function formatActionNeededNotice(
   blocks: unknown,
   runStatus: string,
-  options?: { allowDirectReply?: boolean },
+  options?: { allowDirectReply?: boolean; allowCancelReply?: boolean },
 ): string | null {
   if (!Array.isArray(blocks)) return null;
   const typedBlocks = blocks.filter(
@@ -331,7 +465,9 @@ function formatActionNeededNotice(
           ? block.site.trim().slice(0, 120)
           : "";
       const summary = site ? `${headline} (${site})` : headline;
-      return `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review, or reply CANCEL to stop this request.`;
+      return options?.allowCancelReply === false
+        ? `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review.`
+        : `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review, or reply CANCEL to stop this request.`;
     }
     if (
       block.kind === "mcp_approval" &&
@@ -342,7 +478,9 @@ function formatActionNeededNotice(
           ? block.name.trim().slice(0, 100)
           : "MCP server";
       return runStatus === "waiting_input"
-        ? `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review, or reply CANCEL to stop this request.`
+        ? options?.allowCancelReply === false
+          ? `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review.`
+          : `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review, or reply CANCEL to stop this request.`
         : `Action needed in CogineBot: approve ${serverName} MCP access to continue.`;
     }
   }
@@ -354,11 +492,12 @@ async function enqueueActionNeededNotices(
   messages: ReadonlyArray<{ id: string; blocks: unknown; createdAt?: Date }>,
   runStatus: string,
   route: Route,
-  options?: { allowDirectReply?: boolean },
+  options?: { allowDirectReply?: boolean; allowCancelReply?: boolean; prefix?: string },
 ) {
   for (const message of messages) {
     const notice = formatActionNeededNotice(message.blocks, runStatus, options);
     if (!notice) continue;
+    const body = options?.prefix ? `${options.prefix}${notice}` : notice;
     // Omit sourceMessageId so ask:<id> never collides with enqueueReplyParts's partIndex=0
     // or delivery receipt aggregation on messages that have both text and an ask card.
     await deps.prisma.$transaction(async (tx) => {
@@ -368,7 +507,7 @@ async function enqueueActionNeededNotices(
             ...route,
             createdAt: message.createdAt,
             idempotencyKey: `ask:${message.id}`,
-            body: notice,
+            body,
             partIndex: 0,
           },
         ],
@@ -385,6 +524,7 @@ async function enqueueReplyParts(
     text: string;
   }>,
   route: Route,
+  options?: { attachmentBody?: string },
 ) {
   for (const { message, text } of replies) {
     const bodies = text ? splitOutboundBody(route.provider, text) : [];
@@ -402,7 +542,7 @@ async function enqueueReplyParts(
         ...common,
         idempotencyKey:
           bodies.length === 0 && index === 0 ? primaryKey : `${primaryKey}:file:${artifactId}`,
-        body: "",
+        body: options?.attachmentBody ?? "",
         // Previous workers keep handling text after a rollback.
         status: "file_pending",
         artifactId,

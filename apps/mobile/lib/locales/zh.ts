@@ -2290,4 +2290,5 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Selected image connection is unavailable.": "所选生图连接不可用。",
   "Could not save image model": "无法保存生图模型",
   "Manage website access": "管理网站访问权限",
+  "Send replies to linked chat": "将回复推送到已连接的聊天",
 };

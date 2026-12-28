@@ -8981,3 +8981,11 @@ msgstr "Varsayılan model"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "Model seç"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "Yanıtları {0} kanalına gönder"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "Yanıtları bağlı sohbete gönder"

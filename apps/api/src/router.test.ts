@@ -7039,6 +7039,9 @@ describe("routines.update", () => {
         ),
         update,
       },
+      run: {
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
       bot: {
         findFirst: vi.fn(async () =>
           botArchived ? null : { id: "bot-1", thread: { id: "thread-1" }, computer: null },
@@ -7070,7 +7073,7 @@ describe("routines.update", () => {
         }),
         { prefix: "/rpc", context: { actor } },
       );
-    return { update, enqueue, call, findFirst: prisma.routine.findFirst };
+    return { update, enqueue, call, findFirst: prisma.routine.findFirst, prisma };
   }
 
   it("refuses to re-arm a routine on an archived bot without writing", async () => {
@@ -7153,6 +7156,35 @@ describe("routines.update", () => {
     const { response } = await call({ active: false, runAt: undefined, webhookEnabled: true });
     expect(response.status).toBe(400);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("rejects enabling messaging delivery on a group-scoped routine", async () => {
+    const { call, update } = fixture(false, false, {
+      groupScoped: true,
+      deliverToMessaging: false,
+    });
+    const { response } = await call({
+      active: false,
+      runAt: undefined,
+      deliverToMessaging: true,
+    });
+    expect(response.status).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("stamps already-finished routine runs as mirrored when deliverToMessaging is enabled", async () => {
+    const { call, prisma } = fixture(false, false, { deliverToMessaging: false });
+    const { response } = await call({ deliverToMessaging: true });
+    expect(response.status).toBe(200);
+    expect(prisma.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        routineId: "routine-1",
+        trigger: "routine",
+        status: { in: ["completed", "failed"] },
+        messagingMirroredAt: null,
+      },
+      data: { messagingMirroredAt: expect.any(Date) },
+    });
   });
 
   it("leaves model columns out of unrelated updates", async () => {

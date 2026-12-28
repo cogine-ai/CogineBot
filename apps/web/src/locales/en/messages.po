@@ -9430,3 +9430,11 @@ msgstr "Default model"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "Choose model"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "Send replies to {0}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "Send replies to linked chat"

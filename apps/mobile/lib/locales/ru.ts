@@ -2369,4 +2369,5 @@ export const RU_MESSAGES: Record<string, string> = {
     "Выбранное подключение для генерации изображений недоступно.",
   "Could not save image model": "Не удалось сохранить модель изображений",
   "Manage website access": "Настроить доступ к сайтам",
+  "Send replies to linked chat": "Отправлять ответы в подключённый чат",
 };

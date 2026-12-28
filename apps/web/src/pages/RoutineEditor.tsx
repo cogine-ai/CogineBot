@@ -37,6 +37,7 @@ import {
   Input,
   NativeSelect,
   NativeSelectOption,
+  Switch,
   Textarea,
 } from "@rakazo/ui-web";
 import {
@@ -52,6 +53,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
+import { providerLabel } from "../lib/messaging";
 import { rpc } from "../lib/rpc";
 import { ModelPicker } from "./model-picker";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
@@ -96,6 +98,7 @@ export type RoutineDraftState = {
   webhookFilter?: WebhookFilterDraft | null;
   githubEnabled: boolean;
   messageProvider: string | null;
+  deliverToMessaging: boolean;
   active: boolean;
   activeDirty: boolean;
   runAt?: RoutineDateTimeDraft;
@@ -117,6 +120,7 @@ export function emptyRoutineDraft(): RoutineDraftState {
     webhookEnabled: false,
     githubEnabled: false,
     messageProvider: null,
+    deliverToMessaging: false,
     active: true,
     activeDirty: false,
     runAtDirty: false,
@@ -138,6 +142,7 @@ export function draftFromRoutine(routine: Routine): RoutineDraftState {
     webhookFilter: webhookFilterDraft(routine.webhookFilter),
     githubEnabled: routine.githubEnabled,
     messageProvider: routine.messageProvider,
+    deliverToMessaging: routine.deliverToMessaging ?? false,
     active: routine.active,
     activeDirty: false,
     runAt: routineNeedsOneShotArm(routine, routine.crons)
@@ -270,6 +275,7 @@ export function RoutineEditor({
   webhook,
   githubPath,
   messageProviders,
+  linkedMessagingProviders = [],
   installedSlack = "unavailable",
   onRetrySlack,
   connectionsRevision,
@@ -304,6 +310,7 @@ export function RoutineEditor({
   webhook: { path: string; secret: string | null; configured: boolean };
   githubPath: string;
   messageProviders: string[];
+  linkedMessagingProviders?: string[];
   installedSlack?: "available" | "unavailable" | "checking" | "error";
   onRetrySlack?: () => void;
   connectionsRevision: number;
@@ -862,6 +869,28 @@ export function RoutineEditor({
           </NativeSelect>
         ) : null}
       </details>
+
+      {!editing?.groupScoped &&
+      (linkedMessagingProviders.length > 0 || draft.deliverToMessaging) ? (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border px-3.5 py-2.5">
+          <label
+            htmlFor={`${fieldId}-deliver-messaging`}
+            className="min-w-0 flex-1 cursor-pointer text-[14px] font-medium text-foreground"
+          >
+            {linkedMessagingProviders.length === 1 ? (
+              <Trans>Send replies to {providerLabel(linkedMessagingProviders[0]!)}</Trans>
+            ) : (
+              <Trans>Send replies to linked chat</Trans>
+            )}
+          </label>
+          <Switch
+            id={`${fieldId}-deliver-messaging`}
+            checked={draft.deliverToMessaging}
+            disabled={saving || running}
+            onCheckedChange={(checked) => onChange({ ...draft, deliverToMessaging: checked })}
+          />
+        </div>
+      ) : null}
 
       <div className="mt-5">
         <Button

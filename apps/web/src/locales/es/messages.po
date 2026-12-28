@@ -8981,3 +8981,11 @@ msgstr "Modelo predeterminado"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Choose model"
 msgstr "Elegir modelo"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "Enviar respuestas a {0}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "Enviar respuestas al chat vinculado"

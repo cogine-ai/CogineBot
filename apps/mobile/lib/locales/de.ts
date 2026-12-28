@@ -2397,4 +2397,5 @@ export const DE_MESSAGES: Record<string, string> = {
     "Die ausgewählte Bildverbindung ist nicht verfügbar.",
   "Could not save image model": "Bildmodell konnte nicht gespeichert werden",
   "Manage website access": "Website-Zugriff verwalten",
+  "Send replies to linked chat": "Antworten an verknüpften Chat senden",
 };

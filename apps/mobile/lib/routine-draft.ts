@@ -19,6 +19,7 @@ export type RoutineDraft = Pick<
   Routine,
   "name" | "prompt" | "active" | "notify" | "webhookEnabled" | "githubEnabled" | "messageProvider"
 > & {
+  deliverToMessaging: boolean;
   schedules: CronPreset[];
   watchUrl: string | null;
   webhookFilter: WebhookFilterDraft | null;
@@ -32,6 +33,7 @@ export function newRoutineDraft(routine?: Routine): RoutineDraft {
     prompt: routine?.prompt ?? "",
     active: routine?.active ?? true,
     notify: routine?.notify ?? true,
+    deliverToMessaging: routine?.deliverToMessaging ?? false,
     schedules: routine
       ? routineCronPresets(routine.crons, routine.intervalBased)
       : [defaultCronPreset()],
@@ -103,6 +105,9 @@ export function routineChanges(draft: RoutineDraft, timezone: string, saved?: Ro
     ...(name !== saved?.name.trim() ? { name } : {}),
     ...(prompt !== saved?.prompt.trim() ? { prompt } : {}),
     ...(draft.notify !== saved?.notify ? { notify: draft.notify } : {}),
+    ...(draft.deliverToMessaging !== Boolean(saved?.deliverToMessaging)
+      ? { deliverToMessaging: draft.deliverToMessaging }
+      : {}),
     ...(!oneShot && draft.active !== saved?.active ? { active: draft.active } : {}),
     ...(changedTiming ? { crons, intervalBased } : {}),
     ...(watch.data !== (saved?.watchUrl ?? null) ? { watchUrl: watch.data } : {}),

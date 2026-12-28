@@ -845,6 +845,7 @@ export function ShellPage() {
   }, [searchParams, setSearchParams]);
   const [messagingSurfaceEnabled, setMessagingSurfaceEnabled] = useState(false);
   const [messagingProviders, setMessagingProviders] = useState<string[]>([]);
+  const [linkedMessagingProviders, setLinkedMessagingProviders] = useState<string[]>([]);
   const [memoryProviderConfig, setMemoryProviderConfig] = useState<
     SpaceMemoryConfig | null | undefined
   >(undefined);
@@ -1115,6 +1116,9 @@ export function ShellPage() {
         if (!cancelled) {
           setMessagingSurfaceEnabled(status.enabled);
           setMessagingProviders(status.providers);
+          setLinkedMessagingProviders(
+            Array.from(new Set((status.identities ?? []).map((identity) => identity.provider))),
+          );
         }
       })
       .catch(() => undefined);
@@ -8554,6 +8558,7 @@ export function ShellPage() {
                     : `/api/v1/bots/${active.id}/github`
                 }
                 messageProviders={messagingProviders}
+                linkedMessagingProviders={linkedMessagingProviders}
                 installedSlack={routineSlackStatus}
                 onRetrySlack={() => {
                   setRoutineSlackResult(null);
@@ -8701,6 +8706,11 @@ export function ShellPage() {
                           routineDraft.messageProvider === targetRoutine.messageProvider
                             ? undefined
                             : routineDraft.messageProvider,
+                        deliverToMessaging:
+                          routineDraft.deliverToMessaging ===
+                          Boolean(targetRoutine.deliverToMessaging)
+                            ? undefined
+                            : routineDraft.deliverToMessaging,
                         startAt,
                         ...(runAt ? { runAt } : {}),
                       });
@@ -8718,6 +8728,7 @@ export function ShellPage() {
                         startAt: startAt ?? undefined,
                         active: routineDraft.active,
                         notify: true,
+                        deliverToMessaging: routineDraft.deliverToMessaging,
                         webhookEnabled: routineDraft.webhookEnabled,
                         webhookFilter,
                         githubEnabled: routineDraft.githubEnabled,
@@ -9371,6 +9382,11 @@ export function ShellPage() {
                 .then((status) => {
                   setMessagingSurfaceEnabled(status.enabled);
                   setMessagingProviders(status.providers);
+                  setLinkedMessagingProviders(
+                    Array.from(
+                      new Set((status.identities ?? []).map((identity) => identity.provider)),
+                    ),
+                  );
                 })
                 .catch(() => undefined);
             }}

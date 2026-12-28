@@ -442,6 +442,7 @@ export function createBotPackagesService(deps: Deps) {
           threadId: bot.thread!.id,
           active: false,
           notify: false,
+          deliverToMessaging: false,
         })),
       });
     const components: Prisma.BotPackageComponentCreateManyInput[] = [
