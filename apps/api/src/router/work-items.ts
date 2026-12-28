@@ -464,7 +464,12 @@ export function createRoutineRoutes({
       return { ok: true as const };
     }),
     list: authed.routines.list.handler(async ({ context, input }) => {
-      await repos.getBot(context.actor, input.botId, { includeArchived: true });
+      try {
+        await repos.getBot(context.actor, input.botId, { includeArchived: true });
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });
     }),
     create: authed.routines.create.handler(createRoutine),

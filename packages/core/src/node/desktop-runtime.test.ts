@@ -855,4 +855,27 @@ describe("shared Linux desktop lifecycle", () => {
     expect(url.searchParams.get("_token")).toBe("provider-key");
     expect(url.searchParams.get("path")).toBe("websockify?_token=provider-key&token=view-key");
   });
+
+  it("bounds xdpyinfo probes with timeout and wall-clock deadlines so grabbed Xvfb displays cannot hang", () => {
+    const ensurePrimary = ensureScreenCommand(0, "bot-a", "view-token", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(ensurePrimary).toContain("timeout -k 1 2 xdpyinfo -display :1");
+    expect(ensurePrimary).toContain("deadline=$((SECONDS + 10))");
+
+    const ensureExtra = ensureScreenCommand(1, "bot-b", "view-token", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(ensureExtra).toContain("timeout -k 1 2 xdpyinfo -display :2");
+    expect(ensureExtra).toContain("deadline=$((SECONDS + 10))");
+
+    const stopExtra = stopExtraScreenCommand(1, "bot-b", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(stopExtra).toContain("timeout -k 1 2 xdpyinfo -display :2");
+    expect(stopExtra).toContain("deadline=$((SECONDS + 3))");
+  });
 });

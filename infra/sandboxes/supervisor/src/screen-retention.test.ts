@@ -92,7 +92,10 @@ async function fixture() {
       NetworkSettings: { Ports: { "6080/tcp": [{ HostPort: "16080" }] } },
     })),
     exec: vi.fn(async (options: { Cmd: string[] }) => {
-      const command = options.Cmd[2] ?? options.Cmd.join(" ");
+      const command =
+        options.Cmd[0] === "timeout"
+          ? (options.Cmd.at(-1) ?? options.Cmd.join(" "))
+          : (options.Cmd[2] ?? options.Cmd.join(" "));
       commands.push(command);
       if (workGate && !workGate.entered && workGate.matches(options.Cmd.join(" "))) {
         workGate.entered = true;

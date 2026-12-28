@@ -405,6 +405,55 @@ export async function withKeyedLock<T>(
   }
 }
 
+/**
+ * Acquire a keyed lock within `timeoutMs`, or proceed unlocked (`acquired = false`)
+ * when an earlier holder is wedged so destructive stop/delete paths cannot deadlock.
+ */
+export async function withKeyedLockWithTimeout<T>(
+  locks: Map<string, Promise<unknown>>,
+  key: string,
+  timeoutMs: number,
+  operation: (acquired: boolean) => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (true) {
+    const previous = locks.get(key);
+    if (!previous) {
+      return withKeyedLock(locks, key, () => operation(true));
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return operation(false);
+    }
+    const settled = await new Promise<boolean>((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve(false);
+      }, remaining);
+      timer.unref?.();
+      void previous.then(
+        () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(true);
+        },
+        () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(true);
+        },
+      );
+    });
+    if (!settled) {
+      return operation(false);
+    }
+  }
+}
+
 export function containerActionStep(
   action: z.infer<typeof computerActionSchema>,
   display = ":1",

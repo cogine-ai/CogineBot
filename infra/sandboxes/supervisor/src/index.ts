@@ -117,6 +117,7 @@ import {
   terminalCommand,
   toSandboxInput,
   withKeyedLock,
+  withKeyedLockWithTimeout,
   workspaceTarget,
 } from "./supervisor-logic.js";
 import {
@@ -1581,14 +1582,14 @@ app.post("/computers/:id/terminal", async (c) => {
           c.req.header("x-rakazo-screen-id"),
           c.req.header("x-rakazo-screen-lease-id"),
         );
-        const result = await runContainerCommand(
+        const result = await runBoundedScreenCommand(
           container,
           [
             "bash",
             "-c",
             terminalCommand(body.controlToken, terminalToken, cwd, undefined, screen.layout),
           ],
-          { env: computerCommandEnv(screen.layout) },
+          { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS, env: computerCommandEnv(screen.layout) },
         );
         if (result.code === 75) throw new TerminalControlReleasedError();
         if (result.code !== 0) throw new Error(result.stderr || "terminal failed to start");
@@ -1694,22 +1695,27 @@ app.delete("/computers/:id/screen", async (c) => {
               assigned,
               screenId,
               index,
-              () => runContainerCommand(container, ["bash", "-c", stop]),
+              () =>
+                runBoundedScreenCommand(container, ["bash", "-c", stop], {
+                  timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+                }),
               { retainBrowser: !cancelRunWork },
             );
           } catch (error) {
             if (cancelRunWork) throw error;
             // Uncertain access revocation cannot be a successful warm release.
             await teardownReleasedScreen(assigned, screenId, index, () =>
-              runContainerCommand(container, [
-                "bash",
-                "-c",
-                stopExtraScreenCommand(index, screenId),
-              ]),
+              runBoundedScreenCommand(
+                container,
+                ["bash", "-c", stopExtraScreenCommand(index, screenId)],
+                { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+              ),
             );
           }
         } else if (stop) {
-          const result = await runContainerCommand(container, ["bash", "-c", stop]);
+          const result = await runBoundedScreenCommand(container, ["bash", "-c", stop], {
+            timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+          });
           if (result.code !== 0) {
             throw new Error(result.stderr || "computer screen failed to stop");
           }
@@ -1740,18 +1746,25 @@ app.post("/computers/:id/stop", async (c) => {
   const botId = c.req.header("x-rakazo-bot-id");
   try {
     const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
-    await withComputerScreenLock(id, async () => {
+    await withComputerScreenLockWithTimeout(id, STOP_SCREEN_LOCK_WAIT_MS, async (acquired) => {
       const info = await container.inspect();
       if (info.State.Running) {
+        if (!acquired) {
+          getLogger().warn("computer screen lock timed out before stop; forcing container stop", {
+            "computer.id": id,
+          });
+        }
         try {
-          // Every profile on the home volume, not only screens still held in memory.
-          const checkpoint = await runContainerCommand(container, [
-            "bash",
-            "-c",
-            quiesceBrowserProfilesCommand(),
-          ]);
-          if (checkpoint.code !== 0)
-            throw new Error(checkpoint.stderr || "bot browsers failed to stop");
+          if (acquired) {
+            // Every profile on the home volume, not only screens still held in memory.
+            const checkpoint = await runBoundedScreenCommand(
+              container,
+              ["bash", "-c", quiesceBrowserProfilesCommand()],
+              { timeoutMs: BROWSER_QUIESCE_TIMEOUT_MS },
+            );
+            if (checkpoint.code !== 0)
+              throw new Error(checkpoint.stderr || "bot browsers failed to stop");
+          }
         } catch (error) {
           getLogger().warn("computer browser quiesce failed before stop", {
             "computer.id": id,
@@ -1789,7 +1802,13 @@ app.delete("/computers/:id", async (c) => {
     if (!botId) throw new ComputerIdentityError();
     return await withBotLifecycleLock(botId, async () => {
       const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
-      await withComputerScreenLock(id, async () => {
+      await withComputerScreenLockWithTimeout(id, STOP_SCREEN_LOCK_WAIT_MS, async (acquired) => {
+        if (!acquired) {
+          getLogger().warn(
+            "computer screen lock timed out before delete; forcing container removal",
+            { "computer.id": id },
+          );
+        }
         await container.remove({ force: true });
         clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
         clearCachedComputerMetrics(id);
@@ -2053,7 +2072,7 @@ async function ensureManagedScreen(
       restoreControl,
     );
     const info = await container.inspect();
-    if (info.State?.StartedAt === screen.info.State?.StartedAt) {
+    if (info.State?.Running !== false && info.State?.StartedAt === screen.info.State?.StartedAt) {
       // Confirm the pending boot marker only after setup completes against the same boot.
       if (info.State?.StartedAt) computerScreenBoots.set(id, info.State.StartedAt);
       try {
@@ -2064,6 +2083,9 @@ async function ensureManagedScreen(
       return { ...screen, info };
     }
     clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+    if (info.State?.Running === false) {
+      throw new Error("computer stopped during screen setup");
+    }
   }
   throw new Error("computer restarted during screen setup");
 }
@@ -2085,11 +2107,11 @@ async function ensureManagedScreenAttempt(
     info.State?.StartedAt,
   );
   if (!assigned) {
-    const reset = await runContainerCommand(container, [
-      "bash",
-      "-c",
-      resetManagedScreensCommand(),
-    ]);
+    const reset = await runBoundedScreenCommand(
+      container,
+      ["bash", "-c", resetManagedScreensCommand()],
+      { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+    );
     if (reset.code !== 0) throw new Error(reset.stderr || "computer screens failed to reset");
     assigned = new Map();
     computerScreens.set(id, assigned);
@@ -2104,11 +2126,11 @@ async function ensureManagedScreenAttempt(
       const evictedIndex = releaseAssignedScreen(assigned, evictedScreenId, evicted.leaseId);
       if (evictedIndex !== undefined) {
         await teardownReleasedScreen(assigned, evictedScreenId, evictedIndex, () =>
-          runContainerCommand(container, [
-            "bash",
-            "-c",
-            stopExtraScreenCommand(evictedIndex, evictedScreenId),
-          ]),
+          runBoundedScreenCommand(
+            container,
+            ["bash", "-c", stopExtraScreenCommand(evictedIndex, evictedScreenId)],
+            { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+          ),
         );
       }
     }
@@ -2118,22 +2140,37 @@ async function ensureManagedScreenAttempt(
   const slot = assigned.get(screenKey)!;
   slot.viewToken ??= randomUUID();
   const viewToken = slot.viewToken;
-  const ensured = await runContainerCommand(container, [
-    "bash",
-    "-c",
-    ensureScreenCommand(index, screenKey, viewToken),
-  ]);
-  if (ensured.code !== 0) {
-    const browserLog = await runContainerCommand(container, [
-      "bash",
-      "-c",
-      `tail -c 4000 /tmp/rakazo/screen-${layout.displayNumber}-browser.log 2>/dev/null || true`,
-    ]).catch(() => ({ stdout: "", stderr: "", code: 1 }));
+  const cleanupFailedScreen = async () => {
     releaseAssignedScreen(assigned, screenKey);
     await teardownReleasedScreen(assigned, screenKey, index, () =>
-      runContainerCommand(container, ["bash", "-c", stopExtraScreenCommand(index, screenKey)]),
+      runBoundedScreenCommand(container, ["bash", "-c", stopExtraScreenCommand(index, screenKey)], {
+        timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+      }),
     );
     if (assigned.size === 0) clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+  };
+  let ensured: Awaited<ReturnType<typeof runContainerCommand>>;
+  try {
+    ensured = await runBoundedScreenCommand(
+      container,
+      ["bash", "-c", ensureScreenCommand(index, screenKey, viewToken)],
+      { timeoutMs: SCREEN_ENSURE_TIMEOUT_MS },
+    );
+  } catch (error) {
+    await cleanupFailedScreen().catch(() => undefined);
+    throw error;
+  }
+  if (ensured.code !== 0) {
+    const browserLog = await runBoundedScreenCommand(
+      container,
+      [
+        "bash",
+        "-c",
+        `tail -c 4000 /tmp/rakazo/screen-${layout.displayNumber}-browser.log 2>/dev/null || true`,
+      ],
+      { timeoutMs: SCREEN_LOG_READ_TIMEOUT_MS },
+    ).catch(() => ({ stdout: "", stderr: "", code: 1 }));
+    await cleanupFailedScreen();
     const detail = [ensured.stderr, ensured.stdout, browserLog.stdout]
       .filter(Boolean)
       .join("\n")
@@ -2327,11 +2364,11 @@ async function setInteractiveScreen(
   controlToken: string | undefined,
   layout: ReturnType<typeof screenPorts>,
 ) {
-  const result = await runContainerCommand(container, [
-    "bash",
-    "-c",
-    interactiveScreenCommand(interactive, controlToken, layout),
-  ]);
+  const result = await runBoundedScreenCommand(
+    container,
+    ["bash", "-c", interactiveScreenCommand(interactive, controlToken, layout)],
+    { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+  );
   if (result.code !== 0) throw new Error(result.stderr || "control screen failed to start");
   return interactive || !controlToken || result.stdout.includes("RAKAZO_CONTROL_RELEASED\n");
 }
@@ -2347,7 +2384,11 @@ async function teardownControlScreen(
   delete slot.controlToken;
   releaseAssignedScreen(assigned, screenKey);
   await teardownReleasedScreen(assigned, screenKey, slot.index, () =>
-    runContainerCommand(container, ["bash", "-c", stopExtraScreenCommand(slot.index, screenKey)]),
+    runBoundedScreenCommand(
+      container,
+      ["bash", "-c", stopExtraScreenCommand(slot.index, screenKey)],
+      { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+    ),
   );
 }
 
@@ -2655,10 +2696,39 @@ async function withBotLifecycleLock<T>(botId: string, task: () => Promise<T>): P
   return withKeyedLock(botLifecycleLocks, botId, task);
 }
 
+const SCREEN_COMMAND_TIMEOUT_MS = 30_000;
+const SCREEN_ENSURE_TIMEOUT_MS = 45_000;
+const BROWSER_QUIESCE_TIMEOUT_MS = 15_000;
+const SCREEN_LOG_READ_TIMEOUT_MS = 5_000;
+const STOP_SCREEN_LOCK_WAIT_MS = 10_000;
+const SCREEN_COMMAND_ABORT_GRACE_MS = 10_000;
+
 // Serialize screen claim/release/cancel for one computer so a restart-orphan
 // cancel cannot race a replacement claim and kill the newer Chromium session.
 async function withComputerScreenLock<T>(computerId: string, task: () => Promise<T>): Promise<T> {
   return withKeyedLock(computerScreenLocks, computerId, task);
+}
+
+async function withComputerScreenLockWithTimeout<T>(
+  computerId: string,
+  timeoutMs: number,
+  task: (acquired: boolean) => Promise<T>,
+): Promise<T> {
+  return withKeyedLockWithTimeout(computerScreenLocks, computerId, timeoutMs, task);
+}
+
+function runBoundedScreenCommand(
+  container: Docker.Container,
+  argv: string[],
+  options: {
+    timeoutMs: number;
+    env?: string[];
+  },
+) {
+  return runContainerCommand(container, argv, {
+    ...options,
+    signal: AbortSignal.timeout(options.timeoutMs + SCREEN_COMMAND_ABORT_GRACE_MS),
+  });
 }
 
 // Serialize per-space create admission (count + create) so different bots cannot
@@ -2790,12 +2860,11 @@ async function runContainerCommand(
 }
 
 async function consumeCompletionMarker(container: Docker.Container, marker: string) {
-  const result = await runContainerCommand(container, [
-    "sh",
-    "-c",
-    'if [ -f "$0" ]; then rm -f "$0"; exit 0; fi; exit 1',
-    marker,
-  ]);
+  const result = await runContainerCommand(
+    container,
+    ["sh", "-c", 'if [ -f "$0" ]; then rm -f "$0"; exit 0; fi; exit 1', marker],
+    { signal: AbortSignal.timeout(5_000) },
+  );
   return result.code === 0 && result.terminalStateVerified;
 }
 

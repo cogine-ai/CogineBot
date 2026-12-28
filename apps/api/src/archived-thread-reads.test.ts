@@ -94,6 +94,8 @@ describe("archived thread read authorization", () => {
   it.each([
     ["threads/get", 404],
     ["threads/messages", 500],
+    ["routines/list", 404],
+    ["skills/list", 404],
   ] as const)("%s keeps user and space isolation", async (proc, status) => {
     const { actor, call, findMessages } = fixture();
     for (const other of [
