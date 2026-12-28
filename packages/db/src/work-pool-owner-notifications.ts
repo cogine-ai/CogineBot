@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "./client.js";
 import { runAsSystem } from "./row-security.js";
 
@@ -55,6 +55,11 @@ export async function resolveWorkPoolConclusionVersion(
   });
 }
 
+export type WorkPoolOwnerNotificationClaim = WorkPoolOwnerNotificationKey & {
+  id: string;
+  botId: string;
+};
+
 const PENDING_CLAIM_STALE_MS = 2 * 60_000;
 
 /**
@@ -71,70 +76,49 @@ export async function claimWorkPoolOwnerNotification(
     runId?: string | null;
     staleMs?: number;
   },
-): Promise<{ claimed: boolean }> {
+): Promise<{ claimed: true; claim: WorkPoolOwnerNotificationClaim } | { claimed: false }> {
+  const { botId, runId, staleMs, ...key } = input;
+  // The unique conclusion key is stable. Rotate the row ID even when the same run reclaims it.
+  const claim = { ...key, botId, id: randomUUID() };
   if (typeof prisma.workPoolOwnerNotification?.createMany !== "function") {
-    return { claimed: true };
+    return { claimed: true, claim };
   }
   const now = new Date();
   const inserted = await prisma.workPoolOwnerNotification.createMany({
-    data: [
-      {
-        spaceId: input.spaceId,
-        poolId: input.poolId,
-        itemId: input.itemId,
-        conclusionVersion: input.conclusionVersion,
-        conclusionKind: input.conclusionKind,
-        recipientUserId: input.recipientUserId,
-        botId: input.botId,
-        runId: input.runId ?? null,
-        pushStatus: "pending",
-        createdAt: now,
-      },
-    ],
+    data: [{ ...claim, runId: runId ?? null, pushStatus: "pending", createdAt: now }],
     skipDuplicates: true,
   });
-  if (inserted.count === 1) return { claimed: true };
+  if (inserted.count === 1) return { claimed: true, claim };
   if (typeof prisma.workPoolOwnerNotification.updateMany !== "function") {
     return { claimed: false };
   }
-  const staleCutoff = new Date(now.getTime() - (input.staleMs ?? PENDING_CLAIM_STALE_MS));
+  const staleCutoff = new Date(now.getTime() - (staleMs ?? PENDING_CLAIM_STALE_MS));
   const reclaimed = await prisma.workPoolOwnerNotification.updateMany({
     where: {
-      spaceId: input.spaceId,
-      poolId: input.poolId,
-      itemId: input.itemId,
-      conclusionVersion: input.conclusionVersion,
-      conclusionKind: input.conclusionKind,
-      recipientUserId: input.recipientUserId,
+      ...key,
       pushStatus: "pending",
       createdAt: { lte: staleCutoff },
     },
     data: {
-      botId: input.botId,
-      runId: input.runId ?? null,
+      id: claim.id,
+      botId,
+      runId: runId ?? null,
       createdAt: now,
     },
   });
-  return { claimed: reclaimed.count === 1 };
+  return reclaimed.count === 1 ? { claimed: true, claim } : { claimed: false };
 }
 
 export async function settleWorkPoolOwnerNotificationPush(
   prisma: Pick<PrismaClient, "workPoolOwnerNotification">,
-  key: WorkPoolOwnerNotificationKey,
-  botId: string,
+  claim: WorkPoolOwnerNotificationClaim,
   pushStatus: "sent" | "skipped",
   chatPending = false,
 ): Promise<number> {
-  if (typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
+  if (!claim.id || typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
   const result = await prisma.workPoolOwnerNotification.updateMany({
     where: {
-      spaceId: key.spaceId,
-      poolId: key.poolId,
-      itemId: key.itemId,
-      conclusionVersion: key.conclusionVersion,
-      conclusionKind: key.conclusionKind,
-      recipientUserId: key.recipientUserId,
-      botId,
+      ...claim,
       pushStatus: "pending",
     },
     data: { pushStatus, chatPending },
@@ -145,22 +129,14 @@ export async function settleWorkPoolOwnerNotificationPush(
 /** Releases a pending claim if persisting the owner chat update itself failed before landing. */
 export async function releaseWorkPoolOwnerNotification(
   prisma: Pick<PrismaClient, "workPoolOwnerNotification">,
-  key: WorkPoolOwnerNotificationKey,
-  botId: string,
-  runId?: string | null,
-): Promise<void> {
-  if (typeof prisma.workPoolOwnerNotification?.deleteMany !== "function") return;
-  await prisma.workPoolOwnerNotification.deleteMany({
+  claim: WorkPoolOwnerNotificationClaim,
+): Promise<number> {
+  if (!claim.id || typeof prisma.workPoolOwnerNotification?.deleteMany !== "function") return 0;
+  const result = await prisma.workPoolOwnerNotification.deleteMany({
     where: {
-      spaceId: key.spaceId,
-      poolId: key.poolId,
-      itemId: key.itemId,
-      conclusionVersion: key.conclusionVersion,
-      conclusionKind: key.conclusionKind,
-      recipientUserId: key.recipientUserId,
-      botId,
-      ...(runId ? { runId } : {}),
+      ...claim,
       pushStatus: "pending",
     },
   });
+  return result.count;
 }

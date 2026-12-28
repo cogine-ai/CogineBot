@@ -171,8 +171,8 @@ export async function claimWorkPoolToolNotification(
   botId: string,
   runId?: string,
 ) {
-  const claim = await claimWorkPoolOwnerNotification(prisma, { ...key, botId, runId });
-  if (!claim.claimed) {
+  const result = await claimWorkPoolOwnerNotification(prisma, { ...key, botId, runId });
+  if (!result.claimed) {
     // Only the chat transaction can consume this flag, even across competing retries.
     const row = await prisma.workPoolOwnerNotification.findUnique({
       where: { spaceId_poolId_itemId_conclusionVersion_conclusionKind_recipientUserId: key },
@@ -185,8 +185,8 @@ export async function claimWorkPoolToolNotification(
     claimed: true,
     key,
     settlePush: (pushed: boolean) =>
-      settleWorkPoolOwnerNotificationPush(prisma, key, botId, pushed ? "sent" : "skipped", true),
-    release: () => releaseWorkPoolOwnerNotification(prisma, key, botId, runId),
+      settleWorkPoolOwnerNotificationPush(prisma, result.claim, pushed ? "sent" : "skipped", true),
+    release: () => releaseWorkPoolOwnerNotification(prisma, result.claim),
   };
 }
 
@@ -212,7 +212,7 @@ export type NotifyOwnerDeps = {
     key?: WorkPoolOwnerNotificationKey;
     retryPushed?: boolean;
     settlePush?: (pushed: boolean) => Promise<number>;
-    release?: () => Promise<void>;
+    release?: () => Promise<number>;
   }>;
 };
 

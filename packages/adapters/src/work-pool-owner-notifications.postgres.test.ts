@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import {
   claimWorkPoolOwnerNotification,
   createDb,
+  releaseWorkPoolOwnerNotification,
   resolveWorkPoolConclusionVersion,
   runAsSystem,
   runAsTenant,
+  settleWorkPoolOwnerNotificationPush,
 } from "@rakazo/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NotifyOwnerDeps } from "./notify-owner.js";
@@ -122,6 +124,42 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       };
       return { publish, written, threadId };
     }
+
+    it.each([
+      ["old", "new"],
+      ["same", "same"],
+      [null, null],
+    ])("fences late callbacks after reclaim: %s to %s", async (first, second) => {
+      await runAsSystem("reclaim expired notification", async () => {
+        const { prisma } = db;
+        const key = {
+          spaceId: spaceA,
+          poolId,
+          itemId,
+          conclusionVersion: "reclaim",
+          conclusionKind: "conclusion",
+          recipientUserId: ownerId,
+          botId: botA,
+        };
+        const a = await claimWorkPoolOwnerNotification(prisma, { ...key, runId: first });
+        if (!a.claimed) throw new Error("Initial claim failed");
+        await prisma.workPoolOwnerNotification.update({
+          where: { id: a.claim.id },
+          data: { createdAt: new Date(Date.now() - 121000) },
+        });
+        const b = await claimWorkPoolOwnerNotification(prisma, { ...key, runId: second });
+        if (!b.claimed) throw new Error("Reclaim failed");
+        expect(b.claim.id).not.toBe(a.claim.id);
+        expect(await settleWorkPoolOwnerNotificationPush(prisma, a.claim, "sent", true)).toBe(0);
+        expect(await settleWorkPoolOwnerNotificationPush(prisma, a.claim, "skipped")).toBe(0);
+        expect(await releaseWorkPoolOwnerNotification(prisma, a.claim)).toBe(0);
+        expect(
+          await prisma.workPoolOwnerNotification.findUnique({ where: { id: b.claim.id } }),
+        ).toMatchObject({ pushStatus: "pending", runId: second, chatPending: false });
+        expect(await settleWorkPoolOwnerNotificationPush(prisma, b.claim, "sent")).toBe(1);
+        expect(await settleWorkPoolOwnerNotificationPush(prisma, b.claim, "skipped")).toBe(0);
+      });
+    });
 
     it.each([true, false])("only retries chat after push acceptance=%s", async (accepted) => {
       await runAsSystem("retry a failed owner message", async () => {

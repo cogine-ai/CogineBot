@@ -254,12 +254,12 @@ async function emitOwnerVerificationNotice(input: {
       conclusionKind: "conclusion",
       recipientUserId: chosen.userId,
     };
-    const claim = await claimWorkPoolOwnerNotification(input.prisma, {
+    const result = await claimWorkPoolOwnerNotification(input.prisma, {
       ...claimKey,
       botId: chosen.botId,
       runId: chosen.runId,
     });
-    if (!claim.claimed) {
+    if (!result.claimed) {
       const existing = await input.prisma.workPoolOwnerNotification.findUnique({
         where: {
           spaceId_poolId_itemId_conclusionVersion_conclusionKind_recipientUserId: claimKey,
@@ -300,9 +300,7 @@ async function emitOwnerVerificationNotice(input: {
         // and event so a crash after commit can never leave the claim pending for duplicate delivery.
         const settledClaim = await tx.workPoolOwnerNotification.updateMany({
           where: {
-            ...claimKey,
-            botId: chosen!.botId,
-            runId: chosen!.runId,
+            ...result.claim,
             pushStatus: "pending",
           },
           data: { pushStatus: "skipped" },
@@ -331,22 +329,12 @@ async function emitOwnerVerificationNotice(input: {
         return { threadId: chosen!.threadId, seq: event.seq };
       });
     } catch (error) {
-      await releaseWorkPoolOwnerNotification(
-        input.prisma,
-        claimKey,
-        chosen.botId,
-        chosen.runId,
-      ).catch(() => undefined);
+      await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
       throw error;
     }
 
     if (!created) {
-      await releaseWorkPoolOwnerNotification(
-        input.prisma,
-        claimKey,
-        chosen.botId,
-        chosen.runId,
-      ).catch(() => undefined);
+      await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
       return;
     }
 
@@ -385,7 +373,7 @@ async function emitOwnerVerificationNotice(input: {
       if (pushed) {
         await input.prisma.workPoolOwnerNotification
           .updateMany({
-            where: { ...claimKey, botId: chosen.botId },
+            where: { ...result.claim, pushStatus: "skipped" },
             data: { pushStatus: "sent" },
           })
           .catch(() => undefined);
