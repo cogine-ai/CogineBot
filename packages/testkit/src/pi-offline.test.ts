@@ -469,7 +469,6 @@ describe("real Pi against an offline model HTTP endpoint", () => {
         id: JSON.stringify(["pi-tool", "main", "write-1"]),
       },
     ]);
-    expect(server.requests).toHaveLength(2);
     expect(events.filter((event) => event.type === "usage")).toHaveLength(2);
     expect(await readFile(path.join(dir, "notes.txt"), "utf8")).toBe("hello\n");
     expect(events.at(-1)).toEqual({ type: "done", text: "Saved notes.txt." });

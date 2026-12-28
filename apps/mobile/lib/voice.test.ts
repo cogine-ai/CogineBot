@@ -84,7 +84,6 @@ describe("mobile speech", () => {
   it("retains OS-default speech when no individual device voices are listed", async () => {
     vi.mocked(Speech.getAvailableVoicesAsync).mockResolvedValue([]);
     await expect(deviceSpeechAvailable()).resolves.toBe(true);
-    expect(Speech.speak).toBeTypeOf("function");
   });
   beforeEach(() => {
     vi.mocked(noteSubscriptionRequired).mockClear();

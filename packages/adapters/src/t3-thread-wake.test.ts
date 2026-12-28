@@ -283,7 +283,6 @@ describe("T3 wake prompt", () => {
     expect(prompt).toContain("thread-1");
     expect(prompt).toContain("completed");
     expect(prompt).toContain("All three criteria pass.");
-    expect(prompt).toContain("thread-1");
     expectFactsOnly(prompt);
   });
 

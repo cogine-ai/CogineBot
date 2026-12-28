@@ -19,22 +19,11 @@ import {
   completeOnboarding,
   openUserSettings,
   rpc,
+  searchProviderCatalog,
   signup,
 } from "./helpers";
 
 test.describe.configure({ mode: "parallel" });
-
-async function searchProviderCatalog(target: Page | Locator, query: string) {
-  const search = target.getByPlaceholder("Search providers or models");
-  const back = target.getByRole("button", { name: "Back to models", exact: true });
-  const add = target.getByRole("button", { name: "Add provider", exact: true });
-  await expect(search.or(back).or(add).filter({ visible: true }).first()).toBeVisible();
-  if (!(await search.isVisible())) {
-    if (await back.isVisible()) await back.click();
-    await add.click();
-  }
-  await search.fill(query);
-}
 
 function providerModel(target: Page | Locator, modelId: string) {
   return target.locator(`button[data-model-id=${JSON.stringify(modelId)}]`);
@@ -1046,6 +1035,9 @@ test("a key connected in another space can replace server credentials for the sa
   });
   await expect.poll(() => modelSearch.boundingBox()).toEqual(pinned);
   await captureScreenshot(page, testInfo, "a1-model-settings-many-scrolled");
+  await modelSearch.fill("no-model-matches-this");
+  await expect(page.getByText("No matching models", { exact: true })).toBeVisible();
+  await expect(page.locator("button[data-model-id]")).toHaveCount(0);
   await chooseProviderModel(page, modelId);
   const saved = page.waitForResponse("**/rpc/models/setAccountDefault");
   await page.getByRole("alertdialog").getByRole("button", { name: "Change", exact: true }).click();
@@ -1440,14 +1432,26 @@ test("saves primary and backup approval thinking immediately and preserves a con
   const thinking = (label: string) =>
     panel.getByRole("combobox", { name: new RegExp(`^Thinking .* ${label}`) });
 
-  await panel.getByRole("switch", { name: "Only this space" }).click();
-  await primary.selectOption(key(0));
+  const scope = panel.getByRole("switch", { name: "Only this space" });
+  await scope.click();
+  await expect(scope).toBeChecked();
+
+  // Changing a connection and its thinking level are separate, revisioned writes.
+  const selectReviewer = async (picker: Locator, index: number) => {
+    const [save] = await Promise.all([
+      page.waitForResponse("**/rpc/autoReview/setModel"),
+      picker.selectOption(key(index)),
+    ]);
+    expect(save.status()).toBe(200);
+    await expect(scope).toBeEnabled();
+  };
+  await selectReviewer(primary, 0);
   await thinking("Reviewer A").selectOption("low");
   await expect.poll(current).toMatchObject({ model: { ...choice(0), thinkingLevel: "low" } });
-  await backups.selectOption(key(1));
+  await selectReviewer(backups, 1);
   await thinking("Reviewer B").selectOption("high");
   await expect.poll(current).toMatchObject({ backups: [{ ...choice(1), thinkingLevel: "high" }] });
-  await backups.selectOption(key(2));
+  await selectReviewer(backups, 2);
   const savedChoices = async () => {
     const { model, backups } = await current();
     return { model, backups };

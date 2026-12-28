@@ -598,7 +598,6 @@ describe("rejected-session editor isolation", () => {
         expect(JSON.stringify(wire)).not.toContain("contentBase64");
         expect(JSON.stringify(wire)).not.toContain("clientNonce");
         expect(wire.some((request) => request.path.endsWith("/threads/send"))).toBe(false);
-        expect(wire.filter((request) => request.path.endsWith("/rpc/spaces/list"))).toHaveLength(2);
         expect(wire.filter((request) => request.path.endsWith("/rpc/spaces/list"))).toEqual([
           expect.objectContaining({ space: null }),
           expect.objectContaining({ space: null }),

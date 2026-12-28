@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { createServer as createHttpServer } from "node:http";
@@ -138,7 +139,15 @@ async function close(app: ElectronApplication) {
     try {
       await app.close();
     } catch (error) {
-      if (process.exitCode === null && process.signalCode === null) throw error;
+      // Dismissing a native failure dialog can close the protocol channel just
+      // before Node reports the launcher's exit. Never lose a live process.
+      if (process.exitCode === null && process.signalCode === null) {
+        try {
+          await once(process, "exit", { signal: AbortSignal.timeout(2_000) });
+        } catch {
+          throw error;
+        }
+      }
     }
   }
   apps.delete(app);
@@ -575,6 +584,7 @@ test("local T3 approval opens a sandboxed popup and reaches the app callback", a
 });
 
 test("installed AppImage and development launcher coexist and OS links restore without reloading", async () => {
+  const initialMounts = mounted;
   const production = await launch(productionExecutable);
   const productionWindow = await consoleWindow(production);
   const development = await launch(devExecutable);
@@ -616,7 +626,8 @@ test("installed AppImage and development launcher coexist and OS links restore w
       }),
     ),
   ).toEqual([]);
-  const before = mounted;
+  // The heading can be visible before the fixture's asynchronous mount POST arrives.
+  await expect.poll(() => mounted).toBe(initialMounts + 2);
   for (const action of ["minimize", "hide"] as const) {
     await development.evaluate(({ BrowserWindow }, action) => {
       BrowserWindow.getAllWindows()[0]![action]();
@@ -647,7 +658,7 @@ test("installed AppImage and development launcher coexist and OS links restore w
   await expect(productionWindow.getByLabel("Draft")).toHaveValue("Installed draft");
   expect(await identity(production)).toEqual(installedIdentity);
   expect(await identity(development)).toEqual(developmentIdentity);
-  expect(mounted).toBe(before);
+  expect(mounted).toBe(initialMounts + 2);
 
   await writeFile(path.join(root, "vite/message.js"), 'export const text = "Updated by Vite HMR";');
   await expect(window.locator("#version")).toHaveText("Updated by Vite HMR");

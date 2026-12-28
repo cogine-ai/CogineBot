@@ -3279,7 +3279,7 @@ it.each(["save", "reset"] as const)(
       return normal(procedure, input);
     });
     await act(async () => root.render(<Models />));
-    expect(button("Reasoning effort")).toBeDefined();
+    button("Reasoning effort");
     await act(async () => modelSettingsButton("Advanced").click());
     if (action === "save")
       await act(async () =>

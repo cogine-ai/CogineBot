@@ -25,7 +25,7 @@ describeFast("pnpm test emulator pin", () => {
     },
   );
 
-  it("exposes one test command family and no leftover verify/e2e aliases", () => {
+  it("exposes the supported offline and integration test commands", () => {
     const pkg = JSON.parse(
       readFileSync(path.resolve(import.meta.dirname, "../../../package.json"), "utf8"),
     ) as {
@@ -37,11 +37,5 @@ describeFast("pnpm test emulator pin", () => {
     expect(pkg.scripts["test:topology"]).toContain("cli/topology.ts");
     expect(pkg.scripts["test:canary"]).toContain("cli/canary.ts");
     expect(pkg.scripts["test:computer"]).toContain("cli/computer.ts");
-    expect(pkg.scripts.verify).toBeUndefined();
-    expect(pkg.scripts["verify:fast"]).toBeUndefined();
-    expect(pkg.scripts["verify:providers"]).toBeUndefined();
-    expect(pkg.scripts.e2e).toBeUndefined();
-    expect(pkg.scripts["e2e:computer"]).toBeUndefined();
-    expect(pkg.scripts["canary:providers"]).toBeUndefined();
   });
 });

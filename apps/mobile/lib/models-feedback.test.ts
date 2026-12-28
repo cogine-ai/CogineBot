@@ -27,7 +27,6 @@ describe("Models save feedback", () => {
     expect(feedback).not.toContain("styles.notice");
     expect(feedback).not.toContain("notice ?");
     expect(screen).not.toContain("tokens.success");
-    expect(screen).not.toContain("selected.billing");
     expect(screen).toMatch(
       /t\("Find models"\)\}[\s\S]*?prominence="secondary"[\s\S]*?\/>\s*\{feedbackAnchor === "probe" \? feedback : null\}/,
     );

@@ -62,7 +62,6 @@ describe("notification thread targeting", () => {
     configureForegroundNotifications();
     await setOpenNotificationThread({ botId: "bot-1" });
     const handler = vi.mocked(Notifications.setNotificationHandler).mock.calls[0]?.[0];
-    expect(handler).toBeTruthy();
 
     await expect(
       handler?.handleNotification({ request: { content: { data: { botId: "bot-1" } } } } as never),

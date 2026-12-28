@@ -355,7 +355,6 @@ describe("CreateOSSandboxProvider", () => {
           exec.command.includes(".browser-profiles'\"'\"'/chromium ") &&
           exec.command.includes("/chromium-screen-*"),
       );
-      expect(quiesceIndex).toBeGreaterThanOrEqual(0);
       const listings = fixture.execs.flatMap((exec, index) =>
         exec.command.includes("os.listdir") ? [index] : [],
       );

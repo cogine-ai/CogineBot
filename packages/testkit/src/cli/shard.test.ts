@@ -45,7 +45,6 @@ describe("harness sharding", () => {
       ["b", "e"],
       ["c", "f"],
     ]);
-    expect(shards.flat().sort()).toEqual(suites);
   });
 
   it("applies spec selection before partitioning", () => {

@@ -368,7 +368,6 @@ describePostgres(
         { botId: bot.id, spaceId: id, userId: id },
         { now: new Date("2026-12-22T14:00:00.000Z"), batchId: `batch-${id}` },
       );
-      expect(drain.action).toBe("enqueued");
       if (drain.action !== "enqueued") throw new Error("expected enqueued");
 
       const runRow = await prisma.run.findUniqueOrThrow({ where: { id: drain.runId } });
@@ -491,7 +490,6 @@ describePostgres(
         { botId: bot.id, spaceId: id, userId: id },
         { now: new Date("2026-12-22T14:05:00.000Z"), batchId: `batch-stopped-${id}` },
       );
-      expect(drainStopped.action).toBe("enqueued");
       if (drainStopped.action !== "enqueued") throw new Error("expected enqueued");
 
       const { sandbox: stoppedSandbox, provisionCalls: stoppedProvisionCalls } =

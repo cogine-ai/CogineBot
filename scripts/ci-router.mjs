@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +19,7 @@ const shellFiles = new Set([
   "scripts/restore-transfer-fence.sql",
   "scripts/restore-page-share-fence.sql",
   "scripts/install-ci-cjk-fonts.mjs",
-  "packages/testkit/src/deploy-script.test.ts",
+  "packages/testkit/src/deploy-script-fixture.ts",
   "packages/testkit/src/backup-scripts.test.ts",
   "packages/testkit/src/compose.backup.test.ts",
   "packages/testkit/src/compose-installer-smoke.test.ts",
@@ -49,6 +49,44 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
+// Specs averaging at least four worker minutes on CI, in seconds rounded
+// to the nearest minute. Generated cases make their size a poor predictor.
+const webTimings = new Map([
+  ["model-settings", 720],
+  ["chat-reliability", 600],
+  ["space-settings", 360],
+  ["onboarding-design", 300],
+  ["pages", 300],
+  ["peer-messages", 240],
+]);
+
+function webGroups() {
+  const directory = new URL("../apps/web/e2e/", import.meta.url);
+  const groups = Array.from({ length: 6 }, () => ({ specs: [], weight: 0 }));
+  const files = [];
+  for (const file of readdirSync(directory).sort()) {
+    if (!file.endsWith(".spec.ts")) continue;
+    if (!/^[a-z0-9-]+\.spec\.ts$/.test(file)) throw new Error(`Unexpected spec name: ${file}`);
+    const spec = file.slice(0, -".spec.ts".length);
+    const extra = spec === "board" || spec === "onboarding-model-skip";
+    // Round to whole KB so small edits rarely reshuffle the matrix. A separate
+    // backend for an extra spec costs about 30 seconds with two workers.
+    const weight =
+      webTimings.get(spec) ?? 5 * (1 + Math.round(statSync(new URL(file, directory)).size / 1024));
+    files.push({ spec, extra, weight: weight + (extra ? 60 : 0) });
+  }
+
+  // Preserve each file's Playwright execution mode and fixture boundaries.
+  for (const { spec, extra, weight } of files.sort((a, b) => b.weight - a.weight)) {
+    const candidates = extra ? groups.filter((group) => !group.extra) : groups;
+    const group = candidates.reduce((a, b) => (a.weight <= b.weight ? a : b));
+    if (extra) group.extra = spec;
+    else group.specs.push(spec);
+    group.weight += weight;
+  }
+  return groups.map(({ specs, extra }) => ({ specs, extra }));
+}
+
 function plan(lanes, reason) {
   const selected = new Set(lanes);
   const result = Object.fromEntries(laneNames.map((name) => [name, selected.has(name)]));
@@ -73,8 +111,16 @@ function plan(lanes, reason) {
     }
   }
   if (result.web) {
-    for (let shard = 1; shard <= 6; shard += 1) {
-      add(`Selected fake web E2E (${shard}/6)`, "web", 35, `${shard}/6`);
+    const groups = webGroups();
+    for (const [index, group] of groups.entries()) {
+      const shard = `${index + 1}/${groups.length}`;
+      include.push({
+        check: `Selected fake web E2E (${shard})`,
+        lane: "web",
+        shard,
+        timeout: 35,
+        ...group,
+      });
     }
   }
   return {
