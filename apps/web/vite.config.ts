@@ -521,7 +521,9 @@ export default defineConfig(({ mode }) => {
           ),
       },
       react(),
-      babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }),
+      // Keep source messages in production descriptors so any unextracted string
+      // falls back to readable text instead of its 6-character Lingui hash id.
+      babel({ plugins: [["@lingui/babel-plugin-lingui-macro", { descriptorFields: "message" }]] }),
       lingui(),
       tailwindcss(),
       {

@@ -10481,3 +10481,63 @@ msgstr "将回复推送到 {0}"
 #: src/pages/RoutineEditor.tsx
 msgid "Send replies to linked chat"
 msgstr "将回复推送到已连接的聊天"
+
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr "成员"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr "邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Space owner"
+msgstr "空间拥有者"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr "复制邀请链接"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr "通过邮件邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr "团队 Bot"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr "离开空间"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr "取消待处理邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr "无法加载成员"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr "邀请已发送"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr "已取消邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr "邀请链接"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr "持有此链接的任何人可加入一次，链接 7 天内有效。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr "此邀请已失效。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr "打开空间"
