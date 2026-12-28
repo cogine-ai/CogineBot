@@ -1,8 +1,9 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { callIdFromClientNonce, isBackgroundRunTrigger } from "@rakazo/core";
-import type { Prisma, RunLease, WorkPoolOwnerNotificationKey } from "@rakazo/db";
+import type { Prisma, RunLease, WorkPoolOwnerNotificationClaim } from "@rakazo/db";
 import {
   appendEventInTransaction,
+  consumeWorkPoolOwnerChat,
   createThreadMessageInTransaction,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -35,7 +36,7 @@ export async function publishMessage(
   blocks: MessageBlock[],
   markUnread?: boolean,
   clientNonce?: string,
-  options?: { allowBackgroundText?: boolean; workPoolKey?: WorkPoolOwnerNotificationKey },
+  options?: { allowBackgroundText?: boolean; workPoolKey?: WorkPoolOwnerNotificationClaim },
 ) {
   if (isBackgroundRunTrigger(run.trigger) && !options?.allowBackgroundText) {
     blocks = blocks.filter((block) => block.kind === "ask" || block.kind === "computer");
@@ -45,11 +46,7 @@ export async function publishMessage(
   const committed = await withTransactionRetry(() =>
     deps.prisma.$transaction(async (tx) => {
       if (options?.workPoolKey) {
-        const claimed = await tx.workPoolOwnerNotification.updateMany({
-          where: { ...options.workPoolKey, chatPending: true },
-          data: { chatPending: false },
-        });
-        if (claimed.count !== 1) return null;
+        if (!(await consumeWorkPoolOwnerChat(tx, options.workPoolKey, run))) return null;
       }
       return persistMessageInTransaction(
         tx,

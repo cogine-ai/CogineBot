@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { PrismaClient } from "./client.js";
+import type { Prisma, PrismaClient } from "./client.js";
 import { runAsSystem } from "./row-security.js";
 
 export type WorkPoolOwnerNotificationKey = {
@@ -113,7 +113,7 @@ export async function settleWorkPoolOwnerNotificationPush(
   prisma: Pick<PrismaClient, "workPoolOwnerNotification">,
   claim: WorkPoolOwnerNotificationClaim,
   pushStatus: "sent" | "skipped",
-  chatPending = false,
+  chat?: { text: string; threadId: string; dedupeScope: string },
 ): Promise<number> {
   if (typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
   const result = await prisma.workPoolOwnerNotification.updateMany({
@@ -121,9 +121,32 @@ export async function settleWorkPoolOwnerNotificationPush(
       ...claim,
       pushStatus: "pending",
     },
-    data: { pushStatus, chatPending },
+    data: {
+      pushStatus,
+      pendingChatText: chat?.text,
+      pendingChatThreadId: chat?.threadId,
+      pendingChatScope: chat?.dedupeScope,
+    },
   });
   return result.count;
+}
+
+/** Consume the original notice only within the transaction writing its message and event. */
+export async function consumeWorkPoolOwnerChat(
+  tx: Prisma.TransactionClient,
+  claim: WorkPoolOwnerNotificationClaim,
+  target: { botId: string; threadId: string; spaceId: string },
+): Promise<boolean> {
+  if (claim.botId !== target.botId || claim.spaceId !== target.spaceId) return false;
+  const result = await tx.workPoolOwnerNotification.updateMany({
+    where: {
+      ...claim,
+      pendingChatThreadId: target.threadId,
+      pendingChatText: { not: null },
+    },
+    data: { pendingChatText: null, pendingChatThreadId: null, pendingChatScope: null },
+  });
+  return result.count === 1;
 }
 
 /** Releases a pending claim if persisting the owner chat update itself failed before landing. */

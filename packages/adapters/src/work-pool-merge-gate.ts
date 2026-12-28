@@ -6,6 +6,7 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
   claimWorkPoolOwnerNotification,
+  consumeWorkPoolOwnerChat,
   createThreadMessageInTransaction,
   formatWorkPoolDecisionsPromptBlock,
   listActiveWorkPoolDecisions,
@@ -16,6 +17,11 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { redactSensitiveText } from "@rakazo/logging/redaction";
+import {
+  NOTIFY_OWNER_PUSH_NONCE_PREFIX,
+  ownerNoticeBlock,
+  readWorkPoolOwnerChat,
+} from "./notify-owner.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
 import type { WorkPoolConfig } from "./work-pool-config.js";
 import type { WorkPoolVerificationRoleName } from "./work-pool-parallel.js";
@@ -259,18 +265,17 @@ async function emitOwnerVerificationNotice(input: {
       botId: chosen.botId,
       runId: chosen.runId,
     });
-    if (!result.claimed) {
-      const existing = await input.prisma.workPoolOwnerNotification.findUnique({
-        where: {
-          spaceId_poolId_itemId_conclusionVersion_conclusionKind_recipientUserId: claimKey,
-        },
-        select: { pushStatus: true },
-      });
-      if (!existing || existing.pushStatus === "pending") {
-        throw new Error("Owner verification notification claim is still pending; will retry.");
-      }
-      return;
+    const retry = result.claimed ? undefined : await readWorkPoolOwnerChat(input.prisma, claimKey);
+    if (retry === "pending") {
+      throw new Error("Owner verification notification claim is still pending; will retry.");
     }
+    if (retry === "complete") return;
+    const target = {
+      spaceId: input.config.spaceId,
+      userId: chosen.userId,
+      botId: retry?.key.botId ?? chosen.botId,
+      threadId: retry?.threadId ?? chosen.threadId,
+    };
 
     const shortSha = input.headSha.slice(0, 12);
     const safePrUrl = input.prUrl ? workPoolItemLink(input.prUrl) : null;
@@ -283,41 +288,44 @@ async function emitOwnerVerificationNotice(input: {
       input.targetStage === input.config.stages.acceptance
         ? `Parallel review and testing both passed on ${prRef} (\`${shortSha}\`, round ${input.roundNumber}). The work pool card has been moved to "${input.targetStage}" for your acceptance.`
         : `Parallel verification escalated ${prRef} (\`${shortSha}\`, round ${input.roundNumber}) to "${input.targetStage}" for your decision. Check the work pool card summary for open findings.`;
-    const blocks = [{ kind: "text" as const, text: content }];
+    const blocks = retry
+      ? [ownerNoticeBlock("ready", retry.text)]
+      : [{ kind: "text" as const, text: content }];
 
     let created: { threadId: string; seq: number } | undefined;
     try {
       created = await input.prisma.$transaction(async (tx) => {
-        const reachable = await lockReachableWakeTarget(tx, {
-          spaceId: input.config.spaceId,
-          userId: chosen!.userId,
-          botId: chosen!.botId,
-          threadId: chosen!.threadId,
-        });
-        if (!reachable) return undefined;
-
-        // Atomically settle the pending claim inside the same transaction as the owner message
-        // and event so a crash after commit can never leave the claim pending for duplicate delivery.
-        const settledClaim = await tx.workPoolOwnerNotification.updateMany({
-          where: {
-            ...result.claim,
-            pushStatus: "pending",
-          },
-          data: { pushStatus: "skipped" },
-        });
-        if (settledClaim.count !== 1) return undefined;
+        // If notify_owner settled the push but failed to write chat, finish the original
+        // notice in its own thread. A failed write must leave the whole round retryable.
+        if (retry && !(await consumeWorkPoolOwnerChat(tx, retry.key, target))) {
+          throw new Error("Owner chat claim changed; will retry.");
+        }
+        if (!(await lockReachableWakeTarget(tx, target))) {
+          if (retry) throw new Error("Original owner chat is unavailable; will retry.");
+          return undefined;
+        }
+        if (result.claimed) {
+          const settledClaim = await tx.workPoolOwnerNotification.updateMany({
+            where: { ...result.claim, pushStatus: "pending" },
+            data: { pushStatus: "skipped" },
+          });
+          if (settledClaim.count !== 1) throw new Error("Owner notice claim changed; will retry.");
+        }
 
         const message = await createThreadMessageInTransaction(tx, {
-          threadId: chosen!.threadId,
-          botId: chosen!.botId,
+          threadId: target.threadId,
+          botId: target.botId,
           role: "bot",
           markUnread: true,
+          clientNonce: retry?.pushed
+            ? `${NOTIFY_OWNER_PUSH_NONCE_PREFIX}${retry.dedupeScope}:${retry.key.id}`
+            : undefined,
           blocks,
         });
         const event = await appendEventInTransaction(tx, {
           spaceId: input.config.spaceId,
-          threadId: chosen!.threadId,
-          botId: chosen!.botId,
+          threadId: target.threadId,
+          botId: target.botId,
           type: "thread.message.created",
           payload: {
             messageId: message.id,
@@ -326,15 +334,17 @@ async function emitOwnerVerificationNotice(input: {
             blocks,
           },
         });
-        return { threadId: chosen!.threadId, seq: event.seq };
+        return { threadId: target.threadId, seq: event.seq };
       });
     } catch (error) {
-      await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
+      if (result.claimed)
+        await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
       throw error;
     }
 
     if (!created) {
-      await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
+      if (result.claimed)
+        await releaseWorkPoolOwnerNotification(input.prisma, result.claim).catch(() => undefined);
       return;
     }
 
@@ -342,6 +352,7 @@ async function emitOwnerVerificationNotice(input: {
       await input.events.notify(created.threadId, created.seq).catch(() => undefined);
     }
 
+    if (!result.claimed) return;
     if (input.notifications && (chosen.groupId || chosen.notifyOnFinish)) {
       const pushed = await input.notifications
         .send(

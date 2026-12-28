@@ -356,11 +356,7 @@ async function sendStuckNotice(
   };
   const notice = run.thread.groupId ? { ...message, groupId: run.thread.groupId } : message;
   try {
-    if (notifications instanceof ExpoPushProvider) {
-      return await notifications.deliver(notice, context);
-    }
-    await notifications.send(notice, context);
-    return "delivered";
+    return (await notifications.send(notice, context)) ?? "delivered";
   } catch (error) {
     getLogger().error("stuck work notification", error);
     return "failed";

@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { WORK_POOL_ASSIGNMENT_TRIGGER } from "@rakazo/contracts";
 import { createDb, createThreadEvents, runAsSystem } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  claimWorkPoolToolNotification,
+  NotifyOwnerDeduper,
+  notifyOwnerFromTool,
+  ownerNoticeBlock,
+} from "./notify-owner.js";
 import { createWorkPoolTools } from "./work-pool.js";
 import { reconcileWorkPoolAssignments } from "./work-pool-assignment-wakes.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
@@ -827,18 +833,89 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !databaseUrl)(
       );
       expect(stillPending.status).toBe("stage_updated");
 
-      // Once settled to "sent", the reconciler completes the round cleanly without duplicating.
-      await runAsSystem("settle pending owner notice to sent", () =>
-        db.prisma.workPoolOwnerNotification.updateMany({
-          where: { spaceId, poolId, itemId: pendingNoticeItemId },
-          data: { pushStatus: "sent" },
-        }),
-      );
+      const original = "Testing finished before the gate ran.";
+      const key = {
+        spaceId,
+        poolId,
+        itemId: pendingNoticeItemId,
+        conclusionVersion: `stage:s2:${pendingSha}`,
+        conclusionKind: "conclusion",
+        recipientUserId: userId,
+      };
+      await runAsSystem("simulate push acceptance followed by a failed owner chat", async () => {
+        await db.prisma.workPoolOwnerNotification.deleteMany({ where: key });
+        await expect(
+          notifyOwnerFromTool(
+            {
+              deduper: new NotifyOwnerDeduper(),
+              claimWorkPoolNotification: () =>
+                claimWorkPoolToolNotification(db.prisma, key, testingBot.id, testingBot.threadId),
+              sendNotification: async () => true,
+              publishChatLine: async () => {
+                throw new Error("chat unavailable");
+              },
+            },
+            { spaceId, botId: testingBot.id, kind: "ready", text: original },
+          ),
+        ).rejects.toThrow("chat unavailable");
+      });
+      const setArchived = (archivedAt: Date | null) =>
+        runAsSystem("toggle original chat availability", () =>
+          db.prisma.bot.update({ where: { id: testingBot.id }, data: { archivedAt } }),
+        );
+      await setArchived(new Date());
+      try {
+        const blocked = await executeVerificationRoundTransition(
+          { config, provider: pendingProvider, prisma: db.prisma },
+          pendingRound.id,
+        );
+        expect(blocked.status).toBe("stage_updated");
+        expect(blocked.error).toContain("Original owner chat is unavailable");
+      } finally {
+        await setArchived(null);
+      }
       const completedAfterSettle = await executeVerificationRoundTransition(
         { config, provider: pendingProvider, prisma: db.prisma },
         pendingRound.id,
       );
       expect(completedAfterSettle.status).toBe("completed");
+      // Replay a crash just after committing the chat, before completing the round.
+      await runAsSystem("replay stage updated after owner chat commit", () =>
+        db.prisma.workPoolVerificationRound.update({
+          where: { id: pendingRound.id },
+          data: { transitionStatus: "stage_updated" },
+        }),
+      );
+      expect(
+        (
+          await executeVerificationRoundTransition(
+            { config, provider: pendingProvider, prisma: db.prisma },
+            pendingRound.id,
+          )
+        ).status,
+      ).toBe("completed");
+      await runAsSystem("check the original owner chat was recovered exactly once", async () => {
+        const messages = await db.prisma.message.findMany({
+          where: {
+            threadId: testingBot.threadId,
+            botId: testingBot.id,
+            blocks: { path: ["0", "text"], equals: original },
+          },
+        });
+        expect(messages).toHaveLength(1);
+        expect(
+          await db.prisma.event.count({
+            where: {
+              threadId: testingBot.threadId,
+              botId: testingBot.id,
+              type: "thread.message.created",
+              payload: { path: ["messageId"], equals: messages[0]!.id },
+            },
+          }),
+        ).toBe(1);
+        expect(messages[0]?.blocks).toEqual([ownerNoticeBlock("ready", original)]);
+        expect(messages[0]?.clientNonce).toMatch(/^notify-owner-pushed:ready:t:/);
+      });
 
       // Mid-transition PR head advance resets the round to transitionStatus="none" on the new head
       // and schedules fresh re-verification wakes for BOTH stale verifiers instead of stalling.

@@ -1429,20 +1429,22 @@ enum WorkPoolNotificationPushStatus {
 }
 
 model WorkPoolOwnerNotification {
-  id                String                         @id @default(cuid())
-  spaceId           String
-  space             Space                          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  poolId            String
-  itemId            String
-  conclusionVersion String
-  conclusionKind    String
-  recipientUserId   String
-  botId             String
-  runId             String?
-  pushStatus        WorkPoolNotificationPushStatus @default(pending)
+  id                  String                         @id @default(cuid())
+  spaceId             String
+  space               Space                          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId              String
+  itemId              String
+  conclusionVersion   String
+  conclusionKind      String
+  recipientUserId     String
+  botId               String
+  runId               String?
+  pushStatus          WorkPoolNotificationPushStatus @default(pending)
   /// Cleared in the transaction that writes the owner message after a push attempt.
-  chatPending       Boolean                        @default(false)
-  createdAt         DateTime                       @default(now())
+  pendingChatText     String?
+  pendingChatThreadId String?
+  pendingChatScope    String?
+  createdAt           DateTime                       @default(now())
 
   @@unique([spaceId, poolId, itemId, conclusionVersion, conclusionKind, recipientUserId])
   @@index([spaceId, poolId, itemId, createdAt])

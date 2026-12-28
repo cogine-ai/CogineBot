@@ -11608,7 +11608,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                           conclusionKind: kind === "ready" ? "conclusion" : kind,
                           recipientUserId: run.userId,
                         };
-                        return claimWorkPoolToolNotification(deps.prisma, key, bot.id, runId);
+                        return claimWorkPoolToolNotification(
+                          deps.prisma,
+                          key,
+                          bot.id,
+                          thread.id,
+                          runId,
+                        );
                       },
                     }
                   : {}),

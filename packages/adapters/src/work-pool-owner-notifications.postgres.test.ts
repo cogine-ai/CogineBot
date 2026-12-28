@@ -150,12 +150,24 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
         const b = await claimWorkPoolOwnerNotification(prisma, { ...key, runId: second });
         if (!b.claimed) throw new Error("Reclaim failed");
         expect(b.claim.id).not.toBe(a.claim.id);
-        expect(await settleWorkPoolOwnerNotificationPush(prisma, a.claim, "sent", true)).toBe(0);
+        expect(
+          await settleWorkPoolOwnerNotificationPush(prisma, a.claim, "sent", {
+            threadId: "stale",
+            text: "Stale",
+            dedupeScope: "old",
+          }),
+        ).toBe(0);
         expect(await settleWorkPoolOwnerNotificationPush(prisma, a.claim, "skipped")).toBe(0);
         expect(await releaseWorkPoolOwnerNotification(prisma, a.claim)).toBe(0);
         expect(
           await prisma.workPoolOwnerNotification.findUnique({ where: { id: b.claim.id } }),
-        ).toMatchObject({ pushStatus: "pending", runId: second, chatPending: false });
+        ).toMatchObject({
+          pushStatus: "pending",
+          runId: second,
+          pendingChatText: null,
+          pendingChatScope: null,
+          pendingChatThreadId: null,
+        });
         expect(await settleWorkPoolOwnerNotificationPush(prisma, b.claim, "sent")).toBe(1);
         expect(await settleWorkPoolOwnerNotificationPush(prisma, b.claim, "skipped")).toBe(0);
       });
@@ -183,24 +195,43 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
                 if (fail) throw new Error("write failed");
                 await publish(kind, text, meta);
               },
-              claimWorkPoolNotification: () => claimWorkPoolToolNotification(db.prisma, key, botA),
+              claimWorkPoolNotification: () =>
+                claimWorkPoolToolNotification(db.prisma, key, botA, threadId),
             },
-            { spaceId: spaceA, botId: botA, kind: "ready", text: "Ready." },
+            { spaceId: spaceA, botId: botA, kind: "ready", text: fail ? "Ready." : "Replacement." },
           );
         await expect(send()).rejects.toThrow("write failed");
         const row = () => db.prisma.workPoolOwnerNotification.findFirstOrThrow({ where: key });
         expect(await row()).toMatchObject({
           pushStatus: accepted ? "sent" : "skipped",
-          chatPending: true,
+          pendingChatText: "Ready.",
+          pendingChatThreadId: threadId,
         });
+        const peer = await chatWriter(botB);
+        await notifyOwnerFromTool(
+          {
+            deduper: new NotifyOwnerDeduper(),
+            sendNotification,
+            publishChatLine: peer.publish,
+            claimWorkPoolNotification: () =>
+              claimWorkPoolToolNotification(db.prisma, key, botB, peer.threadId),
+          },
+          { spaceId: spaceA, botId: botB, kind: "ready", text: "Peer notice." },
+        );
+        expect(peer.written).not.toHaveBeenCalled();
         fail = false;
         await Promise.all([send(), send()]);
         await send();
         expect(await row()).toMatchObject({
           pushStatus: accepted ? "sent" : "skipped",
-          chatPending: false,
+          pendingChatText: null,
+          pendingChatScope: null,
+          pendingChatThreadId: null,
         });
         expect(await db.prisma.message.count({ where: { threadId } })).toBe(1);
+        expect((await db.prisma.message.findFirstOrThrow({ where: { threadId } })).blocks).toEqual([
+          ownerNoticeBlock("ready", "Ready."),
+        ]);
         expect(sendNotification).toHaveBeenCalledTimes(1);
       });
     });
@@ -241,7 +272,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           conclusionKind: kind === "ready" ? "conclusion" : kind,
           recipientUserId: ownerId,
         };
-        return claimWorkPoolToolNotification(db.prisma, key, botId);
+        return claimWorkPoolToolNotification(
+          db.prisma,
+          key,
+          botId,
+          botId === botA ? chatA.threadId : chatB.threadId,
+        );
       };
 
       // Two Bots race to notify the owner on the exact same (stage:v1, sha-1) conclusion.

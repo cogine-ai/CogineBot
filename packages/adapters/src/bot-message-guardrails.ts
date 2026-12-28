@@ -81,6 +81,7 @@ export async function hasRecentSpaceBillingExhaustion(
           spaceId,
           status: "failed",
           error: { not: null },
+          // Keep an explicit index upper bound. Postgres can apply the tie-break OR as a filter.
           updatedAt: { gte: windowStart, lte: before?.updatedAt },
           ...(before && {
             OR: [
