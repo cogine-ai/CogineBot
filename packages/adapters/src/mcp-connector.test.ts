@@ -3385,6 +3385,42 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     }
   });
 
+  it("keeps the forced catalog when a reader joins during credential revalidation", async () => {
+    const { server, connector, list, load, release, updateMany, close } = blockedDiscovery();
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash: "a".repeat(64) });
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      const first = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      load.mockClear().mockImplementationOnce(async () => {
+        await gate;
+        return JSON.stringify({ secret: "fixture-initial" });
+      });
+      const forced = connector.listServerTools({ ...server } as never, makeContext());
+      await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+      const second = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      resume();
+      const check = await forced;
+      expect(check.tools.map((tool) => tool.name)).toEqual(["fresh"]);
+      release();
+      for (const read of await Promise.all([first, second])) {
+        expect(read.map((tool) => tool.name)).toEqual(["mcp__demo__old"]);
+      }
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(["mcp__demo__fresh"]);
+      expect(list).toHaveBeenCalledTimes(2);
+      const times = updateMany.mock.calls.map(([write]) => write.data.healthCheckedAt.getTime());
+      expect(new Date(Math.max(...times)).toISOString()).toBe(check.health.checkedAt);
+    } finally {
+      resume();
+      await close();
+    }
+  });
+
   it("keeps a newer forced catalog when a slower list also reports changed guidance", async () => {
     const { server, connector, list, release, close } = blockedDiscovery();
     Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash: "a".repeat(64) });

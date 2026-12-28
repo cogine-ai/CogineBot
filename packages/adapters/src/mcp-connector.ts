@@ -777,6 +777,11 @@ export class McpConnector implements ConnectorProvider {
     return { checkedAt: pending.checkedAt, promise };
   }
 
+  private nextObservationTime() {
+    this.lastObservationTime = Math.max(Date.now(), this.lastObservationTime + 1);
+    return new Date(this.lastObservationTime);
+  }
+
   private async discoverServer(
     server: McpServer,
     context: AdapterContext,
@@ -787,8 +792,7 @@ export class McpConnector implements ConnectorProvider {
     context.signal.throwIfAborted();
     const key = this.sessionKey(server, context);
     const previous = this.discoveries.get(key);
-    this.lastObservationTime = Math.max(Date.now(), this.lastObservationTime + 1);
-    let checkedAt = new Date(this.lastObservationTime);
+    let checkedAt = this.nextObservationTime();
     const recovered =
       server.healthRevision === server.revision &&
       server.healthStatus === "ok" &&
@@ -905,6 +909,9 @@ export class McpConnector implements ConnectorProvider {
           offeredTools: [],
         };
       }
+      // Credential checks can reorder callers. Order overlapping observations at
+      // dispatch, before a forced list detaches all readers of the previous list.
+      if (checkedAt.getTime() < this.lastObservationTime) checkedAt = this.nextObservationTime();
       const caps = entry.session.serverCapabilities();
       const supportsTools = !caps || caps.tools !== undefined || (!caps.prompts && !caps.resources);
       if (supportsTools) {
