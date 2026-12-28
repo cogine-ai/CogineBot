@@ -3023,10 +3023,12 @@ description: Prepare standup notes
     expect(runtimeRun).not.toHaveBeenCalled();
   });
 
-  it("defers queued routine and holding runs while another run is active on the same (thread, bot)", async () => {
+  it("defers queued and expired-lease routine and holding runs while another run is active on the same (thread, bot)", async () => {
     for (const variant of [
-      { label: "routine", trigger: "routine", holdingId: null },
-      { label: "holding", trigger: "holding", holdingId: "holding-1" },
+      { label: "routine", trigger: "routine", holdingId: null, status: "queued" },
+      { label: "holding", trigger: "holding", holdingId: "holding-1", status: "queued" },
+      { label: "routine-reclaim", trigger: "routine", holdingId: null, status: "running" },
+      { label: "holding-reclaim", trigger: "holding", holdingId: "holding-1", status: "running" },
     ] as const) {
       const runtimeRun = vi.fn();
       const updateMany = vi.fn(async () => ({ count: 1 }));
@@ -3038,14 +3040,14 @@ description: Prepare standup notes
         userId: "user-1",
         threadId: "thread-1",
         taskId: "task-1",
-        status: "queued",
+        status: variant.status,
         trigger: variant.trigger,
         origin: "human",
         holdingId: variant.holdingId,
-        leaseFence: 0,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        startedAt: null,
+        leaseFence: variant.status === "running" ? 1 : 0,
+        leaseOwner: variant.status === "running" ? "dead-worker" : null,
+        leaseExpiresAt: variant.status === "running" ? new Date("2026-12-28T01:00:00.000Z") : null,
+        startedAt: variant.status === "running" ? new Date("2026-12-28T00:55:00.000Z") : null,
         wakeAt: null,
         quotaWait: null,
         sourceMessageId: null,
