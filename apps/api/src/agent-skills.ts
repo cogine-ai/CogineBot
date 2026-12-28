@@ -1,16 +1,17 @@
 import { ORPCError } from "@orpc/server";
-import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters";
+import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters/builtin-skills";
 import type { Actor, AgentSkill, AgentSkillSource } from "@rakazo/contracts";
+import type { SkillSource } from "@rakazo/core/agent-skill";
 import {
   buildSkillMd,
   findSkillByName,
   isSkillReadOnly,
   mergeBuiltinSkills,
   parseSkillMd,
-  type SkillSource,
-} from "@rakazo/core";
+} from "@rakazo/core/agent-skill";
 import type { PrismaClient } from "@rakazo/db";
-import { activePluginSkillWhere, IsolationError } from "@rakazo/db";
+import { activePluginSkillWhere } from "@rakazo/db/plugin-installs";
+import { IsolationError } from "@rakazo/db/scope";
 
 type AgentSkillRow = {
   id: string;
@@ -120,6 +121,14 @@ export function resolveSkillContent(input: {
 }
 
 export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill">) {
+  function listRows(actor: Actor) {
+    return prisma.agentSkill.findMany({
+      where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
+      omit: { files: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+  }
+
   async function owned(actor: Actor, skillId: string) {
     const row = await prisma.agentSkill.findFirst({
       where: {
@@ -163,22 +172,14 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
 
   return {
     async list(actor: Actor): Promise<Omit<AgentSkill, "content">[]> {
-      const rows = await prisma.agentSkill.findMany({
-        where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       return mergeBuiltinSkills(builtinCatalog(), rows.map(mapAgentSkill)).map(
         ({ content: _content, ...entry }) => entry,
       );
     },
 
     async listWithContent(actor: Actor): Promise<AgentSkill[]> {
-      const rows = await prisma.agentSkill.findMany({
-        where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       return mergeBuiltinSkills(builtinCatalog(), rows.map(mapAgentSkill));
     },
 
@@ -192,15 +193,7 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
         return mapAgentSkill(await owned(actor, input.skillId));
       }
       const name = input.name?.trim() ?? "";
-      const rows = await prisma.agentSkill.findMany({
-        where: {
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-          ...activePluginSkillWhere,
-        },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       const row = findSkillByName(rows, name);
       if (row) return mapAgentSkill(row);
       const builtin = findSkillByName(builtinCatalog(), name);
@@ -235,11 +228,9 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
       try {
         const row = await prisma.agentSkill.create({
           data: {
+            ...resolved,
             spaceId: actor.spaceId,
             userId: actor.userId,
-            name: resolved.name,
-            description: resolved.description,
-            content: resolved.content,
             ...(input.files ? { files: input.files } : {}),
             source: "user",
           },
@@ -292,11 +283,9 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
           where,
           omit: { files: true },
           data: {
+            ...resolved,
             // Ensure two writes in the same millisecond still produce distinct versions.
             updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
-            name: resolved.name,
-            description: resolved.description,
-            content: resolved.content,
           },
         });
         if (!updated) throw changedSkill();

@@ -4,7 +4,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./builtin-skills": "./src/builtin-skills.ts"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",
