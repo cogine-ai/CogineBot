@@ -56,6 +56,11 @@ function createFakeSurface(sendError?: Error) {
     }),
     platforms: () => [
       { provider: "sendblue", capabilities: { direct: true, groups: true, typing: true } },
+      { provider: "lark", capabilities: { direct: true, groups: true, typing: false } },
+      {
+        provider: "telegram",
+        capabilities: { direct: true, groups: false, typing: false, files: true },
+      },
     ],
     handleWebhook: () => null,
     onInbound: () => undefined,
@@ -1803,10 +1808,16 @@ describe("routine messaging delivery", () => {
     ]);
   });
 
-  it("carries the cross-bot label on attachment-only routine replies", async () => {
+  it("carries the cross-bot label on attachment-only routine replies for file-capable providers", async () => {
+    const telegramIdentity = {
+      ...larkIdentity,
+      id: "mi-tg",
+      provider: "telegram",
+      dmThreadId: "telegram:dm-1",
+    };
     const deps = createDeps({
       run: routineRun(),
-      identities: [larkIdentity],
+      identities: [telegramIdentity],
       messages: [
         {
           id: "m-img",
@@ -1823,6 +1834,56 @@ describe("routine messaging delivery", () => {
         body: "[全球市场研究哨]",
       }),
     ]);
+  });
+
+  it("skips attachment outbox rows on providers without file capability so Feishu is not spammed with failure notices", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-screenshot",
+          blocks: [{ kind: "image", artifactId: "art-mofcom" }],
+        },
+        {
+          id: "m-report",
+          blocks: [
+            { kind: "text", text: "## 盘面简报" },
+            { kind: "file", artifactId: "art-csv" },
+          ],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-report",
+        body: "[全球市场研究哨]\n## 盘面简报",
+      }),
+    ]);
+  });
+
+  it("prefixes cross-bot attachment failure notices when a file-capable provider rejects an attachment", async () => {
+    const telegramIdentity = {
+      ...larkIdentity,
+      id: "mi-tg",
+      provider: "telegram",
+      dmThreadId: "telegram:dm-1",
+    };
+    const deps = createDeps({
+      run: routineRun(),
+      identity: telegramIdentity,
+      identities: [telegramIdentity],
+      messages: [
+        {
+          id: "m-img-fail",
+          blocks: [{ kind: "image", artifactId: "art-missing" }],
+        },
+      ],
+    });
+    await deliverMessagingOutbound(deps, { runId: "run-routine-1" }, context);
+    const notice = deps.rows.find((row) => row.kind === "attachment_notice");
+    expect(notice?.body).toBe("[全球市场研究哨] An attachment could not be sent.");
   });
 
   it("breaks equal-timestamp identity ties deterministically by id", async () => {
