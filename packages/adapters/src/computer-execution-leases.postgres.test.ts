@@ -3,6 +3,7 @@ import type { BackgroundJobHandlers } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createDb } from "@rakazo/db";
+import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireComputerExecutionLease,
@@ -742,4 +743,65 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
       ).toEqual(expect.arrayContaining([queued.id, sentinel.id]));
     },
   );
+
+  it("skips thread-blocked queued runs in RunWorkerHost scans and excludes them from delayed queue alerts", async () => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const activePeer = await createRun(bot, {
+      status: "running",
+      trigger: "routine",
+      leaseOwner: "worker-peer",
+      leaseFence: 1,
+      leaseExpiresAt: future(),
+    });
+    const oldDueAt = new Date(Date.now() - 60_000);
+    const blockedRoutine = await createRun(bot, {
+      status: "queued",
+      trigger: "routine",
+      createdAt: oldDueAt,
+    });
+    const blockedHolding = await createRun(bot, {
+      status: "queued",
+      trigger: "holding",
+      createdAt: oldDueAt,
+    });
+    const sentinelBot = await createBot();
+    const sentinel = await createRun(sentinelBot, { status: "queued", trigger: "routine" });
+
+    const realtime = new InMemoryRealtimeFanout();
+    const host = new RunWorkerHost(prisma, realtime, new RunStarter(realtime), {
+      intervalMs: 80,
+      batchSize: 50,
+    });
+    const entered: string[] = [];
+    try {
+      await host.start({
+        "run.continue": async ({ runId }) => {
+          entered.push(runId);
+          await prisma.run.update({ where: { id: runId }, data: { status: "completed" } });
+        },
+      } as BackgroundJobHandlers);
+      await wait(() => {
+        expect(entered).toContain(sentinel.id);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(entered).not.toContain(blockedRoutine.id);
+      expect(entered).not.toContain(blockedHolding.id);
+      expect(sink.events.filter((event) => event.message === "run.queue_delayed")).toHaveLength(0);
+
+      // Once the active peer completes, both thread-serialized runs are discovered and executed.
+      await prisma.run.update({
+        where: { id: activePeer.id },
+        data: { status: "completed", leaseOwner: null, leaseExpiresAt: null },
+      });
+      await wait(() => {
+        expect(entered).toContain(blockedRoutine.id);
+        expect(entered).toContain(blockedHolding.id);
+      });
+    } finally {
+      await host.stop();
+      await realtime.close();
+      installLogger(createLogger({ service: "test", level: "off", sinks: [] }));
+    }
+  });
 });
