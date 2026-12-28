@@ -484,6 +484,30 @@ function displayReadyCommand(display: string) {
   return `{ if declare -F xdpyinfo >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then xdpyinfo -display ${display} >/dev/null 2>&1; else timeout -k 1 ${DISPLAY_PROBE_TIMEOUT_SECONDS} xdpyinfo -display ${display} >/dev/null 2>&1; fi; }`;
 }
 
+/**
+ * Terminate stray interactive ImageMagick `import` processes (missing `-window`)
+ * that grab the X11 server/pointer and freeze Xvfb for the entire container.
+ * Runs only after a display probe fails so the healthy path has zero overhead.
+ */
+export function clearInteractiveImportCommand() {
+  return [
+    "{",
+    "if [ -d /proc ]; then",
+    "for _p in /proc/[0-9]*; do",
+    '[ -r "$_p/cmdline" ] || continue;',
+    "_cmd=$(tr '\\0' '\\n' <\"$_p/cmdline\" 2>/dev/null || true);",
+    "_prog=$(printf '%s\\n' \"$_cmd\" | sed -n '1p');",
+    'case "$_prog" in import|*/import)',
+    "if ! printf '%s\\n' \"$_cmd\" | grep -qx -- '-window'; then",
+    `kill -KILL "\${_p#/proc/}" 2>/dev/null || true;`,
+    "fi;;",
+    "esac;",
+    "done;",
+    "fi;",
+    "}",
+  ].join(" ");
+}
+
 function renderStopExtraScreenCommand(
   index: number | undefined,
   screenId: string,
@@ -547,9 +571,10 @@ function renderEnsureScreenCommand(
   const setupDisplay =
     index === 0 && env.preservePrimaryDisplay
       ? [
-          `deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done`,
+          `if ! ${displayReadyCommand(layout.display)}; then ${clearInteractiveImportCommand()}; deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done; fi`,
         ]
       : [
+          `if ! ${displayReadyCommand(layout.display)}; then ${clearInteractiveImportCommand()}; fi`,
           // A display created before the Terminal entry already answers xdpyinfo, so the
           // branch below does not run. Rewrite the menu anyway; fluxbox rereads that file,
           // so leave the display and window manager running.

@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+# ImageMagick's `import` without `-window <id>` grabs the X11 server/pointer
+# waiting indefinitely for an interactive click, freezing Xvfb for the entire
+# container (a common hazard when an agent runs Python `import ...` in bash).
+has_safe_mode=0
+expect_window_target=0
+for arg in "$@"; do
+  if [ "$expect_window_target" -eq 1 ]; then
+    case "$arg" in
+      ""|-*) ;;
+      *) has_safe_mode=1 ;;
+    esac
+    expect_window_target=0
+    continue
+  fi
+  case "$arg" in
+    -window)
+      expect_window_target=1
+      ;;
+    -help|--help|-version|--version)
+      has_safe_mode=1
+      ;;
+  esac
+done
+if [ "$has_safe_mode" -eq 1 ]; then
+  exec "${RAKAZO_REAL_IMPORT:-/usr/bin/import}" "$@"
+fi
+printf '%s\n' \
+  "import: interactive X11 window selection is disabled in headless desktop containers." \
+  "If you meant to run Python code, invoke python3 instead. To capture the screen, pass -window root." >&2
+exit 2

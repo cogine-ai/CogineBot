@@ -863,6 +863,7 @@ describe("shared Linux desktop lifecycle", () => {
     });
     expect(ensurePrimary).toContain("timeout -k 1 2 xdpyinfo -display :1");
     expect(ensurePrimary).toContain("deadline=$((SECONDS + 10))");
+    expect(ensurePrimary).toContain("import|*/import");
 
     const ensureExtra = ensureScreenCommand(1, "bot-b", "view-token", {
       ...DEFAULT_DESKTOP_ENV,
@@ -870,6 +871,12 @@ describe("shared Linux desktop lifecycle", () => {
     });
     expect(ensureExtra).toContain("timeout -k 1 2 xdpyinfo -display :2");
     expect(ensureExtra).toContain("deadline=$((SECONDS + 10))");
+    expect(ensureExtra).toContain("import|*/import");
+
+    const syntaxPrimary = spawnSync("bash", ["-n", "-c", ensurePrimary], { encoding: "utf8" });
+    expect(syntaxPrimary.status, syntaxPrimary.stderr).toBe(0);
+    const syntaxExtra = spawnSync("bash", ["-n", "-c", ensureExtra], { encoding: "utf8" });
+    expect(syntaxExtra.status, syntaxExtra.stderr).toBe(0);
 
     const stopExtra = stopExtraScreenCommand(1, "bot-b", {
       ...DEFAULT_DESKTOP_ENV,
