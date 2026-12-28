@@ -5161,6 +5161,7 @@ msgid "Show list"
 msgstr "显示列表"
 
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "显示更多"
@@ -8610,8 +8611,12 @@ msgid "Disconnect connection"
 msgstr "断开连接"
 
 #: src/pages/ModelSettingsOverlay.tsx
-msgid "{hiddenChoices} more. Search by name."
-msgstr "还有 {hiddenChoices} 个，输入名称搜索"
+msgid "Release date unknown"
+msgstr "发布日期未知"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "收起"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Connected. Pick a model to set as default."

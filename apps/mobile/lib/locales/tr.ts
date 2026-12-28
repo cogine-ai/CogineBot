@@ -1509,6 +1509,7 @@ export const TR_MESSAGES: Record<string, string> = {
   Share: "Paylaş",
   "Share {name}": "{name} paylaş",
   Show: "Göster",
+  "Release date unknown": "Yayın tarihi bilinmiyor",
   "Show more": "Daha fazla göster",
   "Show {label}": "{label} göster",
   "Sign in": "Oturum aç",

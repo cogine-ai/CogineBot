@@ -400,7 +400,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByLabel("OpenAI-compatible server URL").fill("http://127.0.0.1:8000/v1");
       await page.getByRole("button", { name: "Find models" }).click();
       await expect(page.getByText("Found 3 models.", { exact: true })).toBeVisible();
-      await expect(page.getByRole("combobox", { name: "Models from server" })).toContainText(
+      await expect(page.getByRole("button", { name: "Models from server" })).toContainText(
         "qwen3-coder-30b",
       );
       await screenshot(page, info, theme, "model-7");

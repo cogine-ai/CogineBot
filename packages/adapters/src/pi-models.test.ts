@@ -9,6 +9,10 @@ import {
 import { probeOpenAiCompatibleModels } from "./pi-openai-compatible-provider.js";
 
 describe("Pi model catalog", () => {
+  it("leaves release dates unknown until a catalog supplies them", () => {
+    expect(listPiCatalog().every((row) => row.releaseDate === undefined)).toBe(true);
+  });
+
   it("keeps the custom catalog independent of server model IDs", () => {
     const custom = listPiCatalog().filter((entry) => entry.provider === "openai-compatible");
     expect(custom).toHaveLength(1);

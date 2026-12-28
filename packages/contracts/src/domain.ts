@@ -1916,6 +1916,8 @@ export const ModelConnectResultSchema = ModelCredentialSchema.extend({
 export type ModelConnectResult = z.infer<typeof ModelConnectResultSchema>;
 
 export const ModelCatalogEntrySchema = z.object({
+  /** Model release day from the lab catalog, provider listing or bundled metadata, when known. */
+  releaseDate: z.iso.date().optional(),
   provider: z.string(),
   providerName: z.string().optional(),
   id: z.string(),

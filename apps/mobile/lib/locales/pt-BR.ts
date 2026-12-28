@@ -1520,6 +1520,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   Share: "Compartilhar",
   "Share {name}": "Compartilhar {name}",
   Show: "Mostrar",
+  "Release date unknown": "Data de lançamento desconhecida",
   "Show more": "Mostrar mais",
   "Show {label}": "Mostrar {label}",
   "Sign in": "Entrar",

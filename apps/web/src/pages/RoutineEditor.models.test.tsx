@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
+vi.mock("./model-picker", () => import("./model-picker-test"));
 vi.mock("../lib/rpc", () => ({ rpc: { models: { credentials: vi.fn(), list: vi.fn() } } }));
 vi.mock("@lingui/react/macro", () => ({
   Trans: ({ children }: { children: ReactNode }) => children,

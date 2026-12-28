@@ -133,6 +133,7 @@ export * from "./model-connect.js";
 export { modelConnectionErrorMessage } from "./model-connection-errors.js";
 export { probeModelInference } from "./model-inference-probe.js";
 export * from "./model-oauth-sessions.js";
+export { ModelReleaseCache } from "./model-release-cache.js";
 export * from "./model-selection.js";
 export * from "./model-settings.js";
 export * from "./model-vision.js";

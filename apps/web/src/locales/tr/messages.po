@@ -5112,7 +5112,16 @@ msgstr ""
 msgid "Show list"
 msgstr ""
 
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Release date unknown"
+msgstr "Yayın tarihi bilinmiyor"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "Daha az göster"
+
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "Daha fazla göster"
@@ -8964,3 +8973,11 @@ msgstr "Gizli"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "Web sitesi erişimini yönet"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "Varsayılan model"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "Model seç"

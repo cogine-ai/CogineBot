@@ -35,6 +35,36 @@ async function chooseProviderModel(target: Page | Locator, modelId: string) {
   await providerModel(target, modelId).click();
 }
 
+async function openChoices(trigger: Locator) {
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-controls", /.+/);
+  const popup = trigger
+    .page()
+    .locator(`[role="dialog"][id=${JSON.stringify(await trigger.getAttribute("aria-controls"))}]`);
+  await expect(popup).toBeVisible();
+  const expand = popup.getByRole("button", { name: "Show more", exact: true });
+  if (await expand.isVisible()) await expand.click();
+  return popup;
+}
+async function selectModel(trigger: Locator, value: string) {
+  const popup = await openChoices(trigger);
+  await popup.locator(`button[aria-pressed][value=${JSON.stringify(value)}]`).click();
+  await expect(popup).toBeHidden();
+}
+
+async function openTestModels(picker: Locator) {
+  await picker.click();
+  const popup = picker.page().getByRole("dialog", { name: "Model to test", exact: true });
+  await expect(popup).toBeVisible();
+  return popup;
+}
+
+async function chooseTestModel(picker: Locator, modelId: string) {
+  const popup = await openTestModels(picker);
+  await chooseProviderModel(popup, modelId);
+  await expect(popup).toBeHidden();
+}
+
 async function showReplacementKey(target: Page | Locator) {
   const input = target.getByLabel("Replace API key", { exact: true });
   if (!(await input.isVisible()))
@@ -227,7 +257,7 @@ test("onboarding keeps the model returned by Codex sign-in when a pre-sign-in ef
   const provider = page.getByRole("combobox", { name: "Provider" });
   await provider.click();
   await page.getByRole("option", { name: "ChatGPT", exact: true }).click();
-  const picker = page.getByRole("combobox", { name: "Model", exact: true });
+  const picker = page.getByRole("button", { name: "Model", exact: true });
   await expect(picker).toContainText("GPT-6.1 Sol");
   const thinking = page.getByRole("combobox", { name: "Thinking", exact: true });
   await thinking.click();
@@ -406,9 +436,9 @@ test("settings checks and saves a subscription directory model and retains it if
     return settings;
   };
   const settings = await openConnection();
-  const picker = settings.getByRole("combobox", { name: "Model to test", exact: true });
-  await picker.selectOption(discovered);
-  await expect(picker).toHaveValue(discovered);
+  const picker = settings.getByRole("button", { name: "Model to test", exact: true });
+  await chooseTestModel(picker, discovered);
+  await expect(picker).toHaveAttribute("value", discovered);
   await expect(
     settings.getByText("Testing may count toward your subscription usage."),
   ).toBeVisible();
@@ -426,9 +456,9 @@ test("settings checks and saves a subscription directory model and retains it if
   listed = false;
   await page.reload();
   const reloaded = await openConnection();
-  await expect(reloaded.getByRole("combobox", { name: "Model to test", exact: true })).toHaveValue(
-    discovered,
-  );
+  await expect(
+    reloaded.getByRole("button", { name: "Model to test", exact: true }),
+  ).toHaveAttribute("value", discovered);
   await expect(
     reloaded.getByText(
       "This model is missing from the provider’s list. You can choose another model.",
@@ -691,13 +721,14 @@ test("custom connections persist reasoning support and bot thinking", async ({
   await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
   const settings = page.getByTestId("bot-settings");
   await expect(settings).toBeVisible();
-  const model = settings.getByRole("combobox", { name: "Model", exact: true });
+  const model = settings.getByRole("button", { name: "Model", exact: true });
   await expect(model).toBeVisible();
   await expect(model).toContainText("arbitrary-model");
   // Value key — not a /arbitrary-model/ label match, which also hits "Space default (arbitrary-model)".
   const savedConnection = credentials.find((entry) => entry.modelId === "arbitrary-model");
   expect(savedConnection).toBeDefined();
-  await model.selectOption(
+  await selectModel(
+    model,
     JSON.stringify(["openai-compatible", "arbitrary-model", savedConnection?.id]),
   );
   const thinking = settings.getByRole("combobox", { name: "Thinking", exact: true });
@@ -747,12 +778,12 @@ test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page },
 
     await expect(page.getByLabel("Model id")).toHaveValue("manual-model-not-listed");
     await page.getByRole("button", { name: "Use a found model" }).click();
-    const discoveredModels = page.getByRole("combobox", { name: "Models from server" });
-    await expect(discoveredModels).toHaveValue(LOCAL_MODEL_ID);
-    await discoveredModels.selectOption("");
+    const discoveredModels = page.getByRole("button", { name: "Models from server" });
+    await expect(discoveredModels).toHaveAttribute("value", LOCAL_MODEL_ID);
+    await selectModel(discoveredModels, "");
     await expect(page.getByLabel("Model id")).toBeVisible();
     await page.getByRole("button", { name: "Find models" }).click();
-    await expect(discoveredModels).toHaveValue(LOCAL_MODEL_ID);
+    await expect(discoveredModels).toHaveAttribute("value", LOCAL_MODEL_ID);
     await expect(page.getByText("Found 1 model.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
     await captureScreenshot(page, testInfo, "openai-compatible-model-discovery");
@@ -1002,6 +1033,83 @@ test("a deployment default on server credentials says so and keeps an own key op
   await captureScreenshot(page, testInfo, "model-settings-server-credentials");
 });
 
+test("a narrow model picker keeps recent releases and searches folded entries", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `model-dates-${Date.now()}@example.test`, "password12", "Model list");
+  await completeOnboarding(page);
+  const provider = "openai";
+  const recent = new Date().toISOString().slice(0, 10);
+  const saved = {
+    id: "fixture-connection",
+    provider,
+    label: "OpenAI",
+    modelId: "older",
+    hasKey: true,
+    authKind: "api_key",
+    isDefault: true,
+    connectionRevision: 1,
+  };
+  await page.route("**/rpc/me", async (route) => {
+    const response = await route.fetch();
+    const { json } = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        json: {
+          ...json,
+          defaultProvider: provider,
+          defaultModel: saved.modelId,
+          defaultModelCredentialId: saved.id,
+          defaultModelUnavailable: null,
+        },
+      },
+    });
+  });
+  await page.route("**/rpc/models/credentials", (route) =>
+    route.fulfill({ json: { json: [saved] } }),
+  );
+  await page.route("**/rpc/models/list", (route) =>
+    route.fulfill({
+      json: {
+        json: [
+          { id: "undated", label: "Undated model" },
+          { id: "older", label: "Older model", releaseDate: "2020-01-01" },
+          { id: "recent", label: "Recent model with a long display name", releaseDate: recent },
+        ].map((entry) => ({
+          ...entry,
+          provider,
+          providerName: "OpenAI",
+          auth: "api-key",
+          billing: "API key",
+        })),
+      },
+    }),
+  );
+  const settings = await openUserSettings(page, "models");
+  await page.setViewportSize({ width: 734, height: 818 });
+  await expect(settings.getByRole("button", { name: "Default model", exact: true })).toBeInViewport(
+    { ratio: 1 },
+  );
+  await captureScreenshot(page, testInfo, "model-settings-home");
+  await settings.getByRole("button", { name: "Default model", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rows = settings.locator("button[data-model-id]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute("data-model-id", "recent");
+  await expect(providerModel(settings, "older")).toHaveAttribute("aria-pressed", "true");
+  const scroll = settings.getByTestId("model-settings-scroll");
+  expect(await scroll.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await captureScreenshot(page, testInfo, "model-release-order-narrow");
+  await settings.getByRole("button", { name: "Show more", exact: true }).click();
+  await expect(settings.getByText("Release date unknown")).toBeVisible();
+  await settings.getByRole("button", { name: "Show less", exact: true }).click();
+  await settings.getByRole("textbox", { name: "Search 3 models" }).fill("undated");
+  await expect(rows).toHaveCount(1);
+  await expect(providerModel(settings, "undated")).toBeVisible();
+  await captureScreenshot(page, testInfo, "model-release-search-narrow");
+});
+
 test("a key connected in another space can replace server credentials for the same model", async ({
   page,
 }, testInfo) => {
@@ -1139,18 +1247,20 @@ test("saves an exact Space approval connection immediately and detects concurren
   const summary = settings.getByRole("button", { name: /^Approval model/ });
   const panel = await openApprovalSettings(page);
   const scope = panel.getByRole("switch", { name: "Only this space" });
-  const primary = panel.getByRole("combobox", { name: "Approval model", exact: true });
-  const backups = panel.getByRole("combobox", { name: "Approval model backups", exact: true });
+  const primary = panel.getByRole("button", { name: "Approval model", exact: true });
+  const backups = panel.getByRole("button", { name: "Approval model backups", exact: true });
   await expect(scope).not.toBeChecked();
   await scope.click();
   await expect(scope).toBeChecked();
+  const approvalChoices = await openChoices(primary);
   for (const connection of connections) {
     await expect(
-      primary.locator(
-        `option[value=${JSON.stringify(JSON.stringify([provider, modelId, connection.id]))}]`,
+      approvalChoices.locator(
+        `button[value=${JSON.stringify(JSON.stringify([provider, modelId, connection.id]))}]`,
       ),
     ).toContainText("Review server");
   }
+  await page.keyboard.press("Escape");
 
   const saveEndpoint = "**/rpc/autoReview/setModel";
   const resumeWrite = Promise.withResolvers<void>();
@@ -1164,7 +1274,7 @@ test("saves an exact Space approval connection immediately and detects concurren
   );
   try {
     const sent = page.waitForRequest(saveEndpoint);
-    await primary.selectOption(key(1));
+    await selectModel(primary, key(1));
     await sent;
     await back.click();
     await expect(summary).toContainText("Saving…");
@@ -1178,7 +1288,7 @@ test("saves an exact Space approval connection immediately and detects concurren
   await expect(panel.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await page.reload();
   await openApprovalSettings(page);
-  await expect(primary).toHaveValue(key(1));
+  await expect(primary).toHaveAttribute("value", key(1));
   await captureScreenshot(page, testInfo, "a1-approval-model-saved");
 
   const beforeRace = await local();
@@ -1186,20 +1296,20 @@ test("saves an exact Space approval connection immediately and detects concurren
     model: { ...choice(0), expectedConnectionRevision: connections[0]!.connectionRevision },
     expectedRevision: beforeRace.revision,
   });
-  await primary.selectOption("");
+  await selectModel(primary, "");
   await back.click();
   await expect(summary).toContainText("Settings changed elsewhere.");
   await summary.click();
   await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   expect((await local()).model).toEqual(choice(0));
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
-  await expect(primary).toHaveValue(key(0));
-  await primary.selectOption("");
+  await expect(primary).toHaveAttribute("value", key(0));
+  await selectModel(primary, "");
   await expect.poll(local).toMatchObject({ model: null });
 
-  await backups.selectOption(key(0));
+  await selectModel(backups, key(0));
   await expect.poll(local).toMatchObject({ backups: [choice(0)] });
-  await backups.selectOption(key(1));
+  await selectModel(backups, key(1));
   await expect.poll(local).toMatchObject({ backups: [choice(0), choice(1)] });
   await panel
     .getByRole("button", { name: /^Move .* up$/ })
@@ -1276,8 +1386,8 @@ test("confirms account approval edits and recovers an ambiguous Space override",
   await open();
   const panel = settings.getByTestId("approval-model-settings");
   const onlyHere = panel.getByRole("switch", { name: "Only this space" });
-  const primary = panel.getByRole("combobox", { name: "Approval model", exact: true });
-  const backups = panel.getByRole("combobox", { name: "Approval model backups", exact: true });
+  const primary = panel.getByRole("button", { name: "Approval model", exact: true });
+  const backups = panel.getByRole("button", { name: "Approval model backups", exact: true });
   const current = () => rpc<ApprovalModelDefaults>(page, "autoReview/modelDefaults", {});
   const key = (model: string, id?: string) =>
     JSON.stringify(id ? [provider, model, id] : [provider, model]);
@@ -1285,19 +1395,19 @@ test("confirms account approval edits and recovers an ambiguous Space override",
 
   await expect(onlyHere).not.toBeChecked();
   await expect(panel.getByRole("combobox", { name: /^Thinking/ })).toHaveCount(0);
-  await primary.selectOption(key(modelId));
+  await selectModel(primary, key(modelId));
   await expect(dialog).toContainText("Other Space");
   expect((await current()).account.value.model).toBeNull();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(primary).toHaveValue("");
-  await primary.selectOption(key(modelId));
+  await expect(primary).toHaveAttribute("value", "");
+  await selectModel(primary, key(modelId));
   await captureScreenshot(page, testInfo, "a1-approval-model-scope-account");
   await confirm();
   await expect.poll(current).toMatchObject({
     account: { value: { model: { provider, modelId } } },
     space: { overridesAccount: false },
   });
-  await backups.selectOption(key(backupId));
+  await selectModel(backups, key(backupId));
   await confirm();
   await expect
     .poll(current)
@@ -1325,7 +1435,9 @@ test("confirms account approval edits and recovers an ambiguous Space override",
   await openApprovalSettings(page);
   await expect(panel.getByText(/Several connections match/)).toBeVisible();
   await onlyHere.click();
-  await expect(primary.locator("option", { hasText: "Other Space reviewer" })).toHaveCount(0);
+  const scopedChoices = await openChoices(primary);
+  await expect(scopedChoices.getByText(/Other Space reviewer/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   const replaceEndpoint = "**/rpc/autoReview/replaceInheritedModels";
   let legacyWrites = 0;
   await page.route("**/rpc/autoReview/setModel", (route) => {
@@ -1334,7 +1446,7 @@ test("confirms account approval edits and recovers an ambiguous Space override",
   });
   await page.route(replaceEndpoint, (route) => route.fulfill({ status: 404, body: "Not found" }));
   const rejected = page.waitForResponse(replaceEndpoint);
-  await primary.selectOption(key(modelId, second.id));
+  await selectModel(primary, key(modelId, second.id));
   expect((await rejected).status()).toBe(404);
   await expect(panel.getByRole("alert")).toHaveText("Could not save model");
   expect(legacyWrites).toBe(0);
@@ -1356,13 +1468,13 @@ test("confirms account approval edits and recovers an ambiguous Space override",
   });
   expect(concurrent.status).toBe("updated");
   const staleReplacement = page.waitForResponse(replaceEndpoint);
-  await primary.selectOption(key(modelId, second.id));
+  await selectModel(primary, key(modelId, second.id));
   expect((await staleReplacement).status()).toBe(409);
   await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   expect((await current()).space.overridesAccount).toBe(false);
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
   const replacement = page.waitForResponse(replaceEndpoint);
-  await primary.selectOption(key(modelId, second.id));
+  await selectModel(primary, key(modelId, second.id));
   const response = await replacement;
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().json).toMatchObject({
@@ -1375,7 +1487,7 @@ test("confirms account approval edits and recovers an ambiguous Space override",
   });
   await expect(onlyHere).toBeChecked();
   await expect(onlyHere).toBeEnabled();
-  await expect(primary).toHaveValue(key(modelId, second.id));
+  await expect(primary).toHaveAttribute("value", key(modelId, second.id));
   await captureScreenshot(page, testInfo, "a1-approval-model-scope-override");
   await onlyHere.click();
   await expect.poll(current).toMatchObject({ space: { overridesAccount: false } });
@@ -1427,8 +1539,8 @@ test("saves primary and backup approval thinking immediately and preserves a con
   });
   const key = (index: number) => JSON.stringify([provider, modelId, connections[index]!.id]);
   const current = () => rpc<ApprovalModelSettings>(page, "autoReview/getModel", {});
-  const primary = panel.getByRole("combobox", { name: "Approval model", exact: true });
-  const backups = panel.getByRole("combobox", { name: "Approval model backups", exact: true });
+  const primary = panel.getByRole("button", { name: "Approval model", exact: true });
+  const backups = panel.getByRole("button", { name: "Approval model backups", exact: true });
   const thinking = (label: string) =>
     panel.getByRole("combobox", { name: new RegExp(`^Thinking .* ${label}`) });
 
@@ -1440,7 +1552,7 @@ test("saves primary and backup approval thinking immediately and preserves a con
   const selectReviewer = async (picker: Locator, index: number) => {
     const [save] = await Promise.all([
       page.waitForResponse("**/rpc/autoReview/setModel"),
-      picker.selectOption(key(index)),
+      selectModel(picker, key(index)),
     ]);
     expect(save.status()).toBe(200);
     await expect(scope).toBeEnabled();
@@ -1476,7 +1588,7 @@ test("saves primary and backup approval thinking immediately and preserves a con
   await expect(panel.getByRole("alert")).toContainText("Settings changed elsewhere.");
   expect((await current()).model).toBeNull();
   await panel.getByRole("button", { name: "Reload", exact: true }).click();
-  await expect(primary).toHaveValue("");
+  await expect(primary).toHaveAttribute("value", "");
   await expect(thinking("Reviewer B")).toHaveValue("high");
 });
 
@@ -1519,12 +1631,12 @@ test("saves and reloads an ordered backup model list for connected models", asyn
   await panel.scrollIntoViewIfNeeded();
   await expect(panel).toBeVisible();
   await expect(panel.getByText("Add connected models to use them as backups.")).toBeVisible();
-  const picker = panel.getByRole("combobox", { name: "Add connected model" });
+  const picker = panel.getByRole("button", { name: "Add connected model" });
   const firstValue = JSON.stringify([targets[0]!.provider, targets[0]!.id, connections[0]!.id]);
   const secondValue = JSON.stringify([targets[1]!.provider, targets[1]!.id, connections[1]!.id]);
-  await picker.selectOption(firstValue);
+  await selectModel(picker, firstValue);
   await panel.getByRole("button", { name: "Add", exact: true }).click();
-  await picker.selectOption(secondValue);
+  await selectModel(picker, secondValue);
   await panel.getByRole("button", { name: "Add", exact: true }).click();
 
   const firstLabel = `${targets[0]!.providerName ?? targets[0]!.provider} · ${targets[0]!.label}`;
@@ -1769,31 +1881,23 @@ test("keeps enabled models and exact connection bindings across two model server
     await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
     const settings = page.getByTestId("bot-settings");
     await expect(settings).toBeVisible();
-    const model = settings.getByRole("combobox", { name: "Model", exact: true });
+    const model = settings.getByRole("button", { name: "Model", exact: true });
     const binding = JSON.stringify(["openai-compatible", "second-model", second?.id]);
-    await expect(model).toContainText("second-model");
-    const choices = await model
-      .locator("option")
-      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    await expect(model).toContainText("Space default (shared-model)");
+    const available = await openChoices(model);
+    await expect(available).toContainText("second-model");
+    const choices = await available
+      .locator("button[data-model-id]")
+      .evaluateAll((rows) => rows.map((row) => row.getAttribute("value") ?? ""));
+    await captureScreenshot(page, testInfo, "a1-exact-bot-connection");
+    await page.keyboard.press("Escape");
     expect(choices).toContain(JSON.stringify(["openai-compatible", "second-model", first?.id]));
     expect(choices).toContain(binding);
     expect(choices.some((key) => key.includes("unselected-model"))).toBe(false);
     const saved = page.waitForResponse(
       (response) => response.url().includes("/rpc/bots/update") && response.ok(),
     );
-    await model.selectOption(binding);
-    // Show the native option list in the screenshot, then restore the native picker.
-    const expandedModel = settings.locator(`[id="${await model.getAttribute("id")}"]`);
-    await expandedModel.evaluate((element: HTMLSelectElement) => {
-      element.size = element.options.length;
-      element.style.height = "auto";
-    });
-    await expandedModel.scrollIntoViewIfNeeded();
-    await captureScreenshot(page, testInfo, "a1-exact-bot-connection");
-    await expandedModel.evaluate((element: HTMLSelectElement) => {
-      element.size = 0;
-      element.style.removeProperty("height");
-    });
+    await selectModel(model, binding);
     await saved;
     const botId = new URL(page.url()).pathname.split("/").filter(Boolean).at(-1);
     const bot = await rpc<{ modelId: string; modelCredentialId: string }>(page, "bots/get", {
@@ -1815,7 +1919,7 @@ test("keeps enabled models and exact connection bindings across two model server
 
     await page.reload();
     await page.locator("main").getByRole("button", { name: "Builder", exact: true }).click();
-    await expect(model).toHaveValue(binding);
+    await expect(model).toHaveAttribute("value", binding);
     const conflictedBinding = JSON.stringify(["openai-compatible", "second-model", first?.id]);
     await rpc(page, "models/connect", {
       provider: "openai-compatible",
@@ -1828,7 +1932,7 @@ test("keeps enabled models and exact connection bindings across two model server
     const conflict = page.waitForResponse(
       (response) => response.url().includes("/rpc/bots/update") && response.status() === 409,
     );
-    await model.selectOption(conflictedBinding);
+    await selectModel(model, conflictedBinding);
     await conflict;
     const acceptConnection = settings.getByRole("button", {
       name: "Use updated connection",
@@ -1859,7 +1963,7 @@ test("keeps enabled models and exact connection bindings across two model server
       modelCredentialId: second!.id,
       autoSpeak: !originalReadAloud,
     });
-    await expect(model).toHaveValue(conflictedBinding);
+    await expect(model).toHaveAttribute("value", conflictedBinding);
     await expect(acceptConnection).toBeEnabled();
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
     const expectedConflictError =
@@ -2046,7 +2150,10 @@ for (const width of [1280, 390]) {
     await searchProviderCatalog(settings, "openai-compatible");
     await settings.getByRole("button", { name: /OpenAI-compatible/ }).click();
     await settings.getByLabel("Connection", { exact: true }).selectOption(connections[0]!.id);
-    await settings.getByLabel("Models from server", { exact: true }).selectOption("model-b");
+    await selectModel(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+      "model-b",
+    );
     const panel = settings.getByTestId("model-settings-panel");
     await expect(panel.getByRole("heading", { name: /Limits/ })).toBeVisible();
 
@@ -2083,7 +2190,9 @@ for (const width of [1280, 390]) {
     await limit.press("Enter");
     await savedResponse;
     await expect(panel.getByRole("status")).toHaveText("Saved");
-    await expect(settings.getByLabel("Models from server", { exact: true })).toHaveValue("model-b");
+    await expect(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+    ).toHaveAttribute("value", "model-b");
     await expect(panel.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await context.fill("64000");
     await context.blur();
@@ -2105,7 +2214,9 @@ for (const width of [1280, 390]) {
     const reset = (await read()).find((entry) => entry.id === connections[0]!.id)!;
     expect(reset.modelSettings).toEqual({ "model-b": {} });
     expect(reset.modelId).toBe("model-a");
-    await expect(settings.getByLabel("Models from server", { exact: true })).toHaveValue("model-b");
+    await expect(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+    ).toHaveAttribute("value", "model-b");
     expect(reset.thinkingLevel).toBe("low");
     await expect(panel.getByLabel("Maximum output tokens", { exact: true })).toHaveAttribute(
       "placeholder",
@@ -2122,9 +2233,15 @@ for (const width of [1280, 390]) {
     await searchProviderCatalog(page, "openai-compatible");
     await page.getByRole("button", { name: /OpenAI-compatible/ }).click();
     await page.getByLabel("Connection", { exact: true }).selectOption(connections[0]!.id);
-    await page.getByLabel("Models from server", { exact: true }).selectOption("model-b");
+    await selectModel(
+      page.getByRole("button", { name: "Models from server", exact: true }),
+      "model-b",
+    );
     await expect(panel.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0);
-    await settings.getByLabel("Models from server", { exact: true }).selectOption("model-a");
+    await selectModel(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+      "model-a",
+    );
 
     await expect(
       panel.getByRole("switch", { name: "Supports thinking", exact: true }),
@@ -2206,7 +2323,7 @@ test("checks a saved provider key without asking the user to re-enter it", async
   await captureScreenshot(page, testInfo, "a1-saved-api-key-catalog-check");
 });
 
-test("prioritizes automatically listed models for a saved connection", async ({
+test("prioritizes automatically listed models with equal dates for a saved connection", async ({
   page,
 }, testInfo) => {
   await signup(page, `listed-model-${Date.now()}@example.test`, "password12", "Connection fixture");
@@ -2215,6 +2332,11 @@ test("prioritizes automatically listed models for a saved connection", async ({
   const openai = catalog.filter((entry) => entry.provider === "openai" && entry.catalogProbe);
   expect(openai.length).toBeGreaterThan(2);
   const [current, listed] = openai;
+  await page.route("**/rpc/models/list", (route) =>
+    route.fulfill({
+      json: { json: catalog.map((entry) => ({ ...entry, releaseDate: undefined })) },
+    }),
+  );
   const discovered = "gpt-fixture-directory-model";
   const saved = await rpc<ModelCredential>(page, "models/connect", {
     provider: "openai",
@@ -2252,20 +2374,27 @@ test("prioritizes automatically listed models for a saved connection", async ({
     .getByRole("button")
     .filter({ has: page.getByText("OpenAI", { exact: true }) })
     .click();
-  const picker = settings.getByRole("combobox", { name: "Model to test", exact: true });
-  await expect(picker).toHaveValue(current!.id);
-  await expect(picker.locator("option").first()).toContainText(listed!.label);
+  const picker = settings.getByRole("button", { name: "Model to test", exact: true });
+  await expect(picker).toHaveAttribute("value", current!.id);
+  const savedOptions = await openTestModels(picker);
+  await expect(savedOptions.locator("[data-model-id]").first()).toContainText(listed!.label);
   await captureScreenshot(page, testInfo, "a1-provider-listed-model-order");
+  await page.keyboard.press("Escape");
+  await expect(savedOptions).toBeHidden();
   const draft = await showReplacementKey(settings);
   await draft.fill("fixture-replacement");
-  await expect(picker.locator("option").first()).toContainText(current!.label);
-  await expect(picker.locator(`option[value="${discovered}"]`)).toHaveCount(0);
+  const draftOptions = await openTestModels(picker);
+  await expect(draftOptions.locator("[data-model-id]").first()).toContainText(current!.label);
+  await draftOptions.getByRole("textbox").fill(discovered);
+  await expect(draftOptions.getByText("No matching models")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(draftOptions).toBeHidden();
   await draft.clear();
-  await picker.selectOption(discovered);
-  await expect(picker).toHaveValue(discovered);
+  await chooseTestModel(picker, discovered);
+  await expect(picker).toHaveAttribute("value", discovered);
   const replacementKey = await showReplacementKey(settings);
   await replacementKey.fill("fixture-replacement");
-  await expect(picker).toHaveValue(current!.id);
+  await expect(picker).toHaveAttribute("value", current!.id);
   const panel = settings.getByTestId("model-settings-panel");
 
   await panel.getByLabel("Maximum output tokens", { exact: true }).fill("512");
@@ -2278,7 +2407,7 @@ test("prioritizes automatically listed models for a saved connection", async ({
   });
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await replacementKey.clear();
-  await expect(picker).toHaveValue(discovered);
+  await expect(picker).toHaveAttribute("value", discovered);
   await expect(settings.getByRole("button", { name: "Save limits", exact: true })).toHaveCount(0);
   await captureScreenshot(page, testInfo, "a1-discovered-api-key-model");
   const testModel = settings.getByRole("button", { name: "Test model", exact: true });
@@ -2299,9 +2428,9 @@ test("prioritizes automatically listed models for a saved connection", async ({
   await page.reload();
   const reloaded = await openUserSettings(page, "models");
   await reloaded.getByTestId("model-provider-openai").click();
-  await expect(picker).toHaveValue(discovered);
+  await expect(picker).toHaveAttribute("value", discovered);
   await (await showReplacementKey(settings)).fill("fixture-qualified-replacement");
-  await expect(picker).toHaveValue(discovered);
+  await expect(picker).toHaveAttribute("value", discovered);
   await expect(
     settings.getByText("Connecting sends one test request that may incur usage charges."),
   ).toBeVisible();
@@ -2332,7 +2461,7 @@ for (const notListed of [true, false]) {
       apiKey: "fixture-saved-directory-key",
       modelId: bundled.id,
     });
-    let choice: Record<string, unknown> | undefined;
+    let choice: { modelId: string } | undefined;
     let listedAgain = !notListed;
     let failSettingsReadback = false;
     const fixtureMe = await rpc<Me>(page, "me", {});
@@ -2391,8 +2520,8 @@ for (const notListed of [true, false]) {
       .getByRole("button")
       .filter({ has: page.getByText("OpenAI", { exact: true }) })
       .click();
-    const picker = settings.getByRole("combobox", { name: "Model to test", exact: true });
-    await expect(picker).toHaveValue(modelId);
+    const picker = settings.getByRole("button", { name: "Model to test", exact: true });
+    await expect(picker).toHaveAttribute("value", modelId);
     const message = notListed
       ? "This model is missing from the provider’s list. You can choose another model."
       : "Confirm this model for the current API key, or choose another.";
@@ -2411,9 +2540,9 @@ for (const notListed of [true, false]) {
     if (!listedAgain) {
       if (notListed)
         await captureScreenshot(page, testInfo, "a1-saved-model-missing-from-directory");
-      await picker.selectOption(bundled.id);
-      await expect(picker).toHaveValue(bundled.id);
-      await picker.selectOption(modelId);
+      await chooseTestModel(picker, bundled.id);
+      await expect(picker).toHaveAttribute("value", bundled.id);
+      await chooseTestModel(picker, modelId);
       await page.route("**/rpc/models/probeCatalog", async (route) => {
         listedAgain = true;
         await route.fulfill({
@@ -2429,7 +2558,7 @@ for (const notListed of [true, false]) {
         });
         await expect(loadError).toBeInViewport({ ratio: 1 });
         await expect(settings.getByText("Chat was not tested.", { exact: false })).toHaveCount(0);
-        await expect(picker).toHaveValue(modelId);
+        await expect(picker).toHaveAttribute("value", modelId);
         await captureScreenshot(page, testInfo, "a1-model-catalog-refresh-failure");
         failSettingsReadback = false;
       }
@@ -2627,7 +2756,7 @@ test("onboarding submits the exact draft directory model and preserves a rejecte
 
   const modelId = "gpt-fixture-onboarding-directory";
   const draftKey = "fixture-onboarding-openai-key";
-  const model = page.getByRole("combobox", { name: "Model", exact: true });
+  const model = page.getByRole("button", { name: "Model", exact: true });
   await page.route("**/rpc/models/probeCatalog", (route) => {
     expect(route.request().postDataJSON().json).toEqual({ provider: "openai", apiKey: draftKey });
     return route.fulfill({ json: { json: { models: [modelId], draftModelIds: [modelId] } } });
@@ -2636,8 +2765,7 @@ test("onboarding submits the exact draft directory model and preserves a rejecte
   const testKey = page.getByRole("button", { name: "Test API key", exact: true });
   await testKey.click();
   await expect(testKey).toBeEnabled();
-  await model.click();
-  await page.getByRole("option", { name: modelId, exact: true }).click();
+  await selectModel(model, modelId);
   await expect(model).toContainText(modelId);
   await expect(
     page.getByText("Connecting sends one test request that may incur usage charges."),
@@ -2725,7 +2853,7 @@ test("onboarding reports a timed out model check after saving", async ({ page },
     page.getByText("Connecting sends one test request that may incur usage charges."),
   ).toBeVisible();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "Model", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Model", exact: true })).toBeDisabled();
   await expect(page.getByRole("combobox", { name: "Thinking", exact: true })).toBeDisabled();
   releaseCheck();
   await expect(
@@ -2792,8 +2920,8 @@ test("keeps the compatible model draft fixed while onboarding saves it", async (
   const key = page.getByLabel("API key", { exact: true });
   await key.fill("fixture-compatible-key");
   await page.getByRole("button", { name: "Find models" }).click();
-  await page.getByRole("combobox", { name: "Models from server" }).click();
-  await page.getByRole("option", { name: "Other model…" }).click();
+  await page.getByRole("button", { name: "Models from server" }).click();
+  await page.getByRole("button", { name: "Other model…" }).click();
   const model = page.getByLabel("Model id", { exact: true });
   await model.fill("fixture-compatible-custom");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -2917,14 +3045,13 @@ for (const { provider, providerName, prefix, screenshot } of [
       .filter({ has: page.getByText(providerName, { exact: true }) })
       .click();
     const key = settings.getByLabel(/^(?:Or connect an )?API key$/);
-    const picker = settings.getByRole("combobox", { name: "Model to test", exact: true });
-    const option = picker.locator(`option[value="${modelId}"]`);
+    const picker = settings.getByRole("button", { name: "Model to test", exact: true });
     const testKey = settings.getByRole("button", { name: "Test API key", exact: true });
     await key.fill(draftKey);
     await testKey.click();
     await expect(testKey).toBeEnabled();
-    await picker.selectOption(modelId);
-    await expect(picker).toHaveValue(modelId);
+    await chooseTestModel(picker, modelId);
+    await expect(picker).toHaveAttribute("value", modelId);
     if (provider === "xai") {
       await expect(settings.getByText(/Sign in with SuperGrok or X Premium, or paste/)).toHaveCount(
         0,
@@ -2939,7 +3066,7 @@ for (const { provider, providerName, prefix, screenshot } of [
       draftModelIds = observed;
       await testKey.click();
       await expect(testKey).toBeEnabled();
-      await expect(picker).toHaveValue(modelId);
+      await expect(picker).toHaveAttribute("value", modelId);
       await expect(connect).toBeDisabled();
       await expect(
         settings.getByText("Confirm this model for the current API key, or choose another."),
@@ -2948,11 +3075,16 @@ for (const { provider, providerName, prefix, screenshot } of [
     draftModelIds = [modelId];
 
     await key.fill(`fixture-different-${provider}-key`);
-    await expect(option).toHaveCount(0);
+    const changed = await openTestModels(picker);
+    const search = changed.getByRole("textbox");
+    if (await search.isVisible()) await search.fill(modelId);
+    await expect(providerModel(changed, modelId)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(changed).toBeHidden();
     await key.fill(draftKey);
     await testKey.click();
     await expect(testKey).toBeEnabled();
-    await picker.selectOption(modelId);
+    await chooseTestModel(picker, modelId);
     const tested = page.waitForRequest("**/rpc/models/probeInference");
     await settings.getByRole("button", { name: "Test model", exact: true }).click();
     expect((await tested).postDataJSON().json).toEqual({
@@ -2981,7 +3113,7 @@ for (const { provider, providerName, prefix, screenshot } of [
       settings.getByRole("alert").filter({ hasText: "cannot use the selected model" }),
     ).toBeVisible();
     await expect(key).toHaveValue(draftKey);
-    await expect(picker).toHaveValue(modelId);
+    await expect(picker).toHaveAttribute("value", modelId);
   });
 }
 
@@ -3484,7 +3616,7 @@ test("redesigned model settings save account and Space choices and provider limi
     "font-size",
     "24px",
   );
-  await expect(main.getByRole("combobox", { name: "Default model", exact: true })).toHaveCount(0);
+  await expect(main.getByRole("button", { name: "Default model", exact: true })).toBeVisible();
   await provider.click();
   await expect(settings.getByRole("heading", { name: "OpenAI-compatible", exact: true })).toHaveCSS(
     "font-size",
@@ -3629,7 +3761,8 @@ test("redesigned model settings save account and Space choices and provider limi
     "正在使用 Scripted runtime",
   );
   const sections = main.getByRole("region");
-  await expect(sections.first()).toHaveAccessibleName("提供方");
+  await expect(sections.first()).toHaveAccessibleName("默认设置");
+  await expect(main.getByRole("region", { name: "已连接" })).toContainText("Scripted runtime");
   await expect(main.getByRole("button", { name: "添加提供方" })).toBeVisible();
   await captureScreenshot(page, testInfo, "a1-model-settings-scope-zh");
   await provider.click();
@@ -3731,6 +3864,17 @@ test("settings offers OpenCode Go device-code subscription sign-in alongside API
   await expect(goRow).toBeVisible();
   await expect(goRow).toContainText("Sign in");
   await goRow.click();
+  const originalSize = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const testModels = await openTestModels(
+    settings.getByRole("button", { name: "Model to test", exact: true }),
+  );
+  await expect(testModels.getByRole("textbox")).toBeVisible();
+  await expect(testModels).toBeInViewport({ ratio: 0.99 });
+  await captureScreenshot(page, testInfo, "a1-opencode-go-test-models");
+  await page.keyboard.press("Escape");
+  await expect(testModels).toBeHidden();
+  if (originalSize) await page.setViewportSize(originalSize);
 
   const signInButton = settings.getByRole("button", {
     name: "Sign in with OpenCode Go",

@@ -5191,6 +5191,7 @@ msgid "Show list"
 msgstr "Show list"
 
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "Show more"
@@ -8425,8 +8426,12 @@ msgid "Writing a file"
 msgstr "Writing a file"
 
 #: src/pages/ModelSettingsOverlay.tsx
-msgid "{hiddenChoices} more. Search by name."
-msgstr "{hiddenChoices} more. Search by name."
+msgid "Release date unknown"
+msgstr "Release date unknown"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "Show less"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Connected. Pick a model to set as default."
@@ -9417,3 +9422,11 @@ msgstr "Private"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "Manage website access"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "Default model"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "Choose model"

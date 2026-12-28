@@ -14,10 +14,13 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await expect(provider).toContainText("Anthropic");
   await expect(page.getByLabel(/API key/)).toHaveValue("");
 
-  const models = page.getByRole("combobox", { name: "Model", exact: true });
+  const models = page.getByRole("button", { name: "Model", exact: true });
   await models.click();
-  await expect(page.getByRole("option", { name: /\(auto-updates\)/ }).first()).toBeVisible();
-  const labels = await page.getByRole("option").allTextContents();
+  const popup = page.getByRole("dialog", { name: "Model", exact: true });
+  const expand = popup.getByRole("button", { name: "Show more", exact: true });
+  if (await expand.isVisible()) await expand.click();
+  await expect(popup.getByText(/\(auto-updates\)/).first()).toBeVisible();
+  const labels = await popup.locator("[data-model-label]").allTextContents();
   // "latest" is an upstream alias marker, so it lands on families like Claude Opus 4.5 while
   // newer models carry no marker. Rendered as-is it tells the user the opposite of the truth.
   expect(labels.filter((label) => /\blatest\b/i.test(label))).toEqual([]);
@@ -25,7 +28,7 @@ test("onboarding uses compact model selects without misleading latest labels", a
   // Select a non-default model and keep its user-facing alias visible in the compact trigger.
   const alias = labels.find((label) => label.includes("(auto-updates)"));
   expect(alias).toBeTruthy();
-  await page.getByRole("option", { name: alias! }).click();
+  await popup.getByText(alias!, { exact: true }).first().click();
   await expect(models).toContainText(alias!);
 
   await page.route("**/rpc/models/probeOpenAiCompatible", async (route) => {
@@ -46,13 +49,13 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await firstProbeResponse;
   await expect(manualModel).toBeVisible();
   await expect(manualModel).toHaveValue("probed-model");
-  await expect(page.getByRole("combobox", { name: "Models from server" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Models from server" })).toHaveCount(0);
   await page.getByRole("button", { name: "Use a found model" }).click();
-  const discovered = page.getByRole("combobox", { name: "Models from server" });
+  const discovered = page.getByRole("button", { name: "Models from server" });
   await expect(discovered).toBeVisible();
   await expect(discovered).toContainText("probed-model");
   await discovered.click();
-  await page.getByRole("option", { name: "Other model…" }).click();
+  await page.getByRole("button", { name: "Other model…" }).click();
   await expect(manualModel).toBeVisible();
   // Typing a discovered id (or its prefix) must keep the freeform field.
   await manualModel.fill("probed-model");
@@ -64,7 +67,7 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await reProbeResponse;
   await expect(manualModel).toBeVisible();
   await expect(manualModel).toHaveValue("probed-model");
-  await expect(page.getByRole("combobox", { name: "Models from server" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Models from server" })).toHaveCount(0);
   // Editing the server URL must not drop Other model… mode either.
   await page.getByLabel("OpenAI-compatible server URL").fill("http://127.0.0.1:8091/v1");
   const editedUrlProbeResponse = page.waitForResponse("**/rpc/models/probeOpenAiCompatible");
@@ -72,7 +75,7 @@ test("onboarding uses compact model selects without misleading latest labels", a
   await editedUrlProbeResponse;
   await expect(manualModel).toBeVisible();
   await expect(manualModel).toHaveValue("probed-model");
-  await expect(page.getByRole("combobox", { name: "Models from server" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Models from server" })).toHaveCount(0);
   await manualModel.fill("probed-model-custom");
   await expect(manualModel).toHaveValue("probed-model-custom");
 

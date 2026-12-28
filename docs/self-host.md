@@ -1700,9 +1700,18 @@ The iOS and Android app can also point at a self-hosted origin at runtime. On th
 ## Model catalogs
 
 Model settings use saved API keys to list models at supported providers' fixed HTTPS endpoints.
-When the response agrees with enough of the bundled catalog, listed choices appear first in the
-saved connection's picker. Set `MODEL_LIVE_CATALOG_ENABLED=false` and start the API with the
-updated environment to use the bundled order. The explicit connection check remains available.
+The picker shows recent models first. Expand the list or search to find older models and models
+without a known release date.
+
+With live catalogs enabled, the API also fetches the public [Models.dev catalog](https://models.dev/catalog.json)
+on demand, without sending credentials or model selections. It caches release dates for bundled
+models in `DATA_DIR/model-releases.json` and refreshes them after 24 hours on the next catalog
+request. The picker uses cached dates when offline and leaves unresolved dates unknown.
+Only unambiguous model references can supply a lab release date. Dates from other providers'
+listings are never copied. This metadata does not grant access to models.
+
+Set `MODEL_LIVE_CATALOG_ENABLED=false` and restart the API to disable both automatic lookups.
+The explicit connection check remains available.
 
 ## Shared model funding
 

@@ -1,5 +1,6 @@
 import type { ModelCatalogEntry, ModelCredential, Routine, ThinkingLevel } from "@rakazo/contracts";
 import {
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   modelOptionKey,
@@ -10,6 +11,7 @@ import { useI18n } from "../lib/i18n";
 import { thinkingLevelLabel } from "../lib/model-catalog";
 import { native } from "../lib/native";
 import { MenuPicker } from "./menu-picker";
+import { ModelPicker } from "./model-picker";
 
 export type RoutineModelChoice = {
   modelKey: string;
@@ -72,17 +74,18 @@ export function RoutineModelFields({
 
   return (
     <View style={{ backgroundColor: native.groupedCell, borderRadius: 16 }}>
-      <MenuPicker
-        fullWidth
+      <ModelPicker
         disabled={disabled}
         label={t("Model")}
         value={modelKey}
-        choices={[
-          { key: "", label: t("Bot model") },
-          ...(modelKey && !modelOptions.some((entry) => entry.key === modelKey)
-            ? [{ key: modelKey, label: selectedModel?.modelId ?? modelKey }]
-            : []),
-          ...modelOptions.map((entry) => ({ key: entry.key, label: entry.label })),
+        displayValue={
+          modelKey && !modelOptions.some((entry) => entry.key === modelKey)
+            ? (selectedModel?.modelId ?? modelKey)
+            : undefined
+        }
+        models={[
+          { id: "", label: t("Bot model"), fixed: true },
+          ...catalogPickerItems(modelOptions, catalog),
         ]}
         onChange={(key) => {
           if (!disabled)

@@ -378,10 +378,10 @@ test("routine editing inherits the bot model through unrelated edits", async ({
   await page.locator("label:has-text('Instruction') textarea").fill("Check the inbox");
   await addScheduleTrigger(page, "Every day");
   await expect(page.getByRole("button", { name: "Advanced", exact: true })).toHaveCount(0);
-  const model = page.locator('select[aria-label="Routine model"]');
+  const model = page.locator('button[aria-label="Routine model"]');
   await expect(model).toHaveCount(1);
   await expect(model).toBeHidden();
-  await expect(model).toHaveValue("");
+  await expect(model).toHaveAttribute("value", "");
   const createdInput = await saveAndReturn(page, "routines/create");
   expect(createdInput).toMatchObject({
     modelProvider: null,
