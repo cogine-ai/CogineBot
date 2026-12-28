@@ -2,14 +2,19 @@ import { randomUUID } from "node:crypto";
 import {
   claimWorkPoolOwnerNotification,
   createDb,
-  releaseWorkPoolOwnerNotification,
   resolveWorkPoolConclusionVersion,
   runAsSystem,
   runAsTenant,
-  settleWorkPoolOwnerNotificationPush,
 } from "@rakazo/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NotifyOwnerDeduper, notifyOwnerFromTool } from "./notify-owner.js";
+import type { NotifyOwnerDeps } from "./notify-owner.js";
+import {
+  claimWorkPoolToolNotification,
+  NotifyOwnerDeduper,
+  notifyOwnerFromTool,
+  ownerNoticeBlock,
+} from "./notify-owner.js";
+import { publishMessage } from "./run-messages.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -87,6 +92,81 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       }
     });
 
+    async function chatWriter(botId: string) {
+      const threadId = (
+        await db.prisma.thread.create({ data: { spaceId: spaceA, userId: ownerId, botId: botId } })
+      ).id;
+      const common = { spaceId: spaceA, userId: ownerId, botId: botId, threadId };
+      const task = await db.prisma.task.create({
+        data: { ...common, status: "running", prompt: "Notice" },
+      });
+      const run = await db.prisma.run.create({
+        data: { ...common, taskId: task.id, status: "running", trigger: "holding" },
+      });
+      const deps = {
+        prisma: db.prisma,
+        events: { notify: async () => {} },
+      } as unknown as Parameters<typeof publishMessage>[0];
+      const written = vi.fn();
+      const publish: NotifyOwnerDeps["publishChatLine"] = async (kind, text, meta) => {
+        const message = await publishMessage(
+          deps,
+          run,
+          "bot",
+          [ownerNoticeBlock(kind, text)],
+          true,
+          undefined,
+          { allowBackgroundText: true, workPoolKey: meta.workPoolKey },
+        );
+        if (message) written();
+      };
+      return { publish, written, threadId };
+    }
+
+    it.each([true, false])("only retries chat after push acceptance=%s", async (accepted) => {
+      await runAsSystem("retry a failed owner message", async () => {
+        const key = {
+          spaceId: spaceA,
+          poolId,
+          itemId,
+          conclusionVersion: "retry",
+          conclusionKind: "conclusion",
+          recipientUserId: ownerId,
+        };
+        const sendNotification = vi.fn(async () => accepted);
+        const { publish, threadId } = await chatWriter(botA);
+        let fail = true;
+        const send = () =>
+          notifyOwnerFromTool(
+            {
+              deduper: new NotifyOwnerDeduper(),
+              sendNotification,
+              publishChatLine: async (kind, text, meta) => {
+                if (fail) throw new Error("write failed");
+                await publish(kind, text, meta);
+              },
+              claimWorkPoolNotification: () => claimWorkPoolToolNotification(db.prisma, key, botA),
+            },
+            { spaceId: spaceA, botId: botA, kind: "ready", text: "Ready." },
+          );
+        await expect(send()).rejects.toThrow("write failed");
+        const row = () => db.prisma.workPoolOwnerNotification.findFirstOrThrow({ where: key });
+        expect(await row()).toMatchObject({
+          pushStatus: accepted ? "sent" : "skipped",
+          chatPending: true,
+        });
+        fail = false;
+        await Promise.all([send(), send()]);
+        await send();
+        expect(await row()).toMatchObject({
+          pushStatus: accepted ? "sent" : "skipped",
+          chatPending: false,
+        });
+        expect(await db.prisma.message.count({ where: { threadId } })).toBe(1);
+        expect(sendNotification).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it("allows exactly one chat + push across concurrent Bots for the same conclusionVersion, and re-allows on new stageVersion or headSha", async () => {
       await runAsSystem("seed mirrored stage v1", () =>
         db.prisma.workPoolItemState.create({
@@ -102,9 +182,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       );
 
       const sendA = vi.fn(async () => true);
-      const chatA = vi.fn(async () => {});
+      const chatA = await runAsSystem("seed owner thread", () => chatWriter(botA));
       const sendB = vi.fn(async () => true);
-      const chatB = vi.fn(async () => {});
+      const chatB = await runAsSystem("seed owner thread", () => chatWriter(botB));
 
       const makeClaimer = (botId: string, headSha?: string) => async (kind: string) => {
         if (kind === "decide" || kind === "stuck") return { claimed: true };
@@ -123,17 +203,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           conclusionKind: kind === "ready" ? "conclusion" : kind,
           recipientUserId: ownerId,
         };
-        const { claimed } = await claimWorkPoolOwnerNotification(db.prisma, {
-          ...key,
-          botId,
-        });
-        if (!claimed) return { claimed: false };
-        return {
-          claimed: true,
-          settlePush: (pushed: boolean) =>
-            settleWorkPoolOwnerNotificationPush(db.prisma, key, botId, pushed ? "sent" : "skipped"),
-          release: () => releaseWorkPoolOwnerNotification(db.prisma, key, botId),
-        };
+        return claimWorkPoolToolNotification(db.prisma, key, botId);
       };
 
       // Two Bots race to notify the owner on the exact same (stage:v1, sha-1) conclusion.
@@ -143,7 +213,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
             {
               deduper: new NotifyOwnerDeduper(),
               sendNotification: sendA,
-              publishChatLine: chatA,
+              publishChatLine: chatA.publish,
               claimWorkPoolNotification: makeClaimer(botA, "sha-1"),
             },
             { spaceId: spaceA, botId: botA, kind: "ready", text: "Review passed and ready." },
@@ -154,7 +224,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
             {
               deduper: new NotifyOwnerDeduper(),
               sendNotification: sendB,
-              publishChatLine: chatB,
+              publishChatLine: chatB.publish,
               claimWorkPoolNotification: makeClaimer(botB, "sha-1"),
             },
             { spaceId: spaceA, botId: botB, kind: "ready", text: "Tests passed and ready." },
@@ -164,7 +234,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
 
       // Exactly ONE Bot wins: total 1 push + 1 chat line across both Bots!
       expect(sendA.mock.calls.length + sendB.mock.calls.length).toBe(1);
-      expect(chatA.mock.calls.length + chatB.mock.calls.length).toBe(1);
+      expect(chatA.written.mock.calls.length + chatB.written.mock.calls.length).toBe(1);
       expect([resA, resB].filter((r) => "deduplicated" in r && r.deduplicated)).toHaveLength(1);
 
       const savedV1 = await runAsSystem("read v1 notification", () =>
@@ -180,7 +250,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           {
             deduper: new NotifyOwnerDeduper(),
             sendNotification: sendB,
-            publishChatLine: chatB,
+            publishChatLine: chatB.publish,
             claimWorkPoolNotification: makeClaimer(botB, "sha-1"),
           },
           { spaceId: spaceA, botId: botB, kind: "decide", text: "Need decision on schema." },
@@ -194,7 +264,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           {
             deduper: new NotifyOwnerDeduper(),
             sendNotification: sendB,
-            publishChatLine: chatB,
+            publishChatLine: chatB.publish,
             claimWorkPoolNotification: makeClaimer(botB, "sha-2"),
           },
           { spaceId: spaceA, botId: botB, kind: "ready", text: "Re-verified sha-2." },
@@ -202,7 +272,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       );
       expect(resSha2).toMatchObject({ ok: true, notified: true });
 
-      // If publishChatLine fails, the pending claim is released so a retry succeeds!
+      // A failed chat is retried without attempting push again.
       const failingChat = vi.fn(async () => {
         throw new Error("transient db write error");
       });
@@ -225,24 +295,25 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           {
             deduper: new NotifyOwnerDeduper(),
             sendNotification: vi.fn(async () => true),
-            publishChatLine: vi.fn(async () => {}),
+            publishChatLine: chatA.publish,
             claimWorkPoolNotification: makeClaimer(botA, "sha-3"),
           },
           { spaceId: spaceA, botId: botA, kind: "ready", text: "Retry sha-3" },
         ),
       );
-      expect(retrySha3).toMatchObject({ ok: true, notified: true });
+      expect(retrySha3).toMatchObject({ ok: true, notified: false });
 
       // Same-bot repeat within 10-min window MUST suppress BOTH chat and push (not leak chat).
       const sharedDeduper = new NotifyOwnerDeduper();
-      const repeatChat = vi.fn(async () => {});
+      const repeatChat = chatA;
+      repeatChat.written.mockClear();
       const repeatSend = vi.fn(async () => false);
       await runAsTenant({ spaceId: spaceA, userId: ownerId }, () =>
         notifyOwnerFromTool(
           {
             deduper: sharedDeduper,
             sendNotification: repeatSend,
-            publishChatLine: repeatChat,
+            publishChatLine: repeatChat.publish,
             claimWorkPoolNotification: makeClaimer(botA, "sha-4"),
           },
           { spaceId: spaceA, botId: botA, kind: "ready", text: "First sha-4" },
@@ -253,13 +324,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           {
             deduper: sharedDeduper,
             sendNotification: repeatSend,
-            publishChatLine: repeatChat,
+            publishChatLine: repeatChat.publish,
             claimWorkPoolNotification: makeClaimer(botA, "sha-4"),
           },
           { spaceId: spaceA, botId: botA, kind: "ready", text: "First sha-4" },
         ),
       );
-      expect(repeatChat).toHaveBeenCalledTimes(1);
+      expect(repeatChat.written).toHaveBeenCalledTimes(1);
       const sha4Row = await runAsSystem("read sha-4 skipped row", () =>
         db.prisma.workPoolOwnerNotification.findFirstOrThrow({
           where: { spaceId: spaceA, conclusionVersion: "stage:v1:sha-4" },

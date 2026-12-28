@@ -1440,6 +1440,8 @@ model WorkPoolOwnerNotification {
   botId             String
   runId             String?
   pushStatus        WorkPoolNotificationPushStatus @default(pending)
+  /// Cleared in the transaction that writes the owner message after a push attempt.
+  chatPending       Boolean                        @default(false)
   createdAt         DateTime                       @default(now())
 
   @@unique([spaceId, poolId, itemId, conclusionVersion, conclusionKind, recipientUserId])

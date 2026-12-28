@@ -374,7 +374,7 @@ async function emitOwnerVerificationNotice(input: {
             signal: AbortSignal.timeout(10_000),
           },
         )
-        .then(() => true)
+        .then((result) => result !== "undeliverable")
         .catch((error) => {
           logger.warn("Work pool verification owner push notification failed", {
             roundId: input.roundId,

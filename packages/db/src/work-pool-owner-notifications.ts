@@ -123,9 +123,10 @@ export async function settleWorkPoolOwnerNotificationPush(
   key: WorkPoolOwnerNotificationKey,
   botId: string,
   pushStatus: "sent" | "skipped",
-): Promise<void> {
-  if (typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return;
-  await prisma.workPoolOwnerNotification.updateMany({
+  chatPending = false,
+): Promise<number> {
+  if (typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
+  const result = await prisma.workPoolOwnerNotification.updateMany({
     where: {
       spaceId: key.spaceId,
       poolId: key.poolId,
@@ -136,8 +137,9 @@ export async function settleWorkPoolOwnerNotificationPush(
       botId,
       pushStatus: "pending",
     },
-    data: { pushStatus },
+    data: { pushStatus, chatPending },
   });
+  return result.count;
 }
 
 /** Releases a pending claim if persisting the owner chat update itself failed before landing. */

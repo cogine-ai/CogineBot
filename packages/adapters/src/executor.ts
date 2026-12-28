@@ -583,6 +583,7 @@ import {
 import { nativeCheckpointRecovery } from "./native-connectors/effect.js";
 import { verifyRoutineRetryNativeSource } from "./native-connectors/events/store.js";
 import {
+  claimWorkPoolToolNotification,
   NOTIFY_OWNER_PUSH_NONCE_PREFIX,
   notifyOwnerFromTool,
   ownerNoticeBlock,
@@ -11614,24 +11615,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                           conclusionKind: kind === "ready" ? "conclusion" : kind,
                           recipientUserId: run.userId,
                         };
-                        const { claimed } = await claimWorkPoolOwnerNotification(deps.prisma, {
-                          ...key,
-                          botId: bot.id,
-                          runId,
-                        });
-                        if (!claimed) return { claimed: false };
-                        return {
-                          claimed: true,
-                          settlePush: (pushed) =>
-                            settleWorkPoolOwnerNotificationPush(
-                              deps.prisma,
-                              key,
-                              bot.id,
-                              pushed ? "sent" : "skipped",
-                            ),
-                          release: () =>
-                            releaseWorkPoolOwnerNotification(deps.prisma, key, bot.id, runId),
-                        };
+                        return claimWorkPoolToolNotification(deps.prisma, key, bot.id, runId);
                       },
                     }
                   : {}),
@@ -11667,7 +11651,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     [ownerNoticeBlock(kind, text)],
                     true,
                     nonce,
-                    { allowBackgroundText: true },
+                    { allowBackgroundText: true, workPoolKey: meta.workPoolKey },
                   );
                 },
                 sendNotification: async (mappedKind, text) =>
@@ -14362,7 +14346,7 @@ async function notifyRun(
       botId: run.botId,
       signal: new AbortController().signal,
     })
-    .then(() => true)
+    .then((result) => result !== "undeliverable")
     .catch((error) => {
       getLogger().error("run notification", error);
       return false;

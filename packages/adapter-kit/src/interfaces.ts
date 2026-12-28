@@ -457,7 +457,11 @@ export interface RealtimeFanout {
 
 export interface NotificationProvider {
   describe(): AdapterDescriptor<{ push: boolean; email: boolean }>;
-  send(message: NotificationMessage, context: AdapterContext): Promise<void>;
+  /** A resolved legacy void means accepted. Reject on provider errors. Acceptance does not imply device display. */
+  send(
+    message: NotificationMessage,
+    context: AdapterContext,
+  ): Promise<"delivered" | "undeliverable"> | Promise<void>;
 }
 
 /** Outbound account and security email. Product code owns content; adapters own delivery. */

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { NotificationMessage } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import type { PrismaClient, WorkPoolOwnerNotificationKey } from "@rakazo/db";
+import {
+  claimWorkPoolOwnerNotification,
+  releaseWorkPoolOwnerNotification,
+  settleWorkPoolOwnerNotificationPush,
+} from "@rakazo/db";
 
 export const NOTIFY_OWNER_KINDS = ["decide", "ready", "stuck", "proposal"] as const;
 export type NotifyOwnerKind = (typeof NOTIFY_OWNER_KINDS)[number];
@@ -160,6 +165,31 @@ async function claimReadyPush(
   `;
 }
 
+export async function claimWorkPoolToolNotification(
+  prisma: PrismaClient,
+  key: WorkPoolOwnerNotificationKey,
+  botId: string,
+  runId?: string,
+) {
+  const claim = await claimWorkPoolOwnerNotification(prisma, { ...key, botId, runId });
+  if (!claim.claimed) {
+    // Only the chat transaction can consume this flag, even across competing retries.
+    const row = await prisma.workPoolOwnerNotification.findUnique({
+      where: { spaceId_poolId_itemId_conclusionVersion_conclusionKind_recipientUserId: key },
+      select: { chatPending: true, pushStatus: true },
+    });
+    if (!row?.chatPending) return { claimed: false };
+    return { claimed: true, key, retryPushed: row.pushStatus === "sent" };
+  }
+  return {
+    claimed: true,
+    key,
+    settlePush: (pushed: boolean) =>
+      settleWorkPoolOwnerNotificationPush(prisma, key, botId, pushed ? "sent" : "skipped", true),
+    release: () => releaseWorkPoolOwnerNotification(prisma, key, botId, runId),
+  };
+}
+
 export type NotifyOwnerDeps = {
   task?: NoticeTask;
   deduper?: NotifyOwnerDeduper;
@@ -168,18 +198,20 @@ export type NotifyOwnerDeps = {
   validateHoldingId?: (holdingId: string) => Promise<boolean>;
   /** Durable cross-worker check for whether a push with this scope was sent after `cutoff`. */
   hasRecentPush?: (dedupeScope: string, cutoff: Date) => Promise<boolean>;
-  /** Returns true if a push notification was actually delivered, false if skipped or disabled. */
+  /** Returns true if a push notification was accepted, false if skipped or disabled. */
   sendNotification: (kind: NotificationMessage["kind"], text: string) => Promise<boolean>;
   /** Persists the marked chat line; always called even when duplicate push is suppressed. */
   publishChatLine: (
     kind: NotifyOwnerKind,
     text: string,
-    meta: { pushed: boolean; dedupeScope: string },
+    meta: { pushed: boolean; dedupeScope: string; workPoolKey?: WorkPoolOwnerNotificationKey },
   ) => Promise<void>;
   /** Optional cross-bot work-pool conclusion deduplication gate. Suppresses BOTH chat and push on dedup. */
   claimWorkPoolNotification?: (kind: NotifyOwnerKind) => Promise<{
     claimed: boolean;
-    settlePush?: (pushed: boolean) => Promise<void>;
+    key?: WorkPoolOwnerNotificationKey;
+    retryPushed?: boolean;
+    settlePush?: (pushed: boolean) => Promise<number>;
     release?: () => Promise<void>;
   }>;
 };
@@ -229,47 +261,37 @@ export async function notifyOwnerFromTool(
     text,
     holdingId: holdingId ?? (kind === "ready" ? deps.task?.holdingId : undefined),
   });
+  const publish = async (pushed: boolean) => {
+    if (wpClaim?.settlePush && (await wpClaim.settlePush(pushed)) !== 1) return;
+    await deps.publishChatLine(kind, text, {
+      pushed,
+      dedupeScope,
+      ...(wpClaim?.key && { workPoolKey: wpClaim.key }),
+    });
+  };
+  if (wpClaim?.retryPushed !== undefined) {
+    await publish(wpClaim.retryPushed);
+    return { ok: true, notified: false, deduplicated: true, kind };
+  }
   const deduper = deps.deduper ?? defaultNotifyOwnerDeduper;
   const nowMs = deps.now ? deps.now() : Date.now();
   const lease = deduper.begin(
     { spaceId: input.spaceId, botId: input.botId, scope: dedupeScope },
     nowMs,
   );
-  if (!lease) {
-    try {
-      await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
-    } catch (error) {
-      await wpClaim?.release?.().catch(() => undefined);
-      throw error;
-    }
-    await wpClaim?.settlePush?.(false).catch(() => undefined);
-    return { ok: true, notified: false, deduplicated: true, kind };
-  }
-
   let pushed = false;
-  let chatPublished = false;
   try {
-    if (deps.hasRecentPush) {
-      const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
-      const recentlyPushed = await deps.hasRecentPush(dedupeScope, cutoff);
-      if (recentlyPushed) {
-        lease.release();
-        await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
-        chatPublished = true;
-        await wpClaim?.settlePush?.(false).catch(() => undefined);
-        return { ok: true, notified: false, deduplicated: true, kind };
-      }
+    const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
+    if (!lease || (await deps.hasRecentPush?.(dedupeScope, cutoff))) {
+      await publish(false);
+      return { ok: true, notified: false, deduplicated: true, kind };
     }
-
     const release =
       kind === "ready" && deps.task
         ? await claimReadyPush(deps.task, input, holdingId, nowMs)
         : undefined;
     if (release === null) {
-      lease.release();
-      await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
-      chatPublished = true;
-      await wpClaim?.settlePush?.(false).catch(() => undefined);
+      await publish(false);
       return { ok: true, notified: false, deduplicated: true, kind };
     }
     try {
@@ -277,25 +299,14 @@ export async function notifyOwnerFromTool(
     } finally {
       if (!pushed) await release?.();
     }
-    await deps.publishChatLine(kind, text, { pushed, dedupeScope });
-    chatPublished = true;
-    await wpClaim?.settlePush?.(pushed).catch(() => undefined);
-    if (pushed) {
-      lease.commit();
-    } else {
-      lease.release();
-    }
+    await publish(pushed);
+    if (pushed) lease.commit();
     return { ok: true, notified: pushed, kind };
   } catch (error) {
-    lease.release();
-    if (!chatPublished) {
-      if (pushed) {
-        // Owner already received a push; settle rather than releasing to avoid double push.
-        await wpClaim?.settlePush?.(true).catch(() => undefined);
-      } else {
-        await wpClaim?.release?.().catch(() => undefined);
-      }
-    }
+    // Release only an unsettled claim. Never reopen an accepted push on chat failure.
+    if (!pushed) await wpClaim?.release?.().catch(() => undefined);
     throw error;
+  } finally {
+    lease?.release();
   }
 }
