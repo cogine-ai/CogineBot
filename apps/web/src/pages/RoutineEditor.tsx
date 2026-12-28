@@ -6,6 +6,7 @@ import type { NativeRoutineTriggerDraft } from "@rakazo/core";
 import {
   type CronFreq,
   type CronPreset,
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   cronFromPreset,
@@ -50,6 +51,7 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
 import { rpc } from "../lib/rpc";
+import { ModelPicker } from "./model-picker";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
 import { RoutineRunHistory } from "./RoutineRunHistory";
 import { RoutineSchedule } from "./RoutineSchedule";
@@ -796,36 +798,26 @@ export function RoutineEditor({
         <summary className="w-fit cursor-pointer">
           <Trans>Model</Trans>
         </summary>
-        <NativeSelect
-          className="mt-2 w-full"
-          aria-label={t`Routine model`}
+        <ModelPicker
+          className="mt-2 w-full justify-between"
+          label={t`Routine model`}
           value={draft.modelKey}
           disabled={saving || running}
-          onChange={(event) => {
-            const option = modelOptions.find((entry) => entry.key === event.target.value);
+          models={[
+            { id: "", label: t`Bot model`, fixed: true },
+            ...catalogPickerItems(modelOptions, catalog),
+          ]}
+          placeholder={selectedModel?.modelId}
+          onChange={(key) =>
             onChange({
               ...draft,
-              modelKey: event.target.value,
-              modelRevision: option?.connectionRevision,
+              modelKey: key,
+              modelRevision: modelOptions.find((entry) => entry.key === key)?.connectionRevision,
               thinkingLevel: "",
               modelDirty: true,
-            });
-          }}
-        >
-          <NativeSelectOption value="">
-            <Trans>Bot model</Trans>
-          </NativeSelectOption>
-          {draft.modelKey && !modelOptions.some((entry) => entry.key === draft.modelKey) ? (
-            <NativeSelectOption value={draft.modelKey}>
-              {selectedModel?.modelId ?? draft.modelKey}
-            </NativeSelectOption>
-          ) : null}
-          {modelOptions.map((entry) => (
-            <NativeSelectOption key={entry.key} value={entry.key}>
-              {entry.label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+            })
+          }
+        />
         {thinkingOptions.length ? (
           <NativeSelect
             className="mt-2 w-full"

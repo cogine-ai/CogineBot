@@ -1,354 +1,286 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { filterModelCatalog } from "@rakazo/core";
-import { Check, ChevronDown, ChevronsUpDown, Plus, Search } from "lucide-react";
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ModelCatalogEntry } from "../lib/model-auth";
+import type { ModelPickerItem } from "@rakazo/core";
+import { modelPickerRows } from "@rakazo/core";
+import { Button, Input, Popover, PopoverContent, PopoverTrigger, Spinner } from "@rakazo/ui-web";
+import { Check, ChevronDown, Search } from "lucide-react";
+import type { ReactNode } from "react";
+import { Fragment, useRef, useState } from "react";
+import {
+  modelSettingsCard,
+  modelSettingsGroupLabel,
+  modelSettingsRow,
+} from "./model-settings-layout";
 
-export function ModelPicker({
-  options,
+export function ModelListSearch({
   label,
-  fallback,
-  onAdd,
-  pickingProvider = false,
   value,
-  disabled,
   onChange,
+  autoFocus,
+  onKeyDown,
 }: {
-  options: ModelCatalogEntry[];
-  label?: string;
-  fallback?: string;
-  onAdd?: () => void;
-  pickingProvider?: boolean;
+  label: string;
   value: string;
-  disabled: boolean;
   onChange: (value: string) => void;
+  autoFocus?: boolean;
+  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
 }) {
-  const { t } = useLingui();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const listboxId = useId();
-  const selected = options.find((option) => option.id === value);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const filteredOptions = useMemo(() => filterModelCatalog(options, query), [options, query]);
-  const groups = useMemo(() => {
-    const grouped = new Map<string, ModelCatalogEntry[]>();
-    for (const option of filteredOptions) {
-      const key = pickingProvider ? "" : (option.providerName ?? option.provider);
-      const list = grouped.get(key);
-      if (list) list.push(option);
-      else grouped.set(key, [option]);
-    }
-    return [...grouped].map(([name, entries]) => ({ name, entries }));
-  }, [filteredOptions, pickingProvider]);
-  const groupRanges = useMemo(() => {
-    let index = 0;
-    return groups.map((group) => {
-      const start = index;
-      index += group.entries.length;
-      return { name: group.name, start, entries: group.entries };
-    });
-  }, [groups]);
-
-  const displayed = useMemo(() => groups.flatMap((group) => group.entries), [groups]);
-  const selectedIndex = Math.max(
-    0,
-    displayed.findIndex((option) => option.id === value),
-  );
-  useEffect(() => {
-    setHighlightedIndex(selectedIndex);
-  }, [selectedIndex]);
-  useEffect(() => {
-    setOpen(false);
-  }, [value]);
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      return;
-    }
-    searchRef.current?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function closeOnOutside(event: Event) {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("focusin", closeOnOutside);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("focusin", closeOnOutside);
-    };
-  }, [open]);
-
-  function choose(index: number) {
-    const option = displayed[index];
-    if (!option) return;
-    onChange(option.id);
-    setOpen(false);
-    triggerRef.current?.focus();
-  }
-
-  function moveHighlight(index: number) {
-    const count = filteredOptions.length;
-    if (count === 0) return;
-    const next = ((index % count) + count) % count;
-    setHighlightedIndex(next);
-    const option = optionRefs.current[next];
-    option?.scrollIntoView({ block: "nearest" });
-    // Keep typing focus on the search field; only follow highlight when an option
-    // already has focus (e.g. after Tab / prior option key nav).
-    if (document.activeElement !== searchRef.current) {
-      option?.focus();
-    }
-  }
-
-  function activeOptionIndex() {
-    return highlightedIndex >= 0 && highlightedIndex < filteredOptions.length
-      ? highlightedIndex
-      : 0;
-  }
-
-  function optionDomId(index: number) {
-    return `${listboxId}-option-${index}`;
-  }
-
-  const activeDescendantId =
-    filteredOptions.length > 0 ? optionDomId(activeOptionIndex()) : undefined;
-
-  function onSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (filteredOptions.length === 0) return;
-      moveHighlight(activeOptionIndex() + 1);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      if (filteredOptions.length === 0) return;
-      moveHighlight(activeOptionIndex() - 1);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      if (filteredOptions.length === 0) return;
-      choose(activeOptionIndex());
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
-    }
-  }
-
-  function onTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
-    if (event.key === "Escape" && open) {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      return;
-    }
-    if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      setOpen(true);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setOpen(true);
-      setHighlightedIndex(Math.max(0, filteredOptions.length - 1));
-    }
-  }
-
-  function onOptionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      moveHighlight(index + 1);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      moveHighlight(index - 1);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      moveHighlight(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      moveHighlight(filteredOptions.length - 1);
-    } else if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      choose(index);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
-    }
-  }
-
   return (
-    <div ref={rootRef} className={onAdd ? "relative w-full sm:w-[260px]" : "relative"}>
-      <button
-        ref={triggerRef}
-        type="button"
-        role="combobox"
-        disabled={disabled}
-        aria-label={label ?? t`Model`}
-        aria-controls={listboxId}
-        aria-expanded={open && !disabled}
-        aria-haspopup="listbox"
-        className="flex h-10 w-full items-center justify-between rounded-xl border border-input bg-card px-3.5 text-start text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-        onClick={() => setOpen((current) => !current)}
-        onKeyDown={onTriggerKeyDown}
-      >
-        <span className="min-w-0 truncate">
-          {selected?.label ?? fallback}
-          {onAdd && value && selected?.providerName ? (
-            <span className="ms-2 text-[13px] text-muted-foreground">{selected?.providerName}</span>
-          ) : null}
-        </span>
-        <span className="ml-3 shrink-0 text-muted-foreground" aria-hidden="true">
-          {pickingProvider ? (
-            <ChevronDown size={16} strokeWidth={1.6} />
-          ) : (
-            <ChevronsUpDown size={16} strokeWidth={1.8} />
-          )}
-        </span>
-      </button>
-      {open && !disabled ? (
-        <div
-          className={`absolute end-0 top-full z-20 mt-2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg ${onAdd ? "w-full sm:w-[380px]" : "w-full"}`}
-        >
-          <div className="relative border-b border-border p-2">
-            <Search
-              className="pointer-events-none absolute start-5 top-5 size-4 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchRef}
-              type="text"
-              value={query}
-              role="combobox"
-              aria-label={pickingProvider ? t`Search providers` : t`Search models`}
-              aria-controls={listboxId}
-              aria-expanded={open}
-              aria-autocomplete="list"
-              aria-activedescendant={activeDescendantId}
-              placeholder={pickingProvider ? t`Search providers` : t`Search models`}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setHighlightedIndex(0);
-              }}
-              onKeyDown={onSearchKeyDown}
-              className="h-10 w-full rounded-lg border border-input bg-card ps-9 pe-3 text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring"
-            />
-          </div>
-          <div
-            id={listboxId}
-            role="listbox"
-            aria-label={pickingProvider ? t`Provider options` : t`Model options`}
-            className="rk-scroll max-h-64 overflow-y-auto py-1"
-          >
-            {groupRanges.map((group) => (
-              <fieldset key={group.name} aria-label={group.name || undefined}>
-                {groupRanges.length > 1 ? (
-                  <p className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80">
-                    {group.name}
-                  </p>
-                ) : null}
-                {group.entries.map((option, groupIndex) => {
-                  const index = group.start + groupIndex;
-                  return (
-                    <ModelOption
-                      key={`${option.provider}:${option.id}`}
-                      option={option}
-                      pickingProvider={pickingProvider}
-                      optionDomId={optionDomId(index)}
-                      index={index}
-                      value={value}
-                      highlighted={highlightedIndex === index}
-                      optionRefs={optionRefs}
-                      choose={choose}
-                      onOptionKeyDown={onOptionKeyDown}
-                    />
-                  );
-                })}
-              </fieldset>
-            ))}
-            {filteredOptions.length === 0 ? (
-              <p className="px-3 py-2 text-[13px] text-muted-foreground">
-                {pickingProvider ? (
-                  <Trans>No matching providers</Trans>
-                ) : (
-                  <Trans>No matching models</Trans>
-                )}
-              </p>
-            ) : null}
-          </div>
-          {onAdd ? (
-            <button
-              type="button"
-              className="flex w-full items-center gap-2 border-t border-border px-3 py-2.5 text-start text-sm hover:bg-accent"
-              onClick={() => {
-                setOpen(false);
-                onAdd();
-              }}
-            >
-              <Plus className="size-4" />
-              <Trans>Add provider</Trans>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+    <div className="sticky top-0 z-10 border-b border-border bg-popover pb-3 pt-4">
+      <div className="relative">
+        <Search
+          className="pointer-events-none absolute start-3 top-3 size-4 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <Input
+          onKeyDown={onKeyDown}
+          autoFocus={autoFocus}
+          aria-label={label}
+          placeholder={label}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="h-10 rounded-[11px] ps-9"
+        />
+      </div>
     </div>
   );
 }
 
-function ModelOption({
-  option,
-  pickingProvider,
-  optionDomId,
-  index,
-  value,
-  highlighted,
-  optionRefs,
-  choose,
-  onOptionKeyDown,
+export function ModelChoiceList<T extends ModelPickerItem>({
+  choices,
+  selectedId,
+  source,
+  hideUnknownDate,
+  disabled,
+  savingId,
+  resetScroll,
+  onSelect,
+  compact,
+  children,
 }: {
-  option: ModelCatalogEntry;
-  pickingProvider: boolean;
-  optionDomId: string;
-  index: number;
-  value: string;
-  highlighted: boolean;
-  optionRefs: RefObject<Array<HTMLButtonElement | null>>;
-  choose: (index: number) => void;
-  onOptionKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => void;
+  choices: T[];
+  selectedId?: string;
+  source?: (choice: T) => string;
+  hideUnknownDate?: boolean;
+  disabled: boolean;
+  savingId?: string | null;
+  resetScroll: () => void;
+  onSelect: (choice: T) => void;
+  compact?: boolean;
+  children?: ReactNode;
 }) {
   const { t } = useLingui();
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const {
+    ordered,
+    canExpand,
+    searchable: canSearch,
+    visible,
+    searching,
+    firstUndated,
+  } = modelPickerRows(choices, selectedId, query, expanded, Date.now(), source);
+  const searchable = compact || Boolean(source) || canSearch;
+  const queryField = useRef<HTMLDivElement>(null);
+  function navigate(event: React.KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
+    if (
+      event.nativeEvent.isComposing ||
+      !["ArrowDown", "ArrowUp", "Home", "End", "Enter"].includes(event.key)
+    )
+      return;
+    if (!queryField.current) return;
+    const rows = [
+      ...queryField.current.querySelectorAll<HTMLButtonElement>("button[aria-pressed]:enabled"),
+    ];
+    const index =
+      event.currentTarget instanceof HTMLButtonElement ? rows.indexOf(event.currentTarget) : -1;
+    if (!rows.length || (index === -1 && !(event.target instanceof HTMLInputElement))) return;
+    if (event.key === "Enter") {
+      if (index === -1 && searching) {
+        event.preventDefault();
+        rows[0]?.click();
+      }
+      return;
+    }
+    if (index === -1 && (event.key === "Home" || event.key === "End")) return;
+    event.preventDefault();
+    if (event.key === "ArrowUp" && index === 0) {
+      queryField.current?.querySelector("input")?.focus();
+      return;
+    }
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? rows.length - 1
+          : event.key === "ArrowDown"
+            ? (index + 1) % rows.length
+            : index < 0
+              ? rows.length - 1
+              : index - 1;
+    rows[next]?.focus();
+  }
   return (
-    <button
-      id={optionDomId}
-      ref={(element) => {
-        optionRefs.current[index] = element;
-      }}
-      type="button"
-      role="option"
-      aria-selected={option.id === value}
-      tabIndex={highlighted ? 0 : -1}
-      className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-start text-[13.5px] text-foreground outline-none hover:bg-accent focus-visible:bg-accent ${
-        highlighted ? "bg-accent" : ""
-      }`}
-      onClick={() => choose(index)}
-      onKeyDown={(event) => onOptionKeyDown(event, index)}
-    >
-      <span className="min-w-0 truncate">{option.label}</span>
-      <span className="flex shrink-0 items-center gap-2 text-[12px] text-muted-foreground">
-        {!pickingProvider && option.billing.toLowerCase().includes("free") ? t`Free` : null}
-        {option.id === value ? (
-          <Check size={14} strokeWidth={2} className="text-foreground" aria-hidden="true" />
+    <div ref={queryField}>
+      {!compact ? (
+        <h2 id="provider-models-heading" className={`pt-2 ${modelSettingsGroupLabel}`}>
+          <Trans>Models</Trans>
+          {searchable ? (
+            <span className="ms-2 text-[13px] font-normal text-muted-foreground">
+              {ordered.length}
+            </span>
+          ) : null}
+        </h2>
+      ) : null}
+      {searchable ? (
+        <ModelListSearch
+          onKeyDown={navigate}
+          autoFocus={compact || Boolean(source)}
+          label={t`Search ${ordered.length} models`}
+          value={query}
+          onChange={(value) => {
+            setQuery(value);
+            resetScroll();
+          }}
+        />
+      ) : null}
+      <section
+        aria-labelledby={compact ? undefined : "provider-models-heading"}
+        className={`${modelSettingsCard} ${compact ? "" : "mb-6"} ${searchable ? "mt-2" : ""}`}
+      >
+        {visible.map((choice) => {
+          const current = choice.id === selectedId;
+          const id = choice.modelId ?? choice.id;
+          return (
+            <Fragment key={choice.id}>
+              {!hideUnknownDate && choice === firstUndated ? (
+                <p className="px-1 py-2 text-xs text-muted-foreground">
+                  <Trans>Release date unknown</Trans>
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onKeyDown={navigate}
+                aria-pressed={current}
+                data-model-id={choice.fixed ? undefined : id}
+                value={choice.id}
+                className={`${modelSettingsRow} scroll-mt-20 hover:bg-accent/50 focus-visible:bg-accent ${compact ? "rounded-md px-2" : "text-[15px]"} ${current ? "font-semibold" : ""}`}
+                disabled={disabled || choice.disabled}
+                onClick={() => onSelect(choice)}
+              >
+                <span className="min-w-0 wrap-anywhere">
+                  <span data-model-label="">{choice.label}</span>
+                  {!choice.fixed && (source || (searchable && id !== choice.label)) ? (
+                    <span className="block text-[12.5px] font-normal text-muted-foreground">
+                      {[source?.(choice), id !== choice.label && id].filter(Boolean).join(" · ")}
+                    </span>
+                  ) : null}
+                </span>
+                {choice.releaseDate ? (
+                  <time
+                    dateTime={choice.releaseDate}
+                    className="ms-auto shrink-0 text-xs font-normal tabular-nums text-muted-foreground"
+                  >
+                    {choice.releaseDate}
+                  </time>
+                ) : null}
+                {savingId === choice.id ? (
+                  <Spinner className="size-4 shrink-0" />
+                ) : current ? (
+                  <Check className="size-[18px] shrink-0" aria-hidden="true" />
+                ) : compact ? (
+                  <span className="size-[18px] shrink-0" aria-hidden="true" />
+                ) : null}
+              </button>
+            </Fragment>
+          );
+        })}
+        {!visible.length ? (
+          <p className="py-4 text-[13px] text-muted-foreground">
+            <Trans>No matching models</Trans>
+          </p>
         ) : null}
-      </span>
-    </button>
+        {canExpand && !searching ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            aria-expanded={expanded}
+            onClick={() => {
+              if (expanded) resetScroll();
+              setExpanded(!expanded);
+            }}
+          >
+            {expanded ? <Trans>Show less</Trans> : <Trans>Show more</Trans>}
+          </Button>
+        ) : null}
+        {children}
+      </section>
+    </div>
+  );
+}
+
+export function ModelPicker({
+  label,
+  models,
+  value,
+  disabled,
+  onChange,
+  placeholder,
+  className,
+  ...trigger
+}: {
+  id?: string;
+  className?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
+  placeholder?: string;
+  label: string;
+  models: ModelPickerItem[];
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const selected = models.find((model) => model.id === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={<Button type="button" variant="outline" />}
+        {...trigger}
+        className={`min-w-0 max-w-full shrink gap-1 px-2 sm:gap-2 ${className ?? "sm:max-w-72"}`}
+        aria-label={label}
+        aria-description={selected?.label ?? placeholder ?? value}
+        value={value}
+        disabled={disabled}
+      >
+        <span className="truncate">{selected?.label ?? placeholder ?? value}</span>
+        <ChevronDown aria-hidden="true" className="text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        aria-label={label}
+        className="w-96 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl p-0"
+      >
+        <div
+          ref={scroll}
+          className="rk-scroll max-h-[min(26rem,var(--available-height))] overflow-y-auto overscroll-contain px-3 pb-2"
+        >
+          <ModelChoiceList
+            compact
+            choices={models}
+            selectedId={value}
+            disabled={disabled}
+            resetScroll={() => {
+              if (scroll.current) scroll.current.scrollTop = 0;
+            }}
+            onSelect={(choice) => {
+              setOpen(false);
+              if (!disabled && !choice.disabled && choice.id !== value) onChange(choice.id);
+            }}
+          />
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

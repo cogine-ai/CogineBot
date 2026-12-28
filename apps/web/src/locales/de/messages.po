@@ -5052,7 +5052,16 @@ msgstr ""
 msgid "Show list"
 msgstr ""
 
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Release date unknown"
+msgstr "Veröffentlichungsdatum unbekannt"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "Weniger anzeigen"
+
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "Mehr anzeigen"
@@ -8810,3 +8819,11 @@ msgstr "Mit OpenCode Go anmelden"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Mit OpenCode anmelden"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "Standardmodell"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "Modell auswählen"

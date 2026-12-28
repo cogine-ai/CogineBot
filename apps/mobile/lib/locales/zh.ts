@@ -1367,6 +1367,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   Share: "分享",
   "Share {name}": "分享 {name}",
   Show: "显示",
+  "Release date unknown": "发布日期未知",
   "Show more": "显示更多",
   "Show {label}": "显示 {label}",
   "Sign in": "登录",

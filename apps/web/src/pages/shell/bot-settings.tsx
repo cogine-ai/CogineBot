@@ -19,6 +19,7 @@ import {
   isReadAloudConflict,
 } from "@rakazo/contracts";
 import {
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   effectiveDefaultModelCredential,
@@ -60,6 +61,7 @@ import {
 import { thinkingLevelLabel } from "../../lib/model-catalog";
 import { currentSpaceSelectionGeneration, rpc } from "../../lib/rpc";
 import { errorCode, errorText } from "../../lib/user-error";
+import { ModelPicker } from "../model-picker";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotCredentialsSection } from "./bot-credentials";
 
@@ -985,35 +987,30 @@ function SettingsContent({
           </div>
           <div className={sectionClass}>
             <SettingRow label={t`Model`} htmlFor={`${ids}-model`}>
-              <NativeSelect
+              <ModelPicker
                 id={`${ids}-model`}
-                className={selectClass}
+                label={t`Model`}
                 {...invalid("model")}
+                models={[
+                  {
+                    id: "",
+                    label: t`Space default` + (defaultModelLabel ? ` (${defaultModelLabel})` : ""),
+                    fixed: true,
+                  },
+                  ...catalogPickerItems(connected, catalog),
+                ]}
+                placeholder={modelId || undefined}
                 disabled={!modelReady || modelRefreshing}
                 value={modelKey}
-                onChange={(event) => {
-                  const key = event.target.value;
+                onChange={(key) =>
                   saveModel(
                     "model",
                     key,
                     null,
                     connected.find((option) => option.key === key)?.connectionRevision,
-                  );
-                }}
-              >
-                <NativeSelectOption value="">
-                  {t`Space default`}
-                  {defaultModelLabel ? ` (${defaultModelLabel})` : ""}
-                </NativeSelectOption>
-                {modelKey && !connected.some((option) => option.key === modelKey) ? (
-                  <NativeSelectOption value={modelKey}>{modelId}</NativeSelectOption>
-                ) : null}
-                {connected.map((option) => (
-                  <NativeSelectOption key={option.key} value={option.key}>
-                    {option.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                  )
+                }
+              />
             </SettingRow>
             {(modelLoadFailed ||
               credentials.some((credential) => credential.botModelIds === null)) && (

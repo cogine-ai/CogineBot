@@ -34,6 +34,7 @@ export type PiCatalogEntry = {
   providerName: string;
   id: string;
   label: string;
+  releaseDate?: string;
   billing: string;
   auth: PiCatalogAuth;
   oauthLabel?: string;

@@ -48,6 +48,24 @@ export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
   }
 }
 
+export async function requireModelSetup(page: Page) {
+  await page.route("**/rpc/me", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { json: Record<string, unknown> };
+    await route.fulfill({
+      response,
+      json: {
+        json: {
+          ...body.json,
+          needsModel: true,
+          defaultProvider: "openrouter",
+          defaultModel: "openai/gpt-5.6-luna",
+        },
+      },
+    });
+  });
+}
+
 export async function signup(
   page: Page,
   email: string,

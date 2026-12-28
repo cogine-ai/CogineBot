@@ -1391,6 +1391,7 @@ export const FR_MESSAGES: Record<string, string> = {
   Share: "Partager",
   "Share {name}": "Partager {name}",
   Show: "Afficher",
+  "Release date unknown": "Date de sortie inconnue",
   "Show more": "Afficher plus",
   "Show {label}": "Afficher {label}",
   "Sign in": "Se connecter",

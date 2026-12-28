@@ -1351,6 +1351,7 @@ export const KO_MESSAGES: Record<string, string> = {
   Share: "공유",
   "Share {name}": "{name} 공유",
   Show: "표시",
+  "Release date unknown": "출시일 알 수 없음",
   "Show more": "더 보기",
   "Show {label}": "{label} 보기",
   "Sign in": "로그인",

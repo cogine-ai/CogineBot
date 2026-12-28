@@ -1,6 +1,7 @@
 import { usePreferenceSettings } from "@rakazo/chat-ui/read-aloud";
 import type {
   DefaultModelChoice,
+  ModelCatalogEntry,
   ModelDefaults,
   UpdateModelDefaultsInput,
   UpdateModelDefaultsResult,
@@ -17,7 +18,8 @@ import {
 } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import type { useSpaceSettings } from "../lib/space-settings";
-import { MenuPicker } from "./menu-picker";
+import { ModelPicker } from "./model-picker";
+
 import { NativeActionButton } from "./native-action-button";
 import { NativeSwitch } from "./native-switch";
 
@@ -30,14 +32,14 @@ function nonce() {
 
 export function ModelDefaultSettingsRows({
   target: { rpc, isCurrent },
-  label,
+  catalog,
   busy,
   begin,
   finish,
   onChange,
 }: {
   target: Pick<ReturnType<typeof useSpaceSettings>, "rpc" | "isCurrent">;
-  label: (choice: DefaultModelChoice) => string;
+  catalog: readonly ModelCatalogEntry[];
   busy: boolean;
   begin: () => number | null;
   finish: (owner: number) => void;
@@ -58,6 +60,20 @@ export function ModelDefaultSettingsRows({
   const { settings, pending, problem, load, save } = usePreferenceSettings(transport);
   const account = settings?.account.value;
   const key = defaultModelChoiceKey;
+  const entries = useMemo(
+    () =>
+      new Map(
+        catalog.map((entry) => [
+          defaultModelChoiceKey({ provider: entry.provider, modelId: entry.id }),
+          entry,
+        ]),
+      ),
+    [catalog],
+  );
+  function label(choice: DefaultModelChoice) {
+    const entry = entries.get(key(choice));
+    return `${entry?.label ?? choice.modelId} · ${entry?.providerName ?? choice.provider}`;
+  }
   const selected = account ? key(account) : "";
   const listed = settings?.choices.some((choice) => key(choice) === selected);
   const effective = settings?.effective;
@@ -113,13 +129,20 @@ export function ModelDefaultSettingsRows({
       {settings ? (
         <>
           {account || settings.choices.length ? (
-            <MenuPicker
+            <ModelPicker
               label={t("My default model")}
               value={account && !listed ? "saved" : selected}
-              choices={[
-                { key: "", label: t("No account default") },
-                ...(account && !listed ? [{ key: "saved", label: label(account) }] : []),
-                ...settings.choices.map((choice) => ({ key: key(choice), label: label(choice) })),
+              models={[
+                { id: "", label: t("No account default"), fixed: true },
+                ...(account && !listed
+                  ? [{ id: "saved", label: label(account), fixed: true }]
+                  : []),
+                ...settings.choices.map((choice) => ({
+                  ...choice,
+                  id: key(choice),
+                  label: label(choice),
+                  releaseDate: entries.get(key(choice))?.releaseDate,
+                })),
               ]}
               onChange={(next) => {
                 if (busy || pending || next === selected) return;

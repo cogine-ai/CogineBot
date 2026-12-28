@@ -1424,6 +1424,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Share: "Поделиться",
   "Share {name}": "Поделиться {name}",
   Show: "Показать",
+  "Release date unknown": "Дата выпуска неизвестна",
   "Show more": "Показать ещё",
   "Show {label}": "Показать {label}",
   "Sign in": "Войти",

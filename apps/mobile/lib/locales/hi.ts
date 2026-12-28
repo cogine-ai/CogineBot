@@ -1339,6 +1339,7 @@ export const HI_MESSAGES: Record<string, string> = {
   Share: "साझा करें",
   "Share {name}": "{name} साझा करें",
   Show: "दिखाएँ",
+  "Release date unknown": "रिलीज़ की तारीख अज्ञात है",
   "Show more": "और दिखाएँ",
   "Show {label}": "{label} दिखाएँ",
   "Sign in": "साइन इन करें",

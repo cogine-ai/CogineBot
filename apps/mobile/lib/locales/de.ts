@@ -1377,6 +1377,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Remove {name}": "{name} entfernen",
   "Removing…": "Wird entfernt…",
   "Search apps": "Apps suchen",
+  "Release date unknown": "Veröffentlichungsdatum unbekannt",
   "Show more": "Mehr anzeigen",
   "Tool sources": "Toolquellen",
   Tools: "Tools",

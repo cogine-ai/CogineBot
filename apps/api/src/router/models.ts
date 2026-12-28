@@ -27,6 +27,7 @@ import {
   listPiCatalog,
   loadStoredModelSecret,
   lockModelOAuthProvider,
+  ModelReleaseCache,
   modelConnectionErrorMessage,
   modelCredentialAuthKindsForSpace,
   modelCredentialDto,
@@ -330,6 +331,11 @@ export function createModelRoutes({
   saveSubscription,
   procedures: { authed },
 }: RouterBindings) {
+  const releases =
+    deps.env.modelLiveCatalogEnabled && inferenceProbesEnabled && deps.dataDir
+      ? new ModelReleaseCache(deps.dataDir)
+      : undefined;
+
   async function writeDefault<T>(
     context: ModelProbeContext,
     input: Pick<
@@ -527,7 +533,7 @@ export function createModelRoutes({
           : codexAvailable;
       // The scripted fixture only exists to drive the scripted runtime; a real
       // runtime cannot execute it, so it stays out of the user-facing catalog.
-      if (inferenceProbesEnabled) return catalog;
+      if (inferenceProbesEnabled) return releases ? releases.annotate(catalog) : catalog;
       const catalogWithoutInference = catalog.map(
         ({ inferenceProbe: _inference, ...entry }) => entry,
       );
@@ -922,7 +928,7 @@ export function createModelRoutes({
         choice !== null && validateExplicitImageChoice(choice, options) === undefined;
       return {
         choice,
-        options,
+        options: releases && options.length ? await releases.annotateImages(options) : options,
         ...(unresolved ? { unresolved: true } : {}),
       };
     }),

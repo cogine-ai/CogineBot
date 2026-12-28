@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BotSettingsScreen from "../app/bot-settings";
 import { MenuPicker } from "../components/menu-picker";
+import type { ModelPicker } from "../components/model-picker";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -36,6 +37,25 @@ function deferredSave() {
   return { promise, resolve, reject };
 }
 
+vi.mock("../components/model-picker", () => ({
+  ModelPicker: ({
+    label,
+    models,
+    value,
+    onChange,
+    displayValue,
+  }: ComponentProps<typeof ModelPicker>) => (
+    <MenuPicker
+      label={label}
+      value={value}
+      choices={[
+        ...(displayValue ? [{ key: value, label: displayValue }] : []),
+        ...models.map((item) => ({ key: item.id, label: item.label })),
+      ]}
+      onChange={onChange}
+    />
+  ),
+}));
 vi.mock("./bot-voices", () => ({
   voiceLabel: (voice: { language: string; name: string }) => `${voice.language} · ${voice.name}`,
   deviceVoices: mocks.deviceVoices,

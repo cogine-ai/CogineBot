@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../model-picker", () => import("../model-picker-test"));
 vi.mock("../../lib/rpc", () => ({
   currentSpaceSelectionGeneration: () => 0,
   rpc: {

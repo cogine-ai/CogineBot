@@ -16,6 +16,7 @@ const backupApi = vi.hoisted(() => ({
     parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ""}`, ""),
 }));
 
+vi.mock("./model-picker", () => import("./model-picker-test"));
 vi.mock("../lib/rpc", () => ({
   rpc: {
     me: backupApi.me,

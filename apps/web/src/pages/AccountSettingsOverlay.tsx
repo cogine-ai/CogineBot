@@ -284,6 +284,7 @@ export function GeneralSettingsPanels({
         <Button
           variant="ghost"
           className="h-[50px] w-full justify-between px-0"
+          nativeButton={false}
           render={<Link to="/integrations/setup" />}
         >
           <Trans>Server integrations</Trans>

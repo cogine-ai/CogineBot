@@ -5524,6 +5524,7 @@ describe("codex live catalog", () => {
     oauthAccountId?: string | null;
     apiKeyOnly?: boolean;
     disconnected?: boolean;
+    releases?: { dataDir: string; enabled: boolean };
   }) {
     const oauthPlaintext = oauth(
       opts.oauthAccountId === null ? undefined : (opts.oauthAccountId ?? "acct-live-test"),
@@ -5574,7 +5575,10 @@ describe("codex live catalog", () => {
     const deps = {
       prisma,
       secrets: { load },
+      dataDir: opts.releases?.dataDir,
       env: {
+        agentRuntime: opts.releases ? "pi" : undefined,
+        modelLiveCatalogEnabled: opts.releases?.enabled,
         defaultProvider: "fake",
         defaultModel: "fake-model",
         webOrigin: "http://127.0.0.1:5173",
@@ -5585,6 +5589,40 @@ describe("codex live catalog", () => {
     } as unknown as RouterDeps;
     return { handler: new RPCHandler(createRouter(deps)) };
   }
+
+  it("adds release dates only to the authorized list and honors the live catalog switch", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "model-list-"));
+    const read = vi.fn().mockResolvedValue([liveModel(luna)]);
+    const fetch = vi.fn(async () =>
+      Response.json({
+        models: Object.fromEntries(
+          [luna, sol].map((id) => [
+            `openai/${id}`,
+            { id: `openai/${id}`, release_date: "2025-01-01" },
+          ]),
+        ),
+        providers: {},
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      for (const enabled of [false, true]) {
+        const { handler } = catalogDeps({ read, releases: { dataDir, enabled } });
+        const response = await call(handler, "models/list", null);
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as {
+          json: Array<{ provider: string; id: string; releaseDate?: string }>;
+        };
+        const rows = body.json.filter((entry) => entry.provider === "openai-codex");
+        expect(rows.map((row) => row.id)).toEqual([luna]);
+        expect(rows[0]?.releaseDate).toBe(enabled ? "2025-01-01" : undefined);
+        expect(fetch).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
 
   it("unlocks Spark and bounds the codex list to the live account catalog", async () => {
     const read = vi.fn().mockResolvedValue([liveModel(spark), liveModel(luna)]);
