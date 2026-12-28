@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
 
@@ -110,6 +111,53 @@ export async function saveRunTurnCheckpoint(
     });
     if (locked.count !== 1) throw new Error("Run lease expired before checkpoint");
     const scope = scopeOf(run);
+    // Prisma 7's query parameterizer does not parameterize primitive strings passed
+    // to Json? columns, so externalEffect.upsert embeds multi-MB checkpoint blobs
+    // inline into both the query AST and compiled plan cache (~4x blob size retained
+    // per step). Use parameterized raw SQL on real transactions to bypass the query
+    // compiler and bind the checkpoint once.
+    if (typeof tx.$executeRaw === "function") {
+      const requestJson = JSON.stringify(request);
+      const resultJson = blob === undefined ? null : JSON.stringify(blob);
+      const saved = await tx.$executeRaw`
+        INSERT INTO "public"."external_effects" (
+          "id",
+          "spaceId",
+          "runId",
+          "kind",
+          "idempotencyKey",
+          "status",
+          "request",
+          "result",
+          "createdAt",
+          "updatedAt"
+        )
+        VALUES (
+          ${randomUUID()},
+          ${scope.spaceId},
+          ${scope.runId},
+          ${scope.kind},
+          ${scope.idempotencyKey},
+          ${scope.status},
+          ${requestJson}::jsonb,
+          ${resultJson}::jsonb,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+        )
+        ON CONFLICT ("idempotencyKey") DO UPDATE
+        SET
+          "request" = EXCLUDED."request",
+          "result" = EXCLUDED."result",
+          "updatedAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+        WHERE
+          "external_effects"."runId" = ${scope.runId}
+          AND "external_effects"."spaceId" = ${scope.spaceId}
+          AND "external_effects"."kind" = ${scope.kind}
+          AND "external_effects"."status" = ${scope.status}
+      `;
+      if (saved !== 1) throw new Error("Unsupported turn checkpoint");
+      return;
+    }
     await tx.externalEffect.upsert({
       where: scope,
       create: { ...scope, request, result },

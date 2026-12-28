@@ -2051,7 +2051,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
                 // Canonical lock order: threads (peerThreadBusy) -> scratchpad_items (holdingBusy).
-                if (run.status === "queued" && (await peerThreadBusy(tx))) return false;
+                if (
+                  (run.status === "queued" ||
+                    run.status === "leased" ||
+                    run.status === "running") &&
+                  (await peerThreadBusy(tx))
+                )
+                  return false;
                 if (await holdingBusy(tx, holdingId)) return false;
                 return claimAndStart(tx);
               }),
@@ -2059,7 +2065,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
         } else if (
           run.trigger === "routine" &&
-          run.status === "queued" &&
+          (run.status === "queued" || run.status === "leased" || run.status === "running") &&
           typeof deps.prisma.$transaction === "function" &&
           typeof deps.prisma.$queryRaw === "function"
         ) {
