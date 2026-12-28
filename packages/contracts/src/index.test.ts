@@ -701,4 +701,33 @@ describe("contracts", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("accepts optional confidential flag on peer message blocks", () => {
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "private constraint",
+        confidential: true,
+      }),
+    ).toMatchObject({ kind: "bot_message_sent", confidential: true });
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_received",
+        fromBotId: "b_1",
+        fromBotName: "Coordinator",
+        text: "private constraint",
+        confidential: true,
+      }),
+    ).toMatchObject({ kind: "bot_message_received", confidential: true });
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "ordinary note",
+      }),
+    ).not.toHaveProperty("confidential");
+  });
 });

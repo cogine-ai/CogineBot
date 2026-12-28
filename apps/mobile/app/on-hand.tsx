@@ -10,6 +10,7 @@ import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
+import { progressDetail } from "../lib/work-progress";
 
 function group(item: HoldingListItem) {
   if (item.status === "done") return "done";
@@ -55,7 +56,13 @@ export default function OnHand() {
             accessibilityRole="button"
             key={item.id}
             title={item.title}
-            detail={item.handoffRecipient?.name ?? item.stageNote ?? item.wakeNote ?? undefined}
+            detail={
+              item.handoffRecipient?.name ??
+              progressDetail(item) ??
+              item.stageNote ??
+              item.wakeNote ??
+              undefined
+            }
             value={item.kind === "standing" && item.status === "parked" ? t("Paused") : undefined}
             chevron="right"
             onPress={() =>

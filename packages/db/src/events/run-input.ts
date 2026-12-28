@@ -10,6 +10,7 @@ import type {
 import {
   loginCardAnswer,
   MessageBlock as MessageBlockSchema,
+  RunHistoryEvidenceSchema,
   readOutgoingDraftAnswer,
   runQuotaWaitStateSchema,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
@@ -17,10 +18,12 @@ import {
   sharedPageUpdateApprovalTitle,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
-import type { ConnectorBatchActionNames } from "@rakazo/core";
+import type { ActionApprovalRule, ConnectorBatchActionNames } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserBatchQuestions,
+  CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
   canonicalApprovalSite,
   customAskChoiceAnswer,
@@ -33,6 +36,7 @@ import {
   messageReaction,
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
+  resolveActionApprovalDetail,
   resolveAskChoice,
   resolveAskUserBatchAnswer,
   resolveAskUserCardAnswer,
@@ -259,6 +263,7 @@ async function commitAnswerRunInput(
       trigger: true,
       holdingId: true,
       peerRequestRunId: true,
+      historySourceReferences: true,
     },
   });
   if (!run) return null;
@@ -368,6 +373,13 @@ async function commitAnswerRunInput(
   } | null = null;
   let approvalSite: string | undefined;
   let approvalTools: string[] = [];
+  let grantRunWebRead:
+    | {
+        search: Array<{ threadId: string; messageId: string }>;
+        originals: Array<{ threadId: string; messageId: string }>;
+        webReadApproved: true;
+      }
+    | undefined;
 
   if (approvalAsk) {
     if (!pendingAsk.actions?.some((action) => action.id === input.answer)) return null;
@@ -487,6 +499,52 @@ async function commitAnswerRunInput(
           return null;
       }
     }
+    if (input.answer === ALLOW_RUN_WEB_READ_ACTION) {
+      if (
+        run.userId !== input.answeredByUserId ||
+        delegation ||
+        isCallClientNonce(input.clientNonce) ||
+        pendingAsk.approvalReason !== "cross_chat_history" ||
+        pendingAsk.approvalScope !== undefined ||
+        !CROSS_CHAT_RUN_WEB_READ_TOOLS.has(approvalEffect.kind) ||
+        run.origin !== "human" ||
+        (run.trigger !== "user" && run.trigger !== "follow_up") ||
+        approvalEffect.request === null ||
+        typeof approvalEffect.request !== "object" ||
+        Array.isArray(approvalEffect.request)
+      )
+        return null;
+      const evidence = RunHistoryEvidenceSchema.safeParse(run.historySourceReferences);
+      if (!evidence.success) return null;
+      const fetchSite =
+        approvalEffect.kind === "web_fetch" ? alwaysAllowedSite(approvalEffect) : undefined;
+      if (approvalEffect.kind === "web_fetch" && !fetchSite) return null;
+      const requiredRules = (
+        await tx.actionApprovalRule.findMany({
+          where: {
+            spaceId: input.spaceId,
+            createdByUserId: input.answeredByUserId,
+            effect: "require_approval",
+          },
+          select: { effect: true, matchKind: true, matchValue: true },
+        })
+      ).flatMap((rule): ActionApprovalRule[] =>
+        rule.effect === "require_approval" &&
+        (rule.matchKind === "site" ||
+          rule.matchKind === "tool" ||
+          rule.matchKind === "connector" ||
+          rule.matchKind === "category")
+          ? [{ effect: rule.effect, matchKind: rule.matchKind, matchValue: rule.matchValue }]
+          : [],
+      );
+      const resolved = resolveActionApprovalDetail({
+        toolName: approvalEffect.kind,
+        site: fetchSite,
+        rules: requiredRules,
+      });
+      if (resolved.matchingRules.some((rule) => rule.effect === "require_approval")) return null;
+      grantRunWebRead = { ...evidence.data, webReadApproved: true };
+    }
   }
 
   const quotaWait =
@@ -504,6 +562,9 @@ async function commitAnswerRunInput(
       ...(choiceAsk ? { checkpoint: null } : {}),
       ...(quotaWait && quotaWait.dispatchedFence !== null
         ? { quotaWait: { ...quotaWait, humanResume: "input" } }
+        : {}),
+      ...(grantRunWebRead
+        ? { historySourceReferences: grantRunWebRead as Prisma.InputJsonObject }
         : {}),
     },
   });
@@ -557,7 +618,10 @@ async function commitAnswerRunInput(
     !PROTECTED_APPROVAL_TOOLS.includes(approvalEffect.kind);
   let createdRules: CommittedApprovalDecision["createdRules"] = [];
   if (approvalEffect) {
-    const allowed = input.answer === "allow" || input.answer === "always";
+    const allowed =
+      input.answer === "allow" ||
+      input.answer === "always" ||
+      input.answer === ALLOW_RUN_WEB_READ_ACTION;
     const requiresPeerApprovalRecheck =
       allowed &&
       ordinaryApproval &&
@@ -865,7 +929,13 @@ async function commitAnswerRunInput(
           approvalDecision: {
             effectId: approvalEffect.id,
             decision:
-              input.answer === "always" ? "always" : input.answer === "allow" ? "allow" : "deny",
+              input.answer === "always"
+                ? "always"
+                : input.answer === ALLOW_RUN_WEB_READ_ACTION
+                  ? ALLOW_RUN_WEB_READ_ACTION
+                  : input.answer === "allow"
+                    ? "allow"
+                    : "deny",
             happenedAt: updated.createdAt,
             createdRules,
           },

@@ -300,6 +300,7 @@ export function MessagingSettingsOverlay({
       .join(" · ");
   }
 
+  const showAgentConnections = connections.length > 0 || Boolean(status?.identities.length);
   const hasSecondaryActivity = connections.length > 0 || externalConversations.length > 0;
 
   useEffect(() => {
@@ -651,7 +652,9 @@ export function MessagingSettingsOverlay({
           <span>
             <Trans>More collaboration</Trans>
             <span className="ml-2 text-[12px] font-normal text-foreground/55">
-              {t`Agent connections`} · {t`Team conversations`}
+              {showAgentConnections
+                ? `${t`Agent connections`} · ${t`Team conversations`}`
+                : t`Team conversations`}
             </span>
           </span>
           <ChevronRight
@@ -661,95 +664,99 @@ export function MessagingSettingsOverlay({
         </summary>
 
         <div className="space-y-5 pt-2">
-          <section className="min-w-0">
-            <h3 className="text-[12px] font-medium text-muted-foreground">
-              <Trans>Agent connections</Trans>
-            </h3>
-            {connections.length === 0 ? (
-              <p className="mt-1.5 text-[13px] text-muted-foreground/80">
-                <Trans>No agent connections yet.</Trans>
-              </p>
-            ) : (
-              <ul className="mt-2 divide-y divide-border/60">
-                {connections.map((connection) => (
-                  <li
-                    key={connection.id}
-                    className="flex min-h-[48px] items-center justify-between gap-3 py-2 text-[13.5px]"
-                  >
-                    <span className="min-w-0 truncate text-foreground">
-                      {connection.peerOwnerLabel}
-                      {"'s "}
-                      {connection.peerBotName}{" "}
-                      <span className="text-[12px] text-muted-foreground">{connection.status}</span>
-                    </span>
-                    <span className="flex shrink-0 gap-1.5">
-                      {connection.status === "pending" && connection.incoming ? (
-                        <>
+          {showAgentConnections ? (
+            <section className="min-w-0">
+              <h3 className="text-[12px] font-medium text-muted-foreground">
+                <Trans>Agent connections</Trans>
+              </h3>
+              {connections.length === 0 ? (
+                <p className="mt-1.5 text-[13px] text-muted-foreground/80">
+                  <Trans>No agent connections yet.</Trans>
+                </p>
+              ) : (
+                <ul className="mt-2 divide-y divide-border/60">
+                  {connections.map((connection) => (
+                    <li
+                      key={connection.id}
+                      className="flex min-h-[48px] items-center justify-between gap-3 py-2 text-[13.5px]"
+                    >
+                      <span className="min-w-0 truncate text-foreground">
+                        {connection.peerOwnerLabel}
+                        {"'s "}
+                        {connection.peerBotName}{" "}
+                        <span className="text-[12px] text-muted-foreground">
+                          {connection.status}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 gap-1.5">
+                        {connection.status === "pending" && connection.incoming ? (
+                          <>
+                            <Button
+                              size="sm"
+                              className="h-7 rounded-lg px-2.5 text-xs"
+                              disabled={!hasRequestVersion(connection)}
+                              onClick={() =>
+                                void act(
+                                  () =>
+                                    rpc.messaging.connections.respond({
+                                      connectionId: connection.id,
+                                      requestVersion: connection.requestVersion,
+                                      accept: true,
+                                    }),
+                                  "connection",
+                                )
+                              }
+                            >
+                              <Trans>Approve</Trans>
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="h-7 rounded-lg px-2.5 text-xs"
+                              disabled={!hasRequestVersion(connection)}
+                              onClick={() =>
+                                void act(
+                                  () =>
+                                    rpc.messaging.connections.respond({
+                                      connectionId: connection.id,
+                                      requestVersion: connection.requestVersion,
+                                      accept: false,
+                                    }),
+                                  "connection",
+                                )
+                              }
+                            >
+                              <Trans>Decline</Trans>
+                            </Button>
+                          </>
+                        ) : null}
+                        {connection.status === "approved" ? (
                           <Button
+                            variant="ghost"
                             size="sm"
-                            className="h-7 rounded-lg px-2.5 text-xs"
+                            className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-destructive"
                             disabled={!hasRequestVersion(connection)}
                             onClick={() =>
                               void act(
                                 () =>
-                                  rpc.messaging.connections.respond({
+                                  rpc.messaging.connections.revoke({
                                     connectionId: connection.id,
                                     requestVersion: connection.requestVersion,
-                                    accept: true,
                                   }),
                                 "connection",
                               )
                             }
                           >
-                            <Trans>Approve</Trans>
+                            <Trans>Revoke</Trans>
                           </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            className="h-7 rounded-lg px-2.5 text-xs"
-                            disabled={!hasRequestVersion(connection)}
-                            onClick={() =>
-                              void act(
-                                () =>
-                                  rpc.messaging.connections.respond({
-                                    connectionId: connection.id,
-                                    requestVersion: connection.requestVersion,
-                                    accept: false,
-                                  }),
-                                "connection",
-                              )
-                            }
-                          >
-                            <Trans>Decline</Trans>
-                          </Button>
-                        </>
-                      ) : null}
-                      {connection.status === "approved" ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-destructive"
-                          disabled={!hasRequestVersion(connection)}
-                          onClick={() =>
-                            void act(
-                              () =>
-                                rpc.messaging.connections.revoke({
-                                  connectionId: connection.id,
-                                  requestVersion: connection.requestVersion,
-                                }),
-                              "connection",
-                            )
-                          }
-                        >
-                          <Trans>Revoke</Trans>
-                        </Button>
-                      ) : null}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+                        ) : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : null}
 
           <section className="min-w-0">
             <h3 className="text-[12px] font-medium text-muted-foreground">

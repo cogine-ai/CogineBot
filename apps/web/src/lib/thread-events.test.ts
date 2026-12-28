@@ -2037,6 +2037,15 @@ describe("computer event reduction", () => {
     expect(unknown).toBe(running);
   });
 
+  it("drops a booting screen when a boot recovery event reports a failure", () => {
+    expect(
+      reduceComputerStatus(
+        computer({ state: "booting", screenAvailable: true }),
+        event({ type: "computer.status", payload: { status: "error" } }),
+      ),
+    ).toMatchObject({ state: "error", screenAvailable: false });
+  });
+
   it("grants user control without overwriting the lifecycle state", () => {
     const granted = reduceComputerStatus(
       computer({ state: "suspended", controlHolder: "bot" }),

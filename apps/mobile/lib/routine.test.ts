@@ -39,6 +39,24 @@ function trigger(spec: NativeRoutineEventSpec, id = spec.kind): NativeRoutineTri
 }
 
 describe("mobile routine drafts", () => {
+  it("edits webhook conditions without resubmitting unchanged rules or silently widening invalid ones", () => {
+    const webhookFilter = {
+      keywords: ["paid", "ready"],
+      fields: [{ path: "item.status", value: "ok" }],
+    };
+    const original = routine({ webhookEnabled: true, webhookFilter });
+    const draft = newRoutineDraft(original);
+    expect(routineChanges(draft, "UTC", original)).toEqual({});
+    draft.webhookFilter = { keywords: "paid，sent", fields: [] };
+    expect(routineChanges(draft, "UTC", original)).toEqual({
+      webhookFilter: { keywords: ["paid", "sent"], fields: [] },
+    });
+    draft.webhookFilter = { keywords: "", fields: [] };
+    expect(() => routineChanges(draft, "UTC", original)).toThrow(/webhook/i);
+    draft.webhookFilter = null;
+    expect(routineChanges(draft, "UTC", original)).toEqual({ webhookFilter: null });
+  });
+
   it("sends only edited webpage checks, including an explicit removal", () => {
     const original = routine({ crons: ["0 9 * * *"], watchUrl: "https://example.test/price" });
     const draft = newRoutineDraft(original);

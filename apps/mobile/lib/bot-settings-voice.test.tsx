@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BotSettingsScreen from "../app/bot-settings";
 import { MenuPicker } from "../components/menu-picker";
 import type { ModelPicker } from "../components/model-picker";
+import type { NativeSwitchProps } from "./native-controls";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -66,6 +67,7 @@ vi.mock("./device-voice", () => ({ loadDeviceVoiceEnabled: async () => mocks.dev
 vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("./document-export", () => ({ shareDocument: vi.fn() }));
 vi.mock("./space-settings", () => ({
   useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
 }));
@@ -107,6 +109,7 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    useWindowDimensions: () => ({ fontScale: 1 }),
     Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
@@ -127,8 +130,20 @@ vi.mock("react-native", () => {
         value,
         onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value),
       }),
-    Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
-      createElement("button", { type: "button", onClick: onPress }, children),
+    Pressable: ({
+      children,
+      onPress,
+      accessibilityRole,
+    }: {
+      children?: ReactNode;
+      onPress: () => void;
+      accessibilityRole?: string;
+    }) =>
+      createElement(
+        "button",
+        { type: "button", role: accessibilityRole, onClick: onPress },
+        children,
+      ),
   };
 });
 vi.mock("./native", () => ({
@@ -139,7 +154,7 @@ vi.mock("./native", () => ({
 }));
 vi.mock("./i18n", () => {
   const t = (text: string, values?: { name: string }) => text.replace("{name}", values?.name ?? "");
-  return { t, useI18n: () => ({ t }) };
+  return { t, getActiveUiLocale: () => "zh-CN", useI18n: () => ({ t }) };
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
@@ -167,7 +182,17 @@ vi.mock("../components/native-action-button", () => ({
     </button>
   ),
 }));
-vi.mock("../components/native-switch", () => ({ NativeSwitch: () => null }));
+vi.mock("../components/native-switch", () => ({
+  NativeSwitch: ({ accessibilityLabel, value, disabled, onValueChange }: NativeSwitchProps) => (
+    <input
+      aria-label={accessibilityLabel}
+      type="checkbox"
+      checked={value}
+      disabled={disabled}
+      onChange={(e) => onValueChange(e.target.checked)}
+    />
+  ),
+}));
 vi.mock("../components/row-accessories", () => ({ Chevron: () => null }));
 vi.mock("../components/native-symbol", () => ({
   NativeSymbol: ({ ios, android }: { ios: string; android: string }) =>
@@ -221,6 +246,7 @@ describe("bot settings device voice menu", () => {
           color: "#62A8EC",
           computerMode: "team",
         };
+      if (procedure === "bots/privateReminders") return null;
       if (procedure === "me") return {};
       return [];
     });
@@ -238,6 +264,217 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("exposes a button to reload unavailable private reminder settings", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    const read = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({
+      primary: false,
+      enabled: false,
+      revision: "loaded",
+      sources: [],
+    });
+    mocks.rpc.mockImplementation(async (proc: string, input) => {
+      if (proc === "bots/get") return { ...(await normal(proc)), spaceId: "studio" };
+      if (proc === "bots/privateReminders") return read();
+      return normal(proc, input);
+    });
+    await render();
+    const reload = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((row) =>
+      row.textContent?.includes("Reload"),
+    );
+    expect(reload).toBeDefined();
+    await act(async () => reload!.click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('input[aria-label="Primary Bot"]')).not.toBeNull();
+  });
+
+  it("saves private reminder consent independently of the mobile profile form", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (procedure: string, input) => {
+      if (procedure === "bots/get")
+        return {
+          ...(await normal(procedure)),
+          spaceId: "studio",
+          chatAccess: { kind: "creator", shared: false },
+        };
+      if (procedure === "bots/privateReminders")
+        return { primary: true, enabled: false, revision: "prior", sources: [] };
+      if (procedure === "bots/setPrivateReminders")
+        return {
+          primary: true,
+          enabled: true,
+          revision: "saved",
+          sources: [{ key: "calendar", kind: "calendar", name: "Studio", selected: false }],
+        };
+      return normal(procedure, input);
+    });
+    await render();
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    expect(checkbox("Primary Bot")?.checked).toBe(true);
+    expect(checkbox("Proactive reminders")?.checked).toBe(false);
+    expect(checkbox("Schedule changes · Studio")).toBeNull();
+    await act(async () => checkbox("Proactive reminders")!.click());
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/setPrivateReminders",
+      {
+        botId: mocks.botId,
+        revision: "prior",
+        change: { kind: "enabled", value: true, locale: "zh-CN" },
+      },
+      expect.anything(),
+    );
+    expect(checkbox("Schedule changes · Studio")?.checked).toBe(false);
+    expect(mocks.rpc.mock.calls.some(([proc]) => proc === "bots/update")).toBe(false);
+  });
+
+  describe("bot role", () => {
+    const click = async (label: string) =>
+      act(async () => {
+        const item = [...container.querySelectorAll("button")].find((b) => b.textContent === label);
+        expect(item, label).toBeDefined();
+        item!.click();
+      });
+    const roleMenu = () => container.querySelector('[data-menu="Role"]');
+    const writes = () => mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/update");
+
+    function provideBot(role: string | undefined, managed = false) {
+      const normal = mocks.rpc.getMockImplementation()!;
+      const bot = {
+        id: "bot-fixture",
+        spaceId: "studio",
+        name: "Fixture",
+        title: "",
+        description: "Support",
+        instructions: "Keep the instructions.",
+        color: "gray",
+        role,
+        computerMode: "team",
+        autoSpeak: false,
+        chatAccess: { kind: "creator", shared: managed, managed, revision: "r1" },
+      };
+      mocks.rpc.mockImplementation(async (proc: string, input) => {
+        if (proc === "bots/get") return bot;
+        if (proc === "bots/update") return { ...bot, ...input };
+        return normal(proc, input);
+      });
+      return bot;
+    }
+
+    it("checks the current role and only saves a deliberate change", async () => {
+      provideBot("coding");
+      await render();
+      expect(roleMenu()).toBeNull();
+      await click("Advanced");
+      expect(roleMenu()).not.toBeNull();
+      const choices = [...roleMenu()!.querySelectorAll("button")];
+      expect(choices.map((item) => item.textContent)).toEqual([
+        "General",
+        "Product",
+        "Coding",
+        "Review",
+        "Testing",
+      ]);
+      expect(choices.filter((item) => item.dataset.state === "on")).toEqual([choices[2]]);
+      await click("Product");
+      expect(writes()).toEqual([]);
+      await click("Save");
+      expect(writes()).toEqual([
+        ["bots/update", { botId: "bot-fixture", role: "product", requirePrivate: true }],
+      ]);
+    });
+
+    it("does not send a role after reverting to the saved value", async () => {
+      provideBot("review");
+      await render();
+      await click("Advanced");
+      await click("General");
+      await click("Review");
+      await click("Save");
+      expect(writes()).toEqual([]);
+    });
+
+    it.each([false, true])(
+      "checks the reviewed role before sharing (changed elsewhere: %s)",
+      async (stale) => {
+        const bot = provideBot("general");
+        const normal = mocks.rpc.getMockImplementation()!;
+        let changedElsewhere = false;
+        mocks.rpc.mockImplementation(async (proc: string, input) => {
+          if (proc === "bots/get" && changedElsewhere) return { ...bot, role: "review" };
+          if (proc === "bots/audience") {
+            changedElsewhere = stale;
+            return {
+              audience: "personal",
+              profile: { ...bot, role: stale ? "review" : "testing" },
+              revision: "r2",
+            };
+          }
+          return normal(proc, input);
+        });
+        await render();
+        await click("Advanced");
+        await click("Testing");
+        await click("Everyone in Space");
+        await click("Save");
+        expect(mocks.alert.mock.calls[0]?.[1]).toContain("Role · Testing");
+        expect(writes()).toEqual([]);
+        await act(async () => mocks.alert.mock.calls[0]?.[2][1].onPress());
+        const shares = mocks.rpc.mock.calls.filter(([proc]) => proc === "bots/changeAudience");
+        if (stale) {
+          expect(shares).toEqual([]);
+          expect(container.textContent).toContain("Bot settings changed. Review them again.");
+          expect(roleMenu()?.querySelector('[data-state="on"]')?.textContent).toBe("Review");
+          await click("Save");
+          expect(mocks.alert.mock.calls[1]?.[1]).toContain("Role · Review");
+          expect(writes()).toHaveLength(1);
+        } else {
+          expect(shares).toEqual([
+            [
+              "bots/changeAudience",
+              {
+                botId: bot.id,
+                spaceId: bot.spaceId,
+                revision: "r2",
+                change: { kind: "audience", audience: "everyone" },
+              },
+            ],
+          ]);
+        }
+      },
+    );
+
+    it.each([undefined, "unknown"])("preserves an unsupported role (%s)", async (role) => {
+      provideBot(role);
+      await render();
+      await click("Advanced");
+      expect(roleMenu()).toBeNull();
+      await click("Save");
+      expect(writes()).toEqual([]);
+    });
+
+    it("retains the role for retry after a failed save", async () => {
+      provideBot("testing");
+      await render();
+      await click("Advanced");
+      await click("General");
+      mocks.rpc.mockRejectedValueOnce(new Error("Save failed"));
+      await click("Save");
+      expect(roleMenu()?.querySelector('[data-state="on"]')?.textContent).toBe("General");
+      await click("Save");
+      expect(writes()).toHaveLength(2);
+      expect(writes()[1]).toEqual(writes()[0]);
+      expect(writes()[1]?.[1]).toMatchObject({ role: "general" });
+    });
+
+    it("keeps a managed role in the team definition editor", async () => {
+      provideBot("testing", true);
+      await render();
+      await click("Advanced");
+      expect(container.querySelector("[data-team-access]")).not.toBeNull();
+      expect(roleMenu()).toBeNull();
+    });
+  });
 
   it("stages team access until the creator reviews and confirms the current definition", async () => {
     const normal = mocks.rpc.getMockImplementation()!;

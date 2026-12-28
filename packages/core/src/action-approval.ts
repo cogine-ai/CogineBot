@@ -259,6 +259,11 @@ export const OUTBOUND_HTTP_TOOLS: ReadonlySet<string> = new Set([
   ...SITE_SENDING_TOOLS,
   "secret_request",
 ]);
+export const ALLOW_RUN_WEB_READ_ACTION = "allow_run_web_read";
+export const CROSS_CHAT_RUN_WEB_READ_TOOLS: ReadonlySet<string> = new Set([
+  "web_search",
+  "web_fetch",
+]);
 
 export const MAX_APPROVAL_DETAIL_LENGTH = 4_000;
 
@@ -539,7 +544,10 @@ export function isApprovalAskBlock(block: {
   return (
     actionIds.has("allow") &&
     actionIds.has("deny") &&
-    [...actionIds].every((id) => id === "allow" || id === "always" || id === "deny")
+    [...actionIds].every(
+      (id) =>
+        id === "allow" || id === "always" || id === ALLOW_RUN_WEB_READ_ACTION || id === "deny",
+    )
   );
 }
 

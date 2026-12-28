@@ -6,6 +6,7 @@ import { t3SessionScript } from "./t3-session-fixture.js";
 const fixturePrompt = "Check the run status fixture and save the export.";
 const shellCommand = "echo fixture-command-argument";
 const fixturePath = "notes/export.py";
+const screenshotPath = "screenshots/fixture-screen.png";
 
 export function runStatusFixture() {
   return { runtime: new RunStatusRuntime(), sandbox: new RunStatusSandbox() };
@@ -33,6 +34,7 @@ class RunStatusRuntime extends ScriptedAgentRuntime {
             toolCalls: [
               { name: "shell", args: { command: shellCommand } },
               { name: "write_file", args: { path: fixturePath, content: "print('fixture')\n" } },
+              { name: "browser_screenshot", args: { path: screenshotPath, attach: false } },
             ],
           },
           { assistant: "The fixture check passed and export.py was written.", complete: true },
@@ -54,7 +56,8 @@ class RunStatusSandbox extends FakeSandboxProvider {
   override async writeFile(
     ...args: Parameters<FakeSandboxProvider["writeFile"]>
   ): ReturnType<FakeSandboxProvider["writeFile"]> {
-    if (args[1].path.endsWith(fixturePath)) await abortableDelay(2_500, args[2].signal);
+    if (args[1].path.endsWith(fixturePath) || args[1].path.endsWith(screenshotPath))
+      await abortableDelay(2_500, args[2].signal);
     await super.writeFile(...args);
   }
 }

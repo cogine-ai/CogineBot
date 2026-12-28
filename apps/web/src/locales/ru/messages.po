@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Ответы"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Показать ответы"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Комментировать"
@@ -178,6 +186,10 @@ msgstr "Этот параметр нельзя безопасно отправи
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Используйте один документ OpenAPI в формате JSON или YAML."
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} отправил сообщение {to}"
 
 #: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
@@ -698,6 +710,10 @@ msgstr "Разрешить действия по электронной почт
 msgid "Allow once"
 msgstr "Разрешить один раз"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Разрешить веб-запросы в этом запуске"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Разрешить действия по покупке без запроса"
@@ -713,6 +729,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Разрешено один раз"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Веб-запросы разрешены в этом запуске"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
@@ -832,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Границы одобрения"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Подтверждать важные фоновые действия"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Подтвердите это фоновое действие."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3940,6 +3968,30 @@ msgstr ""
 msgid "Nothing remembered yet"
 msgstr "Пока ничего не запомнено"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Основной бот"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "При смене основного бота напоминания предыдущего отключатся."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Проактивные напоминания"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Напоминать о задачах в этом чате без изменений за сутки. До четырёх проверок в день."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Срочные письма"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Перенос встреч"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Уведомления"
@@ -4023,6 +4075,14 @@ msgstr "Удалить можно только пустые пространст
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Всё готово"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Открыть чат"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
@@ -5848,6 +5908,14 @@ msgid "Waiting…"
 msgstr "Ожидание…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "Показать чат"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "Скрыть чат"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "Наблюдение"
 
@@ -5911,6 +5979,30 @@ msgstr "Для чего нужен этот бот"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "What to return"
 msgstr "Что вернуть"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "Добавить условия"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "Убрать условия"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "Любое ключевое слово, через запятую"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "Путь к полю"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "Равно"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "Проверьте условия вебхука."
 
 #: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
@@ -7897,6 +7989,114 @@ msgid "Thinking"
 msgstr "Думает"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Поиск в памяти"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Сохранение в память"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Удаление из памяти"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Подготовка сценария"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Проверка сценариев"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Обновление сценариев"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Проверка использования"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Проверка задач"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Обновление задач"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Настройка подключения"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Управление секретами"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Создание изображения"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Редактирование изображения"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Построение диаграммы"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Работа со страницей"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Создание снимка экрана"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Чтение навыка"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Обновление навыков"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Координация с командой"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Управление ботами"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Обновление настроек"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Создание пространства"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Отправка сообщения"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Запрос данных"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Завершение звонка"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Управление облачной задачей"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Открытие приложения"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Использует инструмент"
 
@@ -8819,6 +9019,16 @@ msgstr "Войти через OpenCode Go"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Войти через OpenCode"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "Конфиденциально"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Настроить доступ к сайтам"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Default model"

@@ -12,6 +12,7 @@ export interface PeerMessage {
   peerBotName: string;
   text: string;
   createdAt: string;
+  confidential?: boolean;
   replyToMessageId?: string;
   replyDeliveryStatus?: SentBlock["deliveryStatus"];
 }
@@ -88,6 +89,7 @@ export function peerMessagesFrom(
               peerBotName: block.toBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(block.confidential ? { confidential: true } : {}),
               ...(block.deliveryStatus && {
                 replyDeliveryStatus: peerSentDeliveryStatus(block),
               }),
@@ -100,6 +102,7 @@ export function peerMessagesFrom(
               peerBotName: block.fromBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(block.confidential ? { confidential: true } : {}),
               ...(message.replyToMessageId && { replyToMessageId: message.replyToMessageId }),
             },
       );

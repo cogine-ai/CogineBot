@@ -316,6 +316,7 @@ beforeEach(() => {
         return currentComputer;
       }
       if (path === "me") return bootstrap().me;
+      if (path === "bots.privateReminders") return null;
       if (path === "memory.providerConfig" || path === "voice.status") return null;
       if (path === "holdings.timeline") return { events: [], sessions: [], waitingRunId: null };
       if (path === "holdings.unattachedSessions") return [];
@@ -1678,6 +1679,113 @@ it("keeps a newer committed screen when an older panel screen refresh is superse
   );
 });
 
+it("keeps one direct chat and one computer mounted when toggling the split view", async () => {
+  await render();
+  const chat = container.querySelector("main")!;
+  await openPanelAndStartComputer();
+  currentComputer = status("chief", "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
+  expect(chat.hasAttribute("inert")).toBe(true);
+  await click(button("Show chat", chrome));
+  expect(container.querySelector("main[data-beside-computer]")).toBe(chat);
+  expect(chat.hasAttribute("inert")).toBe(false);
+  await act(async () => {
+    chat.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(chrome.isConnected).toBe(true);
+  await click(button("Hide chat", chrome));
+  expect(chat.hasAttribute("inert")).toBe(true);
+  await click(button("Show chat", chrome));
+  await click(chat.querySelector<HTMLElement>('[data-testid="bot-settings-trigger"]')!);
+  expect(chrome.isConnected).toBe(false);
+  expect(chat.hasAttribute("inert")).toBe(false);
+  expect(container.querySelector('[data-testid="side-panel"]')?.getAttribute("data-panel")).toBe(
+    "settings",
+  );
+  expect(bootCalls).toEqual(["chief"]);
+  expect(boundary.call.mock.calls.filter(([path]) => path === "computer.takeover")).toHaveLength(0);
+});
+
+it.each([true, false])(
+  "restores the reader's following state when the computer uncovers chat (following=%s)",
+  async (following) => {
+    await render();
+    const transcript = container.querySelector<HTMLElement>('[data-testid="transcript"]')!;
+    if (!following)
+      await act(async () => {
+        transcript.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -10 }));
+      });
+    await openPanelAndStartComputer();
+    currentComputer = status("chief", "running");
+    await act(async () => firstBoot.resolve(currentComputer));
+    const scroll = vi.fn();
+    transcript.scrollTo = scroll;
+    await click(button("Show chat"));
+    expect(scroll.mock.calls.length > 0).toBe(following);
+    await click(button("Hide chat"));
+    scroll.mockClear();
+    await click(button("Close computer"));
+    expect(scroll.mock.calls.length > 0).toBe(following);
+  },
+);
+
+it("reveals the current bot settings when choosing a model for an image beside the computer", async () => {
+  await render();
+  await openPanelAndStartComputer();
+  currentComputer = status("chief", "running");
+  await act(async () => firstBoot.resolve(currentComputer));
+  await click(button("Show chat"));
+  const file = container.querySelector<HTMLInputElement>('main input[type="file"]')!;
+  Object.defineProperty(file, "files", {
+    value: [new File(["fixture"], "sample.png", { type: "image/png" })],
+  });
+  const create = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  try {
+    URL.createObjectURL = () => "blob:image-fixture";
+    URL.revokeObjectURL = () => {};
+    await act(async () => {
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button("Choose model"));
+    expect(document.querySelector('[data-testid="computer-viewport"]')).toBeNull();
+    expect(container.querySelector('[data-testid="side-panel"]')?.getAttribute("data-panel")).toBe(
+      "settings",
+    );
+  } finally {
+    URL.createObjectURL = create;
+    URL.revokeObjectURL = revoke;
+  }
+});
+
+it("does not offer a split screen in a narrow window", async () => {
+  const width = window.innerWidth;
+  try {
+    window.innerWidth = 768;
+    await render();
+    await openPanelAndStartComputer();
+    currentComputer = status("chief", "running");
+    await act(async () => firstBoot.resolve(currentComputer));
+    expect(button("Close computer")).toBeTruthy();
+    expect(document.querySelector('[aria-label="Show chat"]')).toBeNull();
+    await act(async () => {
+      window.innerWidth = 1280;
+      window.dispatchEvent(new Event("resize"));
+    });
+    await click(button("Show chat"));
+    expect(document.querySelector("main[data-beside-computer]")).not.toBeNull();
+    await act(async () => {
+      window.innerWidth = 768;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(document.querySelector("main[data-beside-computer]")).toBeNull();
+    expect(button("Close computer")).toBeTruthy();
+  } finally {
+    window.innerWidth = width;
+  }
+});
+
 it("keeps the successful Chief Open boot when the full computer opens again before it finishes", async () => {
   await render();
   await openPanelAndStartComputer();
@@ -2903,7 +3011,7 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
                 kind,
                 fromBotId: "chief",
                 toBotId: "worker",
-                text: "Existing handoff text",
+                text: "**Existing handoff text**",
                 deliveryStatus,
               }
             : {
@@ -2967,6 +3075,16 @@ for (const kind of ["bot_message_sent", "handoff", "child_bot"] as const) {
           { botId: "chief", before: undefined, includePeerRuns: true },
           expect.anything(),
         );
+      } else if (kind === "handoff") {
+        expect(row!.textContent).not.toContain("Existing handoff text");
+        const toggle = row!.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!;
+        expect(toggle).toBeTruthy();
+        await click(toggle);
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        expect(row!.querySelector("strong")?.textContent).toBe("Existing handoff text");
+        await click(toggle);
+        expect(row!.textContent).not.toContain("Existing handoff text");
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
       } else if (kind === "child_bot") {
         await click(row!.querySelector("button")!);
         expect(

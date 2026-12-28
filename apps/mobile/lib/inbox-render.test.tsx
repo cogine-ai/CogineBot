@@ -29,6 +29,7 @@ it("opens a nondeletable Space's settings without selecting it and fences stale 
   const push = vi.fn();
   const select = vi.fn();
   const remove = vi.fn();
+  const setSpaceRename = vi.fn();
   let current = true;
   const dependencies = {
     React,
@@ -42,6 +43,7 @@ it("opens a nondeletable Space's settings without selecting it and fences stale 
     router: { push },
     chooseInboxSpace: select,
     confirmDeleteSpace: remove,
+    setSpaceRename,
     t: (text: string) => text,
     botSections: [],
     collapsedRosterParents: new Set(),
@@ -76,9 +78,21 @@ it("opens a nondeletable Space's settings without selecting it and fences stale 
     pathname: "/space-settings",
     params: { spaceId: "space-b", name: "Team B" },
   });
+  row.props.onAction("rename");
+  expect(setSpaceRename).not.toHaveBeenCalled();
+  const owned = { id: "space-b", name: "Team B", canRename: true };
+  const ownedRow = renderItem({ item: { type: "heading", space: owned, title: owned.name } });
+  expect(ownedRow.props.actions.map((action: { id: string }) => action.id)).toEqual([
+    "settings",
+    "rename",
+  ]);
+  ownedRow.props.onAction("rename");
+  expect(setSpaceRename).toHaveBeenCalledWith({ owner: {}, id: "space-b", name: "Team B" });
   expect(select).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
   current = false;
+  ownedRow.props.onAction("rename");
+  expect(setSpaceRename).toHaveBeenCalledTimes(1);
   row.props.onAction("settings");
   expect(push).toHaveBeenCalledTimes(1);
 });

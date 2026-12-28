@@ -6,12 +6,12 @@ import { useCallback, useMemo, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeDisclosure } from "../components/native-disclosure";
-import { sessionStatus } from "../components/session-rows";
 import { confirmAction, WorkScreen } from "../components/work-screen";
 import { useI18n } from "../lib/i18n";
 import { native, useMobileTokens } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource } from "../lib/use-work-resource";
+import { sessionStatus } from "../lib/work-progress";
 
 function Entry({
   entry,

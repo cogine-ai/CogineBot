@@ -13,7 +13,9 @@ const state = vi.hoisted(() => ({
   push: vi.fn(),
   back: vi.fn(),
   alert: vi.fn(),
+  pdfView: vi.fn(),
   write: vi.fn(),
+  copy: vi.fn(),
   share: vi.fn(),
   scrollTo: vi.fn(),
   dateLocaleForUi: vi.fn(() => "en-US"),
@@ -27,6 +29,7 @@ const state = vi.hoisted(() => ({
     selectionSeq: 0,
   },
   listeners: new Set<() => void>(),
+  platform: { OS: "ios" },
   ios26: true,
   focused: true,
   options: {} as {
@@ -56,6 +59,8 @@ vi.mock("./mobile-scope", () => ({
     return () => state.listeners.delete(fn);
   },
 }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: state.copy }));
+vi.mock("expo-file-system", () => ({ FileMode: { ReadOnly: "r" } }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: state.push, back: state.back }),
   useLocalSearchParams: () => state.params,
@@ -92,11 +97,12 @@ vi.mock("react-native", () => {
   );
   return {
     View,
+    Modal: View,
     ScrollView,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
     ActivityIndicator: () => <progress />,
     Image: () => null,
-    Platform: { OS: "ios" },
+    Platform: state.platform,
     AppState: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (styles: unknown) => styles },
     Alert: { alert: state.alert },
@@ -148,7 +154,7 @@ vi.mock("react-native", () => {
       refreshControl,
     }: {
       data: unknown[];
-      renderItem: (value: { item: never }) => ReactNode;
+      renderItem: (value: { item: never; index: number }) => ReactNode;
       ListHeaderComponent?: ReactNode;
       ListEmptyComponent?: ReactNode;
       ListFooterComponent?: ReactNode;
@@ -159,7 +165,9 @@ vi.mock("react-native", () => {
         {refreshControl}
         {ListHeaderComponent}
         {data.length
-          ? data.map((item, i) => <div key={i}>{renderItem({ item: item as never })}</div>)
+          ? data.map((item, i) => (
+              <div key={i}>{renderItem({ item: item as never, index: i })}</div>
+            ))
           : ListEmptyComponent}
         {ListFooterComponent}
         <button type="button" onClick={onEndReached}>
@@ -173,6 +181,7 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("./native", () => ({
   native: {},
   useResolvedAppearance: () => "light",
+  useMobileTokens: () => ({}),
   useThemedStyles: (factory: () => unknown) => factory(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
@@ -204,8 +213,21 @@ vi.mock("../components/menu-picker", () => ({
       </button>
     )),
 }));
+vi.mock("../components/glass-surface", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("react-native-webview", () => ({
+  WebView: ({ source, onError, ...props }: { source: { uri: string }; onError: () => void }) => {
+    state.pdfView({ source, ...props });
+    return (
+      <button type="button" onClick={onError}>
+        {source.uri}
+      </button>
+    );
+  },
+}));
 vi.mock("../components/sandboxed-html-preview", () => ({ SandboxedHtmlPreview: () => null }));
 
 const artifact = {
@@ -267,6 +289,8 @@ beforeEach(() => {
     selectionSeq: 0,
   };
   state.ios26 = true;
+  state.platform.OS = "ios";
+  state.pdfView.mockReset();
   state.focused = true;
   state.options = {};
   state.rpc.mockReset().mockImplementation(async (p: string) => {
@@ -278,6 +302,7 @@ beforeEach(() => {
     if (p === "artifacts/remove") return {};
     throw new Error(p);
   });
+  state.copy.mockReset().mockResolvedValue(true);
   state.write
     .mockReset()
     .mockReturnValue({ text: async () => "Visible notes", uri: "file:///synthetic-notes.md" });
@@ -515,6 +540,29 @@ it("opens the profile Bot filter, reveals its chip and carries readonly through 
   });
 });
 
+it.each([
+  ["orders.csv", "text/csv", ","],
+  ["orders.tsv", "text/tab-separated-values", "\t"],
+])("opens %s and copies a full cell from the preview", async (name, mimeType, delimiter) => {
+  state.params = { artifactId: artifact.id, readOnly: "1" };
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((p: string) =>
+    p === "artifacts/getById" ? { ...artifact, name, mimeType } : normal(p),
+  );
+  const value = `First line\n${"x".repeat(130)}${delimiter}last`;
+  const bytes = new TextEncoder().encode(`ID${delimiter}Notes\n001${delimiter}"${value}"`);
+  state.write.mockReturnValue({ open: () => ({ readBytes: () => bytes, close: vi.fn() }) });
+  await render(true);
+  expect(button("A2, 001")).toBeTruthy();
+  await act(async () => button("First line").click());
+  expect(container.textContent).toContain(value);
+  await act(async () => button("Copy").click());
+  expect(state.copy).toHaveBeenCalledExactlyOnceWith(value);
+  expect(button("Copied")).toBeTruthy();
+  await act(async () => button("Close").click());
+  expect(container.textContent).not.toContain(value);
+});
+
 it.each([true, false])(
   "readonly preview retains content and sharing but hides Delete (iOS26=%s)",
   async (ios26) => {
@@ -553,6 +601,75 @@ it.each([true, false])(
     expect(state.back).not.toHaveBeenCalled();
   },
 );
+
+function mockPdf(bytes = "%PDF-1.7\nexample\n%%EOF", uri = "file:///cache/file-1.pdf") {
+  const handle = {
+    size: bytes.length,
+    offset: 0,
+    close: vi.fn(),
+    readBytes(count: number) {
+      const result = bytes.slice(this.offset, this.offset + count);
+      this.offset += result.length;
+      return new TextEncoder().encode(result);
+    },
+  };
+  const file = { uri, open: vi.fn(() => handle) };
+  state.params = { artifactId: "file-1", readOnly: "1" };
+  state.write.mockReturnValue(file);
+  state.rpc
+    .mockResolvedValueOnce([{ id: "file-1", version: 1, createdAt: artifact.createdAt }])
+    .mockResolvedValueOnce({ ...artifact, mimeType: "application/pdf", name: "Notes.pdf" });
+  return { handle, file };
+}
+
+it("previews only the downloaded PDF on iOS and preserves sharing on renderer errors", async () => {
+  const { handle, file } = mockPdf();
+  await render(true);
+  expect(state.pdfView).toHaveBeenCalled();
+  const props = state.pdfView.mock.lastCall?.[0];
+  expect(props.source).toEqual({ uri: file.uri });
+  expect(props.allowingReadAccessToURL).toBe(file.uri);
+  expect(props.javaScriptEnabled).toBe(false);
+  expect(props.incognito).toBe(true);
+  expect(props.sharedCookiesEnabled).toBe(false);
+  expect(props.onShouldStartLoadWithRequest({ url: file.uri })).toBe(true);
+  for (const url of [
+    "https://example.test/",
+    "file:///cache/other.pdf",
+    "mailto:example",
+    "about:blank",
+  ]) {
+    expect(props.onShouldStartLoadWithRequest({ url })).toBe(false);
+  }
+  expect(handle.close).toHaveBeenCalledTimes(1);
+  await act(async () => button(file.uri).click());
+  expect(container.textContent).toContain("Could not load this file.");
+  const items = state.options.unstable_headerRightItems?.();
+  expect(items?.map((item) => item.label)).toEqual(["Share"]);
+  await act(async () => items?.[0]?.onPress());
+  expect(state.share).toHaveBeenCalled();
+});
+
+it.each([
+  ["wrong type", "<html>sample</html>", "file:///cache/file-1.pdf"],
+  ["incomplete", "%PDF-1.7\npartial", "file:///cache/file-1.pdf"],
+  ["remote", "%PDF-1.7\n%%EOF", "https://example.test/file.pdf"],
+])("keeps %s content out of the local PDF viewer", async (_reason, bytes, uri) => {
+  mockPdf(bytes, uri);
+  await render(true);
+  expect(state.pdfView).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Could not load this file.");
+  expect(state.options.unstable_headerRightItems?.().map((item) => item.label)).toEqual(["Share"]);
+});
+
+it("retains the existing Android share action without embedding a PDF viewer", async () => {
+  state.platform.OS = "android";
+  mockPdf();
+  await render(true);
+  expect(state.pdfView).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("No preview for this file type.");
+  expect(state.options.unstable_headerRightItems?.().map((item) => item.label)).toEqual(["Share"]);
+});
 
 it("does not write old preview bytes after a pending same-ID Space selection invalidates the owner", async () => {
   state.params = { artifactId: "file-1" };

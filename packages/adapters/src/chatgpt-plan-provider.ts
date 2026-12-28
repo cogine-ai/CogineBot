@@ -338,10 +338,16 @@ function completedResponse(response: Response): Response {
           controller.close();
           return;
         }
+        const parts: string[] = [];
+        let buffered = 0;
         while (true) {
           const separator = /\r?\n\r?\n/.exec(pending);
           if (separator) {
-            const frame = pending.slice(0, separator.index);
+            let frame = pending.slice(0, separator.index);
+            if (buffered) {
+              parts.push(frame);
+              frame = parts.join("");
+            }
             pending = pending.slice(separator.index + separator[0].length);
             const data = frame
               .split(/\r?\n/)
@@ -380,10 +386,17 @@ function completedResponse(response: Response): Response {
             controller.enqueue(encoder.encode(`${frame}\n\n`));
             return;
           }
+          // Batch tiny reads and avoid rescanning the entire frame. Keep the last
+          // three characters in case a CRLF-CRLF separator straddles the next read.
+          if (pending.length >= 1024) {
+            parts.push(pending.slice(0, -3));
+            buffered += pending.length - 3;
+            pending = pending.slice(-3);
+          }
           const next = await reader.read();
           if (next.done) throw new Error("ChatGPT plan stream ended before response.completed");
           pending += decoder.decode(next.value, { stream: true });
-          if (pending.length > MAX_SSE_FRAME_BYTES)
+          if (buffered + pending.length > MAX_SSE_FRAME_BYTES)
             throw new Error("ChatGPT plan stream event is too large");
         }
       } catch (error) {

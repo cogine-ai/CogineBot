@@ -36,6 +36,7 @@ import {
   ComposioConnector,
   canRunDynamicMessagingSurface,
   connectorBatchApprovalFromEffect,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createComputerActiveLimitRecovery,
@@ -63,6 +64,7 @@ import {
   ExpoPushProvider,
   editOutgoingDraft,
   endSessionPushToken,
+  enqueueDuePrivateReminders,
   GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
@@ -742,6 +744,7 @@ async function buildApp(
     native.slackEventHooks,
   );
   const jobHandlers = createBackgroundJobHandlers({
+    reminderProvider: native,
     nativeEvents,
     executor,
     prisma,
@@ -772,10 +775,12 @@ async function buildApp(
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
         reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
+        reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
         reconcileSignalPools: async () => {
           await reconcilePendingSignals({ prisma, jobs });
         },
         reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+        reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,
         reconcileNativeEvents: () => nativeEvents.reconcile(),

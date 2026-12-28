@@ -36,6 +36,7 @@ import {
   createDockerStreamDemuxer,
   currentComputerScreens,
   DOCKER_BROWSER_ALIASES,
+  DOCKER_TERMINAL_ALIASES,
   demuxDockerStream,
   ensureScreenCommand,
   hasComputerIdentity,
@@ -467,6 +468,25 @@ describe("sandbox supervisor input containment", () => {
     expect(containerActionStep({ kind: "launch", application: "xterm" }, ":3")).toEqual({
       argv: ["env", "DISPLAY=:3", "xterm"],
     });
+    for (const application of DOCKER_TERMINAL_ALIASES) {
+      expect(containerActionStep({ kind: "launch", application }, ":3")).toEqual({
+        argv: ["env", "DISPLAY=:3", "xterm"],
+      });
+      expect(
+        containerActionStep({ kind: "focus", application: ` ${application.toUpperCase()} ` }, ":3"),
+      ).toEqual({
+        argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
+      });
+    }
+    expect(
+      containerActionStep(
+        { kind: "focus", application: "org.gnome.Terminal" },
+        ":3",
+        browserProfilePathForScreen("writer"),
+      ),
+    ).toEqual({
+      argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
+    });
     expect(containerActionStep({ kind: "open", path: "https://example.com" }, ":3")).toEqual({
       argv: ["env", "DISPLAY=:3", "xdg-open", "https://example.com"],
     });
@@ -515,7 +535,10 @@ describe("sandbox supervisor input containment", () => {
       });
     }
     expect(containerActionStep({ kind: "launch", application: "XTerm" }, ":3")).toEqual({
-      argv: ["env", "DISPLAY=:3", "XTerm"],
+      argv: ["env", "DISPLAY=:3", "xterm"],
+    });
+    expect(containerActionStep({ kind: "launch", application: "CustomApp" }, ":3")).toEqual({
+      argv: ["env", "DISPLAY=:3", "CustomApp"],
     });
   });
 

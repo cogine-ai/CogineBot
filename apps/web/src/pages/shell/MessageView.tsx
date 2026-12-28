@@ -46,7 +46,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Check, Copy, MoreHorizontal, Reply, Share, Smile } from "lucide-react";
+import { Check, ChevronRight, Copy, MoreHorizontal, Reply, Share, Smile } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
@@ -338,6 +338,42 @@ function renderMessageBlocks(
   });
 }
 
+export function isStandaloneHandoff(blocks: readonly MessageBlock[]) {
+  return blocks.length === 1 && blocks[0]?.kind === "handoff";
+}
+
+function HandoffSummary({ label, status, text }: { label: string; status?: string; text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="flex min-w-0 max-w-full flex-col items-center">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <span className="min-w-0 py-1 text-balance wrap-anywhere" dir="auto">
+          {label}
+        </span>
+        {status && <span className="shrink-0">· {status}</span>}
+        <ChevronRight
+          size={14}
+          aria-hidden
+          className={cn("shrink-0", expanded ? "rotate-90" : "rtl:rotate-180")}
+        />
+      </button>
+      {expanded && (
+        <div
+          dir="auto"
+          className="mt-1 min-w-0 max-w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed"
+        >
+          <ChatMarkdown>{text}</ChatMarkdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const MessageView = memo(function MessageView({
   artifactDescriptions,
   artifactTarget,
@@ -366,6 +402,7 @@ export const MessageView = memo(function MessageView({
   mentionTargets,
   replyParent,
   onJumpToMessage,
+  onOpenReplyChain,
   onRefresh,
   onImageEditSent,
   onBotChanged,
@@ -373,6 +410,7 @@ export const MessageView = memo(function MessageView({
   modelConnected,
   onConnectModel,
   onReviewMcp,
+  onManageWebsiteAccess,
   onAddRoutine,
   voiceReady,
   speaking,
@@ -414,6 +452,7 @@ export const MessageView = memo(function MessageView({
   mentionTargets: readonly ComposerMention[];
   replyParent?: ThreadMessage;
   onJumpToMessage?: (messageId: string) => void;
+  onOpenReplyChain?: (messageId: string) => void;
   onRefresh: () => Promise<void>;
   onImageEditSent?: (seq: number) => void;
   onBotChanged: () => Promise<void>;
@@ -421,6 +460,7 @@ export const MessageView = memo(function MessageView({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
+  onManageWebsiteAccess?: () => void;
   onAddRoutine: AddRoutine;
   voiceReady: boolean;
   speaking: boolean;
@@ -445,8 +485,11 @@ export const MessageView = memo(function MessageView({
   const singleChat = Boolean(singleBot);
   const ownMessage = isOwnThreadMessage(message);
   const coloredUserBubble = singleChat && hasBotThreadAccent && ownMessage;
+  const handoffOnly = isStandaloneHandoff(message.blocks);
   const alignedBot =
-    message.role === "bot" && (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
+    !handoffOnly &&
+    message.role === "bot" &&
+    (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
   const cardClass = singleChat ? singleBotCardClass : undefined;
   const botTextClass =
     "min-w-0 max-w-full text-[15px] leading-[1.65] text-foreground has-[.rk-table-card]:w-full";
@@ -527,6 +570,7 @@ export const MessageView = memo(function MessageView({
             t`Bot`)
       }
       onJump={readOnly ? undefined : onJumpToMessage}
+      onOpenReplyChain={readOnly ? undefined : onOpenReplyChain}
       className={alignedBot ? "" : undefined}
     />
   );
@@ -606,6 +650,8 @@ export const MessageView = memo(function MessageView({
         key={index}
         ariaLabel={sent ? t`Messaged ${peer}` : t`Message from ${peer}`}
         status={status}
+        confidential={block.confidential}
+        confidentialLabel={t({ message: "Private", context: "peer confidential" })}
         selected={selectedPeerReceiptId === receiptId}
         color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
         identity={peerBotId}
@@ -726,6 +772,7 @@ export const MessageView = memo(function MessageView({
           "flex flex-col gap-2.5",
           singleChat && ownMessage && "items-end",
           alignedBot && "items-start",
+          handoffOnly && "mx-auto items-center",
         )}
       >
         {message.teammate && (
@@ -762,16 +809,12 @@ export const MessageView = memo(function MessageView({
             const from = memberName?.(block.fromBotId) ?? t`bot`;
             const to = memberName?.(block.toBotId) ?? t`bot`;
             return (
-              <div
+              <HandoffSummary
                 key={i}
-                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
-              >
-                <span>
-                  ↪ {to} ← {from}
-                </span>
-                <span>{block.text}</span>
-                {deliveryStatus ? <span>{deliveryStatus}</span> : null}
-              </div>
+                label={t`${from} messaged ${to}`}
+                status={deliveryStatus}
+                text={block.text}
+              />
             );
           }
           if (block.kind === "bot_message_sent" || block.kind === "bot_message_received") {
@@ -1118,6 +1161,7 @@ Tell me what you’re building and I’ll set them up.`
                 block={block}
                 canAnswer={canAnswer}
                 onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
+                onManageWebsiteAccess={onManageWebsiteAccess}
               />
             );
           }

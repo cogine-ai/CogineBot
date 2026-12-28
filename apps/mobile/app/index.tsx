@@ -1,7 +1,14 @@
 import { MenuView } from "@expo/ui/community/menu";
 import type { RemovedBotSection, RunActivityRow, SpaceBot, SpaceGroup } from "@rakazo/contracts";
 import type { LoadFailureKind } from "@rakazo/core";
-import { ACTIVE_RUN_STATUSES, loadFailureKind, USAGE_COMMAND } from "@rakazo/core";
+import {
+  ACTIVE_RUN_STATUSES,
+  activityFiltersActive,
+  emptyActivityFilters,
+  filterActivityRuns,
+  loadFailureKind,
+  USAGE_COMMAND,
+} from "@rakazo/core";
 import { botColors } from "@rakazo/ui-tokens";
 import { Redirect, useFocusEffect, useNavigation, useRouter } from "expo-router";
 import type { ReactNode } from "react";
@@ -27,14 +34,15 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ActivityFilters } from "../components/activity-filters";
 import { BotAvatar } from "../components/bot-avatar";
 import { GroupAvatar } from "../components/group-avatar";
 import { HomeErrorState } from "../components/home-error-state";
 import { InboxContextMenu } from "../components/inbox-context-menu";
+import { InboxNamePrompt } from "../components/inbox-name-prompt";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { Chevron } from "../components/row-accessories";
-import { SectionNamePrompt } from "../components/section-name-prompt";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkingIndicator } from "../components/WorkingIndicator";
 import { adoptDeviceTimezone } from "../lib/account-timezone";
@@ -67,12 +75,19 @@ import { replaceWithSignIn } from "../lib/auth-routing";
 import { mobileBotAvatarPresentation } from "../lib/bot-avatar";
 import { t, useI18n } from "../lib/i18n";
 import { botTag, formatThreadTime, userInitials } from "../lib/inbox";
-import type { InboxOrganizationChange, InboxOrganizationState } from "../lib/inbox-organization";
+import type {
+  BotMoves,
+  InboxOrganizationChange,
+  InboxOrganizationState,
+} from "../lib/inbox-organization";
 import {
   chatOrganizationActions,
   reconcileInboxOrganization,
+  reorderedBotIds,
   reorderedSectionIds,
+  sectionNameValidationError,
   sectionOrganizationActions,
+  spaceNameValidationError,
 } from "../lib/inbox-organization";
 import { retainInboxValue } from "../lib/inbox-retention";
 import type { InboxSpace, InboxSpaceItem } from "../lib/inbox-spaces";
@@ -118,6 +133,7 @@ import { readPendingCount } from "../lib/workbench";
 const FALLBACK_COLOR = botColors[3];
 
 type InboxItem = InboxSpaceItem;
+type SpaceRename = { owner: MobileScope; id: string; name: string };
 type SectionPrompt = {
   scope: string;
   spaceId: string;
@@ -159,6 +175,7 @@ function Home() {
   const [ready, setReady] = useState(false);
   const [hasSession, setHasSession] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [spaceRename, setSpaceRename] = useState<SpaceRename | null>(null);
   const [sectionPrompt, setSectionPrompt] = useState<SectionPrompt | null>(null);
   const [deletedSection, setDeletedSection] = useState<{
     scope: string;
@@ -188,10 +205,11 @@ function Home() {
   // A repeat selection or a failed switch can invalidate reads without changing the Space ID.
   const workbenchScope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
   const [activityMode, setActivityMode] = useState(false);
-  const [activity, setActivity] = useState<{ active: RunActivityRow[]; recent: RunActivityRow[] }>({
-    active: [],
-    recent: [],
-  });
+  const [activity, setActivity] = useState<{
+    scope: string;
+    active: RunActivityRow[];
+    recent: RunActivityRow[];
+  } | null>(null);
   const activityRequestId = useRef(0);
   const inboxRequestId = useRef(0);
   const mounted = useRef(true);
@@ -243,6 +261,7 @@ function Home() {
   const [collapsedSidebarSections, setCollapsedSidebarSections] = useState(() => new Set<string>());
   useEffect(() => {
     setSectionPrompt(null);
+    setSpaceRename(null);
     setDeletedSection(null);
     setOrganizationNotice(null);
   }, [organizationScope]);
@@ -518,14 +537,15 @@ function Home() {
     if (spaceActionRef.current.busy || spaceActionRef.current.recoveryId) return;
     if (!hasSession || !activityMode) {
       activityRequestId.current += 1;
-      setActivity({ active: [], recent: [] });
+      setActivity(null);
       return;
     }
     const requestId = ++activityRequestId.current;
+    const scope = mobileScopeKey();
     try {
       const next = await fetchSpaceActivity();
       if (requestId !== activityRequestId.current) return;
-      setActivity(next);
+      if (scope === mobileScopeKey()) setActivity({ ...next, scope });
     } catch {
       // Keep the last good snapshot on transient RPC failures; only drop stale responses.
       if (requestId !== activityRequestId.current) return;
@@ -551,7 +571,7 @@ function Home() {
         activityRequestId.current += 1;
         if (timer !== undefined) clearTimeout(timer);
       };
-    }, [activityMode, hasSession, loadActivity]),
+    }, [activityMode, hasSession, loadActivity, workbenchScope]),
   );
 
   const listData = useMemo((): InboxItem[] => {
@@ -596,7 +616,7 @@ function Home() {
       setSpaceBusy(true);
       inboxRequestId.current += 1;
       activityRequestId.current += 1;
-      setActivity({ active: [], recent: [] });
+      setActivity(null);
       try {
         const refresh = async () => {
           spaceActionRef.current.recoveryId = null;
@@ -637,7 +657,7 @@ function Home() {
       try {
         const recoveryId = await removeInboxSpace(space.id, async () => {
           spaceActionRef.current.busy = false;
-          setActivity({ active: [], recent: [] });
+          setActivity(null);
           await refreshBots();
           await loadActivity();
         });
@@ -813,6 +833,9 @@ function Home() {
         ...verified.rawInbox,
         current: {
           ...verified.rawInbox.current,
+          ...(change.type === "spaceName" && change.spaceId === verified.rawInbox.current.id
+            ? { name: change.name }
+            : {}),
           bots: next.bots,
           groups: next.groups,
           botSections: next.botSections,
@@ -851,6 +874,7 @@ function Home() {
       spaceId: string,
       request: () => Promise<T>,
       confirmed: (result: T) => void | Promise<void>,
+      failure = t("Could not update chat"),
     ) => {
       const owner = captureMobileScope();
       const current = () =>
@@ -868,7 +892,7 @@ function Home() {
         spaceActionRef.current.recoveryId ||
         !current()
       )
-        throw new Error(t("Could not update chat"));
+        throw new Error(failure);
       organizationBusyRef.current = true;
       inboxRequestId.current += 1;
       setOrganizationBusy(true);
@@ -968,9 +992,84 @@ function Home() {
       kind: "bot" | "group",
       chat: MobileBot | SpaceBot | MobileGroup | SpaceGroup,
       action: string,
+      moves?: BotMoves,
     ) => {
       if (!organizationScope || !me) return;
       const spaceId = chat.spaceId ?? me.spaceId;
+      if (action === "up" || action === "down" || action === "duplicate") {
+        if (
+          spaceId !== me.spaceId ||
+          ("chatAccess" in chat && chat.chatAccess?.kind === "member") ||
+          organizationBusyRef.current ||
+          !navigation.isFocused()
+        )
+          return;
+        const owner = captureMobileScope();
+        const current = () =>
+          mounted.current && isMobileScopeCurrent(owner) && navigation.isFocused();
+        if (action !== "duplicate") {
+          const targetId = moves?.[action];
+          if (kind !== "bot" || !targetId) return;
+          void saveOrganization(
+            organizationScope,
+            spaceId,
+            async () => {
+              const requestContext = await spaceRequestContext(owner, current, spaceId);
+              const state = inboxState.current;
+              const botIds = reorderedBotIds(state, chat.id, action, targetId);
+              if (
+                !current() ||
+                state.spaceId !== spaceId ||
+                requestContext.headers["x-rakazo-space-id"] !== spaceId ||
+                !botIds
+              )
+                throw new Error(t("Could not update chat"));
+              const result = await rpc<{ ok: true }>(
+                "bots/reorder",
+                { botIds },
+                { requestContext },
+              );
+              if (!result?.ok) throw new Error(t("Could not update chat"));
+              return botIds;
+            },
+            (botIds) => applyOrganization({ type: "botOrder", spaceId, botIds }),
+          ).catch((cause) => {
+            if (!current()) return;
+            reportOrganizationError(cause);
+            void loadBots();
+          });
+          return;
+        }
+        void saveOrganization(
+          organizationScope,
+          spaceId,
+          async () => {
+            const requestContext = await spaceRequestContext(owner, current, spaceId);
+            if (!current() || requestContext.headers["x-rakazo-space-id"] !== spaceId)
+              throw new Error(t("Could not update chat"));
+            return rpc<MobileBot | MobileGroup>(
+              `${kind}s/duplicate`,
+              { [`${kind}Id`]: chat.id },
+              { requestContext },
+            );
+          },
+          (copy) => {
+            if (!current()) return;
+            if (!copy?.id || copy.id === chat.id || copy.spaceId !== spaceId || !copy.name)
+              throw new Error(t("Could not update chat"));
+            if (kind === "bot")
+              router.push({ pathname: "/thread", params: { botId: copy.id, name: copy.name } });
+            else
+              router.push({
+                pathname: "/group-thread",
+                params: { groupId: copy.id, name: copy.name },
+              });
+          },
+        ).catch((cause) => {
+          if (current()) reportOrganizationError(cause);
+        });
+        return;
+      }
       if (action === "create-section") {
         setSectionPrompt({
           kind: "create",
@@ -1091,9 +1190,12 @@ function Home() {
     },
     [
       applyOrganization,
+      loadBots,
       me,
+      navigation,
       organizationScope,
       reportOrganizationError,
+      router,
       saveOrganization,
       showNotificationPermission,
       t,
@@ -1142,6 +1244,33 @@ function Home() {
     ],
   );
 
+  const renameInboxSpace = useCallback(
+    async (target: SpaceRename, name: string) => {
+      if (!me || !organizationScope || !isMobileScopeCurrent(target.owner)) return;
+      if (name === target.name.trim()) return;
+      const previous = verifiedInbox.current?.rawInbox.spaces.find(
+        (space) => space.id === target.id,
+      );
+      if (previous?.canRename !== true || previous.name !== target.name)
+        throw new Error(t("Settings changed. Review them before trying again."));
+
+      // Keep the selected space as the session guard even when editing another heading.
+      const failure = t("Could not rename space");
+      await saveOrganization(
+        organizationScope,
+        me.spaceId,
+        () => rpc<Pick<MobileSpace, "id" | "name">>("spaces/rename", { spaceId: target.id, name }),
+        (saved) => {
+          if (saved?.id !== target.id || typeof saved.name !== "string" || !saved.name.trim())
+            throw new Error(failure);
+          applyOrganization({ type: "spaceName", spaceId: saved.id, name: saved.name });
+        },
+        failure,
+      );
+    },
+    [applyOrganization, me, organizationScope, saveOrganization, t],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: InboxItem }) => {
       const owner = captureMobileScope();
@@ -1151,6 +1280,9 @@ function Home() {
             enabled={!spaceBusy && !spaceRecoveryId && !organizationBusy}
             actions={[
               { id: "settings", title: t("Settings"), image: "gearshape" },
+              ...(item.space.canRename === true
+                ? [{ id: "rename", title: t("Rename space"), image: "pencil" as const }]
+                : []),
               ...(canDeleteInboxSpace(item.space)
                 ? [
                     {
@@ -1179,6 +1311,8 @@ function Home() {
                   pathname: "/space-settings",
                   params: { spaceId: item.space.id, name: item.title },
                 });
+              else if (action === "rename" && item.space.canRename === true)
+                setSpaceRename({ owner, id: item.space.id, name: item.space.name });
               else if (action === "delete" && canDeleteInboxSpace(item.space))
                 confirmDeleteSpace(item.space);
             }}
@@ -1238,8 +1372,8 @@ function Home() {
             (item.bot.spaceId ?? me?.spaceId) === me?.spaceId &&
             !organizationBusy
           }
-          actions={chatOrganizationActions(item.bot, botSections)}
-          onAction={(action) => handleChatAction("bot", item.bot, action)}
+          actions={chatOrganizationActions(item.bot, botSections, item.moves)}
+          onAction={(action) => handleChatAction("bot", item.bot, action, item.moves)}
         >
           <BotRow
             bot={item.bot}
@@ -1451,8 +1585,10 @@ function Home() {
             selectedSpaceId() === me.spaceId ? (
               <WorkbenchEntry key={workbenchScope} refreshing={refreshing} disabled={spaceBusy} />
             ) : null}
-            {activityMode && (activity.active.length > 0 || activity.recent.length > 0) ? (
-              <ActivitySection activity={activity} bots={bots} />
+            {activityMode &&
+            activity?.scope === workbenchScope &&
+            (activity.active.length > 0 || activity.recent.length > 0) ? (
+              <ActivitySection key={`activity:${activity.scope}`} activity={activity} bots={bots} />
             ) : null}
           </>
         }
@@ -1501,8 +1637,21 @@ function Home() {
           />
         </View>
       ) : null}
+      {spaceRename ? (
+        <InboxNamePrompt
+          key={spaceRename.id}
+          title={t("Rename space")}
+          initialName={spaceRename.name}
+          validate={spaceNameValidationError}
+          saveError={t("Could not rename space")}
+          onClose={() => setSpaceRename((current) => (current === spaceRename ? null : current))}
+          onSave={(name) => renameInboxSpace(spaceRename, name)}
+        />
+      ) : null}
       {sectionPrompt ? (
-        <SectionNamePrompt
+        <InboxNamePrompt
+          validate={sectionNameValidationError}
+          saveError={t("Could not save section")}
           key={sectionPrompt.kind === "rename" ? sectionPrompt.section.id : sectionPrompt.targetId}
           title={sectionPrompt.kind === "rename" ? t("Rename section") : t("Create section")}
           initialName={sectionPrompt.kind === "rename" ? sectionPrompt.section.name : undefined}
@@ -1595,6 +1744,16 @@ function ActivitySection({
   const styles = useThemedStyles(createHomeStyles);
   const { t } = useI18n();
   const router = useRouter();
+  const [filters, setFilters] = useState(emptyActivityFilters);
+  const active = useMemo(
+    () => filterActivityRuns(activity.active, filters),
+    [activity.active, filters],
+  );
+  const recent = useMemo(
+    () => filterActivityRuns(activity.recent, filters),
+    [activity.recent, filters],
+  );
+  const count = active.length + recent.length;
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
   const openRun = (run: RunActivityRow) => {
     if (run.groupId) {
@@ -1609,10 +1768,16 @@ function ActivitySection({
 
   return (
     <View style={styles.activitySection}>
-      {activity.active.length > 0 ? (
+      <ActivityFilters filters={filters} onChange={setFilters} count={count} />
+      {count === 0 && activityFiltersActive(filters) ? (
+        <Text accessibilityLiveRegion="polite" style={styles.empty}>
+          {t("No results")}
+        </Text>
+      ) : null}
+      {active.length > 0 ? (
         <>
           <Text style={styles.sectionHeading}>{t("Now")}</Text>
-          {activity.active.map((run) => (
+          {active.map((run) => (
             <ActivityRow
               key={run.runId}
               run={run}
@@ -1622,12 +1787,12 @@ function ActivitySection({
           ))}
         </>
       ) : null}
-      {activity.recent.length > 0 ? (
+      {recent.length > 0 ? (
         <>
-          <Text style={[styles.sectionHeading, activity.active.length > 0 && styles.activityGap]}>
+          <Text style={[styles.sectionHeading, active.length > 0 && styles.activityGap]}>
             {t("Recent")}
           </Text>
-          {activity.recent.map((run) => (
+          {recent.map((run) => (
             <ActivityRow
               key={run.runId}
               run={run}

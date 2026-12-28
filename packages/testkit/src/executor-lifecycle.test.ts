@@ -4180,16 +4180,15 @@ describeIntegration("run executor lifecycle", () => {
         const queued = await handles.prisma.run.findMany({
           where: { botId: seeded.bot.id, status: "queued" },
         });
-        expect({ queued: queued.length, wokenRuns: new Set(held.published).size }).toEqual({
-          queued: fresh ? 1 : 0,
-          wokenRuns: fresh ? 1 : 0,
-        });
-        const wakesBeforeFresh = new Set(held.published);
+        // Recovery may republish the seeded continuation between setup and the worker claim.
+        // Check the exact follow-up IDs, independently of that delivery or its order.
+        const followUpWakes = () =>
+          new Set(held.published.filter((id) => id !== continuationRunId));
+        const wakesBeforeFresh = followUpWakes();
+        expect(queued).toHaveLength(fresh ? 1 : 0);
+        expect(wakesBeforeFresh).toEqual(new Set(queued.map((run) => run.id)));
         if (fresh) {
-          expect(queued[0]).toMatchObject({
-            id: held.published[0],
-            sourceMessageId: freshMessage!.messageId,
-          });
+          expect(queued[0]!.sourceMessageId).toBe(freshMessage!.messageId);
           const pending = await handles.prisma.steeringMessage.findMany({
             where: { botId: seeded.bot.id, claimedAt: null },
           });
@@ -4224,8 +4223,8 @@ describeIntegration("run executor lifecycle", () => {
             where: { botId: seeded.bot.id, trigger: { not: "created" } },
           }),
         ).toBe(fresh ? 3 : 2);
-        // Queue recovery can republish the same held job while it waits to be claimed.
-        expect(new Set(held.published)).toEqual(wakesBeforeFresh);
+        expect(followUpWakes()).toEqual(wakesBeforeFresh);
+        expect(await handles.prisma.attempt.count({ where: { runId: continuationRunId } })).toBe(1);
         if (fresh)
           expect(await handles.prisma.attempt.count({ where: { runId: queued[0]!.id } })).toBe(1);
       } finally {

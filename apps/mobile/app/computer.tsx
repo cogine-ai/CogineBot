@@ -26,8 +26,10 @@ import { ComputerMaintenanceActions } from "../components/computer-maintenance-a
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { ComputerSavedFiles } from "../components/computer-saved-files";
 import { ComputerStorageRow } from "../components/computer-storage";
+import { ComputerTerminal } from "../components/computer-terminal";
 import { GlassIconButton } from "../components/glass-icon-button";
 import { NativeActionButton } from "../components/native-action-button";
+import { SettingsRow } from "../components/settings-group";
 import {
   ProtectedTeachingInput,
   RecordingLabel,
@@ -102,6 +104,7 @@ export default function Computer() {
   const booting = bootingCount > 0;
   const switching = switchingCount > 0;
   const [computerOpen, setComputerOpen] = useState(false);
+  const [filesTarget, setFilesTarget] = useState<string | null>(null);
   const autoBooted = useRef<string | null>(null);
   const screenWebViewRef = useRef<WebView>(null);
   const keyboardGate = useRef({
@@ -159,7 +162,24 @@ export default function Computer() {
     !teaching.busy &&
     (!teachable || teaching.checked || !!teaching.error);
   const recordingReady = recording && hasControl && !teaching.busy && !teaching.error;
+  const [terminalTarget, setTerminalTarget] = useState<string | null>(null);
+  const terminalAvailable = Boolean(
+    botId &&
+      computer?.botId === botId &&
+      computer.state === "running" &&
+      computer.terminalAvailable &&
+      viewVisible &&
+      computerOpen &&
+      directControl &&
+      !booting &&
+      !switching,
+  );
+  const terminalOpen = terminalAvailable && terminalTarget === targetKey;
+  useLayoutEffect(() => {
+    if (!terminalAvailable) setTerminalTarget(null);
+  }, [terminalAvailable]);
   const screenVisible =
+    !terminalOpen &&
     viewVisible &&
     computerOpen &&
     computer?.state === "running" &&
@@ -173,7 +193,7 @@ export default function Computer() {
   heldScreenUrl.current = loadedScreenUrl;
   // The gate follows the page the WebView actually loaded. A capability refresh that
   // does not reload that page must not open a session the bridge will never acknowledge.
-  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${directControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
+  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${terminalOpen}:${directControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
   if (keyboardGate.current.key !== keyboardSurfaceKey) {
     keyboardGate.current = {
       key: keyboardSurfaceKey,
@@ -184,7 +204,7 @@ export default function Computer() {
   const keyboardSession = String(keyboardGate.current.session);
 
   useEffect(() => {
-    if (!viewVisible || !computerOpen || !directControl || !loadedScreenUrl) return;
+    if (terminalOpen || !viewVisible || !computerOpen || !directControl || !loadedScreenUrl) return;
     const gate = keyboardGate.current;
     if (gate.bridge.isReady()) return;
     const webView = screenWebViewRef.current;
@@ -197,6 +217,7 @@ export default function Computer() {
     loadedScreenUrl,
     embeddedScreenUrl,
     keyboardSession,
+    terminalOpen,
   ]);
 
   function injectKeyboardCommands(commands: ComputerKeyboardCommand[]) {
@@ -308,6 +329,7 @@ export default function Computer() {
     setScreenError(null);
     setError(null);
     setReadyTarget(null);
+    setFilesTarget(null);
     setBootingCount(0);
     setSwitchingCount(0);
     setComputerOpen(false);
@@ -520,6 +542,23 @@ export default function Computer() {
   }, [powerUnavailable, capPaused]);
   const saveProgress = computer?.workspaceSaveProgress;
   const saveFailure = computer?.state === "running" ? computer.workspaceSaveFailure : undefined;
+  const liveFiles = computer?.state === "running" && computer.botId === botId;
+  const filesKey = `${targetKey}:${computer?.kind}:${computer?.mode}:${liveFiles ? "live" : "saved"}`;
+  const filesOpen = filesTarget === filesKey;
+  const offerUpload =
+    liveFiles &&
+    !saveFailure &&
+    viewVisible &&
+    !switching &&
+    !booting &&
+    !computerOpen &&
+    !teaching.busy &&
+    !recording &&
+    !composing;
+  const takeFileControl = () =>
+    void bootComputer({ takeControl: true, overlay: false, onlyIfRunning: true }).catch(
+      () => undefined,
+    );
   const saveFailureText = saveFailure
     ? {
         disk_space: t("Not enough disk space to save the workspace."),
@@ -647,7 +686,10 @@ export default function Computer() {
             takeoverRequested={computer?.takeoverRequested ?? false}
             onRelease={releaseComputer}
           />
-        ) : viewVisible && !powerUnavailable && !teaching.busy ? (
+        ) : viewVisible &&
+          !powerUnavailable &&
+          !teaching.busy &&
+          !(filesOpen && liveFiles && !saveFailure) ? (
           <NativeActionButton
             label={t("Take control")}
             prominence="secondary"
@@ -699,14 +741,21 @@ export default function Computer() {
         </View>
       ) : null}
       {botId &&
-      (saveFailure ||
+      focused &&
+      !recording &&
+      !composing &&
+      (liveFiles ||
         computer?.state === "suspended" ||
         savedStoppedComputer ||
         computerStateRequiresRecovery(computer?.state)) ? (
         <ComputerSavedFiles
-          key={`${targetKey}:${saveFailure ? "live" : "saved"}`}
+          key={filesKey}
           botId={botId}
-          live={Boolean(saveFailure)}
+          open={filesOpen}
+          onOpenChange={(open) => setFilesTarget(open ? filesKey : null)}
+          live={liveFiles}
+          canUpload={offerUpload && directControl}
+          onTakeControl={offerUpload ? takeFileControl : undefined}
         />
       ) : null}
       {!composing ? (
@@ -714,6 +763,17 @@ export default function Computer() {
           value={computer?.mode}
           disabled={!viewVisible || switching || powerUnavailable || !!recording || teaching.busy}
           onChange={(mode) => void setComputerMode(mode)}
+        />
+      ) : null}
+      {!composing && !recording && botId && viewVisible ? (
+        <SettingsRow
+          accessibilityRole="button"
+          title={t("Computer activity")}
+          chevron="right"
+          onPress={() => {
+            if (refreshController.isActive())
+              router.push({ pathname: "/computer-activity", params: { botId } });
+          }}
         />
       ) : null}
       {!composing && botId && viewVisible ? <ComputerStorageRow botId={botId} /> : null}
@@ -809,10 +869,19 @@ export default function Computer() {
                         fontWeight: "500",
                       }}
                     >
-                      {label}
+                      {terminalOpen ? t("Terminal") : label}
                     </Text>
                   )}
-                  {directControl ? (
+                  {terminalAvailable ? (
+                    <GlassIconButton
+                      accessibilityLabel={terminalOpen ? t("Show desktop") : t("Terminal")}
+                      ios={terminalOpen ? "desktopcomputer" : "terminal"}
+                      android={terminalOpen ? "desktop-outline" : "terminal-outline"}
+                      size={36}
+                      iconSize={18}
+                      onPress={() => setTerminalTarget(terminalOpen ? null : targetKey)}
+                    />
+                  ) : directControl ? (
                     <View
                       style={{
                         borderRadius: 999,
@@ -828,6 +897,19 @@ export default function Computer() {
                   ) : null}
                 </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  {liveFiles && !recording && viewVisible ? (
+                    <GlassIconButton
+                      accessibilityLabel={t("View files")}
+                      ios="folder"
+                      android="folder-outline"
+                      size={36}
+                      iconSize={18}
+                      onPress={() => {
+                        setComputerOpen(false);
+                        setFilesTarget(filesKey);
+                      }}
+                    />
+                  ) : null}
                   {recording ? (
                     <>
                       {recordingReady ? (
@@ -882,7 +964,9 @@ export default function Computer() {
                 />
               ) : null}
               <View style={{ flex: 1, backgroundColor: tokens.card }}>
-                {viewVisible && loadedScreenUrl ? (
+                {terminalOpen && botId ? (
+                  <ComputerTerminal key={targetKey} botId={botId} />
+                ) : viewVisible && loadedScreenUrl ? (
                   <ScreenWebView
                     key={screenRecovery.generation}
                     url={loadedScreenUrl}
@@ -939,7 +1023,7 @@ export default function Computer() {
                     }}
                   />
                 )
-              ) : directControl ? (
+              ) : directControl && !terminalOpen ? (
                 <ComputerKeyboardBar
                   onCommand={(command) => {
                     if (

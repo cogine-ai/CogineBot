@@ -19,6 +19,7 @@ loadRootEnv();
 import {
   CodexCatalogCache,
   canRunDynamicMessagingSurface,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createCloudT3Verifier,
@@ -46,6 +47,7 @@ import {
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
+  enqueueDuePrivateReminders,
   GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
@@ -391,6 +393,7 @@ async function main() {
   const holdingBeforeTimerWake = createHoldingTimerPrecheck();
   const reconcileHoldingPullRequests = createHoldingPullRequestSignalReconciler({ prisma, jobs });
   const jobHandlers = createBackgroundJobHandlers({
+    reminderProvider: native,
     nativeEvents,
     executor,
     prisma,
@@ -456,7 +459,9 @@ async function main() {
       await reconcilePendingSignals({ prisma, jobs });
     },
     reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
+    reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),

@@ -5,6 +5,7 @@ describe("artifactCacheFileName", () => {
   it("uses the server id instead of an untrusted display name", () => {
     expect(artifactCacheFileName("../artifact/one", "application/pdf")).toBe("___artifact_one.pdf");
     expect(artifactCacheFileName("markdown-one", "text/markdown")).toBe("markdown-one.md");
+    expect(artifactCacheFileName("table", "text/tab-separated-values")).toBe("table.tsv");
   });
 });
 

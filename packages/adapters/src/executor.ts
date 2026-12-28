@@ -104,7 +104,9 @@ import {
   botMessageContext,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
+  CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
+  confidentialPeerSenders,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
   connectorToolRequiresApproval,
@@ -293,7 +295,9 @@ import { attachedImageArtifactIds, resolveUpdateBotAvatar } from "./bot-avatar.j
 import { handoffToBotWithFiles, messageBotWithFiles } from "./bot-file-handoff.js";
 import {
   absorbedPeerInboxPrompt,
+  findConfidentialBotRunIds,
   loadPeerInbox,
+  loadPeerSourceContexts,
   loadWhileYouWaitedSummary,
   markBotOutcomeReturned,
   peerInboxPrompt,
@@ -335,7 +339,7 @@ import {
   browserSnapshotFromTool,
   redactBrowserResult,
 } from "./browser-tools.js";
-import { USE_TOOL } from "./builtin-tool-bridge.js";
+import { canDeferConnectorTool, USE_TOOL } from "./builtin-tool-bridge.js";
 import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import {
   agentConnectionTools,
@@ -494,7 +498,7 @@ import {
   loginGenerationEffectArgs,
   readLoginEffectRequest,
 } from "./generated-login-request.js";
-import { loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
+import { groupHandoffNonce, loadBotGroupDirectory, loadGroupContext } from "./group-handoff.js";
 import type { CompactedHistoryMessage } from "./history-compaction.js";
 import {
   COMPACTION_BATCH_SIZE,
@@ -723,6 +727,7 @@ import {
   claimTurnEffectOccurrence,
   createRunTurnCheckpointState,
   isLegacyCatalogToolName,
+  persistCompletedStep,
   persistRunTurnCheckpoint,
 } from "./run-turn-state.js";
 import {
@@ -758,7 +763,7 @@ import {
   verifyScriptedFileReceipt,
 } from "./scripted-file.js";
 import { inferScript } from "./scripted-runtime.js";
-import type { ScriptedOutputState, StoredScriptedState } from "./scripted-state.js";
+import type { RunOutputState, StoredScriptedState } from "./scripted-state.js";
 import {
   ScriptedStateError,
   ScriptedStateInvalidError,
@@ -820,6 +825,7 @@ import {
 import { taskCatalogFromTool } from "./task-catalog.js";
 import {
   loadTaskOwnerMessages,
+  missingOwnerMessageIds,
   ownerWaitingTaskLines,
   runHasTaskContext,
   taskOwnerMessageContext,
@@ -983,6 +989,10 @@ const HISTORY_INSPECTION_TOOLS = new Set([
   "ticket_get",
 ]);
 
+function isBlankOptionalString(value: unknown): boolean {
+  return value == null || (typeof value === "string" && value.trim() === "");
+}
+
 /** Added to the turn prompt when the user spoke this message on a live voice call. */
 const VOICE_CALL_BASE_INSTRUCTION =
   "You are on a live voice call. Reply in one to three short spoken sentences. No markdown, lists, links, or option cards; do not use ask_user unless you truly cannot proceed. Answer directly from what you already know when you can; use tools or subagents only when the answer requires them.";
@@ -996,9 +1006,19 @@ export function voiceCallInstruction(disabled?: ReadonlySet<string>): string {
 }
 
 /** Avoid an expensive remote workspace export when a turn never touched the computer. */
-export function createRunWorkspaceCheckpoint(checkpoint: () => Promise<unknown>) {
+export function createRunWorkspaceCheckpoint(checkpoint: (target?: string) => Promise<unknown>) {
   let dirty = false;
+  let restoredTarget: string | undefined;
   return {
+    get dirty() {
+      return dirty;
+    },
+    get restoredTarget() {
+      return restoredTarget;
+    },
+    resume(target: string) {
+      restoredTarget = target;
+    },
     markDirty() {
       dirty = true;
     },
@@ -1006,13 +1026,16 @@ export function createRunWorkspaceCheckpoint(checkpoint: () => Promise<unknown>)
       if (files.length > 0) dirty = true;
     },
     async flush() {
-      if (!dirty) return false;
+      if (!dirty && !restoredTarget) return false;
+      const target = dirty ? undefined : restoredTarget;
       dirty = false;
+      restoredTarget = undefined;
       try {
-        await checkpoint();
+        await checkpoint(target);
         return true;
       } catch (error) {
-        dirty = true;
+        if (target) restoredTarget = target;
+        else dirty = true;
         throw error;
       }
     },
@@ -1881,7 +1904,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const fence = nextFence(run.leaseFence);
       const now = new Date();
       const admissionStopped = () => deps.stoppingSignal?.aborted || deps.shutdownSignal?.aborted;
-      const claimAndStart = async (db: Pick<PrismaClient, "run">): Promise<boolean> => {
+      const claimAndStart = async (db: Pick<PrismaClient, "run" | "attempt">): Promise<boolean> => {
         if (admissionStopped()) return false;
         const leased = await db.run.updateMany({
           where: {
@@ -1934,6 +1957,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           },
         });
         if (leased.count !== 1) return false;
+        // A process that died before cleanup cannot close its own attempt.
+        if (run.status === "running" || run.status === "leased") {
+          await db.attempt.updateMany({
+            where: { runId, fence: { lt: fence }, status: "running" },
+            data: { status: "interrupted", finishedAt: now },
+          });
+        }
 
         const current = await db.run.findUniqueOrThrow({
           where: { id: runId },
@@ -2750,6 +2780,42 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const sourceMessagePeerContexts = Array.isArray(sourceMessage?.blocks)
+          ? (sourceMessage.blocks as MessageBlock[]).filter(
+              (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
+                block.kind === "bot_message_received",
+            )
+          : [];
+        let confidentialPeerActive =
+          confidentialPeerSenders([
+            ...peerInbox.map(({ context }) => context),
+            ...sourceMessagePeerContexts,
+          ]).size > 0;
+        const hasConfidentialPeerContext = async () => {
+          if (confidentialPeerActive) return true;
+          const refreshed =
+            isDirectPeerRun(run) || run.receivedOutsideMessage
+              ? run
+              : await deps.prisma.run.findUnique({
+                  where: { id: run.id },
+                  select: {
+                    id: true,
+                    peerRequestRunId: true,
+                    threadId: true,
+                    sourceMessageId: true,
+                    trigger: true,
+                    origin: true,
+                    receivedOutsideMessage: true,
+                  },
+                });
+          const latestRun = refreshed?.id && refreshed?.threadId ? refreshed : run;
+          const latestContexts = await loadPeerSourceContexts(deps.prisma, latestRun);
+          if (confidentialPeerSenders(latestContexts).size > 0) {
+            confidentialPeerActive = true;
+            return true;
+          }
+          return false;
+        };
         const peerWaitSet =
           run.origin === "peer_return"
             ? await loadPeerWaitSet(
@@ -2811,14 +2877,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? taskOwnerMessageContext(taskOwnerMessages)
           : undefined;
         const taskOwnerMessageIds = taskOwnerMessages.map(({ id }) => id);
-        if (taskOwnerMessageIds.some((id) => !run.ownerMessageIds?.includes(id))) {
+        const newOwnerMessageIds = missingOwnerMessageIds(taskOwnerMessageIds, run.ownerMessageIds);
+        if (newOwnerMessageIds.length) {
           await deps.prisma.run.updateMany({
             where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
-            data: {
-              ownerMessageIds: {
-                push: taskOwnerMessageIds.filter((id) => !run.ownerMessageIds?.includes(id)),
-              },
-            },
+            data: { ownerMessageIds: { push: newOwnerMessageIds } },
           });
         }
         const acceptedPageMessageIds = new Set(
@@ -3356,25 +3419,64 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ),
         );
         const useUnifiedCatalog = Boolean(canCheckUnifiedCatalog && !hasLegacyCatalogCheckpoint);
-        const discoveredPromise = deps.connector
-          ? useUnifiedCatalog
-            ? deps.connector.discoverCatalogTools!(context)
-            : deps.connector.discoverTools(context)
-          : Promise.resolve([]);
+        const deferConnectors = Boolean(
+          useUnifiedCatalog &&
+            deps.runtime.describe().capabilities.deferredConnectorDiscovery &&
+            (run.trigger === "routine" || run.trigger === "webhook") &&
+            !dedicatedT3 &&
+            // Native apps expose account-bound actions directly. Keep their wire names and
+            // the registry's collision handling intact, including in mixed catalogs.
+            !connectedPlugins.some((connection) => connection.connectorId === "native"),
+        );
+        // Checkpoint validation and approval replay need the current routes before the model runs.
+        const lazyDiscovery =
+          deferConnectors &&
+          !resumedFromHumanWait &&
+          preloadedTurnCheckpointResult?.ok &&
+          preloadedTurnCheckpointResult.blob === undefined &&
+          preloadedApprovedEffects?.length === 0;
+        const discover = () =>
+          deps.connector
+            ? useUnifiedCatalog
+              ? deps.connector.discoverCatalogTools!(context)
+              : deps.connector.discoverTools(context)
+            : Promise.resolve([]);
+        const discoveredPromise = lazyDiscovery ? Promise.resolve<ConnectorTool[]>([]) : discover();
         // Keep its rejection observed if a later setup step fails before Promise.all.
         void discoveredPromise.catch(() => undefined);
+        const confidentialHistoryRunIds = await findConfidentialBotRunIds(
+          deps.prisma,
+          thread.id,
+          messages,
+          runId,
+        );
         const pageHistoryIds = new Set<string>();
         const threadContext = threadContextForRun(
           run.trigger,
           {
             messages: [...messages].reverse().map<CompactedHistoryMessage>((message) => {
-              const blocks = Array.isArray(message.blocks)
-                ? (message.blocks as MessageBlock[]).map((block) =>
-                    block.kind === "bot_message_received" || block.kind === "bot_message_sent"
-                      ? { ...block, text: redactSecrets(block.text, runSecrets) }
-                      : block,
-                  )
-                : message.blocks;
+              const omitConfidentialBotReply =
+                message.role === "bot" &&
+                Boolean(message.runId) &&
+                confidentialHistoryRunIds.has(message.runId!);
+              const blocks = omitConfidentialBotReply
+                ? ([
+                    {
+                      kind: "text",
+                      text: "[confidential peer turn reply omitted from later history]",
+                    },
+                  ] as MessageBlock[])
+                : Array.isArray(message.blocks)
+                  ? (message.blocks as MessageBlock[]).map((block) => {
+                      if (
+                        block.kind === "bot_message_received" ||
+                        block.kind === "bot_message_sent"
+                      ) {
+                        return { ...block, text: redactSecrets(block.text, runSecrets) };
+                      }
+                      return block;
+                    })
+                  : message.blocks;
               const { content, includesPage } = messageToAgentHistory({ ...message, blocks });
               const role =
                 message.role === "user"
@@ -3498,7 +3600,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 return loadAgentMemoryDocuments(deps.memory, bot.id, context).finally(() => stop());
               })(),
           // A turn about one item opens with that item's record instead of the list.
-          messagingChannelRun || scopedTask || taskHoldingId
+          // Group runs never inject private 1-on-1 Holdings.
+          messagingChannelRun || thread.groupId || scopedTask || taskHoldingId
             ? Promise.resolve("")
             : userTimezonePromise.then((timeZone) =>
                 loadAgentScratchpadContext(deps, {
@@ -3939,9 +4042,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           },
         );
-        const workspaceCheckpoint = createRunWorkspaceCheckpoint(async () => {
-          if (!runComputer.ready) return;
-          await checkpointRunComputerWorkspace(deps, storedComputer, runComputer.ready, {
+        const workspaceTarget = (computer: ComputerRef) =>
+          JSON.stringify([
+            storedComputer.id,
+            computer.kind,
+            computer.providerRef,
+            computer.providerAuthority,
+          ]);
+        const workspaceCheckpoint = createRunWorkspaceCheckpoint(async (pendingWorkspace) => {
+          let computer = runComputer.ready;
+          // The replacement may finish with text alone. Save only the original live guest
+          // under the new fence, without starting a computer just to export it.
+          if (!computer && pendingWorkspace) {
+            await ensureRunComputerExecutionLease();
+            const live = await deps.prisma.computer.findUnique({
+              where: { id: storedComputer.id },
+            });
+            if (live?.state !== "running" || !live.providerRef) return;
+            computer = toComputerRef(live);
+          }
+          if (!computer || (pendingWorkspace && workspaceTarget(computer) !== pendingWorkspace))
+            return;
+          await checkpointRunComputerWorkspace(deps, storedComputer, computer, {
             ...context,
             signal: ownerSignal,
           });
@@ -4078,12 +4200,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             disabledBuiltinTools.add(name);
           }
         }
-        const toolResultHistoryEnabled = discovered.some(
-          (tool) =>
-            tool.route &&
-            !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
-            ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
-        );
+        const toolResultHistoryEnabled =
+          lazyDiscovery ||
+          discovered.some(
+            (tool) =>
+              tool.route &&
+              !BUILTIN_AGENT_TOOL_NAMES.has(tool.name) &&
+              ![CATALOG_SEARCH, CATALOG_LOAD].includes(tool.route.toolName),
+          );
         // A one-off T3 check sets the next one itself; no other routine run schedules.
         const allowSchedulePrompts = await runIsT3Check(deps.prisma, run);
         // A run that continues delegated work, or serves a person while some is in flight.
@@ -4221,7 +4345,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (!serverId) return Promise.resolve([]);
           let tools = t3ToolsByServer.get(serverId);
           if (!tools) {
-            const direct = discovered.filter(
+            const direct = exposedConnectorTools.filter(
               (tool) => tool.route?.connectorId === "mcp" && tool.route.resourceId === serverId,
             );
             const ids = [T3_LAUNCH_TOOL, T3_SEND_TOOL].map((toolName) =>
@@ -4450,7 +4574,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : "This entire computer workspace is your private home. Relative file paths and shell working directories start at its root.";
 
         const restoredOutput = scriptedResume.stored
-          ? redactScriptedOutput(scriptedResume.stored.output, runSecrets)
+          ? redactRunOutput(scriptedResume.stored.output, runSecrets)
           : undefined;
         let assembled = restoredOutput?.assembled ?? "";
         let currentTextSegment = restoredOutput?.currentTextSegment ?? "";
@@ -4465,6 +4589,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Durable chat messages posted mid-turn (message_user / promoted narration).
         // Rehydrate from this run's prior progress rows so a resume after ask/takeover
         // still knows progress was already published (skip hollow finals; status outcome).
+        let handedOff = false;
         let publishedMidTurnUserMessage = false;
         let discardedMidTurnNarration = false;
         let assistantTurnBreakPending = false;
@@ -4479,6 +4604,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             select: { blocks: true, clientNonce: true },
           });
           for (const message of priorProgress) {
+            // The handoff commits before the step checkpoint. Its recipient already owns the stage.
+            if (thread.groupId && message.clientNonce === groupHandoffNonce(run.id))
+              handedOff = true;
             if (!message.clientNonce || !isUserProgressClientNonce(message.clientNonce)) continue;
             progressNonces.add(message.clientNonce);
             const blocks = Array.isArray(message.blocks) ? (message.blocks as MessageBlock[]) : [];
@@ -4536,7 +4664,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               (consumeShellResult(completion.result) ||
                 consumeShellResult((completion.result as { details?: unknown } | null)?.details)),
           );
-        const priorCompletedToolCount = scriptedResume.stored?.state.cursor.ordinal ?? 0;
+        let priorCompletedToolCount = scriptedResume.stored?.state.cursor.ordinal ?? 0;
         const withReplyToolOutcomes = (segments: MessageBlock[], unfinished?: ToolStepOutcome) =>
           withToolStepOutcomes(
             segments,
@@ -4572,7 +4700,6 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let unchangedVisualStreak: UnchangedVisualStreak = { count: 0 };
         let terminalCheckpointComplete = false;
         let approvalPausePending = false;
-        let handedOff = false;
         const progressContextTail = (text: string): string => {
           const length = Math.max(0, ...runSecrets.map((secret) => secret.length));
           return length > 0 ? text.slice(-length) : "";
@@ -4696,7 +4823,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           const nonce = userProgressClientNonce(run.id, midTurnUserTexts.length);
           context.signal.throwIfAborted();
-          if (await publishMessage(deps, run, "bot", [{ kind: "text", text }], undefined, nonce)) {
+          const narrationBlock: MessageBlock = (await hasConfidentialPeerContext())
+            ? { kind: "text", text, confidential: true }
+            : { kind: "text", text };
+          if (await publishMessage(deps, run, "bot", [narrationBlock], undefined, nonce)) {
             recordPublishedProgress(text, nonce);
           }
         };
@@ -4814,11 +4944,28 @@ export function createRunExecutor(deps: ExecutorDeps) {
             model: { provider: runModelProvider ?? "", id: runModelId ?? "" },
             tools,
             deferComputerTools: false,
+            deferConnectors,
             instructionsBaseline: settingsBaseline?.instructions ?? bot.instructions,
             counts: mutatingEffectOccurrences,
             recoveredMemoryApprovals,
             unavailableMemoryTools,
           });
+          if (turnState.step) {
+            const output = redactRunOutput(turnState.step.reply, runSecrets);
+            ({
+              assembled,
+              currentTextSegment,
+              messageSegments,
+              pendingToolNames,
+              publishedTerminalSubagent,
+            } = output);
+            for (const { label, executionId, outcome } of output.toolCalls ?? []) {
+              toolCalls.push({ label, executionId });
+              if (outcome) toolOutcomes.set(executionId, outcome);
+            }
+            priorCompletedToolCount = toolCalls.length;
+            if (turnState.step.workspace) workspaceCheckpoint.resume(turnState.step.workspace);
+          }
           if (!turnState.blob && turnState.sharedPageApproval) {
             markerOnlyPageEffect = await loadRestoredSharedPageEffect(
               deps.prisma,
@@ -4927,7 +5074,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const searchResultUrls = new Set<string>();
         const verbatimMcpServers =
           !scripted &&
-          (turnState.blob !== undefined || tools.some((tool) => tool.route?.connectorId === "mcp"))
+          (lazyDiscovery ||
+            turnState.blob !== undefined ||
+            tools.some((tool) => tool.route?.connectorId === "mcp"))
             ? await loadRunVerbatimMcpServers(deps.prisma, context)
             : undefined;
         const currentDisabledBuiltinTools = async (
@@ -4941,9 +5090,27 @@ export function createRunExecutor(deps: ExecutorDeps) {
             throw new Error("Bot tools are no longer available");
           return disabledBuiltinToolSet(current.disabledBuiltinTools);
         };
+        let catalogPromise: Promise<readonly ConnectorTool[]> | undefined;
+        const loadConnectorTools = () =>
+          (catalogPromise ??= (async () => {
+            context.signal.throwIfAborted();
+            const stop = trace.startTimer("connector_discovery_ms");
+            try {
+              const deferred = (await discover()).filter(canDeferConnectorTool);
+              context.signal.throwIfAborted();
+              for (const tool of deferred) {
+                exposedConnectorTools.push(tool);
+                connectorTools.set(tool.name, tool);
+                turnState.bridgeToolNames?.add(tool.name);
+              }
+              return deferred;
+            } finally {
+              stop();
+            }
+          })());
         const availableToolNames = async () => {
           const disabled = await currentDisabledBuiltinTools();
-          return tools
+          return (lazyDiscovery ? [...tools, ...exposedConnectorTools] : tools)
             .filter((tool) =>
               tool.name === "generate_secret"
                 ? credentialGenerationAvailable(disabled, pageBrowserAllowed)
@@ -4971,8 +5138,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
         const consumedEffectIds = new Set<string>(scriptedResume.stored?.consumedEffectIds);
         let lastScriptedState = scriptedResume.stored;
-        const snapshotScriptedOutput = (): ScriptedOutputState =>
-          redactScriptedOutput(
+        const snapshotRunOutput = (): RunOutputState =>
+          redactRunOutput(
             {
               assembled,
               currentTextSegment,
@@ -4991,7 +5158,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           blocks: MessageBlock[],
           markUnread: boolean | undefined,
           kind: string,
-          output: ScriptedOutputState,
+          output: RunOutputState,
         ) => {
           if (!isSteeringContinuation || !lastScriptedState) throw new ScriptedStateInvalidError();
           blocks = redactScriptedDeliveryBlocks(blocks, runSecrets);
@@ -5002,7 +5169,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ...body,
             attemptId: attempt.id,
             fence,
-            output: redactScriptedOutput(output, runSecrets),
+            output: redactRunOutput(output, runSecrets),
           });
           try {
             context.signal.throwIfAborted();
@@ -5140,7 +5307,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               attemptId: attempt.id,
               fence,
               state,
-              output: snapshotScriptedOutput(),
+              output: snapshotRunOutput(),
               effectOccurrences: [...mutatingEffectOccurrences],
               consumedEffectIds: [...consumedEffectIds],
               ...(samePending ? { pendingEffect: lastScriptedState!.pendingEffect } : {}),
@@ -5241,7 +5408,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               attemptId: attempt.id,
               fence,
               state: lastScriptedState.state,
-              output: snapshotScriptedOutput(),
+              output: snapshotRunOutput(),
               effectOccurrences: lastScriptedState.effectOccurrences,
               consumedEffectIds: lastScriptedState.consumedEffectIds,
               pendingEffect,
@@ -5982,6 +6149,29 @@ export function createRunExecutor(deps: ExecutorDeps) {
             pageMode = prepared.mode;
           }
           const viaConnector = !BUILTIN_AGENT_TOOL_NAMES.has(name);
+          if (
+            !viaConnector &&
+            (MEMORY_MUTATION_TOOL_NAMES.has(name) || SEMANTIC_MEMORY_MUTATION_TOOLS.has(name)) &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to durable memory.",
+            };
+          }
+          if (
+            !connectorCall.route &&
+            (name === "holding_add" ||
+              name === "holding_update" ||
+              name === "holding_close" ||
+              name === "scratchpad_add" ||
+              name === "scratchpad_update" ||
+              name === "scratchpad_complete") &&
+            (await hasConfidentialPeerContext())
+          ) {
+            return {
+              error: "Blocked: confidential teammate context cannot be saved to holdings.",
+            };
+          }
           // Declared effect of the operation this call dispatches (installed API method and
           // flag). Install config is immutable per route resource, so it cannot drift before
           // execute; a catalog call uses the tool it was just resolved to.
@@ -6384,23 +6574,60 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
-          const requiresApprovalByDefault =
-            requiresUnattendedApproval ||
+          const consequentialAction =
             memoryWriteGated ||
             routineUpdateGated ||
-            siteGate === "new" ||
             (!dedicatedCloudT3Read &&
               ((genericBatch &&
                 toolRequiresApproval(wireToolName, viaConnector, declaredReadOnly)) ||
                 approvalTools.some((tool) =>
                   toolRequiresApproval(tool.toolName, viaConnector, tool.readOnly),
                 )));
+          const requiresApprovalByDefault =
+            requiresUnattendedApproval || consequentialAction || siteGate === "new";
+          const backgroundConfirmationRequired = async (tx?: Prisma.TransactionClient) => {
+            if (!consequentialAction) return false;
+            const member = await (tx ?? deps.prisma).spaceMember.findUnique({
+              where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
+              select: { confirmBackgroundActions: true },
+            });
+            if (!member?.confirmBackgroundActions) return false;
+            if (!directHistorySource || run.parentRunId || run.receivedOutsideMessage !== false)
+              return true;
+            if (tx) {
+              // A delivery marks the run before inserting steering. Serialize that mark
+              // with dispatch, even when it arrived after the reviewer returned.
+              const [current] = await tx.$queryRaw<{ receivedOutsideMessage: boolean | null }[]>`
+                SELECT "receivedOutsideMessage" FROM "runs"
+                WHERE id = ${run.id} AND "spaceId" = ${run.spaceId} AND "userId" = ${run.userId}
+                FOR UPDATE
+              `;
+              if (current?.receivedOutsideMessage !== false) return true;
+            }
+            return trust.receivedOutsideMessage(tx);
+          };
+          let confirmBackground = await backgroundConfirmationRequired();
           const gated = requiresApprovalByDefault || connectorReadGated;
+          const historyWebReadWaived =
+            !viaConnector &&
+            CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name) &&
+            siteGate !== "new" &&
+            Boolean(historyEvidence?.webReadApproved);
+          // Space-local holding bookkeeping has no external egress or cross-bot wake unless
+          // `workPoolItemId` (which can read external board providers) or `toBotId` (which hands
+          // off and wakes another bot) is set.
+          const localHoldingMutation =
+            !viaConnector &&
+            (((name === "holding_add" || name === "holding_update") &&
+              isBlankOptionalString(args.workPoolItemId)) ||
+              (name === "holding_close" && isBlankOptionalString(args.toBotId)));
           const historyActionNeedsApproval =
             historyEvidence !== undefined &&
+            !historyWebReadWaived &&
             (viaConnector ||
               !(
                 HISTORY_INSPECTION_TOOLS.has(name) ||
+                localHoldingMutation ||
                 // The protected-input card already requires the user to provide the value.
                 name === "request_secret" ||
                 pageMode === "read" ||
@@ -6415,6 +6642,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             imageTarget?.driver === "openai-compatible" &&
             (await trust.isTainted());
           const requiresMandatoryApproval =
+            confirmBackground ||
             requiresUnattendedApproval ||
             taintedCustomImageNeedsApproval ||
             generationNeedsApproval ||
@@ -7521,10 +7749,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
             const settingsChanged = "Automatic review settings changed.";
-            const claimWithReviewConsent = (verdict: NonNullable<typeof guardedVerdict>) =>
+            const claimWithCurrentPolicy = (verdict: typeof guardedVerdict) =>
               deps.prisma.$transaction(async (tx) => {
-                // The claim admits execution. Edits and the enable switch share this lock.
+                // Preferences and reviewer edits take the exclusive side of this lock.
                 await lockSpaceModelSelection(tx, run, "read");
+                if (await backgroundConfirmationRequired(tx)) return "background";
+                if (!verdict) {
+                  context.signal.throwIfAborted();
+                  return claimIntendedEffect(tx, effect.id);
+                }
                 const current =
                   (!verdict.connection ||
                     (await lockInheritedApprovalConnection(tx, run.userId, verdict.connection))) &&
@@ -7546,12 +7779,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : from === "intended" && guardedVerdict
-                  ? await claimWithReviewConsent(guardedVerdict)
+                : from === "intended" && (guardedVerdict || consequentialAction)
+                  ? await claimWithCurrentPolicy(guardedVerdict)
                   : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
                       deps.prisma,
                       effect.id,
                     );
+            if (claimed === "background") {
+              confirmBackground = true;
+              reviewReason = undefined;
+              return requestApproval();
+            }
             if (claimed === "withdrawn") {
               reviewReason = settingsChanged;
               appliedReviewDecision = "error";
@@ -7719,8 +7957,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     (account) => account.connectorId === "composio",
                   )
                 : undefined;
+            const historyWebReadScope =
+              historyEvidence !== undefined && CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name);
+            const historyWebReadGrantable =
+              historyActionNeedsApproval &&
+              !viaConnector &&
+              CROSS_CHAT_RUN_WEB_READ_TOOLS.has(name) &&
+              !requiresUnattendedApproval &&
+              run.origin === "human" &&
+              (run.trigger === "user" || run.trigger === "follow_up") &&
+              !approvalResolved.matchingRules.some((rule) => rule.effect === "require_approval") &&
+              siteGate !== "new";
             let approvalReason: Extract<MessageBlock, { kind: "ask" }>["approvalReason"] =
-              historyActionNeedsApproval ? "cross_chat_history" : undefined;
+              historyActionNeedsApproval &&
+              !(historyEvidence?.webReadApproved && siteGate === "new")
+                ? "cross_chat_history"
+                : undefined;
             let detailReason = reviewReason;
             if (
               !approvalReason &&
@@ -7735,7 +7987,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               else if (connectorReadGated)
                 detailReason =
                   "This run has external input and the connection has not been approved for it.";
-              else if (requiresUnattendedApproval)
+              else if (requiresUnattendedApproval && !confirmBackground)
                 detailReason = "This action needs confirmation when run in the background.";
             }
             const loginApproval = generation?.success && generation.data.type === "login";
@@ -7768,8 +8020,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         connectorTool?.batch,
                       )
                     : batch,
+                allowRunWebRead: historyWebReadGrantable,
                 allowBatchAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   (connectorApproval?.connectorId
                     ? connectorApproval.connectorId === "composio"
                     : managedBatch),
@@ -7778,12 +8033,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   detail: sharedPageUpdate.detail,
                 },
                 allowSiteAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   !approvalResolved.matchingRules.some(
                     (rule) => rule.matchKind === "site" && rule.effect === "require_approval",
                   ),
                 allowToolAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
+                  !historyWebReadScope &&
                   !routineUpdateGated &&
                   !pendingScheduleApproval &&
                   !(
@@ -7795,6 +8054,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               },
             );
             if (approvalReason) block.approvalReason = approvalReason;
+            else if (confirmBackground && !detailReason) block.backgroundConfirmation = true;
             // Voice reads only the main text. Keep the complete destination in that text
             // and preserve the ordinary approval contract for same-owner peer Runs.
             if (loginApproval && generationNotice)
@@ -8080,7 +8340,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (!pendingPeerConnectorClaim && (await rulesBlockDispatch()))
             return finishPolicyBlock();
-          if (historyActionNeedsApproval && !(await canReadMyChats())) {
+          if ((historyActionNeedsApproval || historyWebReadWaived) && !(await canReadMyChats())) {
             return finish({ untrusted: true, error: HISTORY_SOURCE_UNAVAILABLE }, "error");
           }
           if (name === "web_fetch" && outboundSite && siteGate === "new") {
@@ -9624,6 +9884,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ownerMessageIds: taskOwnerMessageIds,
               requestIds: args.requestIds,
               t3ThreadIds: args.t3ThreadIds,
+              activeRunId: runId,
               pullRequestUrl:
                 typeof args.pullRequestUrl === "string" ? args.pullRequestUrl : undefined,
             });
@@ -11220,18 +11481,21 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 }
               }
               let published = false;
+              const userMessageBlock: MessageBlock = (await hasConfidentialPeerContext())
+                ? { kind: "text", text, confidential: true }
+                : { kind: "text", text };
               try {
                 if (isSteeringContinuation && lastScriptedState) {
                   published = await publishDurableScriptedOutput(
-                    [{ kind: "text", text }],
+                    [userMessageBlock],
                     true,
                     "message_user",
-                    snapshotScriptedOutput(),
+                    snapshotRunOutput(),
                   );
                   if (published) recordPublishedProgress(text);
                 } else {
                   published = Boolean(
-                    await publishMessage(deps, run, "bot", [{ kind: "text", text }], true, nonce, {
+                    await publishMessage(deps, run, "bot", [userMessageBlock], true, nonce, {
                       allowBackgroundText: run.trigger === "tickets",
                     }),
                   );
@@ -11476,6 +11740,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             return finish(result);
           }
           if (name === "message_agent") {
+            if (await hasConfidentialPeerContext()) {
+              return finish({
+                error:
+                  "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+              });
+            }
             const result = await messageConnectedAgent(
               deps,
               { ...run, sourceMessageId: run.sourceMessageId },
@@ -11827,8 +12097,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       t3Route.resourceId !== continuation?.serverId ||
                       dispatchCall.args.threadId !== continuation?.t3ThreadId
                         ? taskOwnerMessageIds
-                        : taskOwnerMessageIds.filter(
-                            (id) => !continuation?.ownerMessageIds?.includes(id),
+                        : missingOwnerMessageIds(
+                            taskOwnerMessageIds,
+                            continuation?.ownerMessageIds,
                           ),
                     requestRunId,
                   },
@@ -11985,7 +12256,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           error:
             computerMode === "dedicated"
               ? "Your dedicated computer is still busy with another in-flight run of this bot. Stop calling computer tools and do not message other bots; end your turn."
-              : "Computer is still busy. Stop retrying computer tools in this turn.",
+              : "Your computer session is still busy (another in-flight run of this bot or a computer state transition holds the lock). Stop retrying computer tools in this turn.",
         });
         let consecutiveComputerBusyErrors = 0;
         let lastComputerBusyError: ComputerBusyError | undefined;
@@ -12160,7 +12431,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               ? peerInboxPrompt(peerInbox, (text) => redactSecrets(text, runSecrets))
               : initialPrompt;
         const approvalPartition = runtimeSupportsUnifiedCatalog
-          ? partitionRuntimeTools(tools, false)
+          ? partitionRuntimeTools(tools, false, deferConnectors)
           : undefined;
         const approvalContinuation = buildApprovalContinuation(
           approvedEffects,
@@ -12358,7 +12629,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
               messagingContext,
               redactedMemoryContext:
                 [
-                  renderAgentMemoryContext(memoryDocuments, runSecrets),
+                  renderAgentMemoryContext(memoryDocuments, runSecrets, undefined, undefined, {
+                    groupChat: Boolean(thread.groupId),
+                  }),
                   thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
                     ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
                     : "",
@@ -12640,10 +12913,40 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     turnState.pendingToolName === "request_takeover"
                       ? { resumeUnreleasedTakeoverExecutionId: turnState.pendingExecutionId }
                       : {}),
+                    onCompletedStep: async (transcript: string) => {
+                      if (
+                        !leaseValid ||
+                        context.signal.aborted ||
+                        approvalPausePending ||
+                        runComputer.failed ||
+                        reportedComputerBusy
+                      )
+                        return;
+                      let workspace = workspaceCheckpoint.restoredTarget;
+                      if (workspaceCheckpoint.dirty) {
+                        if (!runComputer.ready) return;
+                        workspace = workspaceTarget(runComputer.ready);
+                      }
+                      const reply = snapshotRunOutput();
+                      reply.lastToolOrdinal = toolCalls.length - 1;
+                      await persistCompletedStep(
+                        deps.prisma,
+                        run,
+                        workerId,
+                        fence,
+                        turnState,
+                        transcript,
+                        { reply, workspace },
+                        runSecrets,
+                      );
+                    },
                     onCheckpoint: (capture: () => string, executionId: string) => {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
                     availableToolNames,
+                    ...(deferConnectors
+                      ? { deferredConnectors: lazyDiscovery ? { load: loadConnectorTools } : {} }
+                      : {}),
                     ...(agentSkills.length > 0
                       ? {
                           availableSkills: agentSkills.map((skill) => ({
@@ -13172,10 +13475,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
               });
               if (event.status === "completed" || event.status === "failed") {
                 publishedTerminalSubagent ||= !subagentMarksUnread(run.trigger, event.status);
+                const confidentialSubagent = await hasConfidentialPeerContext();
                 const blocks: MessageBlock[] = [
                   {
                     kind: "subagent",
                     agentId: event.agentId,
+                    ...(confidentialSubagent ? { confidential: true as const } : {}),
                     name: event.name,
                     task: safeTask,
                     status: event.status,
@@ -13188,7 +13493,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     blocks,
                     subagentMarksUnread(run.trigger, event.status),
                     `subagent:${event.agentId}:${event.status}`,
-                    snapshotScriptedOutput(),
+                    snapshotRunOutput(),
                   );
                 } else {
                   await publishMessage(
@@ -13518,6 +13823,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
           }
           if (reportNote) blocks.push({ kind: "text", text: reportNote });
+          if (await hasConfidentialPeerContext()) {
+            for (let index = 0; index < blocks.length; index += 1) {
+              const block = blocks[index]!;
+              if (block.kind === "text") {
+                blocks[index] = { ...block, confidential: true };
+              }
+            }
+          }
           let completed: Awaited<ReturnType<typeof deps.events.finalizeRun>>;
           try {
             completed = await deps.events.finalizeRun({
@@ -14110,7 +14423,7 @@ function redactScriptedDeliveryBlocks(blocks: MessageBlock[], secrets: string[])
   });
 }
 
-function redactScriptedOutput(output: ScriptedOutputState, secrets: string[]): ScriptedOutputState {
+function redactRunOutput(output: RunOutputState, secrets: string[]): RunOutputState {
   return {
     ...output,
     assembled: redactSecrets(output.assembled, secrets),

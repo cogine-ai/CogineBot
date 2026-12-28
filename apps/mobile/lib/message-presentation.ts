@@ -1,6 +1,10 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { REPLY_QUOTE_MAX_LENGTH } from "@rakazo/contracts";
-import { isToolActivityBlock, messageBlocksForQuestionCards } from "@rakazo/core";
+import {
+  isToolActivityBlock,
+  messageBlocksForQuestionCards,
+  shouldRenderToolCard,
+} from "@rakazo/core";
 import { MAX_QUOTABLE_SOURCE_LENGTH, visibleTextFromMarkdown } from "@rakazo/core/message-quote";
 
 export function isCenteredAgentEvent(blocks: readonly MessageBlock[]): boolean {
@@ -18,18 +22,28 @@ export type MessagePresentationSegment = {
   blocks: MessageBlock[];
 };
 
-type ChartSegment =
+type MessageCardSegment =
   | MessagePresentationSegment
-  | { kind: "chart"; block: Extract<MessageBlock, { kind: "chart" }> };
+  | { kind: "chart"; block: Extract<MessageBlock, { kind: "chart" }> }
+  | { kind: "steps"; block: Extract<MessageBlock, { kind: "steps" }> };
 
-/** Keep every card on its original side of each plot, including files and saved pages. */
-export function messageChartSegments(blocks: readonly MessageBlock[]): ChartSegment[] {
-  const segments: ChartSegment[] = [];
-  for (const block of blocks) {
+/** Keep tool summaries and charts in order without interrupting text for hidden activity. */
+export function messageCardSegments(
+  blocks: readonly MessageBlock[],
+  showToolActivity = false,
+  canRenderChoice = true,
+): MessageCardSegment[] {
+  const segments: MessageCardSegment[] = [];
+  // A tool call can separate a question from its matching choice card.
+  for (const block of messageBlocksForQuestionCards(blocks, canRenderChoice)) {
     const last = segments.at(-1);
     if (block.kind === "chart") segments.push({ kind: "chart", block });
-    else if (last?.kind === "content") last.blocks.push(block);
-    else segments.push({ kind: "content", blocks: [block] });
+    else if (block.kind === "steps" && shouldRenderToolCard(block, showToolActivity)) {
+      segments.push({ kind: "steps", block });
+    } else if (!isToolActivityBlock(block)) {
+      if (last?.kind === "content") last.blocks.push(block);
+      else segments.push({ kind: "content", blocks: [block] });
+    }
   }
   return segments;
 }
@@ -47,16 +61,20 @@ function isCardBlock(block: MessageBlock): boolean {
 
 export function messagePresentationSegments(
   blocks: readonly MessageBlock[],
-  canRenderChoice = true,
 ): MessagePresentationSegment[] {
-  const content = messageBlocksForQuestionCards(blocks, canRenderChoice).filter(
-    (block) => !isCardBlock(block) && !isToolActivityBlock(block),
-  );
+  const content = blocks.filter((block) => !isCardBlock(block) && !isToolActivityBlock(block));
   return content.length > 0 ? [{ kind: "content", blocks: content }] : [];
 }
 
-export function hasVisibleMessagePresentation(blocks: readonly MessageBlock[]): boolean {
-  return blocks.some((block) => !isToolActivityBlock(block) && !isDismissedChoice(block));
+export function hasVisibleMessagePresentation(
+  blocks: readonly MessageBlock[],
+  showToolActivity = false,
+): boolean {
+  return blocks.some(
+    (block) =>
+      shouldRenderToolCard(block, showToolActivity) ||
+      (!isToolActivityBlock(block) && !isDismissedChoice(block)),
+  );
 }
 
 type ChoiceBlock = Extract<MessageBlock, { kind: "choice" }>;

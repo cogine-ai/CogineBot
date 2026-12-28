@@ -7,6 +7,7 @@ const fileTypes: Record<string, { label: string; icon: LucideIcon }> = {
   "text/plain": { label: "TXT", icon: FileText },
   "text/markdown": { label: "MD", icon: FileText },
   "text/csv": { label: "CSV", icon: Table2 },
+  "text/tab-separated-values": { label: "TSV", icon: Table2 },
   "text/html": { label: "HTML", icon: Code2 },
   "application/json": { label: "JSON", icon: Code2 },
 };

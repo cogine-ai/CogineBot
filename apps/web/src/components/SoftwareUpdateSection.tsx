@@ -1,5 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ServerUpdateCheck, ServerUpdateStatus } from "@rakazo/contracts";
+import type { UpdaterSnapshot } from "@rakazo/core";
+import { matchesUpdateCheck, updaterSnapshot } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { useEffect, useState } from "react";
 import { rpc } from "../lib/rpc";
@@ -97,7 +99,9 @@ export function SoftwareUpdatePanel({
 export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner: boolean }) {
   const { t } = useLingui();
   const [status, setStatus] = useState<ServerUpdateStatus | null>(null);
-  const [check, setCheck] = useState<ServerUpdateCheck | null>(null);
+  const [plan, setPlan] = useState<{ check: ServerUpdateCheck; snapshot: UpdaterSnapshot } | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<"check" | "apply" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -152,8 +156,16 @@ export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner
     setBusy("check");
     setError(null);
     setDone(null);
+    setPlan(null);
     try {
-      setCheck(await rpc.updater.check({}));
+      const before = await rpc.updater.status();
+      setStatus(before);
+      const snapshot = updaterSnapshot(before);
+      if (!snapshot) {
+        setError(t`Check failed`);
+        return;
+      }
+      setPlan({ check: await rpc.updater.check(snapshot.source), snapshot });
     } catch (err) {
       setError(errorText(err, t`Check failed`));
     } finally {
@@ -161,19 +173,20 @@ export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner
     }
   }
 
-  async function finishAfterPossibleRecreate(
-    action: () => Promise<{ ok: boolean; error: string | null }>,
-  ) {
+  async function finishAfterPossibleRecreate(checked: UpdaterSnapshot) {
     // Snapshot the live tag right before apply. Panel state can be stale if another tab or
     // host update moved the image after this section last loaded.
-    let beforeImageTag: string | null = null;
+    let submitted = false;
     try {
       const before = await rpc.updater.status();
-      beforeImageTag = before.imageTag ?? null;
       setStatus(before);
-      const run = await action();
+      if (!matchesUpdateCheck(checked, before)) {
+        setError(t`Check failed`);
+        return;
+      }
+      submitted = true;
+      const run = await rpc.updater.apply(checked.source);
       setStatus(await rpc.updater.status());
-      setCheck(null);
       if (run.ok) {
         setError(null);
         setDone(t`Updated`);
@@ -182,15 +195,14 @@ export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner
         setError(run.error ?? t`Update finished with errors`);
       }
     } catch (err) {
-      if (!isLikelyUpdaterRecreateDisconnect(err)) {
+      if (!submitted || !isLikelyUpdaterRecreateDisconnect(err)) {
         setError(errorText(err, t`Update failed`));
         return;
       }
       setDone(t`Waiting for the API to come back…`);
       try {
-        const recovered = await waitForUpdaterStatus({ beforeImageTag });
+        const recovered = await waitForUpdaterStatus({ beforeImageTag: checked.imageTag });
         setStatus(recovered.status);
-        setCheck(null);
         if (recovered.confirmed) {
           setError(null);
           setDone(t`Updated`);
@@ -213,12 +225,14 @@ export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner
   }
 
   async function runApply() {
+    if (plan?.check.status !== "available") return;
     setBusy("apply");
     setError(null);
     setDone(null);
     try {
-      await finishAfterPossibleRecreate(() => rpc.updater.apply({}));
+      await finishAfterPossibleRecreate(plan.snapshot);
     } finally {
+      setPlan(null);
       setBusy(null);
     }
   }
@@ -232,7 +246,7 @@ export function SoftwareUpdateSection({ isDeploymentOwner }: { isDeploymentOwner
         <Trans>Software update</Trans>
       </h3>
       <SoftwareUpdatePanel
-        check={check}
+        check={plan?.check ?? null}
         busy={busy}
         error={error}
         done={done}

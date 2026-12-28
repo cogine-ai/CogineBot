@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ComposioEmulator, InMemoryRealtimeFanout } from "@rakazo/adapters";
-import type { Actor, ProductEvent, ThreadSnapshot } from "@rakazo/contracts";
+import type { Actor, ProductEvent, ThreadMessagePage, ThreadSnapshot } from "@rakazo/contracts";
 import {
   appendEvent,
   createDb,
@@ -13,7 +13,7 @@ import {
   RunHistoryWriteError,
   sendUserMessage,
 } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.js";
 import { sessionCookieHeader } from "./index.js";
 
@@ -113,6 +113,94 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
     const thread = await handles.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
     return { thread, target: { spaceId: actor.spaceId, threadId: thread.id, botId: bot.id } };
   }
+
+  it("follows references and all group answers across pages, stopping at the chat boundary", async () => {
+    const { prisma } = handles;
+    const first = await createTestThread();
+    const second = await createTestThread();
+    const botIds = [first.target.botId, second.target.botId];
+    const group = await createGroupRepos(prisma).createGroup(actor, { name: "Design", botIds });
+    const threadId = group.threadId;
+    onTestFinished(async () => {
+      await prisma.chatGroup.delete({ where: { id: group.id } });
+    });
+    const message = (seq: number) => ({
+      threadId,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: `Comment ${seq}` }],
+    });
+    const root = await prisma.message.create({ data: message(0) });
+    await prisma.message.create({ data: message(1) });
+    const answers = [];
+    for (const [i, botId] of [...botIds, first.target.botId].entries()) {
+      const scope = {
+        threadId,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        botId,
+        status: "completed",
+      };
+      const task = await prisma.task.create({ data: { ...scope, prompt: "Design" } });
+      const run = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: i === 2 ? "bot_message" : "user",
+          sourceMessageId: root.id,
+        },
+      });
+      answers.push(
+        await prisma.message.create({
+          data: { ...message(i + 2), role: "bot", botId, runId: run.id },
+        }),
+      );
+    }
+    const quote = await prisma.message.create({
+      data: { ...message(5), replyToMessageId: answers[0]!.id },
+    });
+    await prisma.message.createMany({
+      data: Array.from({ length: 100 }, (_, i) => ({
+        ...message(6 + i),
+        replyToMessageId: quote.id,
+      })),
+    });
+    const read = (messageId: string, before?: number) =>
+      rpc<ThreadMessagePage>("threads/replyChain", { groupId: group.id, messageId, before });
+    const receipt = await prisma.message.create({
+      data: {
+        ...message(106),
+        role: "bot",
+        replyToMessageId: quote.id,
+        blocks: [{ kind: "bot_message_sent" }],
+      },
+    });
+    const isolated = await prisma.message.create({
+      data: {
+        ...message(107),
+        replyToMessageId: receipt.id,
+        replyQuote: "Internal note",
+      },
+    });
+    const hiddenParent = await read(isolated.id);
+    expect(hiddenParent.messages).toMatchObject([{ id: isolated.id, replyPreview: null }]);
+    expect(JSON.stringify(hiddenParent)).not.toContain("Internal note");
+    const latest = await read(quote.id);
+    expect(latest.messages).toHaveLength(100);
+    expect(latest.olderCursor).toBe(6);
+    const earlier = await read(quote.id, latest.olderCursor!);
+    expect(earlier.messages.map((m) => m.seq)).toEqual([0, 2, 3, 5]);
+    expect(earlier.olderCursor).toBeNull();
+    expect((await read(answers[2]!.id)).messages).toEqual([]);
+    expect(
+      (
+        await rpc<ThreadMessagePage>("threads/replyChain", {
+          botId: first.target.botId,
+          messageId: quote.id,
+        })
+      ).messages,
+    ).toEqual([]);
+  });
 
   it("replays a client nonce without creating a second message or event", async () => {
     const { target } = await createTestThread();

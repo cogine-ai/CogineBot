@@ -16,6 +16,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,7 +24,9 @@ import {
   View,
 } from "react-native";
 import { NativeSymbol } from "../components/native-symbol";
+import { PdfArtifactPreview } from "../components/pdf-artifact-preview";
 import { SandboxedHtmlPreview } from "../components/sandboxed-html-preview";
+import { TableArtifactPreview } from "../components/table-artifact-preview";
 import { formatActivityRelativeTime } from "../lib/activity";
 import { mobileTokens } from "../lib/appearance";
 import { shareLocalFile, writeArtifactCacheFile } from "../lib/artifact-open";
@@ -34,6 +37,8 @@ import {
   listArtifactVersions,
   removeArtifact,
 } from "../lib/artifacts";
+import type { DocumentPreview } from "../lib/document-artifact";
+import { documentPreviewType, readDocumentPreview } from "../lib/document-artifact";
 import { useFloatingHeaderInset } from "../lib/floating-header";
 import { t, useI18n } from "../lib/i18n";
 import { presentMessageActionSheet } from "../lib/message-action-sheet";
@@ -51,7 +56,7 @@ import { errorText } from "../lib/user-error";
 
 type PreviewContent =
   | { kind: "html"; html: string }
-  | { kind: "markdown"; text: string }
+  | DocumentPreview
   | { kind: "image"; uri: string }
   | { kind: "unsupported" };
 
@@ -60,9 +65,10 @@ type ContentState =
   | { status: "error"; message: string }
   | { status: "ready"; artifact: MobileArtifactWithContent; file: File; preview: PreviewContent };
 
-async function computePreview(mimeType: string, file: File): Promise<PreviewContent> {
+async function computePreview(name: string, mimeType: string, file: File): Promise<PreviewContent> {
   if (mimeType === "text/html") return { kind: "html", html: await file.text() };
-  if (mimeType === "text/markdown") return { kind: "markdown", text: await file.text() };
+  const type = documentPreviewType(name, mimeType, Platform.OS);
+  if (type) return readDocumentPreview(file, type);
   if (isAttachmentImageMimeType(mimeType)) return { kind: "image", uri: file.uri };
   return { kind: "unsupported" };
 }
@@ -164,7 +170,7 @@ function ArtifactDetail({
         const artifact = await getArtifactById(selectedVersionId, context);
         if (!eligible()) return;
         const file = writeArtifactCacheFile(artifact.id, artifact.mimeType, artifact.contentBase64);
-        const preview = await computePreview(artifact.mimeType, file);
+        const preview = await computePreview(artifact.name, artifact.mimeType, file);
         if (!eligible()) return;
         setContent({ status: "ready", artifact, file, preview });
       })().catch((error: unknown) => {
@@ -358,7 +364,7 @@ function ArtifactDetail({
           <ArtifactPreview
             preview={content.preview}
             scrollHeader={scrolling ? versionPicker : undefined}
-            imageLabel={content.artifact.name}
+            fileLabel={content.artifact.name}
             onOpenImage={openImage}
           />
         )}
@@ -370,12 +376,12 @@ function ArtifactDetail({
 function ArtifactPreview({
   preview,
   scrollHeader,
-  imageLabel,
+  fileLabel,
   onOpenImage,
 }: {
   preview: PreviewContent;
   scrollHeader?: ReactNode;
-  imageLabel: string;
+  fileLabel: string;
   onOpenImage: (() => void) | null;
 }) {
   const styles = useThemedStyles(createStyles);
@@ -388,6 +394,8 @@ function ArtifactPreview({
       </View>
     );
   }
+  if (preview.kind === "pdf") return <PdfArtifactPreview file={preview.file} label={fileLabel} />;
+  if (preview.kind === "table") return <TableArtifactPreview table={preview.table} />;
   if (preview.kind === "markdown") {
     return (
       <ScrollView
@@ -405,7 +413,7 @@ function ArtifactPreview({
     return (
       <Pressable
         accessibilityRole="imagebutton"
-        accessibilityLabel={imageLabel}
+        accessibilityLabel={fileLabel}
         disabled={!onOpenImage}
         onPress={onOpenImage ?? undefined}
         style={styles.imageWrap}

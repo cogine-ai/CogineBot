@@ -176,8 +176,12 @@ describe("mobile i18n", () => {
 
   it("translates every mobile chrome t() id in every non-English catalog", async () => {
     const { catalogs } = await import("./i18n");
-    const { EMPTY_PLUGIN_CATALOG_MESSAGE, MODEL_INFERENCE_PROBE_MESSAGES, SLASH_ACTIONS } =
-      await import("@rakazo/core");
+    const {
+      EMPTY_PLUGIN_CATALOG_MESSAGE,
+      MODEL_INFERENCE_PROBE_MESSAGES,
+      SLASH_ACTIONS,
+      toolActivityLabels,
+    } = await import("@rakazo/core");
     const { AI_DATA_DISCLOSURES, OPENAI_COMPATIBLE_BASE_URL_HINT } = await import(
       "@rakazo/contracts"
     );
@@ -185,6 +189,7 @@ describe("mobile i18n", () => {
     const ids = new Set<string>([
       ...Object.values(AI_DATA_DISCLOSURES),
       ...Object.values(MODEL_INFERENCE_PROBE_MESSAGES),
+      ...Object.values(toolActivityLabels),
       EMPTY_PLUGIN_CATALOG_MESSAGE,
       OPENAI_COMPATIBLE_BASE_URL_HINT,
       ...SLASH_ACTIONS.map((action) => action.label),

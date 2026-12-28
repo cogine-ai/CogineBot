@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "답글"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "답글 보기"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "주석 달기"
@@ -178,6 +186,10 @@ msgstr "이 매개변수는 안전하게 보낼 수 없습니다."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "하나의 JSON 또는 YAML OpenAPI 문서를 사용하세요."
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}이(가) {to}에게 메시지를 보냈습니다"
 
 #: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
@@ -698,6 +710,10 @@ msgstr "확인 없이 이메일 동작 허용"
 msgid "Allow once"
 msgstr "한 번 허용"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "이 실행에서 웹 조회 허용"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "확인 없이 결제 동작 허용"
@@ -713,6 +729,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "한 번 허용됨"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "이 실행에서 웹 조회 허용됨"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
@@ -832,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "승인이 필요한 범위"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "중요한 백그라운드 작업 확인"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "이 백그라운드 작업은 확인이 필요합니다."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3940,6 +3968,30 @@ msgstr "실행 중인 작업 없음"
 msgid "Nothing remembered yet"
 msgstr "아직 기억한 내용이 없습니다"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "기본 봇"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "변경하면 이전 기본 봇의 알림이 꺼집니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "선제 알림"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "이 채팅에서 하루 동안 진행이 없는 일을 알려 줍니다. 하루 최대 4회 확인합니다."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "긴급 메일"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "일정 변경"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "알림"
@@ -4023,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "모두 처리됨"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "채팅 열기"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
@@ -5848,6 +5908,14 @@ msgid "Waiting…"
 msgstr "기다리는 중…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "채팅 표시"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "채팅 숨기기"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "보는 중"
 
@@ -5911,6 +5979,30 @@ msgstr "이 Bot을 언제, 어떤 일에 사용할지 적어주세요"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "What to return"
 msgstr "완료 후 전달할 결과"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "조건 추가"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "조건 삭제"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "키워드 중 하나, 쉼표로 구분"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "필드 경로"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "같음"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "웹훅 조건을 확인하세요."
 
 #: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
@@ -7841,6 +7933,114 @@ msgid "Thinking"
 msgstr "생각 중"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "메모리 검색 중"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "메모리 저장 중"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "메모리 삭제 중"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "루틴 초안 작성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "루틴 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "루틴 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "사용량 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "작업 확인 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "작업 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "연결 설정 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "시크릿 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "이미지 생성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "이미지 편집 중"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "차트 그리는 중"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "페이지 작업 중"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "화면 캡처 중"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "스킬 읽는 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "스킬 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "팀원과 조율 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "봇 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "환경설정 업데이트 중"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "스페이스 생성 중"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "메시지 전송 중"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "입력 요청 중"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "통화 종료 중"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "클라우드 작업 관리 중"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "앱 여는 중"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "도구 사용 중"
 
@@ -8763,6 +8963,16 @@ msgstr "OpenCode Go로 로그인"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode로 로그인"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "비공개"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "웹사이트 액세스 관리"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Default model"

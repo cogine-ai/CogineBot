@@ -24,6 +24,7 @@ import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 import { BotT3SessionSchema } from "./t3-session.js";
+import { WebhookFilterSchema } from "./webhook-filter.js";
 
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
 export type ComputerMode = z.infer<typeof ComputerModeSchema>;
@@ -589,6 +590,7 @@ export const RoutineSchema = z.object({
   active: z.boolean(),
   notify: z.boolean(),
   webhookEnabled: z.boolean(),
+  webhookFilter: WebhookFilterSchema.nullish(),
   githubEnabled: z.boolean(),
   messageProvider: z
     .string()
@@ -629,6 +631,7 @@ export const CreateRoutineInput = z
     thinkingLevel: ThinkingLevelSchema.nullable().optional(),
     expectedRevision: z.number().int().positive().optional(),
     webhookEnabled: z.boolean().default(false),
+    webhookFilter: WebhookFilterSchema.nullish(),
     githubEnabled: z.boolean().default(false),
     messageProvider: z
       .string()
@@ -640,6 +643,13 @@ export const CreateRoutineInput = z
   })
   .superRefine((value, ctx) => {
     validateModelPinInput(value, ctx);
+    if (value.webhookFilter && !value.webhookEnabled) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Webhook conditions require a webhook trigger",
+        path: ["webhookFilter"],
+      });
+    }
     if (
       value.crons.length === 0 &&
       !value.webhookEnabled &&
@@ -907,6 +917,7 @@ export const ActionApprovalRuleSchema = z.object({
 export type ActionApprovalRule = z.infer<typeof ActionApprovalRuleSchema>;
 
 export const ActionAutoReviewSettingsSchema = z.object({
+  confirmBackgroundActions: z.boolean().optional(),
   enabled: z.boolean(),
   checkerAvailable: z.boolean(),
 });
@@ -1047,6 +1058,7 @@ export const McpServerToolCatalogSchema = z.object({
 });
 export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
 
+export const MCP_BOT_SELECTION_LIMIT = 200;
 export const McpBotScopeSchema = z.enum(["all", "selected"]);
 export type McpBotScope = z.infer<typeof McpBotScopeSchema>;
 

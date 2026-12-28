@@ -381,6 +381,24 @@ describe("agent memory context", () => {
       loadAgentMemoryContext(storeWith(read), "bot-1", context),
     ).resolves.toBeUndefined();
   });
+
+  it("frames durable memory as private 1-on-1 context in group chats", () => {
+    const docs = [
+      {
+        ...document("bot-1", "MEMORY.md", "secret constraint", 1, "2026-08-15T12:00:00Z"),
+        scope: "bot" as const,
+      },
+    ];
+    const normal = renderAgentMemoryContext(docs, []);
+    const group = renderAgentMemoryContext(docs, [], undefined, undefined, { groupChat: true });
+
+    expect(normal).toContain("Durable memory saved by this user or bot follows.");
+    expect(normal).not.toContain("shared group thread");
+    expect(group).toContain("private 1-on-1 context");
+    expect(group).toContain("do NOT quote, reveal, or hint");
+    expect(group).toContain("shared group thread");
+    expect(group).toContain("secret constraint");
+  });
 });
 
 async function loadAgentMemoryContext(

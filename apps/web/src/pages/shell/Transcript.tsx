@@ -46,13 +46,19 @@ import { quoteDraftForSelection } from "../../lib/quote-selection";
 import { messageHasVisibleBlocks } from "../../lib/tool-activity-view";
 import { transcriptIsNearEnd, transcriptMovedDown } from "../../lib/transcript-scroll";
 import { TimeSeparator } from "./chat-context";
-import { MessageHoverActions, MessageView, MessagingDeliveryLabel } from "./MessageView";
+import {
+  isStandaloneHandoff,
+  MessageHoverActions,
+  MessageView,
+  MessagingDeliveryLabel,
+} from "./MessageView";
 import type { AddRoutine } from "./RoutineOfferCard";
 import type { SubagentDetails } from "./SubagentCard";
 import { continuesSingleBotGroup } from "./single-bot-message-layout";
 
 export const Transcript = memo(function Transcript({
   paused,
+  preserveFollowingOnPause = false,
   readOnly,
   loading,
   botName,
@@ -89,6 +95,8 @@ export const Transcript = memo(function Transcript({
   onQuote,
   onReact,
   onJumpToMessage,
+  onOpenReplyChain,
+  initialScrollTop,
   onOpenPeerMessages,
   subagentDetails,
   selectedPeerReceiptId,
@@ -102,6 +110,7 @@ export const Transcript = memo(function Transcript({
   modelConnected,
   onConnectModel,
   onReviewMcp,
+  onManageWebsiteAccess,
   onAddRoutine,
   canSpeakBot,
   speakingMessageId,
@@ -109,6 +118,7 @@ export const Transcript = memo(function Transcript({
   onOpenComputer,
 }: {
   paused: boolean;
+  preserveFollowingOnPause?: boolean;
   onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
   loading: boolean;
@@ -156,6 +166,8 @@ export const Transcript = memo(function Transcript({
   onQuote: (message: ThreadMessage, quote: string) => void;
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
+  onOpenReplyChain?: (messageId: string) => void;
+  initialScrollTop?: number;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
   subagentDetails?: SubagentDetails;
   selectedPeerReceiptId?: string;
@@ -169,6 +181,7 @@ export const Transcript = memo(function Transcript({
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
+  onManageWebsiteAccess?: () => void;
   onAddRoutine: AddRoutine;
   canSpeakBot: (botId?: string) => boolean;
   speakingMessageId: string | null;
@@ -179,7 +192,15 @@ export const Transcript = memo(function Transcript({
   const artifactDescriptions = useMemo(() => messageAttachmentLabels(messages), [messages]);
   const singleBotId = singleBot?.id;
   const [atEnd, setAtEnd] = useState(true);
-  const following = useRef(true);
+  const following = useRef(initialScrollTop == null);
+  const restoreTop = useRef(initialScrollTop);
+  useLayoutEffect(() => {
+    if (restoreTop.current != null && scrollRef.current) {
+      scrollRef.current.scrollTop = restoreTop.current;
+      following.current = transcriptIsNearEnd(scrollRef.current);
+      restoreTop.current = undefined;
+    }
+  }, [scrollRef]);
   const autoScrolling = useRef(false);
   const lastScrollTop = useRef<number | null>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -421,7 +442,7 @@ export const Transcript = memo(function Transcript({
 
   useLayoutEffect(() => {
     if (paused) {
-      following.current = false;
+      if (!preserveFollowingOnPause) following.current = false;
       return;
     }
     // The receipt and the visible message can arrive in either order.
@@ -439,6 +460,7 @@ export const Transcript = memo(function Transcript({
     messages,
     workingStatus?.label,
     snapToEnd,
+    preserveFollowingOnPause,
     paused,
     sentMessageSeq,
     onSentMessageScrolled,
@@ -651,6 +673,7 @@ export const Transcript = memo(function Transcript({
             const peerReceipt =
               item.receiptPlacement === "footer" ||
               (item.receiptPlacement !== "body" && isPeerReceiptBlocks(message.blocks));
+            const handoffOnly = isStandaloneHandoff(message.blocks);
             const alignedBot = message.role === "bot" && !peerReceipt;
             const messageReactions = reactionView.reactions.get(message.id);
             const canAnswer =
@@ -689,6 +712,7 @@ export const Transcript = memo(function Transcript({
                           ? undefined
                           : cn(
                               "relative min-w-0",
+                              handoffOnly && "mx-auto",
                               alignedBot
                                 ? "w-full @min-[480px]/chat:@max-[960px]/chat:[@media(hover:hover)_and_(pointer:fine)]:max-w-[calc(100%-5.75rem)]"
                                 : message.role === "user"
@@ -725,7 +749,7 @@ export const Transcript = memo(function Transcript({
                         onAnswer={onAnswer}
                         speakerAt={item.runId ? item.groupAt : undefined}
                         speakerName={
-                          (peerReceipt && !item.runId) || continues
+                          handoffOnly || (peerReceipt && !item.runId) || continues
                             ? undefined
                             : message.role === "bot"
                               ? (memberName?.(message.botId) ??
@@ -743,6 +767,7 @@ export const Transcript = memo(function Transcript({
                             : undefined
                         }
                         onJumpToMessage={onJumpToMessage}
+                        onOpenReplyChain={onOpenReplyChain}
                         onRefresh={onRefresh}
                         onImageEditSent={onImageEditSent}
                         onBotChanged={onBotChanged}
@@ -750,6 +775,7 @@ export const Transcript = memo(function Transcript({
                         modelConnected={modelConnected}
                         onConnectModel={onConnectModel}
                         onReviewMcp={onReviewMcp}
+                        onManageWebsiteAccess={onManageWebsiteAccess}
                         onAddRoutine={onAddRoutine}
                         voiceReady={
                           !readOnly &&

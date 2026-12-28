@@ -90,6 +90,32 @@ describe("peer conversations", () => {
     );
     expect(peerMessagesFrom([other], "origin")).toEqual([]);
   });
+
+  it("preserves confidential markers on sent and received peer messages", () => {
+    const confidentialSent = message("c_1", "2026-08-25T10:03:00.000Z", [
+      {
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "secret ask",
+        confidential: true,
+      },
+    ]);
+    const confidentialReply = message("c_2", "2026-08-25T10:04:00.000Z", [
+      {
+        kind: "bot_message_received",
+        fromBotId: "b_2",
+        fromBotName: "Analyst",
+        text: "secret reply",
+        confidential: true,
+      },
+    ]);
+    const items = peerConversations([sentToAnalyst, confidentialSent, confidentialReply])[0]!
+      .messages;
+    expect(items[0]).not.toHaveProperty("confidential");
+    expect(items[1]).toMatchObject({ direction: "sent", confidential: true });
+    expect(items[2]).toMatchObject({ direction: "received", confidential: true });
+  });
 });
 
 it("attributes each reply only to the send immediately before it to that peer", () => {

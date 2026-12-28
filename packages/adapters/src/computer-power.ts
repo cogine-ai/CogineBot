@@ -215,7 +215,7 @@ export async function checkpointComputerBeforeStop(
 export async function publishComputerPowerStatus(
   deps: { prisma: PrismaClient; events: ThreadEvents },
   computer: { id: string; spaceId: string },
-  status: "stopped" | "suspended" | "needs_recovery" | "quarantined",
+  status: "stopped" | "suspended" | "needs_recovery" | "quarantined" | "error",
   suspensionReason?: "active_limit" | null,
 ): Promise<void> {
   const bots = await deps.prisma.bot.findMany({

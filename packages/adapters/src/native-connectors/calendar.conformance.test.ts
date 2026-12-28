@@ -749,6 +749,7 @@ test("page inventory completion does not imply private fields or attendee comple
     good("calendar.events.search"),
     ctx(async () =>
       response({
+        timeZone: "Pacific/Auckland",
         items: [
           { id: "private", status: "confirmed", attendeesOmitted: true },
           { id: "cancelled", status: "cancelled" },
@@ -757,6 +758,7 @@ test("page inventory completion does not imply private fields or attendee comple
     ),
   )) as Obj;
   assert.equal(output.allPagesRead, true);
+  assert.equal(output.timeZone, "Pacific/Auckland");
   assert.deepEqual(output.visibilityLimitedEventIds, ["private"]);
   assert.deepEqual(output.attendeesIncompleteEventIds, ["private"]);
 });

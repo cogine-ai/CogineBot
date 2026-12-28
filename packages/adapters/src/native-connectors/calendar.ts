@@ -527,6 +527,7 @@ async function page(
       : [];
   return {
     items,
+    ...(kind === "event" && typeof body.timeZone === "string" ? { timeZone: body.timeZone } : {}),
     nextPageToken,
     hasMore: nextPageToken !== null,
     allPagesRead: !args.pageToken && nextPageToken === null,

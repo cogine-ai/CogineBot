@@ -7,11 +7,13 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ThreadRoute from "../app/thread";
+import { ToolActivity } from "../components/thread/ToolActivity";
 import type * as Api from "./api";
 import { ringOnArrival } from "./bot-switch";
 import * as calls from "./call-session";
 import { resetI18nForTests } from "./i18n";
 import type { MessageMenuEntry } from "./message-context-menu";
+import { setToolActivityEnabled } from "./tool-activity-preference";
 import * as voice from "./voice-call-entry";
 
 const state = vi.hoisted(() => ({
@@ -24,6 +26,7 @@ const state = vi.hoisted(() => ({
   approvals: [] as DelegatedApproval[],
   files: [] as MessageBlock[],
   openArtifact: vi.fn(async () => undefined),
+  readArtifact: vi.fn(),
   block: {
     kind: "bot_message_sent",
     toBotId: "bot-b",
@@ -73,7 +76,10 @@ vi.mock("./api", async (importOriginal) => {
     loadSessionToken: async () => "synthetic-session",
   };
 });
-vi.mock("./artifact-open", () => ({ openMobileArtifact: state.openArtifact }));
+vi.mock("./artifact-open", () => ({
+  openMobileArtifact: state.openArtifact,
+  readMobileDocumentPreview: state.readArtifact,
+}));
 vi.mock("./session", () => ({
   currentSessionGeneration: () => 0,
   currentReadySessionGeneration: () => 0,
@@ -165,6 +171,8 @@ vi.mock("react-native-reanimated", () => ({
   },
 }));
 vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock("./native", () => ({
@@ -327,7 +335,27 @@ vi.mock("../components/message-context-menu", () => ({
   ),
 }));
 vi.mock("../components/select-text-sheet", () => ({ SelectTextSheet: () => null }));
-vi.mock("../components/markdown-artifact-preview", () => ({ MarkdownArtifactPreview: () => null }));
+vi.mock("../components/table-artifact-preview", () => ({
+  TableArtifactPreview: ({ table }: { table: { rows: string[][] } }) => (
+    <span>{table.rows.flat().join(" ")}</span>
+  ),
+}));
+vi.mock("../components/pdf-artifact-preview", () => ({
+  PdfArtifactPreview: ({ file }: { file: { uri: string } }) => <span>Preview {file.uri}</span>,
+}));
+vi.mock("../components/glass-icon-button", () => ({
+  GlassIconButton: ({
+    accessibilityLabel,
+    onPress,
+  }: {
+    accessibilityLabel: string;
+    onPress: () => void;
+  }) => (
+    <button type="button" onClick={onPress}>
+      {accessibilityLabel}
+    </button>
+  ),
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -343,6 +371,18 @@ beforeEach(() => {
   state.approvals = [];
   state.files = [];
   state.openArtifact.mockClear();
+  state.readArtifact
+    .mockReset()
+    .mockImplementation(async (_target: unknown, _id: string, mimeType: string) => {
+      if (mimeType === "application/pdf")
+        return { kind: "pdf", file: { uri: "file:///cache/pdf-1.pdf" } };
+      if (mimeType === "text/csv")
+        return {
+          kind: "table",
+          table: { rows: [["Fruit"], ["Apple"]], columns: 1, truncated: false },
+        };
+      return { kind: "markdown", text: "Read these notes" };
+    });
   state.router.push.mockReset();
   state.block = {
     kind: "bot_message_sent",
@@ -364,8 +404,9 @@ beforeEach(() => {
             id: "message-a",
             seq: 3,
             threadId: "thread-a",
-            role: "bot",
-            botId: "bot-a",
+            ...(state.block.kind === "bot_message_received"
+              ? { role: "user" }
+              : { role: "bot", botId: "bot-a" }),
             blocks: [state.block, ...state.files],
           },
         ],
@@ -404,6 +445,109 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it("reveals only stored tool summaries on request without sending a message", async () => {
+  state.block = { kind: "progress", activity: true, text: "Internal activity" };
+  state.files = [
+    {
+      kind: "steps",
+      steps: [
+        { label: "Read file", count: 2, outcomes: { succeeded: 2 } },
+        { label: "Save document", count: 1, outcomes: { failed: 1 } },
+      ],
+      durationMs: 1250,
+    },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  expect(container.textContent).not.toContain("Tool calls");
+  await act(() => setToolActivityEnabled(true));
+  const disclosure = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Tool calls · 3 · 1.3s"),
+  );
+  expect(disclosure).toBeDefined();
+  expect(container.textContent).not.toContain("Read file");
+  await act(async () => disclosure!.click());
+  expect(container.textContent).toContain("Read file ×2");
+  expect(container.textContent).toContain("Save document");
+  expect(container.textContent).not.toContain("Internal activity");
+  await act(async () => disclosure!.click());
+  expect(container.textContent).not.toContain("Save document");
+  expect(state.rpc.mock.calls.some(([name]) => name === "threads/send")).toBe(false);
+  await act(() => setToolActivityEnabled(false));
+  expect(container.textContent).not.toContain("Tool calls");
+});
+
+it("opens live steps at the latest six and respects manual collapse while working", async () => {
+  const block = {
+    kind: "steps",
+    steps: Array.from({ length: 8 }, (_, n) => ({ label: `Read report ${n + 1}`, count: 1 })),
+  } satisfies MessageBlock;
+  await act(async () => root.render(<ToolActivity block={block} live />));
+  expect(container.textContent).toContain("Working…");
+  expect(container.textContent).toContain("Earlier steps · 2");
+  expect(container.textContent).not.toContain("Read report 2");
+  expect(container.textContent).toContain("Read report 3");
+  expect(container.textContent).toContain("Read report 8");
+  await act(async () => container.querySelector("button")!.click());
+  await act(async () =>
+    root.render(
+      <ToolActivity
+        block={{ ...block, steps: [...block.steps, { label: "Finish", count: 1 }] }}
+        live
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Tool calls · 9");
+  expect(container.textContent).not.toContain("Finish");
+});
+
+it.each([
+  ["message-a", "waiting_peer", "Replied"],
+  ["earlier", "waiting_peer", "Waiting…"],
+  ["message-a", "policy_disabled", "Automatic collaboration stopped"],
+] as const)(
+  "matches replies for %s while preserving delivery state %s",
+  async (replyToMessageId, deliveryStatus, display) => {
+    const original = state.rpc.getMockImplementation()!;
+    state.block = {
+      kind: "bot_message_sent",
+      toBotId: "bot-b",
+      toBotName: "Research",
+      intent: "request",
+      text: "Check",
+      deliveryStatus,
+    };
+    state.rpc.mockImplementation(async (procedure, body) => {
+      const result = await original(procedure, body);
+      if (procedure !== "threads/get") return result;
+      return {
+        ...result,
+        cursor: 4,
+        messages: [
+          { ...result.messages[0], createdAt: "2025-05-20T10:00:00Z" },
+          {
+            id: "answer",
+            threadId: "thread-a",
+            seq: 4,
+            role: "user",
+            replyToMessageId,
+            createdAt: "2025-05-20T10:01:00Z",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-b",
+                fromBotName: "Research",
+                text: "OK",
+              },
+            ],
+          },
+        ],
+      };
+    });
+    await act(async () => root.render(<ThreadRoute />));
+    expect(container.textContent).toContain(`Messaged Research · ${display}`);
+  },
+);
 
 it.each(["member", "creator"])(
   "updates iOS actions from the %s snapshot before the roster arrives",
@@ -712,6 +856,53 @@ for (const { block, origin } of receipts) {
   );
 }
 
+it("marks a confidential receipt without exposing its body to accessibility or routing", async () => {
+  state.params.readOnly = "0";
+  state.block = {
+    kind: "bot_message_sent",
+    toBotId: "bot-b",
+    toBotName: "Research",
+    deliveryStatus: "completed",
+    confidential: true,
+    text: "Hidden detail",
+  };
+  await act(async () => root.render(<ThreadRoute />));
+  const receipt = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Private · Messaged Research · Done"]',
+  );
+  expect(receipt?.textContent).toContain("Private");
+  expect(receipt?.textContent).toContain("Messaged Research · Done");
+  expect(container.textContent).not.toContain("Hidden detail");
+  await act(async () => receipt?.click());
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/peer-chat",
+    params: { botId: "bot-a", peerBotId: "bot-b" },
+  });
+});
+
+it.each([true, false, undefined])(
+  "marks read-only received messages only when confidential=%s",
+  async (confidential) => {
+    resetI18nForTests("zh-CN");
+    state.block = {
+      kind: "bot_message_received",
+      fromBotId: "bot-b",
+      fromBotName: "Research",
+      confidential,
+      outcomeUnknown: true,
+      text: "Hidden detail",
+    };
+    await act(async () => root.render(<ThreadRoute />));
+    const receipt = container.querySelector<HTMLButtonElement>('button[aria-label*="Research"]');
+    expect(receipt).not.toBeNull();
+    expect(receipt?.textContent?.includes("私密")).toBe(confidential === true);
+    expect(receipt?.getAttribute("aria-label")?.includes("私密")).toBe(confidential === true);
+    expect(container.textContent).not.toContain("Hidden detail");
+    await act(async () => receipt?.click());
+    expect(state.router.push).not.toHaveBeenCalled();
+  },
+);
+
 it("opens a separate peer conversation without passing private text or changing the chat", async () => {
   state.params.readOnly = "0";
   await act(async () => root.render(<ThreadRoute />));
@@ -915,6 +1106,83 @@ it.each([
     "review.xlsx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
+});
+
+it.each(["ios", "android"] as const)(
+  "opens a PDF result on %s with the supported local viewer",
+  async (platform) => {
+    state.platform = platform;
+    state.files = [
+      {
+        kind: "file",
+        artifactId: "pdf-1",
+        name: "Chart.pdf",
+        mimeType: "application/pdf",
+        size: 200,
+      },
+    ];
+    await act(async () => root.render(<ThreadRoute />));
+    const file = [...container.querySelectorAll("button")].find((item) =>
+      item.textContent?.includes("Chart.pdf"),
+    );
+    expect(file).toBeDefined();
+    await act(async () => file!.click());
+    if (platform === "ios") {
+      expect(container.textContent).toContain("Preview file:///cache/pdf-1.pdf");
+      expect(state.readArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "application/pdf",
+      );
+      expect(state.openArtifact).not.toHaveBeenCalled();
+      const action = (name: string) =>
+        [...container.querySelectorAll("button")].find((item) => item.textContent === name)!;
+      await act(async () => action("Share Chart.pdf").click());
+      expect(state.openArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "Chart.pdf",
+        "application/pdf",
+      );
+      await act(async () => action("Close preview").click());
+      expect(container.textContent).not.toContain("file:///cache/pdf-1.pdf");
+    } else {
+      expect(state.openArtifact).toHaveBeenCalledWith(
+        { botId: "bot-a" },
+        "pdf-1",
+        "Chart.pdf",
+        "application/pdf",
+      );
+    }
+  },
+);
+
+it("routes a plain-text CSV to the table reader from chat", async () => {
+  state.files = [
+    { kind: "file", artifactId: "csv-1", name: "Fruit.csv", mimeType: "text/plain", size: 100 },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  const file = [...container.querySelectorAll("button")].find((item) =>
+    item.textContent?.includes("Fruit.csv"),
+  );
+  await act(async () => file!.click());
+  expect(state.readArtifact).toHaveBeenCalledWith({ botId: "bot-a" }, "csv-1", "text/csv");
+  expect(container.textContent).toContain("Apple");
+  expect(state.openArtifact).not.toHaveBeenCalled();
+});
+
+it("continues to preview Markdown as text on Android", async () => {
+  state.files = [
+    { kind: "file", artifactId: "md-1", name: "Notes.md", mimeType: "text/markdown", size: 100 },
+  ];
+  await act(async () => root.render(<ThreadRoute />));
+  const file = [...container.querySelectorAll("button")].find((item) =>
+    item.textContent?.includes("Notes.md"),
+  );
+  await act(async () => file!.click());
+  expect(state.readArtifact).toHaveBeenCalledWith({ botId: "bot-a" }, "md-1", "text/markdown");
+  expect(container.textContent).toContain("Read these notes");
+  expect(state.openArtifact).not.toHaveBeenCalled();
 });
 
 it("keeps narration and downloadable results alongside the localized T3 guidance", async () => {

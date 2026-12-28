@@ -5,9 +5,13 @@ import {
   callClientNonce,
   INTERIM_BARGE_IN_MS,
   isCallBargeIn,
+  isCallRunWorking,
   isFarewell,
   isInterimCallBargeIn,
+  latestAnswerableAskMessageId,
   latestCallReply,
+  speechFromBlocks,
+  spokenChoiceLabel,
   spokenMemory,
 } from "@rakazo/core";
 import type { AudioRecorder } from "expo-audio";
@@ -16,7 +20,6 @@ import { useSyncExternalStore } from "react";
 import type { MobileSnapshot } from "./api";
 import {
   applyMobileThreadEvent,
-  blockText,
   captureApiRequestContext,
   noteSubscriptionRequired,
   rpc,
@@ -39,13 +42,25 @@ import { speakText, stopSpeaking } from "./voice";
 export type CallPhase = "listening" | "thinking" | "speaking";
 export type CallExchange = { role: "user" | "bot"; text: string };
 
+type CallQuestion = {
+  kind: "question";
+  text: string;
+  choices: readonly string[];
+  runId: string;
+  messageId: string;
+};
+type CallPrompt = CallQuestion | { kind: "chat"; text: string; runId: string; messageId: string };
+
 export type CallState = {
+  prompt?: CallPrompt;
   botId: string;
   botName: string;
   botColor: string;
   phase: CallPhase;
   muted: boolean;
   transcriptOpen: boolean;
+  runWorking: boolean;
+  turnAccepted: boolean;
   caption: string;
   heard: string;
   exchanges: CallExchange[];
@@ -66,8 +81,13 @@ export type CallDeps = {
   /** Fallback when the device cannot: record a clip and send it to the voice provider. */
   record: (signal: AbortSignal) => Promise<CallClip | null>;
   transcribe: (clip: CallClip, signal: AbortSignal) => Promise<string>;
-  /** Resolves with the run the message started, so only that run's reply is spoken. */
-  send: (botId: string, text: string, clientNonce: string) => Promise<string | undefined>;
+  /** New turns return the run id. Follow-ups are identified by the call in the live feed. */
+  send: (
+    botId: string,
+    text: string,
+    clientNonce: string,
+    question?: CallQuestion,
+  ) => Promise<string | undefined>;
   /** Tells the server the caller hung up, so it files the call marker and the wrap-up run. */
   endCall: (botId: string, callId: string) => Promise<void>;
   speak: (botId: string, text: string) => Promise<void>;
@@ -79,8 +99,9 @@ export type CallDeps = {
   waitSound: (action: "preload" | "start" | "stop" | "release") => void;
   watch: (
     botId: string,
-    onReply: (messageId: string, text: string, runId?: string, screenReview?: boolean) => void,
+    onReply: (messageId: string, text: string, runId?: string) => void,
     onCallEnded: (ended: CallEnded) => void,
+    onRunChange: (working: boolean, prompt?: CallPrompt) => void,
   ) => () => void;
 };
 
@@ -124,8 +145,7 @@ let consentBlocked = false;
 /** The bot hung up itself: its farewell is the last thing this call speaks. */
 let botEndedCall = false;
 let hangUpTimer: ReturnType<typeof setTimeout> | null = null;
-let spokenMessageId: string | null = null;
-let reviewInChat = false;
+const spokenMessageIds = new Set<string>();
 let failures = 0;
 /** Counts the caller's turns, so a closing cue that ends late starts no waiting sound for a newer turn. */
 let turnSeq = 0;
@@ -135,6 +155,8 @@ let canTranscribe = true;
 let onDevice: boolean | null = null;
 /** A microphone session is running, so playback can leave it open instead of restarting it. */
 let micOpen = false;
+// A result can arrive while the caller is recording an extra instruction.
+let addingInstruction = false;
 /** True from ringing until the start cue ends: nothing may open the microphone before the greeting. */
 let opening = false;
 /** The caller cut the reply off: the speaker going idle must not reopen the microphone. */
@@ -170,6 +192,7 @@ function set(patch: Partial<CallState>) {
   // The waiting sound belongs to "thinking" only: a reply, a retry, or a cut-in ends it.
   if (patch.phase && patch.phase !== "thinking" && state.phase === "thinking") {
     deps.waitSound("stop");
+    patch.turnAccepted = false;
   }
   state = { ...state, ...patch };
   emit();
@@ -207,11 +230,16 @@ export function startCall(
     phase: "listening",
     muted: false,
     transcriptOpen: false,
+    runWorking: false,
+    turnAccepted: false,
     caption: "",
     heard: "",
     exchanges: [],
   };
-  unwatch = deps.watch(call.botId, onReply, onCallEnded);
+  const openedCallId = callId;
+  unwatch = deps.watch(call.botId, onReply, onCallEnded, (working, prompt) => {
+    if (callId === openedCallId) updateCallRun(working, prompt);
+  });
   emit();
   void openCall(callId, call.greeting);
   return callId;
@@ -264,10 +292,11 @@ export function endCall(): void {
   consentBlocked = false;
   botEndedCall = false;
   callRunId = null;
-  spokenMessageId = null;
-  reviewInChat = false;
+  spokenMessageIds.clear();
+  if (state?.prompt && state.phase === "speaking") deps.stopSpeaking();
   failures = 0;
   micOpen = false;
+  addingInstruction = false;
   opening = false;
   bargedIn = false;
   switchBot = undefined;
@@ -294,6 +323,27 @@ export function toggleMute(): void {
   if (state.phase === "listening" && !opening) void listen();
 }
 
+export function canAddCallInstruction(call: CallState): boolean {
+  return call.phase === "thinking" && call.turnAccepted && call.runWorking && !call.muted;
+}
+
+/** The caller explicitly starts a new turn. Waiting never restarts the microphone on its own. */
+export function addCallInstruction(call: CallState): void {
+  if (
+    state !== call ||
+    !canAddCallInstruction(call) ||
+    hangUpAfterReply ||
+    switching ||
+    call.prompt
+  )
+    return;
+  turn?.abort();
+  turn = null;
+  micOpen = false;
+  addingInstruction = true;
+  void listen();
+}
+
 export function toggleTranscript(): void {
   if (!state) return;
   set({ transcriptOpen: !state.transcriptOpen });
@@ -306,19 +356,23 @@ async function listen(): Promise<void> {
     endCall();
     return;
   }
-  set({ phase: "listening", heard: "", caption: reviewInChat ? reviewInChatPrompt() : "" });
+  set({
+    phase: "listening",
+    heard: "",
+    caption: state.prompt?.kind === "chat" ? state.prompt.text : "",
+  });
   if (state.muted) return;
   await openMic();
 }
 
 /** Opens the microphone when the call can accept a spoken response. */
 async function openMic(): Promise<void> {
-  if (!state || micOpen || state.muted || reviewInChat) return;
+  if (!state || micOpen || state.muted || state.prompt?.kind === "chat") return;
   micOpen = true;
   const controller = new AbortController();
   turn = controller;
   const { botId } = state;
-  const mine = () => !controller.signal.aborted && state?.botId === botId;
+  const mine = () => turn === controller && !controller.signal.aborted && state?.botId === botId;
   try {
     if (onDevice !== false) {
       // The session stays open until it delivers a turn, so the microphone is still the
@@ -334,6 +388,7 @@ async function openMic(): Promise<void> {
         },
         controller.signal,
       );
+      if (!mine()) return;
       if (started) {
         onDevice = true;
         return;
@@ -361,23 +416,26 @@ async function openMic(): Promise<void> {
     micOpen = false;
     await handleTranscript(text);
   } catch (error) {
-    micOpen = false;
     if (!mine()) return;
+    micOpen = false;
     failTurn(error);
   }
 }
 
 /** One finished turn: drop the reply leaking back, cut in over playback, or send it. */
 async function handleTranscript(raw: string): Promise<void> {
-  if (!state || reviewInChat) return;
+  if (!state || state.prompt?.kind === "chat") return;
+  const question = state.prompt;
   // The session stopped itself to deliver this.
   micOpen = false;
   failures = 0;
-  const text = raw.trim();
-  if (!text) {
+  const heard = raw.trim();
+  if (!heard) {
     void listen();
     return;
   }
+  const choice = question && spokenChoiceLabel(heard, question.choices);
+  const text = choice ?? heard;
   if (state.phase === "speaking") {
     if (!isCallBargeIn(text)) {
       // The microphone caught the reply, not the caller: reopen so a real interruption
@@ -392,12 +450,14 @@ async function handleTranscript(raw: string): Promise<void> {
     deps.stopSpeaking();
     set({ phase: "thinking", caption: "" });
   }
-  if (spokenMemory.isEcho(text)) {
+  // A caller can repeat an entire option, including a multi-word one, after playback.
+  if (!choice && spokenMemory.isEcho(text)) {
     set({ heard: "" });
     void listen();
     return;
   }
-  const handOver = switchBot?.(text);
+  addingInstruction = false;
+  const handOver = question ? undefined : switchBot?.(text);
   if (handOver) {
     void switchCall(handOver, text);
     return;
@@ -406,8 +466,13 @@ async function handleTranscript(raw: string): Promise<void> {
   // The call this turn belongs to: hanging up and calling the same bot again before
   // send resolves must not hand the new call the old run.
   const turnCallId = callId;
+  // A call-scoped reply may arrive before the write returns. The previous run must not hide it.
+  callRunId = question?.runId ?? null;
+  if (question) turn?.abort();
   set({
+    prompt: undefined,
     phase: "thinking",
+    turnAccepted: false,
     heard: text,
     exchanges: [...state.exchanges, { role: "user", text }],
   });
@@ -420,7 +485,7 @@ async function handleTranscript(raw: string): Promise<void> {
       if (state?.phase !== "thinking" || callId !== turnCallId || turnSeq !== cueTurn) return;
       deps.waitSound("start");
     });
-  if (isFarewell(text)) {
+  if (!question && isFarewell(text)) {
     hangUpAfterReply = true;
     // A second goodbye replaces this timer. Clear the previous one or it can
     // end the next call after this one has already hung up.
@@ -429,15 +494,29 @@ async function handleTranscript(raw: string): Promise<void> {
   }
   let releasePendingSend: (() => void) | undefined;
   try {
-    const sendRequest = deps.send(botId, text, callClientNonce(turnCallId));
+    const nonce = callClientNonce(turnCallId);
+    const sendRequest = question
+      ? deps.send(botId, text, nonce, question)
+      : deps.send(botId, text, nonce);
     releasePendingSend = trackPendingCallSend(turnCallId, sendRequest);
     const runId = await sendRequest;
-    if (state?.botId === botId && callId === turnCallId) {
+    if (state?.botId === botId && callId === turnCallId && turnSeq === cueTurn) {
       callRunId = runId ?? null;
       if (hangUpAfterReply) farewellSent = true;
+      else if (state.phase === "thinking" && !switching && !state.prompt)
+        set({ turnAccepted: true });
     }
   } catch (error) {
-    if (state?.botId !== botId || callId !== turnCallId) return;
+    if (state?.botId !== botId || callId !== turnCallId || turnSeq !== cueTurn) return;
+    if (question) {
+      // A live result can arrive before the request fails. Leave its playback alone.
+      if (state.phase !== "thinking") return;
+      // The answer may already be durable. Never resend it or turn it into an instruction.
+      const prompt = chatPrompt(question.runId, question.messageId);
+      set({ prompt, phase: "listening", caption: prompt.text, heard: "" });
+      if (error instanceof AiConsentBlocked) blockForConsent(error);
+      return;
+    }
     if (error instanceof AiConsentBlocked) {
       // Bot already closed server-side: do not clear its hang-up into a muted stuck call.
       if (botEndedCall) {
@@ -515,24 +594,63 @@ function clearInterim(): void {
   interimTimer = null;
 }
 
-function onReply(messageId: string, text: string, runId?: string, screenReview = false): void {
-  // Work the bot files after hanging up belongs in the thread, not in the caller's ear.
-  if (!state || switching || botEndedCall || reviewInChat || messageId === spokenMessageId) return;
-  // A reply to something typed into the thread mid-call belongs on screen only.
-  if (callRunId && runId && runId !== callRunId) return;
-  spokenMessageId = messageId;
-  if (screenReview) {
-    reviewInChat = true;
-    turn?.abort();
-    turn = null;
-    micOpen = false;
-    set({ caption: text });
-  }
-  speakAndListen(text);
+function chatPrompt(runId: string, messageId: string, review = false): CallPrompt {
+  return {
+    kind: "chat",
+    runId,
+    messageId,
+    text: review
+      ? t("Hang up, then review the changes in chat.")
+      : t("Hang up, then answer in chat."),
+  };
 }
 
-function reviewInChatPrompt(): string {
-  return t("Hang up, then review the changes in chat.");
+function updateCallRun(runWorking: boolean, prompt?: CallPrompt): void {
+  if (!state || switching || botEndedCall || state.prompt?.kind === "chat") return;
+  if (state.runWorking !== runWorking) set({ runWorking });
+  const previous = state.prompt;
+  if (prompt) {
+    if (callRunId && callRunId !== prompt.runId) return;
+    if (
+      previous?.messageId === prompt.messageId &&
+      previous.kind === prompt.kind &&
+      previous.text === prompt.text
+    )
+      return;
+    if (!previous && spokenMessageIds.has(prompt.messageId)) return;
+  } else if (!previous) return;
+
+  // A prompt owns a fresh microphone. A result from another device or an earlier
+  // instruction must never become an answer to the question now on screen.
+  turn?.abort();
+  turn = null;
+  micOpen = false;
+  addingInstruction = false;
+  clearInterim();
+  if (state.phase === "speaking") deps.stopSpeaking();
+  if (!prompt) {
+    set({ prompt: undefined, phase: "thinking", heard: "", caption: "", turnAccepted: true });
+    return;
+  }
+  ++turnSeq;
+  spokenMessageIds.add(prompt.messageId);
+  set({ prompt, caption: prompt.kind === "chat" ? prompt.text : "", turnAccepted: false });
+  speakAndListen(prompt.text);
+}
+
+function onReply(messageId: string, text: string, runId?: string): void {
+  // Work the bot files after hanging up belongs in the thread, not in the caller's ear.
+  if (!state || switching || botEndedCall || state.prompt || spokenMessageIds.has(messageId))
+    return;
+  // A reply to something typed into the thread mid-call belongs on screen only.
+  if (callRunId && runId && runId !== callRunId) return;
+  spokenMessageIds.add(messageId);
+  if (addingInstruction) {
+    // Starting playback would abort the clip on devices without local dictation.
+    set({ exchanges: [...state.exchanges, { role: "bot", text }] });
+    return;
+  }
+  speakAndListen(text);
 }
 
 /** The bot on the line says it is handing over, then this call hangs up and the other bot rings. */
@@ -574,6 +692,7 @@ function speakAndListen(text: string): void {
   if (!state) return;
   const { botId } = state;
   const speakingCallId = callId;
+  const prompt = state.prompt;
   let blockedByConsent = false;
   bargedIn = false;
   clearInterim();
@@ -586,17 +705,18 @@ function speakAndListen(text: string): void {
   spokenMemory.remember(text);
   // Only the on-device path can hear the caller over the reply; the recorder would just
   // record the speaker, so it stays shut until playback ends.
-  if (!onDevice) {
+  if (!onDevice || prompt) {
     turn?.abort();
     turn = null;
     micOpen = false;
   }
   set({ phase: "speaking", heard: "" });
-  if (onDevice) void openMic();
+  // Let the caller hear all options before a short reply can be captured.
+  if (onDevice && !prompt) void openMic();
   void deps
     .speak(botId, text)
     .catch((error: unknown) => {
-      if (state?.botId !== botId || callId !== speakingCallId) return;
+      if (state?.botId !== botId || callId !== speakingCallId || state.prompt !== prompt) return;
       if (error instanceof AiConsentBlocked) {
         blockedByConsent = true;
         // Hang-up already committed server-side or via a sent goodbye.
@@ -610,7 +730,7 @@ function speakAndListen(text: string): void {
       set({ caption: errorText(error, t("Could not speak that.")) });
     })
     .finally(() => {
-      if (state?.botId !== botId || callId !== speakingCallId) return;
+      if (state?.botId !== botId || callId !== speakingCallId || state.prompt !== prompt) return;
       if (blockedByConsent) return;
       // The caller cut in: the microphone is already theirs and their turn is on its way.
       if (bargedIn) return;
@@ -740,7 +860,17 @@ async function sendHeard(
   botId: string,
   text: string,
   clientNonce: string,
+  question?: CallQuestion,
 ): Promise<string | undefined> {
+  if (question) {
+    const { runId, messageId } = question;
+    await rpc("threads/answer", { botId, runId, messageId, answer: text, clientNonce });
+    return runId;
+  }
+  if (state?.runWorking) {
+    await rpc("threads/followUp", { botId, text, clientNonce });
+    return undefined;
+  }
   const sent = await rpc<{ runId?: string }>("threads/send", { botId, clientNonce, text });
   return sent.runId;
 }
@@ -760,6 +890,7 @@ function watchReplies(
   botId: string,
   onNewReply: Parameters<CallDeps["watch"]>[1],
   onEnded: (ended: CallEnded) => void,
+  onRunChange: Parameters<CallDeps["watch"]>[3],
 ): () => void {
   const controller = new AbortController();
   const watchedCallId = callId;
@@ -768,31 +899,53 @@ function watchReplies(
     let lastSeen: string | null = null;
     let cursor = 0;
     let retry = FEED_RETRY_MIN_MS;
-    const publishReply = (current: MobileSnapshot, firstRead = false) => {
-      if (controller.signal.aborted) return;
+    const publishReply = (current: MobileSnapshot) => {
+      if (controller.signal.aborted || watchedCallId !== callId) return;
+      const runFor = (id?: string) =>
+        !id || current.run?.id === id
+          ? current.run
+          : current.activeRuns?.find((candidate) => candidate.id === id);
+      const latestTurn = current.messages.findLast(
+        (message) => message.role === "user" && message.callId === watchedCallId,
+      );
+      const latestRun = runFor(latestTurn?.runId);
       const reply = latestCallReply(current.messages, watchedCallId);
-      if (!reply || reply.message.id === lastSeen) return;
+      const runId = latestTurn?.runId;
+      if (
+        reply &&
+        reply.kind !== "spoken" &&
+        runId &&
+        reply.message.runId === runId &&
+        latestRun?.status === "waiting_input" &&
+        latestAnswerableAskMessageId(current, runId) === reply.message.id
+      ) {
+        const messageId = reply.message.id;
+        onRunChange(
+          false,
+          reply.kind === "question"
+            ? { kind: "question", runId, messageId, text: reply.text, choices: reply.choices }
+            : chatPrompt(runId, messageId, reply.kind === "screenReview"),
+        );
+        return;
+      }
+      onRunChange(isCallRunWorking(latestRun?.status));
+      if (latestTurn?.runId && latestRun?.status === "failed") {
+        // Failed runs can retain partial progress. Never read it out as the result.
+        const id = `failed:${latestTurn.id}`;
+        if (lastSeen !== id)
+          onNewReply(id, t("Could not complete this request."), latestTurn.runId);
+        lastSeen = id;
+        return;
+      }
+      if (reply?.kind !== "spoken" || reply.message.id === lastSeen) return;
       const { message } = reply;
-      const run = current.run;
-      if (reply.kind === "screenReview") {
-        const waiting =
-          run?.id === message.runId
-            ? run
-            : current.activeRuns?.find((candidate) => candidate.id === message.runId);
-        if (waiting?.status !== "waiting_input") return;
-        lastSeen = message.id;
-        onNewReply(message.id, reviewInChatPrompt(), message.runId, true);
-        return;
-      }
-      if (firstRead) {
-        lastSeen = message.id;
-        return;
-      }
+      const run = runFor(message.runId);
+      if (message.blocks.some((block) => block.kind === "ask")) return;
       // Wait for the message's own run to settle so half-written blocks are never
       // spoken; another run still working says nothing about this one.
-      const fromAnotherRun = Boolean(message.runId && message.runId !== run?.id);
-      if (!fromAnotherRun && run && ACTIVE_RUN_STATUSES.some((s) => s === run.status)) return;
-      const text = blockText(message).trim();
+      if (run && ACTIVE_RUN_STATUSES.some((s) => s === run.status)) return;
+      if (latestTurn?.runId && message.runId && latestTurn.runId !== message.runId) return;
+      const text = speechFromBlocks(message.blocks).trim();
       if (!text) return;
       lastSeen = message.id;
       onNewReply(message.id, text, message.runId);
@@ -809,13 +962,16 @@ function watchReplies(
             { botId },
             { signal: controller.signal },
           );
-          publishReply(snapshot, true);
+          // The current call has a fresh id. Even the initial read may include its first reply
+          // when opening the subscription had to retry.
+          publishReply(snapshot);
           cursor = snapshot.cursor ?? 0;
         }
         await subscribeThread(
           { botId },
           cursor,
           (event) => {
+            if (controller.signal.aborted || watchedCallId !== callId) return;
             if (typeof event.seq === "number") cursor = event.seq;
             if (event.type === "thread.call.ended") {
               onEnded({

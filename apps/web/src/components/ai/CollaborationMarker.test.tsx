@@ -23,6 +23,27 @@ describe("collaboration transcript markers", () => {
     expect(html).toContain("rakazo-bot-avatar");
     expect(html).toContain("Message from Research");
     expect(html).not.toContain("{peer}");
+    expect(html).not.toContain('data-testid="peer-confidential-badge"');
+  });
+
+  it("shows a calm Private badge when a peer receipt is confidential", () => {
+    const html = renderToString(
+      <CollaborationMarker
+        ariaLabel="Messaged Analyst"
+        color="#14B8A6"
+        identity="analyst"
+        label="Messaged"
+        peerName="Analyst"
+        confidential
+        confidentialLabel="Private"
+        status="Waiting for reply"
+        onClick={() => undefined}
+      />,
+    );
+
+    expect(html).toContain('data-testid="peer-confidential-badge"');
+    expect(html).toContain('aria-label="Messaged Analyst. Private. Waiting for reply"');
+    expect(html).toContain("Private");
   });
 
   it("shows the short narration status in the existing working row", () => {

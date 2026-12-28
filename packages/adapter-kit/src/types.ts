@@ -613,6 +613,8 @@ export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 export interface AgentRunRequest {
   /** Persistent Bot turns discover their local shell and file tools on demand. */
   deferComputerTools?: true;
+  /** Keep connectors behind the stable tool bridge. Resumed turns already have their catalog. */
+  deferredConnectors?: { load?: () => Promise<readonly ConnectorTool[]> };
   /** Lightweight metadata for installed/builtin/user skills searchable via `find_tool`. */
   availableSkills?: ReadonlyArray<{
     readonly id: string;
@@ -641,6 +643,8 @@ export interface AgentRunRequest {
   turnCheckpoint?: string;
   /** Server-verified receipts for checkpoint calls that must not execute again. */
   recoveredMemoryToolResults?: Readonly<Record<string, { value: unknown; isError: boolean }>>;
+  /** Wait for a durable save attempt between complete tool batches and the next model call. */
+  onCompletedStep?: (transcript: string) => Promise<void>;
   /** Captures are persisted only when the matching execution actually pauses. */
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */
@@ -890,6 +894,8 @@ export interface AgentRuntimeCapabilities {
   scripted: boolean;
   /** True when the runtime partitions large toolsets into a single unified 2-hop `find_tool` + `use_tool` registry. */
   unifiedToolCatalog?: boolean;
+  /** Can populate the tool bridge on the first connector lookup or invocation. */
+  deferredConnectorDiscovery?: boolean;
 }
 
 export interface VoiceInfo {
@@ -957,6 +963,7 @@ export interface BackgroundJobPayloads {
   "t3.thread.watch": { bindingId: string };
   /** Wake a bot for one due holding item; scope is loaded from the item. */
   "holding.wake": { holdingId: string };
+  "reminder.check": { memberId: string; revision: string };
   /** Drain and triage a coalesced batch of pending external/internal signals for one bot. */
   "signal.pool.drain": { botId: string; spaceId: string; userId: string };
 }

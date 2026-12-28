@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Respostas"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Ver respostas"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"
@@ -178,6 +186,10 @@ msgstr "Este parâmetro não pode ser enviado com segurança."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Use um único documento OpenAPI JSON ou YAML."
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} enviou uma mensagem para {to}"
 
 #: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
@@ -698,6 +710,10 @@ msgstr "Permitir ações de e-mail sem perguntar"
 msgid "Allow once"
 msgstr "Permitir uma vez"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Permitir consultas na web nesta execução"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Permitir ações de compra sem perguntar"
@@ -713,6 +729,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Permitido uma vez"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Consultas na web permitidas nesta execução"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
@@ -832,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Limites de aprovação"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirmar ações importantes em segundo plano"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Esta ação em segundo plano precisa da sua confirmação."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3940,6 +3968,30 @@ msgstr "Nada ainda está em execução"
 msgid "Nothing remembered yet"
 msgstr "Nada memorizado ainda"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Bot principal"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "A troca desativa os lembretes do bot principal anterior."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Lembretes proativos"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Avise sobre tarefas sem progresso há um dia nesta conversa. Até quatro verificações por dia."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "E-mails urgentes"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Alterações de horário"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Notificações"
@@ -4023,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Tudo em dia"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Abrir conversa"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
@@ -5848,6 +5908,14 @@ msgid "Waiting…"
 msgstr "Aguardando…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "Mostrar conversa"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "Ocultar conversa"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "Observando"
 
@@ -5911,6 +5979,30 @@ msgstr "Para que serve este bot"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "What to return"
 msgstr "O que devolver"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "Adicionar condições"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "Remover condições"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "Qualquer palavra-chave, separe por vírgulas"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "Caminho do campo"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "Igual a"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "Verifique as condições do webhook."
 
 #: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
@@ -7841,6 +7933,114 @@ msgid "Thinking"
 msgstr "Pensando"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Pesquisando na memória"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Salvando uma memória"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Removendo uma memória"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Preparando uma rotina"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Verificando rotinas"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Atualizando rotinas"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Verificando o uso"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Verificando tarefas"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Atualizando tarefas"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Configurando uma conexão"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Gerenciando segredos"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Gerando uma imagem"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Editando uma imagem"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Gerando um gráfico"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Trabalhando em uma página"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Capturando a tela"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Lendo uma habilidade"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Atualizando habilidades"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Coordenando com a equipe"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Gerenciando bots"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Atualizando preferências"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Criando um espaço"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Enviando uma mensagem"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Solicitando informações"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Encerrando a chamada"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Gerenciando uma tarefa na nuvem"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Abrindo um aplicativo"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Usando uma ferramenta"
 
@@ -8763,6 +8963,16 @@ msgstr "Entrar com OpenCode Go"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "Entrar com OpenCode"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "Confidencial"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Gerenciar acesso a sites"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Default model"

@@ -61,7 +61,7 @@ type WebsiteTrustRun = {
 
 const MAX_WEBSITE_TRUST_HANDOFFS = 10;
 
-async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRun) {
+export async function websiteAccessProvenance(prisma: PrismaClient, run: WebsiteTrustRun) {
   let child = run;
   const visited = new Set([run.id]);
   let sites: Set<string> | undefined;
@@ -367,8 +367,9 @@ export function createRunTrust(
         select: { id: true },
       }),
     );
-  const receivedOutsideMessage = async () =>
-    (outsideMessageReceived ||= await receivedOutsideSteering(prisma));
+  const receivedOutsideMessage = async (
+    store: Pick<Prisma.TransactionClient, "steeringMessage"> = prisma,
+  ) => (outsideMessageReceived ||= await receivedOutsideSteering(store));
   const hasOutsideInput = async (
     tx?: Pick<Prisma.TransactionClient, "attempt" | "steeringMessage">,
   ) => {

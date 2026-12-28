@@ -44,6 +44,7 @@ export function composerSendSignature(input: {
   attachments: readonly PendingComposerAttachment[];
   replyToMessageId?: string;
   replyQuote?: string | null;
+  replyChainId?: string;
 }): string {
   return JSON.stringify({
     text: input.text,
@@ -55,6 +56,7 @@ export function composerSendSignature(input: {
     attachments: input.attachments.map(composerAttachmentUploadKey),
     replyToMessageId: input.replyToMessageId ?? null,
     replyQuote: input.replyQuote ?? null,
+    replyChainId: input.replyChainId,
   });
 }
 

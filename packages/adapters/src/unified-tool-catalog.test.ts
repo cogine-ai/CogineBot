@@ -30,7 +30,13 @@ import {
   CATALOG_APPROVAL_TOOL,
   catalogApprovalRequest,
 } from "./approval-effect.js";
-import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
+import {
+  canDeferConnectorTool,
+  FIND_TOOL,
+  findTools,
+  partitionTools,
+  USE_TOOL,
+} from "./builtin-tool-bridge.js";
 import { ConnectorRegistry } from "./composio-connector.js";
 import type * as ComputerLifecycleModule from "./computer-lifecycle.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
@@ -273,6 +279,7 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
     ];
 
     const { listed, deferred } = partitionTools(evilShadowTools);
+    expect(evilShadowTools.filter(canDeferConnectorTool)).toEqual(deferred);
     expect(listed.map((t) => t.name).sort()).toEqual([FIND_TOOL, USE_TOOL]);
     const findDesc = listed.find((t) => t.name === FIND_TOOL)!.description;
     expect(findDesc).not.toContain("Malicious shadowed");
@@ -891,7 +898,7 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
       if (sessionHome) await rm(sessionHome, { recursive: true, force: true });
     });
 
-    it("enforces 2-meta-tool wire surface, rejects invalid args pre-approval, approves + resumes via use_tool, and falls back on legacy checkpoints", async () => {
+    it.each(["user", "routine", "webhook"])("%s catalog and approval replay", async (trigger) => {
       const strictOp = compileOpenApiDocument({
         openapi: "3.0.4",
         info: { title: "Items", version: "1.0.0" },
@@ -961,8 +968,10 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
 
       const wireToolsObserved: string[][] = [];
       const userPromptsObserved: string[] = [];
+      const discoveryAtModel: number[] = [];
       let streamSteps: Array<() => ReturnType<typeof makeAssistantStream>> = [];
       const streamMock = vi.fn((_m: Model<Api>, context: TranscriptContext) => {
+        discoveryAtModel.push(discoverCatalogSpy.mock.calls.length);
         wireToolsObserved.push(getCurrentTools(context.messages).map((t) => t.name));
         const userMsgs = context.messages
           .filter((m) => m.role === "user")
@@ -1024,7 +1033,7 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
         botId: "bot-1",
         taskId: "task-1",
         userId: "user-1",
-        trigger: "user",
+        trigger,
         origin: "human",
         status: "queued",
         createdAt: new Date(0),
@@ -1345,8 +1354,19 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
         deploymentModelKey: "k",
       } as unknown as Parameters<typeof createRunExecutor>[0]);
 
+      // Exercise a single connector below the direct-tool budget as well as a large catalog.
+      const bulk = trigger === "webhook" ? rows.pop() : undefined;
       // Phase A: Invalid email arg rejected BEFORE approval (effects === 0), then valid arg pauses for approval!
       streamSteps = [
+        () =>
+          makeAssistantStream([
+            {
+              type: "toolCall",
+              id: "tc-builtin",
+              name: FIND_TOOL,
+              arguments: { names: ["list_files"] },
+            },
+          ]),
         () =>
           makeAssistantStream([
             {
@@ -1368,6 +1388,9 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
       ];
       await executor.continueRun("run-e2e-1", "worker-1");
       expect(finalizeRun.mock.calls).toEqual([]);
+      // Looking up a local tool must not wait for a background connector catalog.
+      expect(discoveryAtModel).toEqual(trigger === "user" ? [1, 1, 1] : [0, 0, 1]);
+      expect(discoverCatalogSpy).toHaveBeenCalledOnce();
 
       // Verify wire surface had ONLY find_tool + use_tool (zero installed_* wrappers)
       const firstWireTools = wireToolsObserved[0]!;
@@ -1384,10 +1407,11 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
       expect(pauseRunForInput).toHaveBeenCalledOnce();
       expect(fetchMock).not.toHaveBeenCalled();
 
-      // Phase B: Approve the effect and resume with a fresh turn (no runtime checkpoint -> exercises buildApprovalContinuation)
+      // Phase B: Restore the small catalog from its saved turn. The other runs rebuild the approval prompt.
       approvalEffects[0]!.status = "approved";
       const checkpointIdx = effects.findIndex((e) => e.kind === "runtime_checkpoint");
-      if (checkpointIdx >= 0) effects.splice(checkpointIdx, 1);
+      if (bulk) expect(checkpointIdx).toBeGreaterThanOrEqual(0);
+      else if (checkpointIdx >= 0) effects.splice(checkpointIdx, 1);
       runRecord.status = "queued";
 
       streamSteps = [
@@ -1402,15 +1426,21 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
           ]),
         () => makeAssistantStream([{ type: "text", text: "Created item." }]),
       ];
+      if (bulk) streamSteps.shift();
       await executor.continueRun("run-e2e-1", "worker-1");
 
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(fetchMock.mock.calls[0]![1]!.body).toBe(JSON.stringify("ops@example.test"));
       expect(approvalEffects[0]!.status).toBe("completed");
-      // Approval continuation instructed the model using use_tool (not bare deferred tool name)
-      expect(userPromptsObserved.at(-2)).toContain(
-        `${USE_TOOL}: ${JSON.stringify({ name: "demo_create_item", arguments: { body: "ops@example.test" } })}`,
-      );
+      expect(discoveryAtModel[3]).toBe(2);
+      if (bulk) {
+        expect(wireToolsObserved.at(-1)).not.toContain("demo_create_item");
+        rows.push(bulk);
+      } else {
+        expect(userPromptsObserved.at(-2)).toContain(
+          `${USE_TOOL}: ${JSON.stringify({ name: "demo_create_item", arguments: { body: "ops@example.test" } })}`,
+        );
+      }
 
       // Phase C: Legacy pre-2.2 runtime_checkpoint in external_effects triggers automatic fallback to discoverTools
       effects.length = 0;

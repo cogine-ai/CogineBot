@@ -1,7 +1,17 @@
-import type { DelegatedApproval, MessageReaction, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type {
+  DelegatedApproval,
+  MessageBlock,
+  MessageReaction,
+  WebsiteLoginAnswer,
+} from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
 import type { SubagentSelection } from "@rakazo/core";
-import { isPeerReceiptBlocks, replyableSubagent, replyPageBlocks } from "@rakazo/core";
+import {
+  isPeerReceiptBlocks,
+  isToolActivityBlock,
+  replyableSubagent,
+  replyPageBlocks,
+} from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -21,8 +31,8 @@ import { createReplyPage } from "../../lib/pages";
 import { selectableTextFromMarkdown } from "../../lib/selectable-text";
 import { ThreadReadOnlyContext } from "../../lib/thread-read-only";
 import { BotAvatar } from "../bot-avatar";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { presentMessageMenu } from "../message-action-menu";
 import { MessageContextMenu } from "../message-context-menu";
 import { NewestPageCards, PagePreviewRowBounds } from "../pages/page-card";
@@ -51,9 +61,10 @@ export type MessageRowActions = {
   ) => Promise<void>;
   openBot: (id: string, name: string) => void;
   openComputer: (id: string, name: string) => void;
-  previewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  previewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   previewImage: (target: ImageArtifactPreviewTarget) => void;
   jump: (messageId: string) => void;
+  openChain?: (messageId: string) => void;
   dismissChoice: (messageId: string, question: string) => void;
   layout: (messageId: string, y: number, index: number) => void;
 };
@@ -64,6 +75,7 @@ type MessageRowProps = {
   pageCards: ReadonlyMap<string, string>;
   artifactDescriptions: ReadonlyMap<string, string>;
   message: MobileMessage;
+  repliedBlocks?: ReadonlySet<MessageBlock>;
   actions: MessageRowActions;
   botId?: string;
   memberGrant?: string;
@@ -75,6 +87,7 @@ type MessageRowProps = {
   readOnly: boolean;
   onCall: boolean;
   canSpeak: boolean;
+  showToolActivity: boolean;
   canAnswer: boolean;
   modelConnected?: boolean;
   delegatedApprovals?: DelegatedApproval[];
@@ -110,6 +123,7 @@ export const MessageRow = memo(function MessageRow({
   readOnly,
   onCall,
   canSpeak,
+  showToolActivity,
   canAnswer,
   modelConnected,
   delegatedApprovals,
@@ -119,6 +133,7 @@ export const MessageRow = memo(function MessageRow({
   replyAuthor,
   replyFallbackText,
   messageReactions,
+  repliedBlocks,
   activityBotId,
   activityColor,
   activityStatus,
@@ -428,6 +443,7 @@ export const MessageRow = memo(function MessageRow({
     memberGrant,
     artifactTarget,
   ]);
+  const toolOnly = showToolActivity && message.blocks.every(isToolActivityBlock);
   const ownMessage = isOwnThreadMessage(message);
   const firstBlock = message.blocks[0];
   const helperReply =
@@ -533,10 +549,13 @@ export const MessageRow = memo(function MessageRow({
               author={replyAuthor}
               fallbackText={replyFallbackText}
               onJump={actions.jump}
+              onOpenReplyChain={
+                !readOnly && actions.openChain ? () => actions.openChain?.(message.id) : undefined
+              }
             />
           )}
           <MessageContextMenu
-            actions={menu}
+            actions={toolOnly ? [] : menu}
             stretch={canAnswer && message.blocks.some(pendingChoiceMode)}
             maxWidth={
               isCenteredAgentEvent(message.blocks)
@@ -553,6 +572,7 @@ export const MessageRow = memo(function MessageRow({
               <NewestPageCards.Provider value={pageCards}>
                 <PagePreviewRowBounds.Provider value={previewBounds}>
                   <MessageBubble
+                    showToolActivity={showToolActivity}
                     helperExpanded={helperExpanded}
                     onSelectHelper={onSelectHelper}
                     artifactDescriptions={artifactDescriptions}
@@ -564,6 +584,7 @@ export const MessageRow = memo(function MessageRow({
                     botId={bubbleBotId}
                     groupId={groupId}
                     message={message}
+                    repliedBlocks={repliedBlocks}
                     botName={botName}
                     bots={bots}
                     members={members}
@@ -573,7 +594,7 @@ export const MessageRow = memo(function MessageRow({
                     onOpenBot={actions.openBot}
                     onOpenComputer={actions.openComputer}
                     onChoiceDismissed={onChoiceDismissed}
-                    onPreviewMarkdown={actions.previewMarkdown}
+                    onPreviewDocumentArtifact={actions.previewDocumentArtifact}
                     onPreviewImage={actions.previewImage}
                     actionProps={actionProps}
                   />

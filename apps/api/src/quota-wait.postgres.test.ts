@@ -6,6 +6,7 @@ import type { AgentRunRequest, AgentRuntime, AgentRuntimeEvent } from "@rakazo/a
 import { runQuotaResumeJob } from "@rakazo/adapter-kit";
 import type { Bot, Group, ThreadSnapshot } from "@rakazo/contracts";
 import { RUN_QUOTA_WAIT_MAX_MS, runQuotaWaitStateSchema } from "@rakazo/contracts";
+import { callClientNonce } from "@rakazo/core";
 import { createDb } from "@rakazo/db";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { releaseComputerExecutionLease } from "../../../packages/adapters/src/computer-lifecycle.js";
@@ -552,33 +553,48 @@ describe.skipIf(!enabled).sequential("durable model limit wait (PostgreSQL)", ()
     );
   });
 
-  it("starts private follow-ups independently of a background quota wait", async () => {
-    const { cookie, bot, run, until } = await parkChat();
-    await database.prisma.run.update({ where: { id: run.id }, data: { trigger: "cloud_agent" } });
+  it.each(["typed", "spoken"])(
+    "starts private %s follow-ups independently of a background quota wait",
+    async (mode) => {
+      const { cookie, bot, run, until } = await parkChat();
+      await database.prisma.run.update({ where: { id: run.id }, data: { trigger: "cloud_agent" } });
 
-    const clientNonce = randomUUID();
-    await rpc(cookie, "threads/followUp", {
-      botId: bot.id,
-      text: "Start a new turn.",
-      clientNonce,
-    });
-    await handles.awaitIdle!();
-    const message = await database.prisma.message.findUniqueOrThrow({
-      where: { threadId_clientNonce: { threadId: run.threadId, clientNonce } },
-    });
-    expect(await database.prisma.run.findMany({ where: { sourceMessageId: message.id } })).toEqual([
-      expect.objectContaining({
-        trigger: "follow_up",
-        status: "completed",
-        ownerMessageIds: [message.id],
-      }),
-    ]);
-    expect(await database.prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
-      status: "waiting_limit",
-      wakeAt: until,
-      ownerMessageIds: run.ownerMessageIds,
-    });
-  });
+      const callId = mode === "spoken" ? randomUUID() : undefined;
+      const clientNonce = callId ? callClientNonce(callId) : randomUUID();
+      await rpc(cookie, "threads/followUp", {
+        botId: bot.id,
+        text: "Start a new turn.",
+        clientNonce,
+      });
+      await handles.awaitIdle!();
+      const message = await database.prisma.message.findUniqueOrThrow({
+        where: { threadId_clientNonce: { threadId: run.threadId, clientNonce } },
+      });
+      const followUps = await database.prisma.run.findMany({
+        where: { sourceMessageId: message.id },
+      });
+      expect(followUps).toEqual([
+        expect.objectContaining({
+          trigger: "follow_up",
+          status: "completed",
+          ownerMessageIds: [message.id],
+        }),
+      ]);
+      expect(message.runId).toBe(callId ? followUps[0]!.id : null);
+      if (callId) {
+        const snapshot = await rpc<ThreadSnapshot>(cookie, "threads/get", { botId: bot.id });
+        expect(snapshot.messages.find((row) => row.id === message.id)).toMatchObject({
+          callId,
+          runId: followUps[0]!.id,
+        });
+      }
+      expect(await database.prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+        status: "waiting_limit",
+        wakeAt: until,
+        ownerMessageIds: run.ownerMessageIds,
+      });
+    },
+  );
 
   it("keeps a visible quota wait beside the primary direct-chat question", async () => {
     const { cookie, bot, run, until } = await parkChat();

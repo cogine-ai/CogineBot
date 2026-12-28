@@ -32,6 +32,7 @@ import {
   provisionComputer,
   publishComputerPowerStatus,
   queueComputerUpdate,
+  refreshStaleBoot,
   releaseComputerExecutionLease,
   replaceComputer,
   requestClaimedComputerStop,
@@ -55,6 +56,7 @@ import {
   ATTACHMENT_MAX_BYTES,
   ComputerCommandSchema,
   foldComputerCommands,
+  MAX_COMPUTER_TEXT_FILE_BYTES,
 } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
@@ -81,8 +83,6 @@ import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import { computerContext, computerSuspensionClaim, mapComputerCheckpointError } from "./shared.js";
 
-const MAX_COMPUTER_TEXT_FILE_BYTES = 2 * 1024 * 1024;
-
 /** Each command writes a running and a done event, so this keeps about 100 commands. */
 const COMPUTER_COMMAND_HISTORY_EVENTS = 200;
 
@@ -93,7 +93,10 @@ async function computerStatus(
 ): Promise<ComputerStatus> {
   const repos = createRepos(deps.prisma);
   let bot = await repos.getBot(actor, botId);
-  if (await expireStaleComputerControl(deps, bot.computer)) {
+  if (
+    (await expireStaleComputerControl(deps, bot.computer)) ||
+    (await refreshStaleBoot(deps, bot.computer))
+  ) {
     bot = await repos.getBot(actor, botId);
   }
   const busyBotName = await resolveBusyBotName(deps.prisma, {

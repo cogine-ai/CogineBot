@@ -5,6 +5,7 @@ import type { MessageBlock, OutgoingDraft, WebsiteLoginAnswer } from "@rakazo/co
 import { OUTGOING_DRAFT_LIMIT } from "@rakazo/contracts";
 import type { WebsiteLoginAnswerUnconfirmed } from "@rakazo/core";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserSelectionMode,
   customAskChoiceAnswer,
   isApprovalAskBlock,
@@ -249,6 +250,9 @@ function formatApprovalAnswer(
   if (approval && outcome === "created") return t("Created");
   if (approval && outcome === "cancelled") return t("Cancelled");
   if (approval && answer === "allow") return t("Allowed once");
+  if (approval && answer === ALLOW_RUN_WEB_READ_ACTION) {
+    return t("Allowed web lookups for this run");
+  }
   if (approval && answer === "always") return t("Always allowed");
   if (approval && answer === "deny") return t("Denied");
   return t("Answered: {answer}", { answer: selectedAskActionLabel(answer, actions) });
@@ -270,6 +274,7 @@ export function pendingChoiceMode(block: MessageBlock) {
 
 export function ChoiceAskCard({
   onManage,
+  onManageWebsiteAccess,
   ask,
   canAnswer,
   onAnswer,
@@ -280,6 +285,7 @@ export function ChoiceAskCard({
   onAnswer: (answer: string) => Promise<void>;
   actionProps?: MessageActionProps;
   onManage?: () => void;
+  onManageWebsiteAccess?: () => void;
 }) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
@@ -314,14 +320,32 @@ export function ChoiceAskCard({
           {draft ? <Text style={{ color: tokens.mutedForeground }}> · {draft.account}</Text> : null}
         </Text>
       ) : null}
-      {ask.approvalReason ? (
-        <Text
-          style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5, lineHeight: 20 }}
-        >
-          {ask.approvalReason === "cross_chat_history"
-            ? t("This run read history from other chats, so this action still needs confirmation.")
-            : t("This website needs approval before it can be accessed.")}
-        </Text>
+      {ask.approvalReason || ask.backgroundConfirmation ? (
+        <>
+          <Text
+            style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5, lineHeight: 20 }}
+          >
+            {ask.backgroundConfirmation
+              ? t("This background action needs your confirmation.")
+              : ask.approvalReason === "cross_chat_history"
+                ? t(
+                    "This run read history from other chats, so this action still needs confirmation.",
+                  )
+                : t("This website needs approval before it can be accessed.")}
+          </Text>
+          {ask.approvalReason === "new_website" &&
+          ask.status !== "answered" &&
+          canAnswer &&
+          onManageWebsiteAccess ? (
+            <View style={{ alignItems: "flex-start", marginTop: 4 }}>
+              <NativeActionButton
+                label={t("Manage website access")}
+                prominence="plain"
+                onPress={onManageWebsiteAccess}
+              />
+            </View>
+          ) : null}
+        </>
       ) : null}
       {ask.detail ? (
         <Text

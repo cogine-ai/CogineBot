@@ -1,4 +1,35 @@
-import type { McpServerConfigInput, McpTransport } from "@rakazo/contracts";
+import type {
+  IntegrationCatalogResult,
+  McpServer,
+  McpServerConfigInput,
+  McpTransport,
+} from "@rakazo/contracts";
+import { McpRemoteEndpointSchema } from "@rakazo/contracts";
+
+/** Offer only reviewable remote MCP endpoints, with path and query in their identity. */
+export function mcpCatalogServers(results: IntegrationCatalogResult[], servers: McpServer[]) {
+  const existing = new Map<string, string>();
+  for (const server of servers) {
+    if (server.endpoint && McpRemoteEndpointSchema.safeParse(server.endpoint).success) {
+      existing.set(new URL(server.endpoint).href, server.id);
+    }
+  }
+  const entries = new Map<string, { name: string; endpoint: string; serverId?: string }>();
+  for (const result of results) {
+    for (const { kind, source } of result.surfaces) {
+      if (
+        kind !== "mcp" ||
+        !source?.startsWith("https://") ||
+        !McpRemoteEndpointSchema.safeParse(source).success
+      )
+        continue;
+      const endpoint = new URL(source).href;
+      if (!entries.has(endpoint))
+        entries.set(endpoint, { name: result.name, endpoint, serverId: existing.get(endpoint) });
+    }
+  }
+  return [...entries.values()];
+}
 
 const MAX_MCP_SLUG_LENGTH = 64;
 

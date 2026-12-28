@@ -116,6 +116,8 @@ const AskMessageBlock = z.object({
   approvalEffectId: Id.optional(),
   /** Why the runtime requested approval, independent of the available actions. */
   approvalReason: z.enum(["cross_chat_history", "new_website"]).optional(),
+  /** Older clients interpret every additional approvalReason as a website request. */
+  backgroundConfirmation: z.literal(true).optional(),
   botSettings: BotSettingsCardSchema.optional(),
   /** The pending card presents an exact list of connector actions. */
   approvalScope: z.literal("connector_batch").optional(),
@@ -158,6 +160,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     /** The reply was generated with attachment content in the model context. */
     attachmentContext: z.literal(true).optional(),
+    /** The reply was generated during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
     usageCheck: UsageCheck.optional(),
     routineOffer: RoutineOffer.optional(),
@@ -247,6 +251,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     kind: z.literal("subagent"),
     agentId: z.string(),
     acceptsReplies: z.literal(true).optional(),
+    /** The subagent ran during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
     status: z.enum(["running", "completed", "failed"]),
@@ -355,6 +361,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     requestReceiptId: Id.optional(),
     /** The sender's list item a request was sent for; its result wakes the sender about it. */
     holdingId: Id.optional(),
@@ -368,6 +375,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     /** Sender-thread echo this delivery answers, when applicable. */
     returnToMessageId: Id.optional(),
     /** Links in a bot-started chain; absent when a person started it. */
@@ -422,6 +430,10 @@ export const ComputerCommandSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
 });
 export type ComputerCommand = z.infer<typeof ComputerCommandSchema>;
+export const ComputerCommandHistorySchema = z.array(
+  ComputerCommandSchema.extend({ createdAt: z.string() }),
+);
+export type ComputerCommandHistory = z.infer<typeof ComputerCommandHistorySchema>;
 
 /**
  * Collapse running/done events into one entry per command, in start order. A finished

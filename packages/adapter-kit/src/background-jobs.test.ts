@@ -31,6 +31,7 @@ function handlers(): BackgroundJobHandlers {
     "cloud_agent.poll": vi.fn(async () => undefined),
     "t3.thread.watch": vi.fn(async () => undefined),
     "holding.wake": vi.fn(async () => undefined),
+    "reminder.check": vi.fn(async () => undefined),
     "signal.pool.drain": vi.fn(async () => undefined),
   };
 }
@@ -119,6 +120,15 @@ describe("background job contracts", () => {
     await dispatchBackgroundJob(target, job.name, job.payload);
     expect(target["t3.thread.watch"]).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding-1" });
     expect(() => parseBackgroundJob("t3.thread.watch", { bindingId: "" })).toThrow();
+  });
+
+  it("only passes a membership and consent revision to a reminder worker", async () => {
+    const target = handlers();
+    const payload = { memberId: "member", revision: "revision" };
+    await dispatchBackgroundJob(target, "reminder.check", payload);
+    expect(target["reminder.check"]).toHaveBeenCalledExactlyOnceWith(payload);
+    expect(() => parseBackgroundJob("reminder.check", { ...payload, threadId: "other" })).toThrow();
+    expect(() => parseBackgroundJob("reminder.check", { memberId: "member" })).toThrow();
   });
 
   it("keys a signal pool drain job by bot so bursts coalesce cleanly", async () => {

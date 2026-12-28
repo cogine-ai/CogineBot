@@ -2,6 +2,7 @@ import type { AttachmentMimeType, MessageBlock } from "@rakazo/contracts";
 import {
   ATTACHMENT_MAX_BASE64_LENGTH,
   ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_PLAIN_TEXT_EXTENSIONS,
   isAllowedAttachmentMimeType,
   isAttachmentImageMimeType,
 } from "@rakazo/contracts";
@@ -105,7 +106,11 @@ export function promptTextForAttachments(
 export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
   return blocks
     .map((block) => {
-      if (block.kind === "text") return block.text;
+      if (block.kind === "text") {
+        return block.confidential
+          ? "[confidential peer turn reply omitted from later history]"
+          : block.text;
+      }
       if (block.kind === "chart") return `[chart: ${block.name}]`;
       if (block.kind === "image") return `[image: ${block.name}]`;
       if (block.kind === "page")
@@ -120,6 +125,9 @@ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
           block.kind === "bot_message_received"
             ? `from ${block.fromBotName}`
             : `to ${block.toBotName}`;
+        if (block.confidential) {
+          return `[${label}] [confidential teammate message omitted from history]`;
+        }
         const report = block.intent === "result" || block.intent === "status";
         return `[${label}] ${report ? teammateResultPreview(block.text) : block.text}`;
       }
@@ -133,7 +141,12 @@ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
     .join("\n");
 }
 
+const PLAIN_TEXT_EXTENSION_MIME_TYPES = Object.fromEntries(
+  ATTACHMENT_PLAIN_TEXT_EXTENSIONS.map((ext) => [ext, "text/plain" as const]),
+) as Record<(typeof ATTACHMENT_PLAIN_TEXT_EXTENSIONS)[number], AttachmentMimeType>;
+
 const EXTENSION_MIME_TYPES: Record<string, AttachmentMimeType> = {
+  ...PLAIN_TEXT_EXTENSION_MIME_TYPES,
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
@@ -144,6 +157,7 @@ const EXTENSION_MIME_TYPES: Record<string, AttachmentMimeType> = {
   ".md": "text/markdown",
   ".markdown": "text/markdown",
   ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
   ".html": "text/html",
   ".htm": "text/html",
   ".json": "application/json",
@@ -161,6 +175,7 @@ const MIME_TYPE_EXTENSIONS: Record<AttachmentMimeType, string> = {
   "text/plain": ".txt",
   "text/markdown": ".md",
   "text/csv": ".csv",
+  "text/tab-separated-values": ".tsv",
   "text/html": ".html",
   "application/json": ".json",
   "application/zip": ".zip",
@@ -180,10 +195,16 @@ export function inferAttachmentMimeType(
     return "application/zip";
   const dot = name.lastIndexOf(".");
   const extensionType = dot < 0 ? undefined : EXTENSION_MIME_TYPES[name.slice(dot).toLowerCase()];
-  // Some browsers and native document pickers report Markdown as text/plain.
-  if (extensionType === "text/markdown" && (!reportedType || reportedType === "text/plain")) {
+  // Document pickers may label text files as plain text and CSV exports as Excel.
+  if (
+    reportedType === "text/plain" &&
+    (extensionType === "text/markdown" ||
+      extensionType === "text/csv" ||
+      extensionType === "text/tab-separated-values")
+  )
     return extensionType;
-  }
+  if (reportedType === "application/vnd.ms-excel" && extensionType === "text/csv")
+    return extensionType;
   if (reportedType && isAllowedAttachmentMimeType(reportedType)) return reportedType;
   return extensionType ?? null;
 }

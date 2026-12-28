@@ -308,6 +308,9 @@ model SpaceMember {
   member           Member                 @relation(fields: [organizationId, userId], references: [organizationId, userId], onDelete: Cascade)
   role             String                 @default("member")
   createdAt        DateTime
+  primaryAssistant Json                   @default("{}")
+  reminderHistory  Json                   @default("{}")
+  nextReminderAt   DateTime?
   modelPreferences SpaceModelPreference[]
   modelOAuthSessions ModelOAuthSession[]
   voicePreferences SpaceVoicePreference[]
@@ -321,6 +324,7 @@ model SpaceMember {
   approvalModelThinkingLevel String?
   approvalModelBackups Json @default("[]")
   approvalModelRevision Int              @default(0)
+  confirmBackgroundActions Boolean        @default(false)
   approvalModelOverride Boolean?
   approvalModelScopeHistory Json @default("[]")
   imageModelProvider String?
@@ -548,6 +552,7 @@ model Bot {
   description       String            @default("")
   instructions      String            @default("")
   teamAccessVersion Int @default(0)
+  privateReminderGeneration Int @default(0)
   deletionPending Boolean @default(false)
   teamAccessKey     String?
   /// The original user continues to own their private session and resources after handover.
@@ -1005,6 +1010,8 @@ model Run {
   clientNonce          String?
   sourceMessageId      String?
   sourceMessage        Message?         @relation("RunSourceMessage", fields: [sourceMessageId], references: [id], onDelete: SetNull)
+  /// Validated sources of inbound events handled by this run. Only routineId drives scheduling.
+  inboundRoutineIds    String[]         @default([])
   routineId            String?
   routine              Routine?         @relation(fields: [routineId], references: [id], onDelete: SetNull)
   retryOfRunId          String?          @unique
@@ -1078,6 +1085,7 @@ model Run {
   @@index([threadId, status, createdAt])
   // The partial runs_conversation_timeline_idx is maintained in SQL migrations.
   @@index([routineId])
+  @@index([inboundRoutineIds], type: Gin)
   @@index([routineRetryAt, id])
   @@index([holdingId, status])
   @@map("runs")
@@ -1092,6 +1100,8 @@ model SteeringMessage {
   bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
   userId    String
   connectionIds String[] @default([])
+  /// Kept while an inbound delivery waits for a run to accept it.
+  inboundRoutineIds String[] @default([])
   runId     String?
   run       Run?     @relation(fields: [runId], references: [id], onDelete: SetNull)
   /// Set when a pending row must resume as this trigger so its reply can be delivered.
@@ -1546,6 +1556,7 @@ model Routine {
   active         Boolean   @default(false)
   notify         Boolean   @default(true)
   webhookEnabled Boolean   @default(false)
+  webhookFilter  Json?
   githubEnabled  Boolean   @default(false)
   messageProvider String?
   modelProvider  String?
@@ -1612,6 +1623,7 @@ model ScratchpadItem {
   handoffWakePrompt String?
   ownerMessageIds   String[]       @default([])
   missedPlans       Int            @default(0)
+  consecutiveSilentWakes Int       @default(0)
   attentionAt       DateTime?
   closedOutcome     String?
   pullRequestUrl    String?

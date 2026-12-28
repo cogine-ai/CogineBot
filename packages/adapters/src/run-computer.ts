@@ -37,6 +37,9 @@ export function lazyRunComputer(
     get ready(): ComputerRef | undefined {
       return ready;
     },
+    get failed() {
+      return failed;
+    },
     failedWith(error: unknown): boolean {
       return (
         (failed && failure === error) ||

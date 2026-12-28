@@ -51,6 +51,48 @@ describePostgres("sidebar group undo (PostgreSQL)", () => {
     await close();
   });
 
+  it("reorders owned sidebar bots without changing activity times or hidden rows", async () => {
+    const space = await prisma.space.create({
+      data: { id: `ordering-${suffix}`, organizationId, name: "Ordering" },
+    });
+    const updatedAt = new Date("2025-01-02T03:04:05.123Z");
+    const common = { spaceId: space.id, userId, color: "blue", updatedAt };
+    const first = `first-${suffix}`;
+    const second = `second-${suffix}`;
+    const archived = `archived-${suffix}`;
+    const shared = `shared-${suffix}`;
+    await prisma.bot.createMany({
+      data: [
+        { ...common, id: first, name: "First", position: 0 },
+        { ...common, id: second, name: "Second", position: 1 },
+        { ...common, id: archived, name: "Archive", position: 2, archivedAt: updatedAt },
+        {
+          ...common,
+          id: shared,
+          name: "Team",
+          position: 3,
+          sharedChat: true,
+          teamAccessKey: shared,
+        },
+      ],
+    });
+
+    const repos = createRepos(prisma);
+    await repos.reorderBots({ ...actor, spaceId: space.id }, [second, first]);
+    expect(
+      await prisma.bot.findMany({
+        where: { spaceId: space.id },
+        orderBy: { position: "asc" },
+        select: { id: true, position: true, updatedAt: true },
+      }),
+    ).toEqual([
+      { id: second, position: 0, updatedAt },
+      { id: first, position: 1, updatedAt },
+      { id: archived, position: 2, updatedAt },
+      { id: shared, position: 3, updatedAt },
+    ]);
+  });
+
   it("retries the real unique-key race with a regular same-name create and restores archived members", async () => {
     const section = await prisma.botSection.create({ data: { spaceId, userId, name: "Product" } });
     const bot = await prisma.bot.create({

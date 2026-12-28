@@ -12,7 +12,13 @@ import type {
   ThreadSnapshot,
 } from "@rakazo/contracts";
 import { RoutineHistorySchema } from "@rakazo/contracts";
-import { createDb } from "@rakazo/db";
+import {
+  claimSteering,
+  createDb,
+  createPendingSteeringRun,
+  MessageRoutineSelectionChanged,
+  sendUserMessage,
+} from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
@@ -145,7 +151,14 @@ describePostgres("routine runs and history HTTP acceptance", () => {
 
   async function seedRun(
     owner: Awaited<ReturnType<typeof fixture>>,
-    input: { id?: string; threadId?: string; status: string; error?: string; createdAt?: Date },
+    input: {
+      id?: string;
+      threadId?: string;
+      status: string;
+      error?: string;
+      createdAt?: Date;
+      trigger?: "routine" | "webhook";
+    },
   ) {
     const threadId = input.threadId ?? owner.thread.id;
     const createdAt = input.createdAt ?? new Date("2026-10-20T09:00:00Z");
@@ -167,8 +180,9 @@ describePostgres("routine runs and history HTTP acceptance", () => {
         botId: owner.bot.id,
         threadId,
         taskId: task.id,
-        routineId: owner.routine.id,
-        trigger: "routine",
+        ...(input.trigger === "webhook"
+          ? { trigger: "webhook", inboundRoutineIds: [owner.routine.id] }
+          : { trigger: "routine", routineId: owner.routine.id }),
         status: input.status,
         error: input.error,
         createdAt,
@@ -184,6 +198,208 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     });
     return RoutineHistorySchema.parse(value);
   }
+
+  function webhookRoutine(owner: Awaited<ReturnType<typeof fixture>>, name: string, active = true) {
+    return rpc<Routine>(owner.cookie, "routines/create", {
+      botId: owner.bot.id,
+      name,
+      prompt: "Check the incoming event",
+      crons: [],
+      webhookEnabled: true,
+      active,
+    });
+  }
+
+  it("persists webhook filters and links only matching deliveries to routine history", async () => {
+    const owner = await fixture();
+    const { cookie, bot, actor, thread } = owner;
+    const { path, secret } = await rpc<{ path: string; secret: string }>(
+      cookie,
+      "bots/rotateWebhookSecret",
+      { botId: bot.id },
+    );
+    const webhookFilter = {
+      keywords: ["dispatch"],
+      fields: [{ path: "order.shipped", value: "true" }],
+    };
+    const input = {
+      botId: bot.id,
+      name: "Shipping",
+      prompt: "Record the order",
+      crons: [],
+      webhookEnabled: true,
+      webhookFilter,
+      active: true,
+    };
+    const routine = await rpc<Routine>(cookie, "routines/create", input);
+    expect(routine.webhookFilter).toEqual(webhookFilter);
+    const other = await webhookRoutine(owner, "Billing");
+    const update = (data: Record<string, unknown>) =>
+      rpc<Routine>(cookie, "routines/update", { routineId: other.id, ...data });
+    await update({ webhookFilter: { keywords: ["invoice"], fields: [] } });
+    await update({ name: "New billing" });
+    expect(
+      (await rpc<Routine[]>(cookie, "routines/list", { botId: bot.id })).find(
+        (row) => row.id === other.id,
+      )?.webhookFilter?.keywords,
+    ).toEqual(["invoice"]);
+    const post = async (event: string, shipped: boolean) => {
+      const response = await handles.app.request(path, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: JSON.stringify({ event, order: { shipped } }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { runId: string | null; ignored?: boolean };
+    };
+    const count = () => database.prisma.message.count({ where: { threadId: thread.id } });
+    const before = await count();
+    expect(await post("dispatch", false)).toMatchObject({ ignored: true, runId: null });
+    expect(await post("refund", true)).toMatchObject({ ignored: true, runId: null });
+    expect(await count()).toBe(before);
+    const sent = await post("Dispatched", true);
+    await handles.awaitIdle!();
+    expect((await history({ ...owner, routine })).runs).toMatchObject([
+      { id: sent.runId, status: "completed" },
+    ]);
+    expect((await history({ ...owner, routine: other })).runs).toEqual([]);
+    await expect(
+      sendUserMessage(database.prisma, {
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        botId: bot.id,
+        threadId: thread.id,
+        trigger: "webhook",
+        blocks: [{ kind: "text", text: "Stale delivery" }],
+        prompt: "Stale delivery",
+        routineSources: {
+          trigger: "webhook",
+          routines: [{ id: other.id, prompt: other.prompt, webhookFilter }],
+        },
+      }),
+    ).rejects.toBeInstanceOf(MessageRoutineSelectionChanged);
+    expect((await update({ webhookFilter: null })).webhookFilter).toBeNull();
+    await update({ webhookFilter });
+    expect(
+      (await update({ webhookEnabled: false, crons: ["0 9 * * *"] })).webhookFilter,
+    ).toBeNull();
+    expect(
+      (await raw(cookie, "routines/update", { routineId: other.id, webhookFilter })).status,
+    ).toBe(400);
+    expect(
+      (
+        await raw(cookie, "routines/create", {
+          ...input,
+          webhookFilter: { keywords: [], fields: [] },
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it("lists one shared webhook run for every matching routine, even after edits or replay", async () => {
+    const owner = await fixture();
+    const { cookie, bot } = owner;
+    const { path, secret } = await rpc<{ path: string; secret: string }>(
+      cookie,
+      "bots/rotateWebhookSecret",
+      { botId: bot.id },
+    );
+    const first = await webhookRoutine(owner, "First");
+    const second = await webhookRoutine(owner, "Second");
+    const paused = await webhookRoutine(owner, "Paused", false);
+    const key = randomUUID();
+    async function deliver() {
+      const response = await handles.app.request(path, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${secret}`,
+          "content-type": "application/json",
+          "idempotency-key": key,
+        },
+        body: JSON.stringify({ event: "sample", routineId: paused.id }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { runId: string; messageId: string };
+    }
+    const sent = await deliver();
+    await handles.awaitIdle!();
+    await rpc(cookie, "routines/update", { routineId: first.id, name: "Renamed", active: false });
+    const later = await webhookRoutine(owner, "Later");
+    expect(await deliver()).toEqual(sent);
+    await handles.awaitIdle!();
+    const shared = await history({ ...owner, routine: first });
+    expect(shared.runs).toMatchObject([
+      { id: sent.runId, status: "completed", messageId: expect.any(String) },
+    ]);
+    expect(await history({ ...owner, routine: second })).toEqual(shared);
+    for (const routine of [owner.routine, paused, later]) {
+      expect((await history({ ...owner, routine })).runs).toEqual([]);
+    }
+    expect(
+      await database.prisma.run.findUniqueOrThrow({ where: { id: sent.runId } }),
+    ).toMatchObject({
+      trigger: "webhook",
+      routineId: null,
+    });
+    const other = await account();
+    expect((await raw(other.cookie, "routines/history", { routineId: first.id })).status).toBe(404);
+  });
+
+  it("attributes deferred webhook input to the continuation or live run that takes it", async () => {
+    const owner = await fixture();
+    const { bot, thread, actor } = owner;
+    const scope = { spaceId: actor.spaceId, botId: bot.id, threadId: thread.id };
+    const queued = await webhookRoutine(owner, "Queued");
+    const live = await webhookRoutine(owner, "Live");
+    const deliver = (routine: Routine) =>
+      sendUserMessage(database.prisma, {
+        ...scope,
+        userId: actor.userId,
+        trigger: "webhook",
+        blocks: [{ kind: "text", text: "Inbound event" }],
+        prompt: "Inbound event",
+        routineSources: {
+          trigger: "webhook",
+          routines: [{ id: routine.id, prompt: routine.prompt }],
+        },
+      });
+    const busy = await seedRun(owner, { status: "queued" });
+    await deliver(queued);
+    expect((await history({ ...owner, routine: queued })).runs).toEqual([]);
+    const runId = await database.prisma.$transaction(async (tx) => {
+      await tx.run.update({ where: { id: busy.id }, data: { status: "completed" } });
+      return createPendingSteeringRun(tx, scope);
+    });
+    expect(runId).toBeTruthy();
+    expect((await history({ ...owner, routine: queued })).runs).toMatchObject([
+      { id: runId, status: "queued" },
+    ]);
+    const lease = { leaseOwner: "history-worker", leaseFence: 1 };
+    await database.prisma.run.update({
+      where: { id: runId! },
+      data: { status: "running", ...lease },
+    });
+    await deliver(live);
+    expect((await history({ ...owner, routine: live })).runs).toEqual([]);
+    const claim = () =>
+      claimSteering(database.prisma, { ...scope, runId: runId!, ...lease, seenIds: [] });
+    expect(await claim()).toHaveLength(2);
+    await claim();
+    expect(
+      (
+        await database.prisma.run.findUniqueOrThrow({
+          where: { id: runId! },
+          select: { inboundRoutineIds: true },
+        })
+      ).inboundRoutineIds,
+    ).toEqual([queued.id, live.id]);
+    for (const routine of [queued, live]) {
+      expect((await history({ ...owner, routine })).runs).toMatchObject([
+        { id: runId, status: "running" },
+      ]);
+    }
+    expect((await history(owner)).runs.map((run) => run.id)).toEqual([busy.id]);
+  });
 
   async function pageRoutineFixture() {
     const owner = await fixture(true);
@@ -436,12 +652,13 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     },
   );
 
-  it("pages tied timestamps with a 20-row result and 21st-row lookahead without duplication", async () => {
+  it("pages scheduled and webhook runs with tied timestamps without duplication", async () => {
     const owner = await fixture();
     const prefix = `routine-history-${randomUUID()}`;
     for (let index = 0; index < 21; index += 1)
       await seedRun(owner, {
         id: `${prefix}-${String(index).padStart(2, "0")}`,
+        trigger: index % 2 === 0 ? "webhook" : "routine",
         status: "completed",
       });
     const first = await history(owner);

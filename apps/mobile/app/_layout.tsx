@@ -34,6 +34,7 @@ import {
 import { loadAppearancePreference, mobileTokens } from "../lib/appearance";
 import { replaceWithSignIn } from "../lib/auth-routing";
 import { loadAvatarStyle } from "../lib/avatar-style";
+import { clearAbandonedDocumentExport } from "../lib/document-export";
 import { bootstrapI18n, useI18n } from "../lib/i18n";
 import type { ImagePreview } from "../lib/image-preview";
 import { ImagePreviewContext } from "../lib/image-preview";
@@ -42,7 +43,6 @@ import {
   configureForegroundNotifications,
   resumeLiveNotifications,
 } from "../lib/live-notifications";
-import { clearAbandonedMemoryExport } from "../lib/memory-export";
 import { native, useMobileTokens, useResolvedAppearance } from "../lib/native";
 import { useNotificationResponses } from "../lib/open-notification";
 import {
@@ -53,12 +53,13 @@ import {
 import { loadResponseStreamingPreference } from "../lib/response-streaming";
 import { clearSavedChats } from "../lib/saved-chats";
 import { registerSessionDiskCache } from "../lib/session";
+import { loadToolActivityPreference } from "../lib/tool-activity-preference";
 import { startUnsentSends } from "../lib/unsent-sends";
 
 configureForegroundNotifications();
 registerSessionDiskCache(clearSavedChats);
-clearAbandonedMemoryExport();
-registerSessionDiskCache(clearAbandonedMemoryExport);
+clearAbandonedDocumentExport();
+registerSessionDiskCache(clearAbandonedDocumentExport);
 // Keep the splash up until the saved appearance applies, so the first frame isn't in the OS scheme.
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -158,6 +159,7 @@ export default function Layout() {
         loadAppearancePreference().finally(() => setAppearanceReady(true)),
         loadResponseStreamingPreference(),
         loadRemoteImagesPreference(),
+        loadToolActivityPreference(),
         loadAvatarStyle(),
       ])
         .then(async () =>
@@ -302,6 +304,10 @@ export default function Layout() {
                     }}
                   />
                   <Stack.Screen name="computer" options={{ title: t("Computer") }} />
+                  <Stack.Screen
+                    name="computer-activity"
+                    options={{ title: t("Computer activity") }}
+                  />
                   <Stack.Screen
                     name="taught-skill"
                     options={glassHeaderOptions(t("Taught skill"))}

@@ -5,7 +5,7 @@ import type {
   SpaceMembers,
   TeamProfile,
 } from "@rakazo/contracts";
-import { BOT_ROLES, spaceInviteToken, teamPeople } from "@rakazo/contracts";
+import { spaceInviteToken, teamPeople } from "@rakazo/contracts";
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, TextInput } from "react-native";
@@ -14,6 +14,7 @@ import { useI18n } from "../lib/i18n";
 import { useMobileTokens } from "../lib/native";
 import { useSpaceSettings } from "../lib/space-settings";
 import { BotAvatarFields } from "./bot-avatar-fields";
+import { BotRolePicker } from "./bot-role-picker";
 import { MenuPicker } from "./menu-picker";
 import { SettingsGroup, SettingsRow } from "./settings-group";
 
@@ -369,14 +370,10 @@ export function TeamAccessSection({
             />
           );
         })}
-        <MenuPicker
-          label={t("Role")}
+        <BotRolePicker
           disabled={busy}
           value={draft.profile.role}
-          choices={BOT_ROLES.map((key) => ({ key, label: key }))}
-          onChange={(role) =>
-            setDraft({ ...draft, profile: { ...draft.profile, role: role as TeamProfile["role"] } })
-          }
+          onChange={(role) => setDraft({ ...draft, profile: { ...draft.profile, role } })}
         />
         {draft.revision !== bot.revision ? (
           <SettingsRow

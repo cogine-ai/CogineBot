@@ -11,6 +11,7 @@ vi.mock("../model-picker", () => import("../model-picker-test"));
 vi.mock("../../lib/rpc", () => ({
   currentSpaceSelectionGeneration: () => 0,
   rpc: {
+    bots: { privateReminders: vi.fn(async () => null), setPrivateReminders: vi.fn() },
     voice: { voices: vi.fn(async () => []) },
     models: {
       credentials: vi.fn(async () => []),
@@ -27,7 +28,10 @@ vi.mock("@lingui/react/macro", () => {
           (text, part, index) => `${text}${index > 0 ? values[index - 1] : ""}${part}`,
           "",
         );
-  return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
+  return {
+    useLingui: () => ({ t, i18n: { locale: "en" } }),
+    Trans: ({ children }: { children: ReactNode }) => children,
+  };
 });
 vi.mock("@rakazo/ui-web", () => ({
   Button: ({
@@ -86,6 +90,7 @@ vi.mock("./avatar-studio-popover", () => ({
 }));
 vi.mock("./bot-credentials", () => ({ BotCredentialsSection: () => null }));
 
+import { rpc } from "../../lib/rpc";
 import { BotSettings } from "./bot-panel";
 
 const bot = {
@@ -202,6 +207,72 @@ async function renderMainSettings(
   });
   await flush();
 }
+
+describe("BotSettings private reminders", () => {
+  it("saves only the selected source, reloads conflicts, and never resubmits the old choice", async () => {
+    const current = {
+      revision: "first",
+      primary: true,
+      enabled: true,
+      replacesReminders: false,
+      sources: [
+        { kind: "mail" as const, name: "Work", key: "first-mail", selected: false },
+        { kind: "calendar" as const, name: "Work", key: "second-calendar", selected: false },
+      ],
+    };
+    const read = vi
+      .mocked(rpc.bots.privateReminders)
+      .mockResolvedValueOnce(current)
+      .mockResolvedValueOnce({
+        ...current,
+        revision: "reloaded",
+        primary: false,
+        enabled: false,
+        sources: [],
+      });
+    const save = vi
+      .mocked(rpc.bots.setPrivateReminders)
+      .mockClear()
+      .mockResolvedValueOnce({
+        ...current,
+        revision: "second",
+        sources: current.sources.map((s) => ({ ...s, selected: s.kind === "mail" })),
+      })
+      .mockRejectedValueOnce(new Error("conflict"));
+    const onSave = vi.fn();
+    await renderMainSettings(onSave, bot);
+    const control = (title: string) =>
+      [...container.querySelectorAll("label")].find((label) => label.textContent === title)
+        ?.control as HTMLButtonElement;
+    const mail = control("Urgent email Work");
+    const calendar = control("Schedule changes Work");
+    await act(async () => mail.click());
+    expect(save).toHaveBeenCalledWith(
+      {
+        botId: bot.id,
+        revision: "first",
+        change: { kind: "source", key: "first-mail", value: true },
+      },
+      expect.objectContaining({ context: { spaceId: bot.spaceId } }),
+    );
+    expect(mail.getAttribute("aria-checked")).toBe("true");
+    expect(calendar.getAttribute("aria-checked")).toBe("false");
+    await act(async () => calendar.click());
+    expect(save.mock.calls[1]?.[0].revision).toBe("second");
+    const reload = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Reload",
+    );
+    await act(async () => reload!.click());
+    expect(read).toHaveBeenLastCalledWith(
+      { botId: bot.id },
+      expect.objectContaining({ context: { spaceId: bot.spaceId } }),
+    );
+    expect(container.textContent).toContain("Primary Bot");
+    expect(container.textContent).not.toContain("Proactive reminders");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
 
 describe("BotSettings role", () => {
   const select = () => container.querySelector<HTMLSelectElement>('select[id$="-role"]')!;

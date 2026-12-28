@@ -7,8 +7,11 @@ const settingsScreens = new Set([
   "account",
   "ai-data-sharing",
   "archived-bots",
+  "billing",
+  "bot-tools",
   "change-password",
   "integration-setup",
+  "notion-events",
   "integrations",
   "messaging",
   "slack-workspaces",
@@ -20,6 +23,7 @@ const settingsScreens = new Set([
   "space-settings",
   "semantic-memory",
   "mcp",
+  "usage",
   "voice",
 ]);
 

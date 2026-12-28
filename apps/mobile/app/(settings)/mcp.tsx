@@ -1,5 +1,5 @@
-import type { McpServer, McpServerToolCatalog } from "@rakazo/contracts";
-import { McpServerSchema, McpServerToolCatalogSchema } from "@rakazo/contracts";
+import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import { McpServerToolCatalogSchema } from "@rakazo/contracts";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
@@ -10,6 +10,8 @@ import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { selectedSpaceId } from "../../lib/api";
 import { t, useI18n } from "../../lib/i18n";
 import { integrationsCacheScope } from "../../lib/integrations-cache";
+import type { MobileMcpServer } from "../../lib/mcp-bot-scope";
+import { readMcpServer, sameBotVisibility } from "../../lib/mcp-bot-scope";
 import { connectMcp } from "../../lib/mcp-oauth";
 import { mobileScopeKey, subscribeMobileScope } from "../../lib/mobile-scope";
 import { native } from "../../lib/native";
@@ -60,11 +62,9 @@ export default function McpSettings() {
       </ScrollView>
     );
   if (!target) return <ActivityIndicator />;
-  const adding = mode === "add";
+  const form = mode === "add" || mode === "executor" ? mode : undefined;
   const id = typeof serverId === "string" ? serverId : undefined;
-  return (
-    <McpPage key={adding ? "add" : `server:${id ?? ""}`} spaceId={target} adding={adding} id={id} />
-  );
+  return <McpPage key={form ?? `server:${id ?? ""}`} spaceId={target} form={form} id={id} />;
 }
 
 function transportLabel(server: McpServer) {
@@ -72,18 +72,42 @@ function transportLabel(server: McpServer) {
 }
 
 function statusText(server: McpServer) {
-  if (server.oauthStatus === "unknown") return t("Connection status unavailable.");
+  if (!server.enabled) return t("Disabled");
+  const parts = [connectionText(server.health), authorizationText(server)].filter(Boolean);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+function connectionText(health: McpServer["health"]) {
+  if (health?.status === "error") return t("Could not connect");
+  if (health?.status === "installing") return t("Installing…");
+  if (health?.status !== "ok") return;
+  const count = health.toolCount;
+  if (count === null) return t("Reachable");
+  return [t("Reachable"), count === 1 ? t("1 tool") : t("{count} tools", { count })].join(" · ");
+}
+
+function authorizationText(server: McpServer) {
+  if (server.oauthStatus === "unknown") return t("OAuth status unavailable");
   if (server.oauthStatus === "connected") return t("OAuth connected");
   if (server.oauthStatus === "reconnect") return t("OAuth expired");
   return server.hasSecret ? t("Credential saved") : undefined;
 }
 
-function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id?: string }) {
+function McpPage({
+  spaceId,
+  form,
+  id,
+}: {
+  spaceId: string;
+  form?: "add" | "executor";
+  id?: string;
+}) {
+  const adding = form !== undefined;
   const client = useSpaceSettings(spaceId);
   const { rpc, isCurrent } = client;
   const { t } = useI18n();
   const router = useRouter();
-  const [rows, setRows] = useState<McpServer[]>();
+  const [rows, setRows] = useState<MobileMcpServer[]>();
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
   const [notice, setNotice] = useState<string>();
@@ -91,11 +115,15 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   const [stale, setStale] = useState(false);
   const server = rows?.find((row) => row.id === id);
   const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
+  const loadBots = useCallback(
+    (signal: AbortSignal) => rpc<Bot[]>("bots/list", {}, { signal }),
+    [rpc],
+  );
   const load = useCallback(
     async (signal?: AbortSignal) => {
-      const list = McpServerSchema.array().parse(await rpc("mcp/servers/list", {}, { signal }));
+      const list = await rpc<unknown[]>("mcp/servers/list", {}, { signal });
       if (!isCurrent() || signal?.aborted) return;
-      setRows(list.filter((row) => row.spaceId === spaceId));
+      setRows(list.map(readMcpServer).filter((row) => row.spaceId === spaceId));
       setStale(false);
       setCatalog(undefined);
     },
@@ -131,6 +159,13 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
       active.current = false;
       if (isCurrent()) setBusy(false);
     }
+  }
+  function checkConnection(row: McpServer) {
+    void run(async () => {
+      // The server can spend 20 seconds discovering tools. Re-read its current revision afterwards.
+      await rpc("mcp/servers/check", { id: row.id }, { timeoutMs: 30_000 });
+      if (isCurrent()) await load();
+    }, t("Could not check connection"));
   }
   function refresh() {
     void run(load, t("Could not load MCP servers"));
@@ -176,6 +211,7 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   }
   function discover(row: McpServer) {
     void run(async () => {
+      setCatalog(undefined);
       const next = McpServerToolCatalogSchema.parse(
         await rpc("mcp/servers/listTools", { id: row.id }),
       );
@@ -184,6 +220,11 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
         return;
       }
       setCatalog(next);
+      setRows((current) =>
+        current?.map((item) =>
+          item.id === row.id && item.health ? { ...item, health: next.health } : item,
+        ),
+      );
       if (next.health.status !== "ok")
         setNotice(
           next.health.status === "installing" ? t("Installing…") : t("Could not load tools"),
@@ -192,10 +233,29 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   }
   function save(row: McpServer, selection: ToolSelection) {
     void run(async () => {
-      const next = McpServerSchema.parse(
-        await rpc("mcp/servers/setTools", { id: row.id, revision: row.revision, ...selection }),
+      const { visibility, ...tools } = selection;
+      const next = readMcpServer(
+        await rpc("mcp/servers/setTools", {
+          id: row.id,
+          revision: row.revision,
+          ...tools,
+          ...visibility,
+        }),
       );
       if (next.id !== row.id || next.spaceId !== spaceId) throw new Error();
+      if (visibility && (!next.supportsBotScope || !sameBotVisibility(next, visibility))) {
+        setStale(true);
+        return;
+      }
+      if (
+        selection.allowServerGuidance !== undefined &&
+        (next.allowServerGuidance !== selection.allowServerGuidance ||
+          (selection.allowServerGuidance && next.guidanceChanged))
+      ) {
+        setStale(true);
+        return;
+      }
+      setCatalog(undefined);
       // setTools does not re-read the STDIO OAuth client or the tool catalog.
       setRows([{ ...row, ...next }]);
       setNotice(t("Tool access saved."));
@@ -217,7 +277,14 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
   return (
     <>
       <Stack.Screen
-        options={{ title: adding ? t("Add MCP server") : (server?.name ?? t("MCP servers")) }}
+        options={{
+          title:
+            form === "executor"
+              ? t("Add Executor")
+              : adding
+                ? t("Add MCP server")
+                : (server?.name ?? t("MCP servers")),
+        }}
       />
       <ScrollView
         style={{ flex: 1, backgroundColor: native.groupedPage }}
@@ -237,7 +304,7 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
           </Text>
         ) : null}
         {adding ? (
-          <McpServerForm client={client} />
+          <McpServerForm client={client} executor={form === "executor"} />
         ) : !rows ? (
           notice ? (
             <SettingsGroup>{button(t("Retry"), refresh)}</SettingsGroup>
@@ -254,7 +321,6 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
                   detail={statusText(row)}
                   value={transportLabel(row)}
                   accessibilityRole="button"
-                  accessibilityLabel={row.name}
                   chevron="right"
                   disabled={busy}
                   onPress={() =>
@@ -306,7 +372,12 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
               (server.oauthStatus === "connected" || server.oauthStatus === "reconnect")
                 ? button(t("Disconnect OAuth"), () => confirm(server, "disconnect"), true)
                 : null}
-              {button(t("Check status"), refresh)}
+              {server.enabled && server.health && !stale
+                ? button(t("Test connection"), () => checkConnection(server))
+                : null}
+              {!server.enabled || !server.health || server.oauthStatus === "unknown"
+                ? button(t("Check status"), refresh)
+                : null}
             </SettingsGroup>
             {stale ? (
               <SettingsGroup label={t("Server changed. Reload settings to review it.")}>
@@ -314,9 +385,16 @@ function McpPage({ spaceId, adding, id }: { spaceId: string; adding: boolean; id
               </SettingsGroup>
             ) : null}
             <McpToolAccess
-              key={server.revision}
+              key={JSON.stringify([
+                server.revision,
+                server.botScope,
+                server.botIds,
+                server.supportsBotScope,
+              ])}
+              reload={refresh}
               onEdit={() => setNotice(undefined)}
               server={server}
+              loadBots={server.supportsBotScope ? loadBots : undefined}
               catalog={catalog}
               busy={busy}
               stale={stale}

@@ -442,6 +442,21 @@ describe("tool completion audit", () => {
 });
 
 describe("run workspace checkpoint", () => {
+  it("retains the original guest for retries until a new local write supersedes it", async () => {
+    const save = vi
+      .fn<(target?: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("retry"))
+      .mockResolvedValue(undefined);
+    const checkpoint = createRunWorkspaceCheckpoint(save);
+    checkpoint.resume("guest");
+    await expect(checkpoint.flush()).rejects.toThrow("retry");
+    await checkpoint.flush();
+    expect(save.mock.calls).toEqual([["guest"], ["guest"]]);
+    checkpoint.resume("old");
+    checkpoint.markDirty();
+    await checkpoint.flush();
+    expect(save).toHaveBeenLastCalledWith(undefined);
+  });
   it("skips clean turns and flushes once after a mutation", async () => {
     const persist = vi.fn(async () => undefined);
     const checkpoint = createRunWorkspaceCheckpoint(persist);

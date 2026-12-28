@@ -293,7 +293,7 @@ describe("native access recovery", () => {
     );
   });
   it.each([false, true])(
-    "keeps configured checkout available when interval formatting is unsupported (trial: %s)",
+    "shows the configured price and checkout without native unit formatting (trial: %s)",
     async (trialAvailable) => {
       status = unpaid({ trialAvailable });
       const NumberFormat = Intl.NumberFormat;
@@ -311,9 +311,8 @@ describe("native access recovery", () => {
       });
       try {
         await render();
-        expect(unsupportedUnit).toHaveBeenCalled();
-        expect(container.textContent).not.toContain("$12");
-        expect(container.textContent).not.toContain("month");
+        expect(unsupportedUnit).not.toHaveBeenCalled();
+        expect(container.textContent).toContain("$12.00 / 1 month");
         const label = trialAvailable ? "Start 7-day free trial" : "Subscribe";
         expect(button(label).disabled).toBe(false);
         await act(async () => button(label).click());

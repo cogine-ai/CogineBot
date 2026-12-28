@@ -1586,6 +1586,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           description:
             "With request intent, transfer the whole task to the teammate. Their replies go to the user in their own chat.",
         },
+        confidential: {
+          type: "boolean",
+          description:
+            "Private 1-on-1 message: recipient cannot forward, hand off to groups, or save to memory/holdings; replies inherit it.",
+        },
         holdingId: {
           type: "string",
           description:
@@ -1630,7 +1635,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "handoff_to_bot",
     description:
-      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible handoff and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
+      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible group handoff (never include private 1-on-1 details) and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
     inputSchema: {
       type: "object",
       properties: {

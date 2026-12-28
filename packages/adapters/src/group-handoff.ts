@@ -3,6 +3,7 @@ import { MessageBlock } from "@rakazo/contracts";
 import {
   botMessageContext,
   botMessageHopExhausted,
+  confidentialPeerSenders,
   nextBotMessageHop,
   renderBotGroupDirectory,
   renderGroupMembersContext,
@@ -22,7 +23,12 @@ import {
   touchGroupUpdatedAt,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { loadPeerSourceContexts } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
+
+export function groupHandoffNonce(key: string) {
+  return `group-handoff:${key}`;
+}
 
 export async function handoffToGroupBot(
   deps: PeerDispatchDeps,
@@ -32,6 +38,11 @@ export async function handoffToGroupBot(
     threadId: string;
     botId: string;
     userId: string;
+    sourceMessageId?: string | null;
+    origin?: string;
+    trigger?: string;
+    receivedOutsideMessage?: boolean | null;
+    peerRequestRunId?: string | null;
   },
   groupId: string,
   input: {
@@ -110,6 +121,11 @@ export async function handoffToGroupBot(
           },
           select: {
             id: true,
+            sourceMessageId: true,
+            origin: true,
+            trigger: true,
+            receivedOutsideMessage: true,
+            peerRequestRunId: true,
             thread: { select: { groupId: true } },
             sourceMessage: { select: { blocks: true } },
           },
@@ -117,6 +133,27 @@ export async function handoffToGroupBot(
       ]);
       if (!group?.thread || !activeSource)
         return { error: "source run is no longer active" } as const;
+      const peerContexts = await loadPeerSourceContexts(tx, {
+        id: activeSource.id,
+        threadId: run.threadId,
+        sourceMessageId: activeSource.sourceMessageId ?? run.sourceMessageId,
+        origin: activeSource.origin ?? run.origin,
+        trigger: activeSource.trigger ?? run.trigger,
+        receivedOutsideMessage: activeSource.receivedOutsideMessage ?? run.receivedOutsideMessage,
+        peerRequestRunId: activeSource.peerRequestRunId ?? run.peerRequestRunId,
+      });
+      const rawSourcePeerContexts = Array.isArray(activeSource.sourceMessage?.blocks)
+        ? (activeSource.sourceMessage.blocks as MessageBlock[]).filter(
+            (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
+              block.kind === "bot_message_received",
+          )
+        : [];
+      if (confidentialPeerSenders([...peerContexts, ...rawSourcePeerContexts]).size > 0) {
+        return {
+          error:
+            "This turn carries confidential teammate context and cannot hand off into a group chat.",
+        } as const;
+      }
       const targetThreadId = group.thread.id;
       const inGroup = targetThreadId === run.threadId;
       if (!inGroup && activeSource.thread.groupId)
@@ -124,7 +161,7 @@ export async function handoffToGroupBot(
       for (const threadId of [...new Set([run.threadId, targetThreadId])].sort()) {
         await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
       }
-      const deliveryKey = `group-handoff:${inGroup ? run.id : (input.deliveryKey ?? run.id)}`;
+      const deliveryKey = groupHandoffNonce(inGroup ? run.id : (input.deliveryKey ?? run.id));
       if (!group.members.some((member) => member.bot.id === run.botId)) {
         return { error: "source bot is no longer a group member" } as const;
       }

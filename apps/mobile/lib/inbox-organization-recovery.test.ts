@@ -3,7 +3,7 @@ import { loadFailureKind } from "@rakazo/core";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import type { InboxOrganizationState } from "./inbox-organization";
-import { reconcileInboxOrganization } from "./inbox-organization";
+import { reconcileInboxOrganization, reorderedBotIds } from "./inbox-organization";
 
 const source = readFileSync(new URL("../app/index.tsx", import.meta.url), "utf8");
 
@@ -245,6 +245,9 @@ function home() {
     setSectionPrompt: vi.fn(),
     setOrganizationNotice: vi.fn(),
     reportOrganizationError: vi.fn(),
+    router: { push: vi.fn() },
+    homeNav: { isFocused: vi.fn(() => true) },
+    reorderedBotIds,
     reorderedSectionIds: () => null,
     loadSessionToken: vi.fn<() => Promise<string | null>>(async () => {
       throw new Error("Notification refresh failed");
@@ -278,18 +281,93 @@ function home() {
       Object.entries(actions).filter(([key]) => key !== "showNotificationPermission"),
     ),
   );
-  const handleSectionAction = callback("handleSectionAction", "renderItem", actions);
-  const handleChatAction = callback("handleChatAction", "handleSectionAction", actions);
+  const renameInboxSpace = callback("renameInboxSpace", "renderItem", actions);
+  const handleSectionAction = callback("handleSectionAction", "renameInboxSpace", actions);
+  const handleChatAction = callback("handleChatAction", "handleSectionAction", {
+    ...actions,
+    navigation: actions.homeNav,
+  });
   return {
     live,
     navigation,
     trackedSave,
+    renameInboxSpace,
     handleSectionAction,
     handleChatAction,
     showPermission,
     ...actions,
   };
 }
+
+describe("mobile space rename", () => {
+  function fixture(id = "space-2") {
+    const state = home();
+    const spaces = [
+      { id: state.me.spaceId, name: "Personal", canRename: true },
+      { id: "space-2", name: "Other", canRename: true },
+    ];
+    Object.assign(state.navigation, { spaces });
+    Object.assign(state.inboxState.current, { spaces });
+    const target = {
+      id,
+      name: spaces.find((space) => space.id === id)!.name,
+      owner: state.captureMobileScope(),
+    };
+    return { state, spaces, target };
+  }
+
+  it.each(["space-1", "space-2"])(
+    "keeps a confirmed rename of %s in the inbox, search and cache if refresh fails",
+    async (id) => {
+      const { state, target, spaces } = fixture(id);
+      state.rpc.mockImplementation(async (procedure) => {
+        if (procedure === "spaces/rename") return { id, name: "Saved" };
+        throw new Error("Offline");
+      });
+      await state.renameInboxSpace(target, "Saved");
+      expect(state.rpc).toHaveBeenCalledWith("spaces/rename", { spaceId: id, name: "Saved" });
+      const expected = spaces.map((space) =>
+        space.id === id ? { ...space, name: "Saved" } : space,
+      );
+      expect(state.setSpaces).toHaveBeenCalledWith(expected);
+      expect(state.setSearchInbox).toHaveBeenCalledWith(target.owner, expected);
+      expect(state.saveInbox.mock.calls[0]?.[1]).toMatchObject({
+        spaces: expected,
+        current: { id: "space-1", name: id === "space-1" ? "Saved" : "Personal" },
+      });
+      expect(state.live.selection).toBe("space-1");
+      expect(state.setError).toHaveBeenLastCalledWith("Offline");
+    },
+  );
+
+  it("does not submit an unchanged name, repeat a stale edit or update a space without permission", async () => {
+    const { state, target, spaces } = fixture();
+    await state.renameInboxSpace(target, target.name);
+    spaces[1]!.canRename = false;
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Settings changed");
+    spaces[1]!.canRename = true;
+    spaces[1]!.name = "Updated elsewhere";
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Settings changed");
+    state.live.selectionSeq++;
+    await state.renameInboxSpace(target, "New");
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it("ignores late results after a space switch and never applies an unrelated receipt", async () => {
+    const { state, target } = fixture();
+    state.rpc.mockResolvedValueOnce({ id: "space-1", name: "Wrong space" });
+    await expect(state.renameInboxSpace(target, "New")).rejects.toThrow("Could not rename space");
+    const request = deferred<unknown>();
+    state.rpc.mockReturnValueOnce(request.promise);
+    const saving = state.renameInboxSpace(target, "New");
+    state.live.selection = "space-2";
+    request.resolve({ id: target.id, name: "New" });
+    await saving;
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.setSpaces).not.toHaveBeenCalled();
+    expect(state.saveInbox).not.toHaveBeenCalled();
+  });
+});
 
 describe("confirmed mobile organization recovery", () => {
   it("keeps the failure category during a background poll and clears it after recovery", async () => {
@@ -428,6 +506,83 @@ describe("confirmed mobile organization recovery", () => {
     expect(state.organizationBusyRef.current).toBe(false);
   });
 
+  it("saves the complete owned roster once and retains the confirmed order offline", async () => {
+    const state = home();
+    const spaceId = state.me.spaceId;
+    const first = { id: "first", spaceId, pinned: false, sectionId: null };
+    const bots = [
+      { ...first, id: "pinned", pinned: true },
+      first,
+      { ...first, id: "guest", chatAccess: { kind: "member" } },
+      { ...first, id: "next" },
+      { ...first, id: "child", parentBotId: first.id },
+    ];
+    Object.assign(state.inboxState.current, {
+      bots,
+      spaces: [{ id: spaceId, bots, groups: [], botSections: [] }],
+    });
+    state.rpc.mockResolvedValueOnce({ ok: true }).mockRejectedValue(new Error("Offline"));
+    state.handleChatAction("bot", first, "down", { down: "next" });
+    state.handleChatAction("bot", first, "down", { down: "next" });
+    await state.trackedSave.mock.results[0]!.value;
+    expect(state.rpc.mock.calls.filter(([method]) => method === "bots/reorder")).toEqual([
+      [
+        "bots/reorder",
+        { botIds: ["pinned", "next", "first", "child"] },
+        { requestContext: await state.spaceRequestContext.mock.results[0]!.value },
+      ],
+    ]);
+    const expected = [bots[0], bots[3], bots[2], bots[1], bots[4]];
+    expect(state.inboxState.current.bots).toEqual(expected);
+    expect(state.inboxState.current.spaces[0]?.bots).toEqual(expected);
+    expect(state.saveInbox.mock.calls[0]?.[1].current.bots).toEqual(expected);
+    expect(state.reportOrganizationError).not.toHaveBeenCalled();
+  });
+
+  it("rejects stale neighbors and skips cross-space, member and group reorders", async () => {
+    const state = home();
+    const first = { id: "a", spaceId: state.me.spaceId };
+    const move = { down: "b" };
+    state.handleChatAction("group", first, "down", move);
+    state.handleChatAction("bot", { ...first, spaceId: "other" }, "down", move);
+    state.handleChatAction("bot", { ...first, chatAccess: { kind: "member" } }, "down", move);
+    expect(state.trackedSave).not.toHaveBeenCalled();
+    Object.assign(state.inboxState.current, { bots: [first, { id: "b" }] });
+    state.rpc.mockRejectedValue(new Error("Offline"));
+    state.handleChatAction("bot", first, "down", move);
+    Object.assign(state.inboxState.current, { bots: [first, { id: "new" }, { id: "b" }] });
+    await expect(state.trackedSave.mock.results[0]!.value).rejects.toThrow("Could not update chat");
+    expect(state.rpc.mock.calls.some(([method]) => method === "bots/reorder")).toBe(false);
+    expect(state.saveInbox).not.toHaveBeenCalled();
+    expect(state.reportOrganizationError).toHaveBeenCalledOnce();
+  });
+
+  it.each(["switch", "rejected"] as const)(
+    "never caches a reorder after a %s response",
+    async (mode) => {
+      const state = home();
+      const first = { id: "a", spaceId: state.me.spaceId };
+      const bots = [first, { ...first, id: "b" }];
+      Object.assign(state.inboxState.current, { bots });
+      const request = deferred<unknown>();
+      state.rpc
+        .mockImplementationOnce(() => request.promise)
+        .mockRejectedValue(new Error("Offline"));
+      state.handleChatAction("bot", first, "down", { down: "b" });
+      await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledOnce());
+      if (mode === "switch") {
+        state.live.selection = "other";
+        state.live.spaceGeneration++;
+      }
+      request.resolve({ ok: mode === "switch" });
+      await state.trackedSave.mock.results[0]!.value.catch(() => undefined);
+      expect(state.inboxState.current.bots).toEqual(bots);
+      expect(state.saveInbox).not.toHaveBeenCalled();
+      expect(state.organizationBusyRef.current).toBe(false);
+      expect(state.reportOrganizationError).toHaveBeenCalledTimes(mode === "switch" ? 0 : 1);
+    },
+  );
+
   it("reconciles the actual delete action and saved inbox before showing Undo after a refresh failure", async () => {
     const state = home();
     const section = { id: "work", name: "Work", position: 0, createdAt: "", updatedAt: "" };
@@ -468,6 +623,69 @@ describe("confirmed mobile organization recovery", () => {
       state.rpc.mock.calls.filter(([procedure]) => procedure === "botSections/remove"),
     ).toHaveLength(1);
   });
+
+  it.each(["bot", "group"] as const)(
+    "duplicates the selected %s once and opens its own new thread",
+    async (kind) => {
+      const state = home();
+      const source = { id: "source", spaceId: state.me.spaceId };
+      state.rpc.mockResolvedValueOnce({ id: "copy", name: "Copy", spaceId: state.me.spaceId });
+      state.handleChatAction(kind, source, "duplicate");
+      state.handleChatAction(kind, source, "duplicate");
+      await state.trackedSave.mock.results[0]!.value;
+      expect(state.rpc.mock.calls.filter(([method]) => method.endsWith("/duplicate"))).toEqual([
+        [
+          `${kind}s/duplicate`,
+          { [`${kind}Id`]: source.id },
+          {
+            requestContext: expect.objectContaining({
+              headers: expect.objectContaining({ "x-rakazo-space-id": state.me.spaceId }),
+            }),
+          },
+        ],
+      ]);
+      expect(state.router.push).toHaveBeenCalledExactlyOnceWith({
+        pathname: kind === "bot" ? "/thread" : "/group-thread",
+        params: { [`${kind}Id`]: "copy", name: "Copy" },
+      });
+      expect(state.rpc.mock.calls.some(([method]) => method === "spaces/list")).toBe(true);
+      expect(state.reportOrganizationError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not duplicate a member chat or a chat outside the selected Space", () => {
+    const state = home();
+    state.handleChatAction("bot", { id: "member", chatAccess: { kind: "member" } }, "duplicate");
+    state.handleChatAction("group", { id: "foreign", spaceId: "other" }, "duplicate");
+    expect(state.trackedSave).not.toHaveBeenCalled();
+  });
+
+  it.each(["session", "background", "wrong-space", "same-id", "rejected"])(
+    "does not navigate on a %s duplicate result",
+    async (reason) => {
+      const state = home();
+      const request = deferred<unknown>();
+      state.rpc.mockImplementationOnce(() => request.promise);
+      state.handleChatAction("bot", { id: "source" }, "duplicate");
+      await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledOnce());
+      if (reason === "session") state.live.generation++;
+      if (reason === "background") state.homeNav.isFocused.mockReturnValue(false);
+      request.resolve(
+        reason === "rejected"
+          ? null
+          : {
+              id: reason === "same-id" ? "source" : "copy",
+              name: "Copy",
+              spaceId: reason === "wrong-space" ? "other" : state.me.spaceId,
+            },
+      );
+      await state.trackedSave.mock.results[0]!.value.catch(() => undefined);
+      expect(state.router.push).not.toHaveBeenCalled();
+      if (reason === "session" || reason === "background")
+        expect(state.reportOrganizationError).not.toHaveBeenCalled();
+      else expect(state.reportOrganizationError).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps a confirmed pin change when an optional notification refresh also fails", async () => {
     const state = home();

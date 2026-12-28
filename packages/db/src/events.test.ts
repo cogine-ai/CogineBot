@@ -2452,6 +2452,198 @@ describe("answerRunInput", () => {
     expect(tx.actionApprovalRule.createManyAndReturn).not.toHaveBeenCalled();
   });
 
+  it("persists allow_run_web_read on the current run without creating an approval rule", async () => {
+    const historyEvidence = {
+      search: [{ threadId: "other-chat", messageId: "other-message" }],
+      originals: [],
+    };
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),
+      message: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "message-1",
+          seq: 2,
+          blocks: [
+            {
+              kind: "ask",
+              approvalEffectId: "effect-1",
+              approvalReason: "cross_chat_history",
+              text: "Review before web_search",
+              status: "pending",
+              actions: [
+                { id: "allow", label: "Allow once" },
+                { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+                { id: "deny", label: "Deny" },
+              ],
+            },
+          ],
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          botId: "bot-1",
+          userId: "user-1",
+          origin: "human",
+          trigger: "user",
+          historySourceReferences: historyEvidence,
+        }),
+        findUnique: vi.fn().mockResolvedValue({ userId: "user-1" }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      externalEffect: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "effect-1",
+          status: "intended",
+          kind: "web_search",
+          request: { query: "weather" },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      actionApprovalRule: {
+        findMany: vi.fn().mockResolvedValue([]),
+        createManyAndReturn: vi.fn(),
+      },
+      space: { findUniqueOrThrow: vi.fn().mockResolvedValue({ organizationId: "org-1" }) },
+      task: { updateMany: vi.fn() },
+      thread: { update: vi.fn().mockResolvedValue({ nextMessageSeq: 3 }) },
+      event: {
+        create: vi.fn().mockResolvedValue({ seq: 3, threadId: "thread-1", createdAt: new Date() }),
+      },
+      auditEvent: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+    } as unknown as PrismaClient;
+
+    await expect(
+      answerRunInput(prisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        messageId: "message-1",
+        answeredByUserId: "user-1",
+        answer: "allow_run_web_read",
+      }),
+    ).resolves.toBe(true);
+
+    expect(tx.run.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "run-1",
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        status: "waiting_input",
+      },
+      data: expect.objectContaining({
+        status: "queued",
+        historySourceReferences: { ...historyEvidence, webReadApproved: true },
+      }),
+    });
+    expect(tx.externalEffect.update).toHaveBeenCalledWith({
+      where: { id: "effect-1" },
+      data: { status: "approved" },
+    });
+    expect(tx.actionApprovalRule.createManyAndReturn).not.toHaveBeenCalled();
+    expect(tx.auditEvent.createMany).toHaveBeenCalledExactlyOnceWith({
+      skipDuplicates: true,
+      data: [
+        expect.objectContaining({
+          id: "approval.decided:effect-1",
+          outcome: "success",
+          metadata: { decision: "allow_run_web_read" },
+        }),
+      ],
+    });
+  });
+
+  it.each([
+    { label: "wrong user", answeredByUserId: "other-user" },
+    { label: "non-cross-chat card", approvalReason: "new_website" as const },
+    { label: "non-web tool", kind: "shell", request: { command: "ls" } },
+    { label: "connector envelope request", request: ["__catalog__", "web_search", {}] },
+    { label: "missing history evidence", historySourceReferences: null },
+    { label: "non-human origin", origin: "bot_peer" },
+    { label: "routine trigger", trigger: "routine" },
+    { label: "voice call answer", clientNonce: "call:abc:1" },
+    {
+      label: "matching require_approval rule",
+      rules: [{ effect: "require_approval", matchKind: "tool", matchValue: "web_search" }],
+    },
+  ])("rejects allow_run_web_read when $label", async (scenario) => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),
+      message: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "message-1",
+          seq: 2,
+          blocks: [
+            {
+              kind: "ask",
+              approvalEffectId: "effect-1",
+              approvalReason: scenario.approvalReason ?? "cross_chat_history",
+              text: "Review before action",
+              status: "pending",
+              actions: [
+                { id: "allow", label: "Allow once" },
+                { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+                { id: "deny", label: "Deny" },
+              ],
+            },
+          ],
+        }),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          botId: "bot-1",
+          userId: "user-1",
+          origin: scenario.origin ?? "human",
+          trigger: scenario.trigger ?? "user",
+          historySourceReferences:
+            "historySourceReferences" in scenario
+              ? scenario.historySourceReferences
+              : {
+                  search: [{ threadId: "other-chat", messageId: "other-message" }],
+                  originals: [],
+                },
+        }),
+        updateMany: vi.fn(),
+      },
+      externalEffect: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "effect-1",
+          status: "intended",
+          kind: scenario.kind ?? "web_search",
+          request: scenario.request ?? { query: "weather" },
+        }),
+        update: vi.fn(),
+      },
+      actionApprovalRule: {
+        findMany: vi.fn().mockResolvedValue(scenario.rules ?? []),
+        createManyAndReturn: vi.fn(),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+    } as unknown as PrismaClient;
+
+    await expect(
+      answerRunInput(prisma, {
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        runId: "run-1",
+        messageId: "message-1",
+        answeredByUserId: scenario.answeredByUserId ?? "user-1",
+        answer: "allow_run_web_read",
+        ...(scenario.clientNonce ? { clientNonce: scenario.clientNonce } : {}),
+      }),
+    ).resolves.toBe(false);
+
+    expect(tx.run.updateMany).not.toHaveBeenCalled();
+    expect(tx.externalEffect.update).not.toHaveBeenCalled();
+    expect(tx.actionApprovalRule.createManyAndReturn).not.toHaveBeenCalled();
+  });
+
   it("does not queue a run when an approval card has no matching effect", async () => {
     const tx = {
       $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),

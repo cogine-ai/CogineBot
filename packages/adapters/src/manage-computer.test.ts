@@ -179,12 +179,22 @@ async function createTeamFixture() {
         async ({
           where,
         }: {
-          where: { computerId: string; botId?: { not?: string }; expiresAt?: { gt: Date } };
+          where: {
+            computerId: string;
+            botId?: string | { not?: string };
+            runId?: string | { not?: string };
+            expiresAt?: { gt: Date };
+          };
         }) =>
           leases.find(
             (l) =>
               l.computerId === where.computerId &&
-              (!where.botId?.not || l.botId !== where.botId.not) &&
+              (typeof where.botId === "string"
+                ? l.botId === where.botId
+                : !where.botId?.not || l.botId !== where.botId.not) &&
+              (typeof where.runId === "string"
+                ? l.runId === where.runId
+                : !where.runId?.not || l.runId !== where.runId.not) &&
               (!where.expiresAt?.gt || l.expiresAt > where.expiresAt.gt),
           ) ?? null,
       ),
@@ -613,6 +623,48 @@ describe("manage_computer out-of-band self-healing, teammate isolation, and reco
     expect(formatted.uncertain).toBe(true);
     expect(formatted.resourceExhausted).toBe("threads_exhausted");
     expect(formatted.error).toMatch(/may have already run/i);
+  });
+
+  it("surfaces another in-flight run of the same bot in inspect and blocks recover_computer while that lease is live", async () => {
+    const f = await createTeamFixture();
+    const runManage = (runId: string, args: Record<string, unknown>) =>
+      executeManageComputerTool(
+        { prisma: f.prisma, sandbox: f.sandbox, home: f.home, jobs: f.jobs, events: f.events },
+        {
+          computerId: f.row.id,
+          computerMode: "team",
+          botId: "bot-a",
+          runId,
+          heldForTakeover: false,
+          context: f.contextA,
+          ensureExecutionLease: async () => undefined,
+          getRecoverCount: async () => 0,
+          recordRecovered: () => undefined,
+        },
+        args,
+      );
+
+    // Another run of bot-a sees ownOtherRunHoldingLease=true on inspect and cannot trigger recovery.
+    const inspected = await runManage("run-holding-2", { action: "inspect" });
+    expect(inspected).toMatchObject({
+      ok: true,
+      action: "inspect",
+      running: true,
+      ownOtherRunHoldingLease: true,
+    });
+    expect(String(inspected.note)).toContain("Another in-flight run of this bot");
+
+    const blockedRecover = await runManage("run-holding-2", { action: "recover_computer" });
+    expect(blockedRecover).toMatchObject({
+      ok: false,
+      action: "recover_computer",
+      reason: "own_run_active",
+      ownOtherRunHoldingLease: true,
+    });
+
+    // The run that owns the lease itself ("run-a") does NOT report ownOtherRunHoldingLease.
+    const selfInspect = await runManage("run-a", { action: "inspect" });
+    expect(selfInspect.ownOtherRunHoldingLease).toBeUndefined();
   });
 
   it("omits manage_computer guidance from persistentComputerInstruction when only manage_computer is disabled", () => {

@@ -10,6 +10,7 @@ import type { MobileScope } from "./mobile-scope";
 const fake = vi.hoisted(() => ({
   rpc: vi.fn(),
   replace: vi.fn(),
+  dismissAll: vi.fn(),
   back: vi.fn(),
   alert: vi.fn(),
   params: { groupId: "group-one" },
@@ -54,7 +55,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useLocalSearchParams: () => fake.params,
-  useRouter: () => ({ replace: fake.replace, back: fake.back }),
+  useRouter: () => ({ replace: fake.replace, back: fake.back, dismissAll: fake.dismissAll }),
 }));
 vi.mock("./api", () => ({
   rpc: fake.rpc,
@@ -197,6 +198,7 @@ beforeEach(() => {
       method === "bots/list" ? bots : method === "groups/list" ? [group] : undefined,
     );
   fake.replace.mockReset();
+  fake.dismissAll.mockReset();
   fake.back.mockReset();
   fake.alert.mockReset();
   fake.listeners.clear();
@@ -266,6 +268,53 @@ it("mounts loaded edit members selected-first and confirms the original roster o
   );
   expect(fake.back).toHaveBeenCalledOnce();
 });
+it("warns before archiving the saved group and leaves its thread after success", async () => {
+  const archived = deferred<{ ok: true }>();
+  fake.rpc.mockImplementation(async (method: string) =>
+    method === "groups/list" ? [group] : method === "bots/list" ? bots : archived.promise,
+  );
+  await render(<GroupSettingsScreen />);
+  await fill("Group name", "Unsaved");
+  await click("Archive");
+  expect(fake.alert).toHaveBeenCalledWith(
+    "Archive Review?",
+    "Active runs stop. Group routines stay paused after you restore the group.",
+    expect.any(Array),
+  );
+  expect(fake.rpc.mock.calls.some(([method]) => method === "groups/archive")).toBe(false);
+  const accept = fake.alert.mock.lastCall![2][1].onPress;
+  await act(async () => {
+    accept();
+    accept();
+  });
+  expect(fake.rpc.mock.calls.filter(([method]) => method === "groups/archive")).toEqual([
+    [
+      "groups/archive",
+      { groupId: group.id },
+      {
+        requestContext: expect.objectContaining({
+          headers: expect.objectContaining({ "x-rakazo-space-id": group.spaceId }),
+        }),
+      },
+    ],
+  ]);
+  expect(button("Delete group").disabled).toBe(true);
+  expect(fake.replace).not.toHaveBeenCalled();
+  await act(async () => archived.resolve({ ok: true }));
+  expect(fake.dismissAll).toHaveBeenCalledOnce();
+  expect(fake.replace).toHaveBeenCalledWith("/");
+});
+
+it("drops an archive confirmation once the selected Space changes", async () => {
+  await render(<GroupSettingsScreen />);
+  await click("Archive");
+  const accept = fake.alert.mock.lastCall![2][1].onPress;
+  fake.scope.spaceGeneration++;
+  await act(async () => accept());
+  expect(fake.rpc.mock.calls.some(([method]) => method === "groups/archive")).toBe(false);
+  expect(fake.replace).not.toHaveBeenCalled();
+});
+
 it("retries an unchanged creation with the same nonce and starts a new intent separately", async () => {
   const creates: Array<{ name: string; botIds: string[]; clientNonce?: string }> = [];
   fake.rpc.mockImplementation(

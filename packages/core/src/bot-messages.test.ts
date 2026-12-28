@@ -8,9 +8,11 @@ import {
   botMessageHopExhausted,
   buildBotMessageWakePrompt,
   clampBotMessage,
+  confidentialPeerSenders,
   formatBotRosterLines,
   nextBotMessageHop,
   renderBotDirectory,
+  renderBotGroupDirectory,
   renderGroupMembersContext,
   resolveBotAddress,
 } from "./bot-messages.js";
@@ -452,5 +454,44 @@ describe("inbound wake prompt", () => {
   it("skips the automatic return when the recipient sends an explicit result", () => {
     expect(prompt).toContain("automatically returned");
     expect(prompt).toContain("An explicit result replaces the automatic return.");
+  });
+
+  it("emits confidential attribute and boundary rule only when confidential is true", () => {
+    expect(prompt).toContain('<bot_message from="Researcher">');
+    expect(prompt).not.toContain('confidential="true"');
+
+    const confidentialPrompt = buildBotMessageWakePrompt({
+      from: { id: "b_1", name: "Researcher" },
+      text: "Secret budget ceiling",
+      confidential: true,
+    });
+    expect(confidentialPrompt).toContain('<bot_message from="Researcher" confidential="true">');
+    expect(confidentialPrompt).toContain("confidential to Researcher (id: b_1)");
+    expect(confidentialPrompt).toContain("Do not forward it to other bots");
+    expect(confidentialPrompt).toContain("hand it off into any group chat");
+    expect(confidentialPrompt).toContain("durable memory or holdings");
+  });
+});
+
+describe("confidential peer helpers and group privacy prompts", () => {
+  it("returns only senders marked confidential", () => {
+    const senders = confidentialPeerSenders([
+      { fromBotId: "b_1", fromBotName: "Alpha", confidential: true },
+      { fromBotId: "b_2", fromBotName: "Beta", confidential: false },
+      { fromBotId: "b_3", fromBotName: "Gamma" },
+    ]);
+    expect([...senders.entries()]).toEqual([["b_1", "Alpha"]]);
+  });
+
+  it("warns in group directory and group roster not to leak private 1-on-1 context", () => {
+    const directory = renderBotGroupDirectory([{ id: "g_1", name: "Launch", members: bots }]) ?? "";
+    expect(directory).toContain("appear visibly in that group");
+    expect(directory).toContain("keep private 1-on-1 disclosures and confidential constraints");
+    expect(directory).toContain("confidential: true");
+
+    const roster = renderGroupMembersContext("Launch", bots, bots[0]!);
+    expect(roster).toContain("shared group thread");
+    expect(roster).toContain("private 1-on-1 user constraints");
+    expect(roster).toContain("confidential teammate exchanges");
   });
 });

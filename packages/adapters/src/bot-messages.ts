@@ -10,6 +10,7 @@ import {
   botMessageHopExhausted,
   buildBotMessageBatchWakePrompt,
   buildBotMessageWakePrompt,
+  confidentialPeerSenders,
   nextBotMessageHop,
   redactSecrets,
   resolveBotAddress,
@@ -92,6 +93,7 @@ export function peerInboxPrompt(
     messageId: id,
     intent: context.intent,
     handoff: context.handoff,
+    ...(context.confidential ? { confidential: true } : {}),
   }));
   return messages.length === 1
     ? buildBotMessageWakePrompt(messages[0]!)
@@ -161,6 +163,7 @@ export function absorbedPeerInboxPrompt(inbox: readonly PeerInput[]): string {
         text: context.text,
         intent: context.intent,
         handoff: context.handoff,
+        ...(context.confidential ? { confidential: true } : {}),
       })),
       { repliesViaTool: true },
     ),
@@ -289,6 +292,119 @@ export async function loadPeerSourceContexts(prisma: Pick<PrismaClient, "message
   return context ? [context] : [];
 }
 
+function hasConfidentialPeerInbound(blocks: unknown): boolean {
+  if (!Array.isArray(blocks)) return false;
+  return (blocks as MessageBlock[]).some(
+    (block) => block.kind === "bot_message_received" && block.confidential === true,
+  );
+}
+
+/**
+ * Identify historical bot runs that processed confidential peer input, independent of
+ * whether the confidential inbound message still sits inside the current history window
+ * or compaction batch.
+ */
+export async function findConfidentialBotRunIds(
+  prisma: Pick<PrismaClient, "run" | "message">,
+  threadId: string,
+  messages: ReadonlyArray<{
+    id?: string;
+    role: string;
+    runId?: string | null;
+    blocks: unknown;
+  }>,
+  excludeRunId?: string,
+): Promise<Set<string>> {
+  const confidentialRunIds = new Set<string>();
+  const botRunIds = new Set<string>();
+  const inWindowConfidentialMessageIds: string[] = [];
+
+  for (const message of messages) {
+    if (message.role === "bot" && message.runId && message.runId !== excludeRunId) {
+      botRunIds.add(message.runId);
+    }
+    if (hasConfidentialPeerInbound(message.blocks)) {
+      if (message.runId && message.runId !== excludeRunId) {
+        confidentialRunIds.add(message.runId);
+      }
+      if (message.id) inWindowConfidentialMessageIds.push(message.id);
+    }
+  }
+
+  const candidateRunIds = [...botRunIds].filter((id) => !confidentialRunIds.has(id));
+  if (candidateRunIds.length === 0 || typeof prisma.run?.findMany !== "function") {
+    return confidentialRunIds;
+  }
+
+  const candidateRuns = await prisma.run.findMany({
+    where: { id: { in: candidateRunIds } },
+    select: { id: true, sourceMessageId: true, receivedOutsideMessage: true },
+  });
+  if (!Array.isArray(candidateRuns) || candidateRuns.length === 0) {
+    return confidentialRunIds;
+  }
+
+  const inWindowSet = new Set(inWindowConfidentialMessageIds);
+  const missingSourceIds = new Set<string>();
+  const sourceIdToRunIds = new Map<string, string[]>();
+  const outsideRunIds: string[] = [];
+
+  for (const candidate of candidateRuns) {
+    if (!candidate?.id || candidate.id === excludeRunId) continue;
+    if (candidate.sourceMessageId) {
+      if (inWindowSet.has(candidate.sourceMessageId)) {
+        confidentialRunIds.add(candidate.id);
+        continue;
+      }
+      missingSourceIds.add(candidate.sourceMessageId);
+      const list = sourceIdToRunIds.get(candidate.sourceMessageId) ?? [];
+      list.push(candidate.id);
+      sourceIdToRunIds.set(candidate.sourceMessageId, list);
+    }
+    if (candidate.receivedOutsideMessage) {
+      outsideRunIds.push(candidate.id);
+    }
+  }
+
+  if (missingSourceIds.size > 0 && typeof prisma.message?.findMany === "function") {
+    const sourceMessages = await prisma.message.findMany({
+      where: { id: { in: [...missingSourceIds] } },
+      select: { id: true, blocks: true },
+    });
+    if (Array.isArray(sourceMessages)) {
+      for (const source of sourceMessages) {
+        if (source?.id && hasConfidentialPeerInbound(source.blocks)) {
+          for (const runId of sourceIdToRunIds.get(source.id) ?? []) {
+            confidentialRunIds.add(runId);
+          }
+        }
+      }
+    }
+  }
+
+  const remainingOutsideRunIds = outsideRunIds.filter((id) => !confidentialRunIds.has(id));
+  if (remainingOutsideRunIds.length > 0 && typeof prisma.message?.findMany === "function") {
+    const absorbedMessages = await prisma.message.findMany({
+      where: {
+        threadId,
+        runId: { in: remainingOutsideRunIds },
+        role: "user",
+        authorUserId: null,
+      },
+      select: { runId: true, blocks: true },
+    });
+    if (Array.isArray(absorbedMessages)) {
+      for (const absorbed of absorbedMessages) {
+        if (absorbed?.runId && hasConfidentialPeerInbound(absorbed.blocks)) {
+          confidentialRunIds.add(absorbed.runId);
+        }
+      }
+    }
+  }
+
+  return confidentialRunIds;
+}
+
 async function loadBotMessageContext(
   prisma: Pick<PrismaClient, "message">,
   sourceMessageId: string | null | undefined,
@@ -360,6 +476,7 @@ export async function messageBot(
     message: string;
     intent?: BotMessageIntent;
     handoff?: boolean;
+    confidential?: boolean;
     deliveryKey?: string;
     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
     attachmentFingerprints?: string[];
@@ -396,6 +513,7 @@ export async function messageBot(
     served && served.id !== run.id
       ? await loadPeerSourceContexts(deps.prisma, served)
       : sourceContexts;
+  const confidentialSenders = confidentialPeerSenders([...sourceContexts, ...requestContexts]);
   const hop = nextBotMessageHop(Math.max(highestHop(sourceContexts), highestHop(requestContexts)));
 
   const candidates = await deps.prisma.bot.findMany({
@@ -410,6 +528,16 @@ export async function messageBot(
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };
+  if (
+    confidentialSenders.size > 0 &&
+    (handoff || confidentialSenders.size > 1 || !confidentialSenders.has(target.id))
+  ) {
+    return {
+      ok: false as const,
+      error:
+        "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+    };
+  }
   const request = requestContexts.find(
     (context) =>
       context.fromBotId === target.id &&
@@ -567,10 +695,42 @@ export async function messageBot(
             origin: true,
             status: true,
             peerOutcomeText: true,
+            sourceMessageId: true,
+            receivedOutsideMessage: true,
+            peerRequestRunId: true,
           },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
+        // Re-check inside the transaction so a peer message absorbed after the initial read
+        // cannot bypass the confidentiality boundary.
+        const txSourceContexts = await loadPeerSourceContexts(tx, {
+          id: senderStillRunning.id,
+          threadId: run.threadId,
+          sourceMessageId: senderStillRunning.sourceMessageId ?? run.sourceMessageId,
+          origin: senderStillRunning.origin ?? run.origin,
+          trigger: senderStillRunning.trigger ?? run.trigger,
+          receivedOutsideMessage:
+            senderStillRunning.receivedOutsideMessage ?? run.receivedOutsideMessage,
+          peerRequestRunId: senderStillRunning.peerRequestRunId ?? run.peerRequestRunId,
+        });
+        const txConfidentialSenders = confidentialPeerSenders([
+          ...sourceContexts,
+          ...requestContexts,
+          ...txSourceContexts,
+        ]);
+        if (
+          txConfidentialSenders.size > 0 &&
+          (handoff || txConfidentialSenders.size > 1 || !txConfidentialSenders.has(target.id))
+        ) {
+          return {
+            ok: false as const,
+            error:
+              "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+          };
+        }
+        const effectiveConfidential =
+          input.confidential === true || txConfidentialSenders.has(target.id);
 
         // A late registration either links a report or records an unknown outcome.
         // Decide both under the same Space lock that claims the delivery key.
@@ -659,6 +819,7 @@ export async function messageBot(
           text: delivered,
           intent: deliveredIntent,
           ...(handoff ? { handoff } : {}),
+          ...(effectiveConfidential ? { confidential: true } : {}),
           ...((intent === "result" || intent === "status") && request?.returnToMessageId
             ? { requestReceiptId: request.returnToMessageId }
             : {}),
@@ -685,6 +846,7 @@ export async function messageBot(
           hop,
           intent: deliveredIntent,
           ...(handoff ? { handoff } : {}),
+          ...(effectiveConfidential ? { confidential: true } : {}),
           returnToMessageId: outbound.id,
         };
         const inbound = await createThreadMessageInTransaction(tx, {
@@ -738,6 +900,7 @@ export async function messageBot(
               text: delivered,
               intent: deliveredIntent,
               handoff,
+              ...(effectiveConfidential ? { confidential: true } : {}),
               messageId: inbound.id,
             }),
             status: "queued",
@@ -1000,6 +1163,15 @@ export async function returnBotMessageOutcome(
     botMessageExpectsReply(context.intent, context.handoff),
   );
   if (!sources.length) return finish();
+  const confidentialSenders = confidentialPeerSenders(inbox);
+  if (
+    confidentialSenders.size > 1 ||
+    (confidentialSenders.size === 1 &&
+      sources.some((source) => !confidentialSenders.has(source.fromBotId)))
+  ) {
+    // Fail closed: never broadcast a combined outcome across distinct senders when confidential context is present.
+    return finish();
+  }
   const sent = await deps.prisma.message.findMany({
     where: { threadId: run.threadId, runId: run.id },
     select: { blocks: true },

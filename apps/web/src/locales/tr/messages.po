@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Yanıtlar"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Yanıtları göster"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Not ekle"
@@ -178,6 +186,10 @@ msgstr "Bu parametre güvenle gönderilemiyor."
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "Tek bir JSON veya YAML OpenAPI belgesi kullanın."
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from}, {to} kişisine mesaj gönderdi"
 
 #: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
@@ -698,6 +710,10 @@ msgstr "E-posta işlemlerine sormadan izin ver"
 msgid "Allow once"
 msgstr "Bir kez izin ver"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "Bu çalıştırma için web aramalarına izin ver"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "Satın alma işlemlerine sormadan izin ver"
@@ -713,6 +729,10 @@ msgstr ""
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "Bir kez izin verildi"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "Bu çalıştırma için web aramalarına izin verildi"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
@@ -832,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Onay sınırları"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Önemli arka plan işlemlerini onayla"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Bu arka plan işlemi için onayınız gerekiyor."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3940,6 +3968,30 @@ msgstr "Hâlâ çalışan bir şey yok"
 msgid "Nothing remembered yet"
 msgstr "Henüz hatırlanan bir şey yok"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Birincil bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Değiştirince önceki birincil botun hatırlatmaları kapanır."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proaktif hatırlatmalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Bu sohbette bir gündür ilerlemeyen işleri hatırlat. Günde en fazla dört kontrol."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Acil e-postalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Program değişiklikleri"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Bildirimler"
@@ -4023,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Tümü tamamlandı"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Sohbeti aç"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
@@ -5848,6 +5908,14 @@ msgid "Waiting…"
 msgstr "Bekleniyor…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "Sohbeti göster"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "Sohbeti gizle"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "İzleme"
 
@@ -5911,6 +5979,30 @@ msgstr "Bu botun amacı"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "What to return"
 msgstr "Ne döndürülecek"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "Koşul ekle"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "Koşulları kaldır"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "Herhangi bir anahtar kelime, virgülle ayırın"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "Alan yolu"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "Eşittir"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "Webhook koşullarını kontrol edin."
 
 #: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
@@ -7841,6 +7933,114 @@ msgid "Thinking"
 msgstr "Düşünüyor"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "Bellekte aranıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "Bir anı kaydediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "Bir anı siliniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "Rutin taslağı hazırlanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "Rutinler kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "Rutinler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "Kullanım kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "Görevler kontrol ediliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "Görevler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "Bağlantı kuruluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "Gizli bilgiler yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "Görsel oluşturuluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "Görsel düzenleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "Grafik çiziliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "Sayfa üzerinde çalışılıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "Ekran görüntüsü alınıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "Beceri okunuyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "Beceriler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "Ekiple koordinasyon sağlanıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "Botlar yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "Tercihler güncelleniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "Alan oluşturuluyor"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "Mesaj gönderiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "Bilgi isteniyor"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "Arama sonlandırılıyor"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "Bulut görevi yönetiliyor"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "Uygulama açılıyor"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "Araç kullanıyor"
 
@@ -8763,6 +8963,16 @@ msgstr "OpenCode Go ile giriş yap"
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Sign in with OpenCode"
 msgstr "OpenCode ile giriş yap"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "Gizli"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "Web sitesi erişimini yönet"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Default model"

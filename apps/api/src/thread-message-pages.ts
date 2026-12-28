@@ -148,12 +148,53 @@ export async function loadGroupPeerReplies(
   return [...latest.values()];
 }
 
+// Traverse only reply edges in this chat. A bot's answer normally points back
+// through its run. Explicit quotes win, and hidden runs cannot bridge topics.
+async function replyChainPage(
+  prisma: MessageDb,
+  threadId: string,
+  messageId: string,
+  before: number | undefined,
+  pageSize: number,
+) {
+  const hidden = ["bot_message", ...BACKGROUND_RUN_TRIGGERS];
+  const ids = await prisma.$queryRaw<{ id: string; seq: number; parentVisible: boolean }[]>`
+    WITH RECURSIVE nodes AS (
+      SELECT m.id, m.seq, COALESCE(m."replyToMessageId",
+        CASE WHEN m.role = 'bot' THEN r."sourceMessageId" END) AS parent
+      FROM messages m
+      LEFT JOIN runs r ON r.id = m."runId" AND r."threadId" = m."threadId"
+      WHERE m."threadId" = ${threadId} AND m.role IN ('user', 'bot')
+        AND (r.trigger IS NULL OR NOT (r.trigger = ANY(${hidden}::text[])))
+        AND NOT (m.blocks @> '[{"kind":"bot_message_sent"}]'::jsonb
+                 OR m.blocks @> '[{"kind":"bot_message_received"}]'::jsonb)
+    ), links AS (
+      SELECT child.id, child.parent FROM nodes child JOIN nodes parent ON parent.id = child.parent
+    ), edges AS (
+      SELECT id AS src, parent AS dst FROM links
+      UNION ALL SELECT parent, id FROM links
+    ), connected(id) AS (
+      SELECT id FROM nodes WHERE id = ${messageId}
+      UNION
+      SELECT edges.dst FROM connected JOIN edges ON edges.src = connected.id
+    )
+    SELECT n.id, n.seq, links.id IS NOT NULL AS "parentVisible"
+    FROM connected JOIN nodes n USING (id)
+    LEFT JOIN links ON links.id = n.id
+    WHERE (${before ?? null}::int IS NULL OR n.seq < ${before ?? null}::int)
+    ORDER BY n.seq DESC LIMIT ${pageSize + 1}
+  `;
+  const more = ids.length > pageSize;
+  if (more) ids.pop();
+  return { ids, olderCursor: more ? ids.at(-1)!.seq : null };
+}
+
 export async function loadMessagePage(
   prisma: MessageDb,
   threadId: string,
   before: number | undefined,
   pageSize: number,
-  around?: { messageId?: string; seq?: number },
+  around?: { messageId?: string; seq?: number } | { replyChainId: string },
   includePeerRuns = false,
   includePeerReceipts = false,
   sharedViewer?: string,
@@ -199,6 +240,30 @@ export async function loadMessagePage(
       }
     }
     return projectMessagingDelivery(prisma, messages);
+  }
+  if (around && "replyChainId" in around) {
+    const { ids, olderCursor } = await replyChainPage(
+      prisma,
+      threadId,
+      around.replyChainId,
+      before,
+      pageSize,
+    );
+    const rows = await prisma.message.findMany({
+      where: { threadId, id: { in: ids.map(({ id }) => id) } },
+      orderBy: { seq: "asc" },
+      include: { replyTo: { select: replySelection } },
+    });
+    const visible = await withoutPeerRunMessages(prisma, rows);
+    const parents = new Set(ids.filter((row) => row.parentVisible).map((row) => row.id));
+    const messages = await present(
+      visible.map((row) =>
+        row.replyToMessageId && !parents.has(row.id)
+          ? { ...row, replyTo: null, replyQuote: null }
+          : row,
+      ),
+    );
+    return { threadId, messages, olderCursor };
   }
   if (around) {
     let targetSeq = around.seq;

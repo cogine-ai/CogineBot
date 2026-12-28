@@ -148,34 +148,49 @@ function GroupSettingsForm({ scope, groupId }: { scope: MobileScope; groupId: st
     }
   }
 
-  function remove() {
+  function confirmAction(action: "archive" | "remove") {
     if (!groupId || !group || inFlight.current || !current()) return;
-    Alert.alert(group.name, t("Delete this group? Bots and their solo threads are kept."), [
-      { text: t("Cancel"), style: "cancel" },
-      {
-        text: t("Delete"),
-        style: "destructive",
-        onPress: () => {
-          if (inFlight.current || !current()) return;
-          inFlight.current = true;
-          setPending(true);
-          void (async () => {
-            const requestContext = await spaceRequestContext(scope, current, group.spaceId);
-            if (!current()) return;
-            await rpc("groups/remove", { groupId }, { requestContext });
-            if (current()) router.replace("/");
-          })()
-            .catch((err) => {
+    const archive = action === "archive";
+    Alert.alert(
+      archive ? t("Archive {name}?", { name: group.name }) : group.name,
+      archive
+        ? t("Active runs stop. Group routines stay paused after you restore the group.")
+        : t("Delete this group? Bots and their solo threads are kept."),
+      [
+        { text: t("Cancel"), style: "cancel" },
+        {
+          text: archive ? t("Archive") : t("Delete"),
+          style: "destructive",
+          onPress: async () => {
+            if (inFlight.current || !current()) return;
+            inFlight.current = true;
+            setPending(true);
+            try {
+              const requestContext = await spaceRequestContext(scope, current, group.spaceId);
+              if (!current()) return;
+              const result = await rpc<{ ok: boolean }>(
+                `groups/${action}`,
+                { groupId },
+                { requestContext },
+              );
+              if (!current()) return;
+              if (!result?.ok) throw new Error(t("Could not update chat"));
+              router.dismissAll();
+              router.replace("/");
+            } catch (err) {
               if (current())
-                Alert.alert(t("Could not delete group"), errorText(err, t("Try again.")));
-            })
-            .finally(() => {
+                Alert.alert(
+                  archive ? t("Could not update chat") : t("Could not delete group"),
+                  errorText(err, t("Try again.")),
+                );
+            } finally {
               inFlight.current = false;
               if (current()) setPending(false);
-            });
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   }
 
   return (
@@ -239,8 +254,16 @@ function GroupSettingsForm({ scope, groupId }: { scope: MobileScope; groupId: st
         />
         <NativeActionButton
           disabled={pending || !group}
+          label={t("Archive")}
+          onPress={() => confirmAction("archive")}
+          prominence="secondary"
+          fill
+          style={{ marginTop: 16 }}
+        />
+        <NativeActionButton
+          disabled={pending || !group}
           label={t("Delete group")}
-          onPress={remove}
+          onPress={() => confirmAction("remove")}
           prominence="destructive"
           style={{ marginTop: 16 }}
         />

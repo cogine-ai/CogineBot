@@ -123,6 +123,14 @@ export default function Approvals() {
         {toggle("email", t("Ask before sending email"))}
         {toggle("purchase", t("Ask before purchases"))}
         <SettingsSwitch
+          label={t("Confirm important background actions")}
+          value={!!auto?.confirmBackgroundActions}
+          disabled={!auto || state.busy || state.loading}
+          onChange={(confirmBackgroundActions) =>
+            void state.mutate((call) => call("autoReview/set", { confirmBackgroundActions }))
+          }
+        />
+        <SettingsSwitch
           label={t("Flag unexpected actions")}
           detail={
             auto?.enabled && !auto.checkerAvailable

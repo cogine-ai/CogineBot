@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
 const state = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const state = vi.hoisted(() => ({
   scope: vi.fn(),
   rpc: vi.fn(),
   alert: vi.fn(),
+  link: vi.fn(),
   open: vi.fn(),
   listeners: new Set<() => void>(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => true },
@@ -24,6 +26,21 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => state.params,
   useRouter: () => state.router,
 }));
+vi.mock("../components/native-segmented-control", () => ({
+  NativeSegmentedControl: ({
+    options,
+    onChange,
+  }: {
+    options: { value: string; label: string }[];
+    onChange: (choice: string) => void;
+  }) =>
+    options.map(({ value, label }) => (
+      <button key={value} type="button" onClick={() => onChange(value)}>
+        {label}
+      </button>
+    )),
+}));
+vi.mock("./settings-sheet", () => ({ closeSettingsSheet: vi.fn() }));
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: state.open }));
 vi.mock("./integrations-cache", () => ({
   integrationsCacheScope: state.scope,
@@ -47,6 +64,7 @@ vi.mock("./native", () => ({
   useThemedStyles: (create: () => unknown) => create(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/settings-group", () => ({
   SettingsGroup: ({
     label,
@@ -136,16 +154,21 @@ vi.mock("../components/native-action-button", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("react-native", () => {
   const view = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     Platform: { OS: "ios" },
     Alert: { alert: state.alert },
+    Linking: { openURL: state.link },
     ActivityIndicator: () => <span role="progressbar" />,
     RefreshControl: () => null,
     Text: view,
     View: view,
     ScrollView: view,
+    Modal: view,
     StyleSheet: { create: (styles: unknown) => styles },
     TextInput: ({
       accessibilityLabel,
@@ -250,6 +273,343 @@ async function type(label: string, value: string) {
 function calls(path: string) {
   return state.rpc.mock.calls.filter(([procedure]) => procedure === path);
 }
+it("opens native server setup from Direct MCP without leaving the app", async () => {
+  state.rpc.mockResolvedValueOnce({
+    canConfigure: true,
+    providers: [],
+    webUrl: "https://example.test/setup",
+  });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).not.toContain("Finish MCP authorization");
+  await press("Add MCP server");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { mode: "add" },
+  });
+  await press("MCP servers");
+  expect(state.router.push).toHaveBeenCalledWith("/(settings)/mcp");
+  expect(state.link).not.toHaveBeenCalled();
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+it("opens Executor setup natively and passes only the form choice to the route", async () => {
+  state.rpc.mockResolvedValueOnce({
+    canConfigure: true,
+    providers: [],
+    webUrl: "https://example.test/setup",
+  });
+  await act(async () => root.render(<IntegrationSetup />));
+  await press("Executor");
+  expect(node.textContent).not.toContain("Set up Executor on your server in the web app.");
+  expect(node.textContent).not.toContain("Skip");
+  expect(node.textContent).toContain("Continue");
+  await press("Add Executor");
+  expect(state.router.push).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { mode: "executor" },
+  });
+  expect(state.link).not.toHaveBeenCalled();
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+});
+
+const executorURL = "https://executor.example.test/mcp";
+async function enterExecutor(url = executorURL, token?: string) {
+  await render({ mode: "executor" });
+  await type("Server URL", url);
+  if (token) await type("Access token (optional)", token);
+  await press("Connect Executor");
+}
+
+it.each([true, false])(
+  "creates an HTTP Executor only on submit (token supplied: %s)",
+  async (hasToken) => {
+    server = { ...server, endpoint: `${executorURL}?different=1` };
+    await enterExecutor(` ${executorURL} `, hasToken ? " example-only " : " ");
+    expect(field("Access token (optional)").type).toBe("password");
+    expect(node.textContent).not.toContain("STDIO");
+    expect(calls("mcp/servers/list")).toHaveLength(1);
+    const [, config, options] = calls("mcp/servers/create")[0]!;
+    expect(config).toMatchObject({
+      name: "Executor",
+      transport: "streamable_http",
+      endpoint: executorURL,
+      headers: {},
+    });
+    expect(config.secret).toBe(hasToken ? "example-only" : undefined);
+    expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+    expect(state.router.replace).toHaveBeenCalledWith({
+      pathname: "/(settings)/mcp",
+      params: { serverId: "one" },
+    });
+    expect(field("Access token (optional)").value).toBe("");
+    expect(calls("mcp/oauth/begin")).toHaveLength(0);
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+    expect(calls("mcp/servers/update")).toHaveLength(0);
+  },
+);
+
+it.each(["file:///mcp", "http://localhost:", "https://executor.example.test:/mcp"])(
+  "rejects an invalid or incomplete Executor target %s before looking up connections",
+  async (url) => {
+    await enterExecutor(url);
+    expect(node.textContent).toContain("Enter a valid server URL.");
+    expect(calls("mcp/servers/list")).toHaveLength(0);
+    expect(calls("mcp/servers/create")).toHaveLength(0);
+  },
+);
+
+it("opens a matching Executor without changing its saved connection", async () => {
+  server = { ...server, endpoint: "https://EXECUTOR.example.test:443/mcp", hasSecret: true };
+  await enterExecutor();
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.alert).not.toHaveBeenCalled();
+});
+
+it("keeps the form editable after declining a replacement without sending the token", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  const cancel = state.alert.mock.calls[0]?.[2].find(
+    (action: { style: string }) => action.style === "cancel",
+  );
+  await act(async () => cancel.onPress());
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+  await type("Access token (optional)", "");
+  await press("Connect Executor");
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+});
+
+it("does not send an Executor credential if discovery finishes after a space change", async () => {
+  let finish!: () => void;
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));
+  await enterExecutor(executorURL, "example-only");
+  await press("Connect Executor");
+  expect(calls("mcp/servers/list")).toHaveLength(1);
+  await switchAccount();
+  await act(async () => finish());
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+});
+
+it("offers to save the first Executor token without suggesting an existing one will be replaced", async () => {
+  server = { ...server, endpoint: executorURL };
+  await enterExecutor(executorURL, "example-only");
+  const [title, name, buttons] = state.alert.mock.calls[0]!;
+  expect([title, name]).toEqual(["Save credentials", "Notes"]);
+  const accept = buttons.find((action: { text: string }) => action.text === "Save");
+  state.rpc.mockResolvedValueOnce({ ...server, hasSecret: true, revision: 5 });
+  await act(async () => accept.onPress());
+  expect(calls("mcp/servers/update")[0]?.[1]).toMatchObject({ id: "one", revision: 4 });
+});
+
+it("confirms a replacement against the listed revision without replacing headers or preferences", async () => {
+  server = {
+    ...server,
+    endpoint: executorURL,
+    hasSecret: true,
+    enabled: false,
+    headerKeys: ["X-Test"],
+    verbatimResults: true,
+  };
+  await enterExecutor(executorURL, "example-only");
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.alert.mock.calls[0]?.slice(0, 2)).toEqual(["Replace access token?", "Notes"]);
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await act(async () => confirmation()());
+  const input = calls("mcp/servers/update")[0]?.[1];
+  expect(input).toMatchObject({
+    id: "one",
+    revision: 4,
+    config: {
+      name: "Notes",
+      slug: "notes",
+      transport: "streamable_http",
+      endpoint: executorURL,
+      enabled: false,
+      secret: "example-only",
+    },
+  });
+  expect(input.config).not.toHaveProperty("headers");
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  expect(field("Access token (optional)").value).toBe("");
+});
+
+it("keeps an Executor credential out of diagnostics and requires a new confirmation on conflict", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("private details"), { status: 409 }));
+  await act(async () => confirmation()());
+  expect(node.textContent).toContain("Server changed.");
+  expect(node.textContent).not.toContain("private details");
+  expect(node.textContent).not.toContain("example-only");
+  expect(state.router.replace).not.toHaveBeenCalled();
+  await press("Connect Executor");
+  expect(state.alert).toHaveBeenCalledTimes(2);
+  expect(calls("mcp/servers/update")).toHaveLength(1);
+});
+
+it("cannot apply an old Executor confirmation after the active account changes", async () => {
+  server = { ...server, endpoint: executorURL, hasSecret: true };
+  await enterExecutor(executorURL, "example-only");
+  const replace = confirmation();
+  await switchAccount();
+  await act(async () => replace());
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(state.router.replace).not.toHaveBeenCalled();
+});
+
+it("will not choose between two matching Executor connections", async () => {
+  const saved = { ...server, endpoint: executorURL };
+  state.rpc
+    .mockResolvedValueOnce({ spaceId: "space" })
+    .mockResolvedValueOnce([saved, { ...saved, id: "two" }]);
+  await enterExecutor(executorURL, "example-only");
+  expect(node.textContent).toContain("Multiple servers use this URL.");
+  expect(state.alert).not.toHaveBeenCalled();
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+});
+
+function directoryResponse(...urls: string[]) {
+  return {
+    enabled: true,
+    results: [
+      {
+        name: "Calendar",
+        domain: "example.test",
+        pageUrl: null,
+        description: "",
+        surfaces: [
+          {
+            kind: "openapi",
+            slug: "api",
+            source: "https://calendar.example.test/openapi",
+            auth: null,
+          },
+          ...urls.map((source) => ({ kind: "mcp", slug: "remote", source, auth: null })),
+        ],
+      },
+    ],
+  };
+}
+
+async function searchForm(lookup: () => unknown) {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (path, input, options) =>
+    path === "capabilities/catalogSearch" ? lookup() : normal(path, input, options),
+  );
+  await render({ mode: "add" });
+  await press("Search public catalog");
+  await type("Search apps", " calendar ");
+  expect(calls("capabilities/catalogSearch")).toHaveLength(0);
+  await press("Search");
+}
+
+it("only sends an explicit catalog search, then prefills one reviewable HTTPS MCP server", async () => {
+  const url = "https://calendar.example.test/mcp";
+  const userInfo = new URL("https://unusable.example.test/mcp");
+  userInfo.username = "example";
+  await searchForm(() =>
+    directoryResponse(url, url, "http://plain.example.test", userInfo.href, `${url}#fragment`),
+  );
+  const [, input, opts] = calls("capabilities/catalogSearch")[0]!;
+  expect(input).toEqual({ query: "calendar", usePublicCatalog: true });
+  expect(opts.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(node.textContent).toContain("calendar.example.test");
+  expect(node.textContent?.split("Calendar")).toHaveLength(2);
+  await press("Calendar");
+  expect(field("Server name").value).toBe("Calendar");
+  expect(field("Server URL").value).toBe(url);
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  await press("Add server");
+  expect(calls("mcp/servers/create")[0]?.[1]).toMatchObject({
+    name: "Calendar",
+    endpoint: url,
+    transport: "streamable_http",
+    headers: {},
+  });
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("opens an existing server for the same address without exposing its query or changing it", async () => {
+  await searchForm(() => directoryResponse(row.endpoint));
+  expect(node.textContent).toContain("Added");
+  expect(node.textContent).not.toContain("hidden");
+  await press("Calendar");
+  expect(state.router.replace).toHaveBeenCalledWith({
+    pathname: "/(settings)/mcp",
+    params: { serverId: "one" },
+  });
+  expect(calls("mcp/servers/create")).toHaveLength(0);
+  expect(calls("mcp/servers/update")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+});
+
+it.each(["space", "query"] as const)(
+  "keeps a different %s from matching an existing address",
+  async (change) => {
+    const source = "https://example.test/mcp";
+    if (change === "space") server = { ...server, spaceId: "space-other", endpoint: source };
+    await searchForm(() => directoryResponse(source));
+    expect(node.textContent).not.toContain("Added");
+    await press("Calendar");
+    expect(field("Server URL").value).toBe(source);
+    expect(state.router.replace).not.toHaveBeenCalled();
+  },
+);
+
+it("does not offer catalog substitutions over a manual draft or a credential", async () => {
+  await render({ mode: "add" });
+  await type("Server URL", "https://notes.example.test/mcp");
+  expect(node.textContent).not.toContain("Search public catalog");
+  await type("Server URL", "");
+  await press("Bearer token");
+  await type("Access token", "draft");
+  expect(node.textContent).not.toContain("Search public catalog");
+  expect(calls("capabilities/catalogSearch")).toHaveLength(0);
+});
+
+it.each(["query", "scope"] as const)(
+  "drops a delayed catalog reply after a %s change",
+  async (change) => {
+    let finish!: (result: ReturnType<typeof directoryResponse>) => void;
+    await searchForm(() => new Promise((resolve) => (finish = resolve)));
+    if (change === "query") await type("Search apps", "notes");
+    else await switchAccount();
+    await act(async () => finish(directoryResponse("https://calendar.example.test/mcp")));
+    expect(node.textContent).not.toContain("Calendar");
+    expect(calls("mcp/servers/create")).toHaveLength(0);
+  },
+);
+
+it("allows retry after a failed lookup and handles a catalog without remote servers", async () => {
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("diagnostic"))
+    .mockResolvedValueOnce(directoryResponse());
+  await searchForm(lookup);
+  expect(node.textContent).toContain("Could not load integrations");
+  expect(node.textContent).not.toContain("diagnostic");
+  await press("Search");
+  expect(node.textContent).toContain("No results");
+  await press("Search public catalog");
+  expect(field("Server name").value).toBe("");
+});
+
 it("opens a configured server or a native add form without showing endpoint secrets", async () => {
   await render();
   expect(node.textContent).not.toContain("hidden");
@@ -376,6 +736,7 @@ it("discovers tools on demand and preserves selections that are missing from dis
   expect(node.textContent).not.toContain("hidden");
   state.rpc.mockResolvedValueOnce(catalog());
   await press("View tools");
+  expect(node.textContent).not.toContain("Test connection");
   await press("search");
   await press("Allow server instructions & workflows");
   await press("Save tool access");
@@ -510,10 +871,119 @@ it("never opens an unsafe authorization URL or displays provider diagnostics", a
   expect(node.textContent).not.toContain("private diagnostic");
   expect(node.textContent).toContain("Authorization failed.");
 });
-it("checks unknown status and handles a server without OAuth", async () => {
-  server = { ...server, oauthStatus: "unknown", hasSecret: true };
+const unchecked = {
+  status: "unknown",
+  message: null,
+  toolCount: null,
+  code: null,
+  checkedAt: null,
+} as const;
+
+it("only contacts an enabled server after a tap and reads back the saved health", async () => {
+  server = { ...server, health: unchecked };
   await render({ serverId: "one" });
-  expect(node.textContent).toContain("Connection status unavailable.");
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+  const probe = { ...unchecked, status: "ok" as const, toolCount: 2 };
+  state.rpc.mockImplementationOnce(async () => {
+    server = { ...server, health: probe };
+    return probe;
+  });
+  await press("Test connection");
+  const [, input, options] = calls("mcp/servers/check")[0]!;
+  expect(input).toEqual({ id: "one" });
+  expect(options.requestContext.headers["x-rakazo-space-id"]).toBe("space");
+  expect(options.timeoutMs).toBeGreaterThan(20_000);
+  expect(calls("mcp/servers/list")).toHaveLength(2);
+  expect(node.textContent).toContain("Reachable");
+  expect(node.textContent).toContain("2 tools");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  expect(calls("mcp/oauth/begin")).toHaveLength(0);
+});
+
+it.each([
+  ["ok", 0, "0 tools"],
+  ["ok", 1, "1 tool"],
+  ["ok", null, "Reachable"],
+  ["installing", null, "Installing…"],
+  ["error", null, "Could not connect"],
+] as const)(
+  "shows saved %s health (%s) independently of sign-in, without remote diagnostics",
+  async (status, toolCount, label) => {
+    server = {
+      ...server,
+      oauthStatus: "connected",
+      health: { ...unchecked, status, toolCount, message: "private details" },
+    };
+    await render();
+    expect(node.textContent).toContain(label);
+    expect(node.textContent).toContain("OAuth connected");
+    expect(node.textContent).not.toContain("private details");
+    expect(calls("mcp/servers/check")).toHaveLength(0);
+  },
+);
+
+it("refreshes saved health after discovering tools without a second connection", async () => {
+  server = { ...server, health: { ...unchecked, status: "error" } };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Could not connect");
+  state.rpc.mockResolvedValueOnce(catalog());
+  await press("View tools");
+  expect(node.textContent).toContain("Reachable");
+  expect(node.textContent).toContain("2 tools");
+  expect(node.textContent).not.toContain("Could not connect");
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+});
+
+it("keeps refresh passive for legacy or disabled servers", async () => {
+  await render({ serverId: "one" });
+  expect(node.textContent).not.toContain("Test connection");
+  server = { ...server, enabled: false, health: { ...unchecked, status: "ok", toolCount: 3 } };
+  await press("Check status");
+  expect(node.textContent).not.toContain("Test connection");
+  expect(node.textContent).not.toContain("Reachable");
+  expect(node.textContent).toContain("Disabled");
+  expect(calls("mcp/servers/check")).toHaveLength(0);
+});
+
+it("allows retry after a transport error and blocks checks after a concurrent server change", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  state.rpc.mockRejectedValueOnce(new Error("private details"));
+  await press("Test connection");
+  expect(node.textContent).toContain("Could not check connection");
+  expect(node.textContent).not.toContain("private details");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("conflict"), { status: 409 }));
+  await press("Test connection");
+  expect(node.textContent).toContain("Server changed.");
+  expect(node.textContent).not.toContain("Test connection");
+  expect(calls("mcp/servers/check")).toHaveLength(2);
+});
+
+it("does not start overlapping checks or refresh the wrong Space", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  let finish!: () => void;
+  state.rpc.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = () => resolve(unchecked))),
+  );
+  await press("Test connection");
+  await press("Test connection");
+  expect(calls("mcp/servers/check")).toHaveLength(1);
+  await switchAccount();
+  await act(async () => finish());
+  expect(calls("mcp/servers/list")).toHaveLength(1);
+});
+
+it("checks unknown status and handles a server without OAuth", async () => {
+  server = {
+    ...server,
+    health: { ...unchecked, status: "ok", toolCount: 2 },
+    oauthStatus: "unknown",
+    hasSecret: true,
+  };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Reachable · 2 tools · OAuth status unavailable");
+  expect(node.textContent).not.toContain("Connection status unavailable.");
   expect(node.textContent).not.toContain("Credential saved");
   expect(node.textContent).not.toContain("No OAuth connection");
   expect(calls("mcp/oauth/begin")).toHaveLength(0);
@@ -578,6 +1048,207 @@ function checked(label: string) {
     .find((element) => element.textContent === label)
     ?.getAttribute("aria-pressed");
 }
+const availableBots = [
+  { id: "one", name: "Writer", color: "green", spaceId: "space" },
+  { id: "two", name: "Reviewer", color: "blue", spaceId: "space" },
+];
+
+function listScopeBots(list: () => unknown) {
+  const previous = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((path, input, options) =>
+    path === "bots/list" ? list() : previous(path, input, options),
+  );
+}
+
+it("edits MCP visibility on demand, offering only owned active bots from this space", async () => {
+  server = { ...server, allowedTools: ["search"], verbatimResults: true };
+  listScopeBots(() => [
+    ...availableBots,
+    { ...availableBots[0], id: "three", name: "Shared", chatAccess: { kind: "member" } },
+    { ...availableBots[0], id: "four", name: "Retired", archivedAt: "2025-01-02" },
+    { ...availableBots[0], id: "five", name: "Other", spaceId: "elsewhere" },
+  ]);
+  await render({ serverId: "one" });
+  expect(calls("bots/list")).toHaveLength(0);
+  await press("Selected bots");
+  expect(calls("bots/list")).toHaveLength(1);
+  expect(node.textContent).toContain("No bots can use this server.");
+  for (const name of ["Shared", "Retired", "Other"]) expect(checked(name)).toBeUndefined();
+  await press("Reviewer");
+  expect(checked("Reviewer")).toBe("true");
+  expect(checked("Writer")).toBe("false");
+  expect(node.textContent).not.toContain("No bots can use this server.");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({
+    id: "one",
+    revision: 4,
+    allowAllTools: false,
+    allowedTools: ["search"],
+    verbatimResults: true,
+    botScope: "selected",
+    botIds: ["two"],
+  });
+  expect(checked("Reviewer")).toBe("true");
+  expect(node.textContent).toContain("Tool access saved.");
+});
+
+it("preserves unchanged MCP visibility, including when a selection is undone", async () => {
+  server = { ...server, botScope: "selected", botIds: ["two", "one"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(checked("Reviewer")).toBe("true");
+  await press("Reviewer");
+  await press("Reviewer");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  const request = calls("mcp/servers/setTools")[0]?.[1];
+  expect(request).toMatchObject({ verbatimResults: true });
+  expect(request).not.toHaveProperty("botScope");
+  expect(request).not.toHaveProperty("botIds");
+});
+
+it("saves an empty MCP selection without converting it to all and supports explicitly reopening", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Writer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({ botScope: "selected", botIds: [] });
+  expect(node.textContent).toContain("No bots can use this server.");
+  await press("All bots");
+  expect(checked("Writer")).toBeUndefined();
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[1]?.[1]).toMatchObject({
+    revision: 5,
+    botScope: "all",
+    botIds: [],
+  });
+});
+
+it("retries a failed roster and never sends an unintended empty MCP selection", async () => {
+  let fail = true;
+  listScopeBots(() => {
+    if (fail) throw new Error("unavailable");
+    return availableBots;
+  });
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  expect(node.textContent).toContain("Could not load bots");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  fail = false;
+  await press("Retry");
+  await press("Writer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({ botIds: ["one"] });
+});
+
+it("keeps older MCP servers usable without offering unsupported visibility changes", async () => {
+  const original = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((path, input, options) =>
+    path === "mcp/servers/list"
+      ? [{ ...server, botScope: undefined, botIds: undefined }]
+      : original(path, input, options),
+  );
+  await render({ serverId: "one" });
+  expect(node.textContent).not.toContain("Selected bots");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).not.toHaveProperty("botIds");
+});
+
+it("does not claim success if a server ignores the requested MCP visibility", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Writer");
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await press("Save tool access");
+  expect(node.textContent).not.toContain("Tool access saved.");
+  expect(node.textContent).toContain("Reload settings");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+});
+
+it("discards a delayed visibility roster when the account changes", async () => {
+  let finish!: (bots: typeof availableBots) => void;
+  const waiting = new Promise<typeof availableBots>((resolve) => {
+    finish = resolve;
+  });
+  listScopeBots(() => waiting);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await switchAccount();
+  await act(async () => finish(availableBots));
+  expect(node.textContent).toContain("This page isn't available");
+  expect(checked("Writer")).toBeUndefined();
+});
+
+it("does not drop a missing MCP assignment when the roster changes", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one", "unavailable"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Some bots are unavailable.");
+  await press("Keep tool results whole");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).not.toHaveProperty("botIds");
+  await press("Reviewer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+});
+
+it("reloads an archived assignment even without a server revision change", async () => {
+  server = { ...server, botScope: "selected", botIds: ["one", "archived"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("Some bots are unavailable.");
+  server = { ...server, botIds: ["one"] };
+  await press("Reload settings");
+  expect(node.textContent).not.toContain("Some bots are unavailable.");
+  await press("Reviewer");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    botScope: "selected",
+    botIds: ["one", "two"],
+  });
+});
+
+it("requires a fresh server before retrying a conflicting scope change", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Reviewer");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("conflict"), { status: 409 }));
+  await press("Save tool access");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+  server = { ...server, revision: 6, botScope: "selected", botIds: ["one"] };
+  await press("Reload settings");
+  expect(checked("Reviewer")).toBe("false");
+  expect(checked("Writer")).toBe("true");
+});
+
+it("enforces the MCP roster limit before trying to save", async () => {
+  const bots = Array.from({ length: 201 }, (_, i) => ({
+    ...availableBots[0],
+    id: `bot-${i}`,
+    name: `Bot ${i}`,
+  }));
+  server = { ...server, botScope: "selected", botIds: bots.slice(0, 200).map((bot) => bot.id) };
+  listScopeBots(() => bots);
+  await render({ serverId: "one" });
+  await press("Bot 200");
+  expect(node.textContent).toContain("Select up to 200 bots.");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Bot 0");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1].botIds).toHaveLength(200);
+});
+
 it("retries MCP server identity after an initial failure instead of leaving Reload inert", async () => {
   state.selection = null;
   state.scope.mockRejectedValueOnce(new Error("Unavailable"));
@@ -675,6 +1346,193 @@ it("ignores a late native preference save response after the actor scope changes
   expect(node.textContent).not.toContain("Tool access saved.");
   expect(node.textContent).not.toContain("example.test");
 });
+function guidanceCatalog(hash = "version-a", changed = false) {
+  return {
+    ...catalog(),
+    capabilities: {
+      guidanceHash: hash,
+      guidanceChanged: changed,
+      hasInstructions: true,
+      instructionsPreview: "Ask before editing a note.",
+      promptCount: 1,
+      promptNames: ["summarize"],
+      resourceCount: 1,
+      resourceUris: ["notes://guide"],
+    },
+  };
+}
+
+it("previews MCP guidance as text without approving on open or close", async () => {
+  await render({ serverId: "one" });
+  expect(calls("mcp/servers/listTools")).toHaveLength(0);
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  expect(node.textContent).toContain("Ask before editing a note.");
+  expect(node.textContent).toContain("summarize");
+  expect(node.textContent).toContain("notes://guide");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Close");
+  await press("Save tool access");
+  const input = calls("mcp/servers/setTools")[0]?.[1];
+  expect(input).not.toHaveProperty("allowServerGuidance");
+  expect(input).not.toHaveProperty("approvedGuidanceHash");
+});
+
+it("saves an explicit bot selection and the approved guidance in one revision", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Reviewer");
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")).toHaveLength(1);
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    revision: 4,
+    botScope: "selected",
+    botIds: ["two"],
+    allowServerGuidance: true,
+    approvedGuidanceHash: "version-a",
+  });
+  expect(node.textContent).toContain("Tool access saved.");
+});
+
+it("keeps the tool list collapsed until requested without losing the reviewed version", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  expect(checked("search")).toBeUndefined();
+  await press("View tools");
+  expect(calls("mcp/servers/listTools")).toHaveLength(1);
+  expect(checked("search")).toBe("false");
+  await press("search");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    approvedGuidanceHash: "version-a",
+    allowedTools: ["search"],
+  });
+});
+
+it("only enables the reviewed version on explicit save", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    id: "one",
+    revision: 4,
+    allowServerGuidance: true,
+    approvedGuidanceHash: "version-a",
+  });
+  expect(node.textContent).toContain("Tool access saved.");
+});
+
+it("keeps changed guidance paused until the current preview is approved", async () => {
+  server = { ...server, allowServerGuidance: true };
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog("version-b", true));
+  await press("View tools");
+  expect(node.textContent).toContain("Reading is paused.");
+  await press("Review server guidance");
+  await press("Allow this version");
+  expect(calls("mcp/servers/listTools")).toHaveLength(1);
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    allowServerGuidance: true,
+    approvedGuidanceHash: "version-b",
+  });
+});
+
+it.each(["different", "failed", "reload"])(
+  "drops a reviewed draft after %s discovery",
+  async (mode) => {
+    await render({ serverId: "one" });
+    state.rpc.mockResolvedValueOnce(guidanceCatalog());
+    await press("View tools");
+    await press("Review server guidance");
+    await press("Allow this version");
+    if (mode === "reload") await press("Check status");
+    else {
+      if (mode === "failed") state.rpc.mockRejectedValueOnce(new Error("unavailable"));
+      else state.rpc.mockResolvedValueOnce(guidanceCatalog("version-b"));
+      await press("View tools");
+    }
+    await press("Save tool access");
+    const input = calls("mcp/servers/setTools")[0]?.[1];
+    expect(input).not.toHaveProperty("allowServerGuidance");
+    expect(input).not.toHaveProperty("approvedGuidanceHash");
+  },
+);
+
+it("never offers approval for a missing preview or changed server revision", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(catalog());
+  await press("Review server guidance");
+  expect(node.textContent).not.toContain("Allow this version");
+  await press("Close");
+  await press("View tools");
+  state.rpc.mockResolvedValueOnce({ ...guidanceCatalog(), revision: 6 });
+  await press("View tools");
+  expect(node.textContent).toContain("Reload settings");
+  expect(node.textContent).not.toContain("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("discards approval when the reviewed choice is switched off", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  await press("Allow server instructions & workflows");
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).not.toHaveProperty("approvedGuidanceHash");
+});
+
+it("does not accept an ignored or still paused confirmation", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await press("Save tool access");
+  expect(node.textContent).toContain("Reload settings");
+  expect(node.textContent).not.toContain("Tool access saved.");
+});
+
+it("does not carry a preview across an account change", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await switchAccount();
+  expect(node.textContent).not.toContain("Ask before editing a note.");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("dismisses a stale preview before reloading even when the revision is unchanged", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("changed"), { status: 409 }));
+  await press("Review server guidance");
+  await press("Reload settings");
+  expect(node.textContent).not.toContain("Guidance preview");
+  expect(node.textContent).not.toContain("Allow this version");
+});
+
+it("never enables a catalog missing instruction or resource previews", async () => {
+  await render({ serverId: "one" });
+  const response = guidanceCatalog();
+  state.rpc.mockResolvedValueOnce({
+    ...response,
+    capabilities: { ...response.capabilities, resourceUris: [] },
+  });
+  await press("Review server guidance");
+  expect(node.textContent).not.toContain("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
 it("surfaces paused server guidance on mobile and lets the user disable it cleanly", async () => {
   server = { ...server, allowServerGuidance: true, guidanceChanged: true };
   await render({ serverId: "one" });

@@ -753,6 +753,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       const voice = transcript.getByTestId("voice-chat-card");
       await voice.getByRole("button", { name: /Show transcript/ }).click();
       await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
+      const handoff = transcript.getByRole("button", { name: /messaged/ });
+      await expect(handoff).toHaveAttribute("aria-expanded", "false");
+      await expect(transcript.getByText("Research handoff", { exact: true })).toHaveCount(0);
+      await handoff.click();
+      await expect(handoff).toHaveAttribute("aria-expanded", "true");
       const accessible = await transcript.ariaSnapshot();
       for (const text of [
         "Conversation checkpoint",
@@ -944,7 +949,11 @@ for (const target of ["peer", "group"] as const) {
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
       } else {
-        await expect(transcript).toContainText("Research One ← Chief");
+        const handoff = transcript.getByRole("button", { name: /Chief messaged Research One/ });
+        await expect(handoff).toHaveAttribute("aria-expanded", "false");
+        await expect(
+          transcript.getByText("Review selected materials", { exact: true }),
+        ).toHaveCount(0);
         await expect(senderProgress).toContainText("Before handoff.");
         await expect(senderProgress).toContainText("Read file");
         await stream.emit({
@@ -1012,15 +1021,22 @@ for (const target of ["peer", "group"] as const) {
   }
 }
 
-for (const [locale, reason, copy, denyLabel] of [
+for (const [locale, reason, copy, denyLabel, runWebLabel] of [
   [
     "en",
     "cross_chat_history",
     "This run read history from other chats, so this action still needs confirmation.",
     "Deny",
+    "Allow web lookups for this run",
   ],
-  ["zh-CN", "cross_chat_history", "本次运行读取了其他聊天的历史，因此这项操作仍需确认", "拒绝"],
-  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝"],
+  [
+    "zh-CN",
+    "cross_chat_history",
+    "本次运行读取了其他聊天的历史，因此这项操作仍需确认",
+    "拒绝",
+    "本次运行允许网页查询",
+  ],
+  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝", null],
 ] as const) {
   test(`chat displays the ${reason} confirmation reason in ${locale}`, async ({
     page,
@@ -1065,6 +1081,9 @@ for (const [locale, reason, copy, denyLabel] of [
           status: "pending",
           actions: [
             { id: "allow", label: "Allow once" },
+            ...(reason === "cross_chat_history"
+              ? [{ id: "allow_run_web_read", label: "Allow web lookups for this run" }]
+              : []),
             ...(reason === "new_website"
               ? [{ id: "always", label: "Always allow example.org" }]
               : []),
@@ -1102,6 +1121,11 @@ for (const [locale, reason, copy, denyLabel] of [
     await page.goto("/app/chief");
     const card = page.locator('[data-message-id="web-approval"]');
     await expect(card.getByText(copy, { exact: true })).toBeVisible();
+    if (runWebLabel) {
+      await expect(card.getByRole("button", { name: runWebLabel, exact: true })).toBeVisible();
+    } else {
+      await expect(card.getByRole("button", { name: /web lookups|网页查询/ })).toHaveCount(0);
+    }
     await expect(card.getByTestId("action-approval-details")).not.toHaveAttribute("open", "");
     await captureScreenshot(page, testInfo, `approval-reason-${reason}-${locale}`);
     await card.getByRole("button", { name: denyLabel, exact: true }).click();
@@ -1157,6 +1181,94 @@ test("a suggested routine opens a private editable draft without saving on click
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await expect(offer).toBeVisible();
   expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a question left open on a call can be answered in chat", async ({ page }, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  const run: NonNullable<ThreadSnapshot["run"]> = {
+    id: "trip",
+    botId: "chief",
+    threadId: "thread-chief",
+    taskId: "trip-task",
+    status: "waiting_input",
+    trigger: "user",
+    routineId: null,
+    modelProvider: null,
+    modelId: null,
+    error: null,
+    startedAt: stamp,
+    completedAt: null,
+    createdAt: stamp,
+  };
+  let answer: unknown;
+  const callId = "trip-call";
+  const turn = { threadId: run.threadId, runId: run.id, createdAt: stamp };
+  const withQuestion = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    run: answer ? null : run,
+    activeRuns: answer ? [] : [run],
+    messages: [
+      {
+        ...turn,
+        id: "plan",
+        role: "user",
+        seq: 0,
+        callId,
+        blocks: [{ kind: "text", text: "Plan a trip" }],
+      },
+      {
+        ...turn,
+        id: "city",
+        role: "bot",
+        seq: 1,
+        blocks: [
+          {
+            kind: "ask",
+            text: "Which city?",
+            ...(answer ? { status: "answered", answer: "choice-2" } : { status: "pending" }),
+            actions: [
+              { id: "choice-1", label: "Berlin" },
+              { id: "choice-2", label: "Seoul" },
+            ],
+          },
+        ],
+      },
+      {
+        ...turn,
+        id: "end",
+        role: "bot",
+        seq: 2,
+        callId,
+        runId: "summary",
+        blocks: [{ kind: "voice_call", callId, title: "Trip plans", farewell: "" }],
+      },
+    ],
+  });
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withQuestion(data.thread!) });
+  state.thread = (route, data) => json(route, withQuestion(data));
+  await page.route("**/rpc/threads/answer", (route) => {
+    answer = route.request().postDataJSON().json;
+    return json(route, { ok: true });
+  });
+
+  await ready(page);
+  await expect(page.getByTestId("voice-chat-card").getByText("Trip plans")).toBeVisible();
+  const card = page.locator('[data-message-id="city"]');
+  const seoul = card.getByRole("button", { name: "Seoul", exact: true });
+  await expect(seoul).toBeEnabled();
+  await captureScreenshot(page, testInfo, "question-after-voice-call");
+  await seoul.click();
+  await expect
+    .poll(() => answer)
+    .toMatchObject({
+      botId: "chief",
+      runId: run.id,
+      messageId: "city",
+      answer: "choice-2",
+    });
+  await expect(card.locator("[data-selected]").getByText("Seoul", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -1297,8 +1409,8 @@ async function highlighted(page: Page, name: string) {
 }
 
 /** Keep an actual ORPC-decoded SSE body open without a server, model or heartbeat sleeps. */
-async function controlledStream(page: Page) {
-  await page.addInitScript(() => {
+async function controlledStream(page: Page, { deferFirstHeartbeat = false } = {}) {
+  await page.addInitScript((deferFirstHeartbeat) => {
     const nativeFetch = window.fetch.bind(window);
     const openStreams = new Map<ReadableStreamDefaultController<Uint8Array>, string>();
     let failed: boolean | number = false;
@@ -1382,11 +1494,13 @@ async function controlledStream(page: Page) {
             payload: {},
             createdAt: "2026-10-17T00:00:00.000Z",
           };
-          controller.enqueue(
-            new TextEncoder().encode(
-              `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
-            ),
-          );
+          if (!deferFirstHeartbeat || requests > 1) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
+              ),
+            );
+          }
           request.signal.addEventListener(
             "abort",
             () => {
@@ -1401,7 +1515,7 @@ async function controlledStream(page: Page) {
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     };
-  });
+  }, deferFirstHeartbeat);
   const fail = (failed: boolean | number) =>
     page.evaluate(
       (value) =>
@@ -2273,7 +2387,7 @@ for (const scenario of [
     page,
   }, testInfo) => {
     const { state, errors, unknown } = await mockChat(page);
-    const stream = await controlledStream(page);
+    const stream = await controlledStream(page, { deferFirstHeartbeat: scenario.group });
     const targetId = scenario.group ? "crew" : "chief";
     const threadId = `thread-${targetId}`;
     if (scenario.group)
@@ -2328,8 +2442,12 @@ for (const scenario of [
     if (scenario.group) {
       await page.goto(`/app/g/${targetId}`);
       await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+      await expect.poll(stream.activeTargets).toContain(`group:${targetId}`);
+      await expect(page.getByTestId("transcript")).toContainText("Earlier message 149.");
     } else await ready(page);
     await expect(page.getByTestId("connection-status")).toHaveCount(0);
+    if (scenario.group && !scenario.clear)
+      await captureScreenshot(page, testInfo, "idle-group-before-heartbeat");
     if (scenario.expanded)
       await page.getByRole("button", { name: "Load earlier messages", exact: true }).click();
     const transcript = page.getByTestId("transcript");

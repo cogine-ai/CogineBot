@@ -15,17 +15,27 @@ import {
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import { Alert, Button, Linking, Pressable, Text, useWindowDimensions, View } from "react-native";
+import {
+  Alert,
+  Button,
+  Linking,
+  Platform,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
 import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
+import { documentPreviewType } from "../../lib/document-artifact";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
 import {
-  messageChartSegments,
+  messageCardSegments,
   messagePresentationSegments,
   threadCardWidth,
 } from "../../lib/message-presentation";
@@ -37,14 +47,15 @@ import { BotAvatar } from "../bot-avatar";
 import { BotSettingsCard } from "../bot-settings-card";
 import { ChoiceCard } from "../ChoiceCard";
 import { ComputerCard } from "../ComputerCard";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
 import { McpApprovalCard } from "../McpApprovalCard";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
+import { PeerPrivacyLabel } from "../peer-privacy-label";
 import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import { ChartCard } from "./ChartCard";
@@ -52,19 +63,23 @@ import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
 import { RoutineOfferCard } from "./RoutineOfferCard";
+import { ToolActivity } from "./ToolActivity";
 import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
   status: ReturnType<typeof peerReceiptStatus>,
+  replied = false,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
   if (status === "outcome_unknown") return t("Result unknown");
+  if (replied) return t("Replied");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
   return undefined;
 }
 
 type MessageBubbleProps = {
+  showToolActivity: boolean;
   helperExpanded: boolean;
   onSelectHelper: (helper: SubagentSelection | null) => void;
   onReplySubagent?: () => void;
@@ -74,6 +89,7 @@ type MessageBubbleProps = {
   bots: MobileBot[];
   groupId?: string;
   message: MobileMessage;
+  repliedBlocks?: ReadonlySet<MessageBlock>;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;
   modelConnected?: boolean;
@@ -86,7 +102,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  onPreviewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -217,12 +233,37 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
 });
 
 function MessageBubbleContent(props: MessageBubbleProps) {
-  const { message, actionProps } = props;
-  if (!message.blocks.some((block) => block.kind === "chart")) return <MessagePart {...props} />;
+  const { message, actionProps, showToolActivity } = props;
+  const segments = messageCardSegments(
+    message.blocks,
+    showToolActivity,
+    Boolean(message.botId ?? props.botId),
+  );
+  const first = segments[0];
+  if (!first) return null;
+  if (segments.length === 1 && first.kind === "content") {
+    return (
+      <MessagePart
+        {...props}
+        message={
+          first.blocks.length === message.blocks.length
+            ? message
+            : { ...message, blocks: first.blocks }
+        }
+      />
+    );
+  }
+  const live = message.id.startsWith("progress:");
   return (
     <View style={{ gap: 8, width: "100%" }}>
-      {messageChartSegments(message.blocks).map((segment, index) =>
-        segment.kind === "chart" ? (
+      {segments.map((segment, index) =>
+        segment.kind === "steps" ? (
+          <ToolActivity
+            key={`${message.id}-tools-${index}-${live}`}
+            block={segment.block}
+            live={live}
+          />
+        ) : segment.kind === "chart" ? (
           <ChartCard
             key={`${message.id}-chart-${index}`}
             block={segment.block}
@@ -250,13 +291,14 @@ function MessagePart({
   bots,
   groupId,
   message,
+  repliedBlocks,
   members,
   canAnswer,
   onAnswer,
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewMarkdown,
+  onPreviewDocumentArtifact,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
@@ -361,7 +403,10 @@ function MessagePart({
     const origin = sent
       ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
       : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = collaborationDeliveryLabel(peerReceiptStatus(peerMessage));
+    const status = collaborationDeliveryLabel(
+      peerReceiptStatus(peerMessage),
+      repliedBlocks?.has(peerMessage),
+    );
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
       bots.find((bot) => bot.id === peerBotId)?.color ??
@@ -381,7 +426,9 @@ function MessagePart({
       <Pressable
         {...actionProps}
         accessible
-        accessibilityLabel={label}
+        accessibilityLabel={
+          peerMessage.confidential ? `${t("peer.confidential")} · ${label}` : label
+        }
         onPress={open}
         accessibilityRole={open ? "button" : undefined}
         style={{
@@ -395,8 +442,9 @@ function MessagePart({
         }}
       >
         <BotAvatar color={peerColor} identity={peerBotId} size={16} />
+        {peerMessage.confidential ? <PeerPrivacyLabel color={tokens.mutedForeground} /> : null}
         <Text
-          numberOfLines={peerMessage.outcomeUnknown ? 2 : 1}
+          numberOfLines={peerMessage.outcomeUnknown || peerMessage.confidential ? 2 : 1}
           style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
         >
           {label}
@@ -689,11 +737,22 @@ function MessagePart({
     (block) => block.kind === "ask" && Boolean(block.actions?.length),
   );
   if (askBlock?.kind === "ask" && askBlock.actions?.length) {
+    const websiteAccessSpaceId =
+      bots.find((bot) => bot.id === cardBotId)?.spaceId ?? selectedSpaceId();
     return (
       <View style={{ gap: 8, width: "100%" }}>
         <ChoiceAskCard
           ask={askBlock}
           onManage={readOnly ? undefined : () => router.push("/approvals")}
+          onManageWebsiteAccess={
+            !readOnly && websiteAccessSpaceId
+              ? () =>
+                  router.push({
+                    pathname: "/space-settings",
+                    params: { spaceId: websiteAccessSpaceId },
+                  })
+              : undefined
+          }
           canAnswer={canAnswer}
           onAnswer={(answer) => onAnswer(message, answer)}
           actionProps={actionProps}
@@ -832,24 +891,32 @@ function MessagePart({
             <Pressable
               {...actionProps}
               key={attachment.artifactId ?? `file-${index}`}
-              onPress={() =>
-                attachment.artifactId
-                  ? attachment.mimeType === "text/markdown"
-                    ? onPreviewMarkdown({
-                        artifactId: attachment.artifactId,
-                        name: attachment.name ?? t("Markdown file"),
-                        mimeType: attachment.mimeType,
-                      })
-                    : void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("File"),
-                        attachment.mimeType ?? "text/plain",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
-                      )
-                  : undefined
-              }
+              onPress={() => {
+                if (!attachment.artifactId) return;
+                const type = documentPreviewType(
+                  attachment.name ?? "",
+                  attachment.mimeType,
+                  Platform.OS,
+                );
+                const name =
+                  attachment.name ?? (type === "text/markdown" ? t("Markdown file") : t("File"));
+                if (type) {
+                  onPreviewDocumentArtifact({
+                    artifactId: attachment.artifactId,
+                    name,
+                    mimeType: type,
+                  });
+                  return;
+                }
+                void openMobileArtifact(
+                  artifactTarget,
+                  attachment.artifactId,
+                  name,
+                  attachment.mimeType ?? "text/plain",
+                ).catch((err) =>
+                  Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
+                );
+              }}
             >
               <Text
                 style={{
@@ -899,7 +966,7 @@ function MessagePart({
       </View>
     );
   }
-  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
+  const segments = messagePresentationSegments(message.blocks);
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
   const choiceBlocks = message.blocks.filter(
