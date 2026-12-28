@@ -43,6 +43,7 @@ import {
   hasValidBearerToken,
   interactiveScreenCommand,
   isComputerControlUnavailable,
+  MAX_TYPING_CHUNK_CHARS,
   nextScreenIndex,
   normalizeWorkspaceRelative,
   parseObservation,
@@ -707,6 +708,48 @@ describe("sandbox supervisor input containment", () => {
         5_000,
       ),
     ).toBe(15_000 + 10 * 5_000 + 5_000);
+    expect(computerControlTimeoutMs([{ kind: "clipboard", text: "a".repeat(1_000) }])).toBe(
+      15_000 + 1_000 * 20,
+    );
+  });
+
+  it("chunks long typing actions on code-point boundaries without breaking short inputs", () => {
+    const shortSteps = containerActionSteps([{ kind: "clipboard", text: "hello" }], ":2");
+    expect(shortSteps).toEqual([
+      { argv: ["env", "DISPLAY=:2", "xdotool", "type", "--clearmodifiers", "--", "hello"] },
+    ]);
+
+    // Put a 2-unit UTF-16 emoji right across the chunk boundary.
+    const text = `${"a".repeat(MAX_TYPING_CHUNK_CHARS - 1)}🚀${"b".repeat(MAX_TYPING_CHUNK_CHARS + 5)}`;
+    const steps = containerActionSteps(
+      [
+        { kind: "clipboard", text },
+        { kind: "key", key: "Return" },
+      ],
+      ":1",
+    );
+    expect(steps).toHaveLength(4);
+    const typed = steps
+      .slice(0, 3)
+      .map((step) => ("argv" in step ? (step.argv[6] ?? "") : ""))
+      .join("");
+    expect(typed).toBe(text);
+    for (const step of steps.slice(0, 3)) {
+      expect("argv" in step && step.argv.slice(0, 6)).toEqual([
+        "env",
+        "DISPLAY=:1",
+        "xdotool",
+        "type",
+        "--clearmodifiers",
+        "--",
+      ]);
+      expect("argv" in step && Array.from(step.argv[6] ?? "").length).toBeLessThanOrEqual(
+        MAX_TYPING_CHUNK_CHARS,
+      );
+    }
+    expect(steps[3]).toEqual({
+      argv: ["env", "DISPLAY=:1", "xdotool", "key", "--clearmodifiers", "Return"],
+    });
   });
 
   it("wraps sandbox commands in a process-tree timeout", () => {

@@ -270,8 +270,17 @@ def run_control_argv(argv, display):
         if code:
             raise RuntimeError("computer action failed")
         return
+    exec_argv = argv
+    if (
+        len(argv) == 7
+        and argv[2] == "xdotool"
+        and argv[3] == "type"
+        and argv[4] == "--clearmodifiers"
+        and argv[5] == "--"
+    ):
+        exec_argv = [*argv[:4], "--delay", "2", *argv[4:]]
     try:
-        result = subprocess.run(argv, env=env, timeout=CONTROL_TIMEOUT_SEC)
+        result = subprocess.run(exec_argv, env=env, timeout=CONTROL_TIMEOUT_SEC)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError("computer action timed out") from error
     if result.returncode:
