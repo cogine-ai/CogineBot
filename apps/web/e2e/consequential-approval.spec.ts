@@ -108,6 +108,14 @@ test("actions run by default while optional confirmations live in Space settings
   await expect(settings.getByTestId("auto-review-toggle")).toBeVisible();
   await expect(settings.getByTestId("auto-review-toggle")).not.toBeChecked();
   await expect(settings.getByText("Flag unexpected actions")).toBeVisible();
+  const background = settings.getByRole("switch", { name: "Confirm important background actions" });
+  await expect(background).not.toBeChecked();
+  await background.click();
+  await expect(background).toBeChecked();
+  await expect(settings.getByTestId("auto-review-toggle")).not.toBeChecked();
+  await expect
+    .poll(() => rpc(page, "autoReview/get", {}))
+    .toMatchObject({ confirmBackgroundActions: true, enabled: false });
   const confirmEmail = settings.getByRole("switch", { name: "Ask before sending external email" });
   await confirmEmail.click();
   await expect(confirmEmail).toBeChecked();

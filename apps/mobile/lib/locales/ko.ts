@@ -1,4 +1,6 @@
 export const KO_MESSAGES: Record<string, string> = {
+  "View replies": "답글 보기",
+  Replies: "답글",
   Annotate: "주석 달기",
   "Remove annotation": "주석 삭제",
   "Add a comment": "의견 추가",
@@ -1053,6 +1055,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android에서 알림을 차단했습니다.",
   Answer: "답변",
   Answered: "응답함",
+  "This background action needs your confirmation.": "이 백그라운드 작업은 확인이 필요합니다.",
+  "Confirm important background actions": "중요한 백그라운드 작업 확인",
   Approve: "승인",
   "Approve this server to let your agent use its tools.":
     "에이전트가 도구를 사용하도록 이 서버를 승인하세요.",
@@ -1389,6 +1393,14 @@ export const KO_MESSAGES: Record<string, string> = {
   "Not now": "나중에",
   "Now using {label}.": "이제 {label} 사용 중입니다.",
   Now: "지금",
+  "Primary Bot": "기본 봇",
+  "Switching turns off reminders for your previous primary Bot.":
+    "변경하면 이전 기본 봇의 알림이 꺼집니다.",
+  "Proactive reminders": "선제 알림",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "이 채팅에서 하루 동안 진행이 없는 일을 알려 줍니다. 하루 최대 4회 확인합니다.",
+  "Urgent email": "긴급 메일",
+  "Schedule changes": "일정 변경",
   Notifications: "알림",
   "No longer active": "이미 종료된 요청입니다",
   "Notification settings": "알림 설정",

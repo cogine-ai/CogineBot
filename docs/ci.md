@@ -28,6 +28,13 @@ entire Web E2E lane.
 
 ## Execution and coverage
 
+Main runs share two queues based on the first hexadecimal digit of the commit
+SHA (even or odd). Each run keeps the full matrix, with up to eight jobs at a
+time. Deployment and Web checks come first so shorter jobs can fill slots as
+they become available. Consecutive commits can share a queue or finish out of
+order. Both queues use the same mobile publication lock and check the latest
+main SHA before publishing. PRs keep their own per-PR cancellation policy.
+
 - The default `pnpm test` runs the offline suite. CI splits it into two unit
   shards and two shell jobs. The deployment job runs four independent files
   with fresh fixtures. Tests starting from a deployed checkout restore a

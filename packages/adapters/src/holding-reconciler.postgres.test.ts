@@ -556,6 +556,32 @@ describePostgres(
               request: { command: "check status" },
             },
           });
+          // Also mirror executor.ts recording status="completed" for error tool results
+          // and read-only manage_computer(inspect) probes — neither is substantive progress.
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "shell",
+              idempotencyKey: `shell-error-result:${wakeRunId}`,
+              status: "completed",
+              request: { command: "ls" },
+              result: {
+                error: "Computer is still busy. Stop retrying computer tools in this turn.",
+              },
+            },
+          });
+          await prisma.externalEffect.create({
+            data: {
+              spaceId: t.spaceId,
+              runId: wakeRunId,
+              kind: "manage_computer",
+              idempotencyKey: `manage-inspect:${wakeRunId}`,
+              status: "completed",
+              request: { action: "inspect" },
+              result: { ok: true, action: "inspect", state: "running", running: true },
+            },
+          });
           const updated = await updateHoldingFromTool(
             { prisma, now: () => updateAt },
             {

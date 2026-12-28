@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Antworten"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Antworten anzeigen"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Kommentieren"
@@ -844,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Bestätigungsgrenzen"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Wichtige Hintergrundaktionen bestätigen"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Diese Hintergrundaktion erfordert deine Bestätigung."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3952,6 +3968,30 @@ msgstr "Nichts läuft mehr"
 msgid "Nothing remembered yet"
 msgstr "Noch nichts gemerkt"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Primärer Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Beim Wechsel werden die Erinnerungen des bisherigen primären Bots deaktiviert."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proaktive Erinnerungen"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Erinnere mich an Aufgaben in diesem Chat, die seit einem Tag ruhen. Bis zu vier Prüfungen täglich."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Dringende E-Mails"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Terminverschiebungen"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Benachrichtigungen"
@@ -4035,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Alles erledigt"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Chat öffnen"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

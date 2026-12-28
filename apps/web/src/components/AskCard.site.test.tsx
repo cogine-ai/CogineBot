@@ -154,6 +154,24 @@ it("shows Manage website access shortcut only on pending new_website cards when 
       ),
     );
     expect(container.querySelector('[data-testid="manage-website-access-link"]')).toBeNull();
+
+    await act(async () =>
+      root.render(
+        <AskCard
+          block={{
+            ...newSite,
+            approvalReason: undefined,
+            backgroundConfirmation: true,
+            site: undefined,
+          }}
+          canAnswer
+          onAnswer={answer}
+          onManageWebsiteAccess={manage}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-testid="manage-website-access-link"]')).toBeNull();
+    expect(container.textContent).toContain("This background action needs your confirmation.");
   } finally {
     await act(async () => root.unmount());
     container.remove();

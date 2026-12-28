@@ -92,6 +92,29 @@ it("navigates to the authoritative reply target and hides subsequent lines", () 
   act(() => (container.firstElementChild as HTMLElement).click());
   expect(onJump).toHaveBeenCalledWith("parent");
 });
+it("keeps the jump and reply chain as separate accessible actions", () => {
+  const onJump = vi.fn();
+  const onOpenReplyChain = vi.fn();
+  act(() =>
+    root.render(
+      <ReplyLine
+        targetId="parent"
+        preview={{ role: "user", text: "Question" }}
+        author="You"
+        onJump={onJump}
+        onOpenReplyChain={onOpenReplyChain}
+      />,
+    ),
+  );
+  const buttons = container.querySelectorAll<HTMLElement>('[role="button"]');
+  expect(buttons).toHaveLength(2);
+  act(() => buttons[1]!.click());
+  expect(onOpenReplyChain).toHaveBeenCalledOnce();
+  expect(onJump).not.toHaveBeenCalled();
+  act(() => buttons[0]!.click());
+  expect(onJump).toHaveBeenCalledWith("parent");
+  expect(onOpenReplyChain).toHaveBeenCalledOnce();
+});
 it("exposes deleted targets as static text", () => {
   const onJump = vi.fn();
   act(() =>

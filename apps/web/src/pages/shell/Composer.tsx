@@ -69,6 +69,7 @@ export const Composer = memo(function Composer({
   imageAdmissionRevision = "",
   imageAdmissionTarget,
   imageAdmissionMessages,
+  chainTargetId,
   imageSendRefusal,
   pageSession,
   draftKey,
@@ -113,6 +114,7 @@ export const Composer = memo(function Composer({
   imageAdmissionRevision?: string;
   imageAdmissionTarget?: Parameters<typeof rpc.threads.imageInput>[0];
   imageAdmissionMessages?: readonly ThreadMessage[];
+  chainTargetId?: string;
   imageSendRefusal?: { revision: number; status: "unsupported" | "unknown"; botId?: string };
   pageSession?: PageSession;
   draftKey: string | null;
@@ -930,7 +932,7 @@ export const Composer = memo(function Composer({
                       pageContext: page?.pageContext,
                       replyToMessageId: plan.rerouteGroupId
                         ? undefined
-                        : (page?.replyToMessageId ?? replyTarget?.id),
+                        : (page?.replyToMessageId ?? replyTarget?.id ?? chainTargetId),
                       mentions: plan.mentionPayload,
                     };
                   })()}

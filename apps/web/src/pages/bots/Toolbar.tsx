@@ -1,7 +1,7 @@
 import { useLingui } from "@lingui/react/macro";
 import type { BotWorkbench } from "@rakazo/contracts";
 import { BotAvatar, Button, Popover, PopoverContent, PopoverTrigger } from "@rakazo/ui-web";
-import { ChevronLeft, Flag, History, Moon, Sun, Users } from "lucide-react";
+import { Check, ChevronLeft, Flag, History, Moon, Sun, Users } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { desktopBridge, windowChromeKind } from "../../lib/desktop";
@@ -10,7 +10,13 @@ import type { Desk, Question } from "./flow";
 import { questionText } from "./flow";
 import { BotsLogo, Cloud, Ribbon } from "./ToolbarArt";
 
-function Requests({ snapshot, answer }: { snapshot: BotWorkbench; answer: (id: string) => void }) {
+function Requests({
+  snapshot,
+  answer,
+}: {
+  snapshot: BotWorkbench;
+  answer: (question: Question) => void;
+}) {
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const groups = new Map<string, Question[]>();
@@ -26,7 +32,7 @@ function Requests({ snapshot, answer }: { snapshot: BotWorkbench; answer: (id: s
   const label = count === 1 ? t`Needs you · ${name}` : t`${count} bots need you`;
   function choose(question: Question) {
     setOpen(false);
-    answer(question.itemId ?? question.messageId);
+    answer(question);
   }
   const single = snapshot.questions.length === 1 ? snapshot.questions[0] : undefined;
   const flag = (
@@ -90,15 +96,17 @@ export function Toolbar({
   replay,
   playing,
   failed,
+  caughtUp,
   changeLight,
 }: {
   snapshot?: BotWorkbench;
   bots: Desk[];
-  answer: (id: string) => void;
+  answer: (question: Question) => void;
   locate: (id: string) => void;
   replay?: () => void;
   playing: boolean;
   failed: boolean;
+  caughtUp: boolean;
   changeLight: () => void;
 }) {
   const { t } = useLingui();
@@ -127,6 +135,13 @@ export function Toolbar({
           snapshot={snapshot}
           answer={answer}
         />
+      )}
+      {caughtUp && !failed && !snapshot?.questions.length && (
+        <span role="status" className="wb-flag inline-flex items-center gap-1.5 text-sm">
+          <Ribbon />
+          <Check className="size-4" aria-hidden="true" />
+          {t`All caught up`}
+        </span>
       )}
       {failed && (
         <span

@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Replies"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "View replies"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Annotate"
@@ -900,6 +908,14 @@ msgstr "Application settings changed"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Approval boundaries"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirm important background actions"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "This background action needs your confirmation."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -4030,6 +4046,30 @@ msgstr "Nothing is still running"
 msgid "Nothing remembered yet"
 msgstr "Nothing remembered yet"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Primary Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Switching turns off reminders for your previous primary Bot."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proactive reminders"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Remind me about items idle for a day in this chat. Up to four checks a day."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Urgent email"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Schedule changes"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Notifications"
@@ -4113,6 +4153,14 @@ msgstr "Only empty spaces can be deleted. Delete its bots and groups first."
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr "Only pages shared with this integration are available."
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "All caught up"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Open chat"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

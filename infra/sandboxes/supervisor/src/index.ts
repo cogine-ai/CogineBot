@@ -1249,8 +1249,12 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         const script = [
           "import base64, sys",
           "target, limit = sys.argv[1], int(sys.argv[2])",
-          "with open(target, 'rb') as source:",
-          "  content = source.read() if limit < 0 else source.read(limit + 1)",
+          "try:",
+          "  with open(target, 'rb') as source:",
+          "    content = source.read() if limit < 0 else source.read(limit + 1)",
+          "except OSError as error:",
+          "  sys.stderr.write(f'{type(error).__name__}: {error.strerror or error}\\n')",
+          "  sys.exit(1)",
           "if limit >= 0 and len(content) > limit: sys.exit(42)",
           "sys.stdout.write(base64.b64encode(content).decode())",
         ].join("\n");
@@ -1267,7 +1271,7 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
           return c.json({ error: `computer file exceeds ${maxBytes} bytes` }, 413);
         }
         if (result.code !== 0) {
-          const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n");
+          const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n").trim();
           const resourceRes = await tryRespondResourceFailure(c, combinedOutput);
           if (resourceRes) return resourceRes;
           return c.json({ error: combinedOutput || "file not found" }, 404);
@@ -1278,11 +1282,16 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         "import json, os, stat, sys",
         "root, rel = sys.argv[1], sys.argv[2]",
         "out = []",
-        "for item in os.scandir(root):",
-        "  if item.is_symlink(): continue",
-        "  info = item.stat(follow_symlinks=False)",
-        "  child = '/'.join(x for x in (rel, item.name) if x)",
-        "  out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
+        "try:",
+        "  with os.scandir(root) as entries:",
+        "    for item in entries:",
+        "      if item.is_symlink(): continue",
+        "      info = item.stat(follow_symlinks=False)",
+        "      child = '/'.join(x for x in (rel, item.name) if x)",
+        "      out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
+        "except OSError as error:",
+        "  sys.stderr.write(f'{type(error).__name__}: {error.strerror or error}\\n')",
+        "  sys.exit(1)",
         "print(json.dumps(sorted(out, key=lambda x: x['path'])))",
       ].join("\n");
       const result = await runContainerCommand(container, [
@@ -1295,7 +1304,7 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         relative,
       ]);
       if (result.code !== 0) {
-        const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n");
+        const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n").trim();
         const resourceRes = await tryRespondResourceFailure(c, combinedOutput);
         if (resourceRes) return resourceRes;
         return c.json({ error: combinedOutput || "directory not found" }, 404);

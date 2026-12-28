@@ -120,6 +120,19 @@ describe("production mobile OTA workflow", () => {
     expect(mobileJob).not.toMatch(/contents:\s*write|packages:\s*write/);
   });
 
+  it("splits main by SHA prefix and keeps PR cancellation scoped to the PR", () => {
+    const group = workflow.split("\n  group: ")[1]!.split("\n  queue:")[0]!;
+    expect(group).toContain("github.ref == 'refs/heads/main' &&");
+    const prefixes = [...group.matchAll(/startsWith\(github\.sha, '([0-9a-f])'\)/g)];
+    expect(prefixes.map((match) => match[1]).join("")).toBe("02468ace");
+    expect(group).toContain("&& 'main-even' || 'main-odd'");
+    expect(group).toContain("|| github.event.pull_request.number || github.ref");
+    expect(workflow).toMatch(
+      /max-parallel: \$\{\{ github\.ref == 'refs\/heads\/main' && 8 \|\| 256 \}\}/,
+    );
+    expect(workflow).toContain("fail-fast: false");
+  });
+
   it("finishes running main workflows and serializes production publications", () => {
     expect(workflow).toMatch(
       /queue: \$\{\{ github\.ref == 'refs\/heads\/main' && 'max' \|\| 'single' \}\}\n {2}cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/,

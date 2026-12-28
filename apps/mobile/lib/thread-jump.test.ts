@@ -2,6 +2,21 @@ import { describe, expect, it } from "vitest";
 import { ThreadJumpAnchor } from "./thread-jump.js";
 
 describe("ThreadJumpAnchor", () => {
+  it("restores a dragged history window once after reading replies, respecting new jumps", () => {
+    const anchor = new ThreadJumpAnchor();
+    anchor.begin("earlier");
+    anchor.onMessageLayout("earlier", 200, 1, 60);
+    anchor.resumeAfterReplies(100);
+    expect(anchor.onContentLayout(60)).toBe(140);
+    anchor.release();
+    anchor.resumeAfterReplies(655);
+    expect(anchor.onContentLayout(60)).toBe(655);
+    expect(anchor.onContentLayout(60)).toBeNull();
+    anchor.resumeAfterReplies(700);
+    anchor.begin("newer");
+    expect(anchor.onContentLayout(60)).toBeNull();
+  });
+
   it("scrolls to the matched message and ignores a provisional zero from a later row", () => {
     const anchor = new ThreadJumpAnchor();
     anchor.begin("message-4");

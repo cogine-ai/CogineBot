@@ -21,7 +21,12 @@ import { native } from "../lib/native";
 import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource, workRefreshDelay } from "../lib/use-work-resource";
 import { pullRequestStatus } from "../lib/work-progress";
-import { inlineQuestions, readHoldingQuestion, requestedQuestion } from "../lib/workbench";
+import {
+  inlineQuestions,
+  nextHoldingQuestion,
+  readHoldingQuestion,
+  requestedQuestion,
+} from "../lib/workbench";
 
 type Timeline = {
   events: HoldingActivity[];
@@ -103,9 +108,23 @@ export default function Holding() {
     if (!question?.runId || !questions || !navigation.isFocused() || state.busy || state.loading)
       return;
     await state.mutate(
-      (call) =>
-        call("threads/answer", { botId, runId: question.runId, messageId: question.id, answer }),
-      messageId ? leaveIfVisible : undefined,
+      async (call) => {
+        await call("threads/answer", {
+          botId,
+          runId: question.runId,
+          messageId: question.id,
+          answer,
+        });
+        // A queue refresh failure must never retry a successful answer.
+        return messageId ? nextHoldingQuestion(call, messageId).catch(() => undefined) : undefined;
+      },
+      messageId
+        ? (next) => {
+            if (!navigation.isFocused()) return;
+            if (next) router.replace(next);
+            else leaveIfVisible();
+          }
+        : undefined,
     );
   }
   return (
@@ -236,6 +255,24 @@ export default function Holding() {
                 />
               ) : null}
             </SettingsGroup>
+            {question && questions && messageId ? (
+              <SettingsGroup>
+                {question.context?.map((entry) => (
+                  <SettingsRow
+                    key={entry.id}
+                    title={entry.role === "user" ? t("You") : (owner?.name ?? t("Bot"))}
+                    detail={entry.text}
+                    numberOfLines={3}
+                  />
+                ))}
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Open chat")}
+                  chevron="right"
+                  onPress={() => router.push({ pathname: "/thread", params: { botId, messageId } })}
+                />
+              </SettingsGroup>
+            ) : null}
             {timeline?.waitingRunId && !fallback ? (
               questions && questions.length > 1 ? (
                 <AskBatchCard

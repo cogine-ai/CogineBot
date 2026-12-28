@@ -2,6 +2,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { AccountSecurity } from "@rakazo/contracts";
 import {
   Button,
+  buttonVariants,
+  cn,
   Field,
   FieldLabel,
   Input,
@@ -281,14 +283,16 @@ export function GeneralSettingsPanels({
         </div>
       </details>
       {isDeploymentOwner ? (
-        <Button
-          variant="ghost"
-          className="h-[50px] w-full justify-between px-0"
-          render={<Link to="/integrations/setup" />}
+        <Link
+          to="/integrations/setup"
+          className={cn(
+            buttonVariants({ variant: "ghost" }),
+            "h-[50px] w-full justify-between px-0",
+          )}
         >
           <Trans>Server integrations</Trans>
           <ExternalLink />
-        </Button>
+        </Link>
       ) : null}
     </div>
   );

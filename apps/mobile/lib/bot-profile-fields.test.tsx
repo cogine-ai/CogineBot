@@ -337,6 +337,7 @@ describe("native profile fields", () => {
     };
     mocks.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
       if (procedure === "bots/get") return acceptedBot;
+      if (procedure === "bots/privateReminders") return null;
       if (procedure === "bots/create") return createdBot(input);
       if (procedure === "me") return { userId: "user-1", spaceId: "space-1" };
       return [];
@@ -380,6 +381,7 @@ describe("native profile fields", () => {
     const request = deferred<unknown>();
     mocks.rpc.mockImplementation(async (method: string) => {
       if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
       if (method === "export/botSettings") return request.promise;
       return [];
     });
@@ -422,6 +424,7 @@ describe("native profile fields", () => {
       const request = deferred<unknown>();
       mocks.rpc.mockImplementation(async (method: string) => {
         if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+        if (method === "bots/privateReminders") return null;
         if (method === "export/botSettings") return request.promise;
         return [];
       });
@@ -457,9 +460,11 @@ describe("native profile fields", () => {
   });
 
   it("opens tools and credentials with the loaded Bot and Space without saving the profile", async () => {
-    mocks.rpc.mockImplementation(async (method: string) =>
-      method === "bots/get" ? { ...acceptedBot, spaceId: "studio" } : [],
-    );
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
+      return [];
+    });
     await act(async () => root.render(<BotSettingsScreen />));
     expect(container.textContent).not.toContain("Built-in tools");
     await submit("Advanced");

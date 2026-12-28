@@ -1,4 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import type { ReminderClient } from "@rakazo/chat-ui/private-reminders";
+import { usePrivateReminders } from "@rakazo/chat-ui/private-reminders";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -217,6 +219,101 @@ function SettingRow({
       </div>
       {children}
     </div>
+  );
+}
+
+function PrivateRemindersSection({ botId, spaceId }: { botId: string; spaceId: string }) {
+  const { t, i18n } = useLingui();
+  const id = useId();
+  const client = useMemo<ReminderClient>(
+    () => ({
+      read: async (signal) =>
+        rpc.bots.privateReminders({ botId }, { context: { spaceId }, signal }),
+      save: (input, signal) =>
+        rpc.bots.setPrivateReminders({ botId, ...input }, { context: { spaceId }, signal }),
+    }),
+    [botId, spaceId],
+  );
+  const { settings, pending, failed, reload, change } = usePrivateReminders(client);
+  if (failed)
+    return (
+      <SettingRow label={t`Primary Bot`}>
+        <Button variant="link" onClick={reload}>
+          <Trans>Reload</Trans>
+        </Button>
+      </SettingRow>
+    );
+  if (!settings) return null;
+  return (
+    <>
+      <SettingRow
+        label={t`Primary Bot`}
+        htmlFor={id}
+        detail={
+          settings.replacesReminders ? (
+            <span id={`${id}-warning`}>
+              <Trans>Switching turns off reminders for your previous primary Bot.</Trans>
+            </span>
+          ) : null
+        }
+      >
+        <Switch
+          id={id}
+          className={botSwitchClass}
+          checked={settings.primary}
+          disabled={pending}
+          aria-describedby={settings.replacesReminders ? `${id}-warning` : undefined}
+          onCheckedChange={(value) => void change({ kind: "primary", value })}
+        />
+      </SettingRow>
+      {settings.primary && (
+        <SettingRow
+          label={t`Proactive reminders`}
+          htmlFor={`${id}-enabled`}
+          detail={
+            <span id={`${id}-detail`}>
+              <Trans>
+                Remind me about items idle for a day in this chat. Up to four checks a day.
+              </Trans>
+            </span>
+          }
+        >
+          <Switch
+            id={`${id}-enabled`}
+            className={botSwitchClass}
+            checked={settings.enabled}
+            disabled={pending}
+            aria-describedby={`${id}-detail`}
+            onCheckedChange={(value) =>
+              void change({ kind: "enabled", value, locale: i18n.locale })
+            }
+          />
+        </SettingRow>
+      )}
+      {settings.sources.map(({ key, kind, name, selected }) => {
+        const label = kind === "mail" ? t`Urgent email` : t`Schedule changes`;
+        return (
+          <SettingRow
+            key={key}
+            label={
+              <>
+                {label}{" "}
+                <span className="block break-all text-[12.5px] text-muted-foreground">{name}</span>
+              </>
+            }
+            htmlFor={id + key}
+          >
+            <Switch
+              id={id + key}
+              className={botSwitchClass}
+              checked={selected}
+              disabled={pending}
+              onCheckedChange={(value) => void change({ kind: "source", key, value })}
+            />
+          </SettingRow>
+        );
+      })}
+    </>
   );
 }
 
@@ -1108,6 +1205,12 @@ function SettingsContent({
               />
             </SettingRow>
             {fieldError("notifications")}
+            {(!bot.chatAccess ||
+              (bot.chatAccess.kind === "creator" &&
+                !bot.chatAccess.shared &&
+                !bot.chatAccess.managed)) && (
+              <PrivateRemindersSection botId={bot.id} spaceId={bot.spaceId} />
+            )}
             <SettingRow
               label={t`Read replies aloud`}
               htmlFor={`${ids}-auto-speak`}

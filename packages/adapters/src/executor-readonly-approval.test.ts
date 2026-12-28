@@ -760,6 +760,120 @@ function fixture({
   };
 }
 
+describe("background action confirmation", () => {
+  const name = "demo_send_message";
+  const allow = { matchKind: "tool", matchValue: name, effect: "always_allow" } as const;
+
+  function scenario(trigger: string, options: Parameters<typeof fixture>[0] = {}) {
+    const f = fixture({ name, trigger, rules: [allow], readOnly: false, ...options });
+    const source = {
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [{ kind: "text", text: "Send this" }],
+      steeringMessages: [],
+    };
+    const member = { confirmBackgroundActions: true };
+    const record = Object.assign(f.runRecord, {
+      origin: "human",
+      sourceMessageId: "request",
+      receivedOutsideMessage: false,
+    });
+    f.prisma.message.findUnique.mockResolvedValue(source);
+    Object.assign(f.prisma.spaceMember, { findUnique: vi.fn(async () => member) });
+    f.prisma.$queryRaw.mockImplementation(async () => [record]);
+    f.setCalls([{ args: { id: "item-01" }, executionId: "send" }]);
+    return { ...f, source, member, record };
+  }
+
+  beforeEach(() => reviewMock.mockReset().mockResolvedValue({ decision: "pass", model: "mock" }));
+
+  it.each(["user", "follow_up"])(
+    "keeps a verified %s under the existing policy",
+    async (trigger) => {
+      const f = scenario(trigger);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["routine", "webhook", "signal_pool", "bot_message", "tickets", "unknown"])(
+    "requires a one-time decision for a %s write despite a saved allow",
+    async (trigger) => {
+      const f = scenario(trigger);
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      const ask = f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0];
+      expect(ask).toMatchObject({
+        kind: "ask",
+        backgroundConfirmation: true,
+        actions: [{ id: "allow" }, { id: "deny" }],
+      });
+      expect(reviewMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["author", "handoff", "outside", "unverified", "steered"])(
+    "does not trust an apparent direct request with %s input",
+    async (cause) => {
+      const f = scenario("user", { outsideSteering: cause === "steered" });
+      if (cause === "author") f.source.authorUserId = "other";
+      if (cause === "handoff") Object.assign(f.record, { parentRunId: "parent" });
+      if (cause === "outside") f.record.receivedOutsideMessage = true;
+      if (cause === "unverified") Object.assign(f.record, { receivedOutsideMessage: null });
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["preference", "steering"])(
+    "rechecks %s at the final claim after a pass",
+    async (change) => {
+      const f = scenario(change === "preference" ? "routine" : "user", {
+        rules: [],
+        autoReview: true,
+      });
+      f.member.confirmBackgroundActions = change !== "preference";
+      reviewMock.mockImplementationOnce(async () => {
+        f.member.confirmBackgroundActions = true;
+        if (change === "steering") f.record.receivedOutsideMessage = true;
+        return { decision: "pass", model: "mock" };
+      });
+      await f.run();
+      expect(reviewMock).toHaveBeenCalledOnce();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("leaves reads, disabled preferences and denials alone", async () => {
+    const read = scenario("routine", { name: "demo_get_item", readOnly: true, rules: [] });
+    await read.run();
+    expect(read.execute).toHaveBeenCalledOnce();
+    const allowed = scenario("routine");
+    allowed.member.confirmBackgroundActions = false;
+    await allowed.run();
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    const denied = scenario("routine", { rules: [{ ...allow, effect: "deny" }] });
+    await denied.run();
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect(denied.pauseRunForInput).not.toHaveBeenCalled();
+  });
+
+  it("resumes an approved purchase only once without automatic review", async () => {
+    const f = scenario("routine", { name: "demo_purchase", rules: [], autoReview: true });
+    await f.run();
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
+    expect(f.effects[0]?.status).toBe("intended");
+    f.effects[0]!.status = "approved";
+    await f.run();
+    await f.run();
+    expect(f.execute).toHaveBeenCalledOnce();
+  });
+});
+
 describe("private routine suggestions", () => {
   it.each(["eligible", "ineligible", "concurrent", "write-first", "steered", "original"] as const)(
     "passes a turn-local draft tool without authorizing a schedule (%s)",
@@ -6460,7 +6574,9 @@ describe("authenticated request destination policy", () => {
       const name = "synthetic-credential";
       const f = fixture({ name: "forget_secret", builtin: true, autoReview: true });
       reviewMock.mockResolvedValue({ decision: "pass", model: "mock" });
-      f.prisma.$queryRaw.mockResolvedValueOnce([{ id: f.runRecord.botId }]);
+      f.prisma.$queryRaw.mockImplementation(async (...query: unknown[]) =>
+        String(query[0]).includes("SELECT id FROM bots") ? [{ id: f.runRecord.botId }] : [],
+      );
       if (outcome !== "already absent") {
         f.prisma.botSecret.findFirst.mockResolvedValueOnce({
           id: "credential-1",

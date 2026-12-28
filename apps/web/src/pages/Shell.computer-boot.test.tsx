@@ -316,6 +316,7 @@ beforeEach(() => {
         return currentComputer;
       }
       if (path === "me") return bootstrap().me;
+      if (path === "bots.privateReminders") return null;
       if (path === "memory.providerConfig" || path === "voice.status") return null;
       if (path === "holdings.timeline") return { events: [], sessions: [], waitingRunId: null };
       if (path === "holdings.unattachedSessions") return [];

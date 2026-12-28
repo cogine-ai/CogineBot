@@ -194,6 +194,8 @@ export * from "./platform-model-access.js";
 export * from "./plugin-connectors.js";
 export * from "./plugin-marketplace.js";
 export * from "./private-endpoint.js";
+export { enqueueDuePrivateReminders } from "./private-reminders/reconciler.js";
+export { changePrivateReminders, readPrivateReminders } from "./private-reminders/settings.js";
 export * from "./project-facts.js";
 export * from "./realtime.js";
 export * from "./release-watch.js";

@@ -6,6 +6,7 @@ import {
   archiveBot,
   CHATGPT_OAUTH_PROVIDER,
   ComputerCheckpointChangedError,
+  changePrivateReminders,
   compatibleThinkingLevels,
   createVoiceProvider,
   defaultCatalogModelId,
@@ -16,6 +17,7 @@ import {
   listPiCatalog,
   loadStoredModelSecret,
   persistPreparedSecret,
+  readPrivateReminders,
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
@@ -416,6 +418,35 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     procedures: { authed, newWork },
   } = bindings;
 
+  async function readPage(
+    context: { actor: Actor; supportsWebsiteLoginCard?: boolean },
+    input: {
+      botId?: string;
+      groupId?: string;
+      before?: number;
+      around?: Parameters<typeof loadMessagePage>[4];
+      includePeerRuns?: boolean;
+      includePeerReceipts?: boolean;
+    },
+  ) {
+    const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+      includeArchived: true,
+    });
+    const page = await loadMessagePage(
+      deps.prisma,
+      target.threadId,
+      input.before,
+      THREAD_MESSAGE_PAGE_SIZE,
+      input.around,
+      input.includePeerRuns,
+      input.includePeerReceipts,
+      target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
+    );
+    if (target.kind === "bot" && target.memberGrant)
+      await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
+    return projectThreadPageFallbacks(page, context.supportsWebsiteLoginCard);
+  }
+
   // A manager can stop a team bot without loading the creator's thread, settings or computer.
   async function lifecycleBot(context: { actor: Actor; sessionId?: string | null }, botId: string) {
     const { spaceId, userId } = context.actor;
@@ -673,6 +704,18 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
+      privateReminders: authed.bots.privateReminders.handler(({ context, input }) =>
+        readPrivateReminders(deps.prisma, context.actor, input.botId),
+      ),
+      setPrivateReminders: authed.bots.setPrivateReminders.handler(async ({ context, input }) => {
+        try {
+          return await changePrivateReminders(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof ChatRevisionConflict)
+            throw new ORPCError("CONFLICT", { message: error.message });
+          throw error;
+        }
+      }),
       holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
         summarizeBotHoldings(deps.prisma, context.actor),
       ),
@@ -1590,24 +1633,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           throw error;
         }
       }),
-      messages: authed.threads.messages.handler(async ({ context, input }) => {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
-          includeArchived: true,
-        });
-        const page = await loadMessagePage(
-          deps.prisma,
-          target.threadId,
-          input.before,
-          THREAD_MESSAGE_PAGE_SIZE,
-          input.around,
-          input.includePeerRuns,
-          input.includePeerReceipts,
-          target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
-        );
-        if (target.kind === "bot" && target.memberGrant)
-          await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
-        return projectThreadPageFallbacks(page, context.supportsWebsiteLoginCard);
-      }),
+      messages: authed.threads.messages.handler(({ context, input }) => readPage(context, input)),
+      replyChain: authed.threads.replyChain.handler(({ context, input }) =>
+        readPage(context, { ...input, around: { replyChainId: input.messageId } }),
+      ),
       groupPeerReplies: authed.threads.groupPeerReplies.handler(async ({ context, input }) => {
         const [group, bot] = await Promise.all([
           resolveThreadTarget(deps.prisma, context.actor, { groupId: input.groupId }),

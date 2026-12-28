@@ -1,4 +1,6 @@
 export const TR_MESSAGES: Record<string, string> = {
+  "View replies": "Yanıtları göster",
+  Replies: "Yanıtlar",
   Annotate: "Not ekle",
   "Remove annotation": "Notu kaldır",
   "Add a comment": "Yorum ekle",
@@ -1066,6 +1068,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android bildirimleri engelledi.",
   Answer: "Yanıtla",
   Answered: "Yanıtlandı",
+  "This background action needs your confirmation.": "Bu arka plan işlemi için onayınız gerekiyor.",
+  "Confirm important background actions": "Önemli arka plan işlemlerini onayla",
   Approve: "Onayla",
   "Approve this server to let your agent use its tools.":
     "Ajanınızın araçlarını kullanabilmesi için bu sunucuyu onaylayın.",
@@ -1404,6 +1408,14 @@ export const TR_MESSAGES: Record<string, string> = {
   "Not now": "Şimdi değil",
   "Now using {label}.": "Artık {label} kullanılıyor.",
   Now: "Şimdi",
+  "Primary Bot": "Birincil bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Değiştirince önceki birincil botun hatırlatmaları kapanır.",
+  "Proactive reminders": "Proaktif hatırlatmalar",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Bu sohbette bir gündür ilerlemeyen işleri hatırlat. Günde en fazla dört kontrol.",
+  "Urgent email": "Acil e-postalar",
+  "Schedule changes": "Program değişiklikleri",
   Notifications: "Bildirimler",
   "No longer active": "Artık etkin değil",
   "Notification settings": "Bildirim ayarları",

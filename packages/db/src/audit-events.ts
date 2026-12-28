@@ -120,7 +120,7 @@ export function recordApprovalRuleAudit(
 export function recordAutoReviewPreferenceAudit(
   prisma: Pick<PrismaClient, "$transaction">,
   actor: AuditUser,
-  preference: { id: string; enabled: boolean },
+  preference: { id: string; enabled: boolean } | { id: string; confirmBackgroundActions: boolean },
   happenedAt: Date,
   requestIp?: string,
 ): Promise<void> {
@@ -132,10 +132,13 @@ export function recordAutoReviewPreferenceAudit(
       actorId: actor.userId,
       ...(requestIp ? { requestIp } : {}),
       action: "approval.policy.changed",
-      targetType: "auto_review_preference",
+      targetType: "enabled" in preference ? "auto_review_preference" : "space_member",
       targetId: preference.id,
       outcome: "success",
-      metadata: { enabled: preference.enabled },
+      metadata:
+        "enabled" in preference
+          ? { enabled: preference.enabled }
+          : { confirmBackgroundActions: preference.confirmBackgroundActions },
     },
   ]);
 }

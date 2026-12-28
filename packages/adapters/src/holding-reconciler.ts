@@ -131,11 +131,22 @@ const SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS = [
   "scratchpad_complete",
 ] as const;
 
+function isSubstantiveCompletedEffect(effect: { kind: string; result: unknown }): boolean {
+  const result = effect.result;
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    const record = result as Record<string, unknown>;
+    if (typeof record.error === "string" && record.error.trim().length > 0) return false;
+    if (record.ok === false) return false;
+    if (effect.kind === "manage_computer" && record.action === "inspect") return false;
+  }
+  return true;
+}
+
 async function wasSilentTimerWakeRun(
   tx: Prisma.TransactionClient,
   input: { spaceId: string; threadId: string; runId: string },
 ): Promise<boolean> {
-  const [emittedMessage, childRun, effect, t3Binding] = await Promise.all([
+  const [emittedMessage, childRun, effects, t3Binding] = await Promise.all([
     tx.message.findFirst({
       where: { threadId: input.threadId, runId: input.runId },
       select: { id: true },
@@ -144,21 +155,22 @@ async function wasSilentTimerWakeRun(
       where: { parentRunId: input.runId },
       select: { id: true },
     }),
-    tx.externalEffect.findFirst({
+    tx.externalEffect.findMany({
       where: {
         spaceId: input.spaceId,
         runId: input.runId,
         status: "completed",
         kind: { notIn: [...SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS] },
       },
-      select: { id: true },
+      select: { kind: true, result: true },
     }),
     tx.t3ThreadBinding.findFirst({
       where: { spaceId: input.spaceId, requestRunId: input.runId },
       select: { id: true },
     }),
   ]);
-  return !emittedMessage && !childRun && !effect && !t3Binding;
+  const hasSubstantiveEffect = effects.some(isSubstantiveCompletedEffect);
+  return !emittedMessage && !childRun && !hasSubstantiveEffect && !t3Binding;
 }
 
 /**

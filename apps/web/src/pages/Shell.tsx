@@ -2,6 +2,7 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
+import { useReplyChain } from "@rakazo/chat-ui/reply-chain";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -114,6 +115,7 @@ import {
 } from "@rakazo/ui-web";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bell,
   Box,
@@ -124,10 +126,12 @@ import {
   Gauge,
   Layers,
   LayoutGrid,
+  ListTodo,
   LogOut,
   Maximize2,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -217,6 +221,7 @@ import { conversationMessages } from "../lib/conversation-messages";
 import { desktopBridge, windowChromeKind } from "../lib/desktop";
 import {
   calculateDesktopWorkspaceLayout,
+  MIN_CHAT_WIDTH,
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { useGroupPeerReplies } from "../lib/group-peer-replies";
@@ -4065,13 +4070,67 @@ export function ShellPage() {
     transcriptMessages,
     readDelegatedApprovals,
   );
+  const readReplyChain = useCallback(
+    (messageId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc.threads.replyChain(
+        { ...(groupId ? { groupId } : { botId: transcriptBotId! }), messageId, before },
+        { signal },
+      ),
+    [groupId, transcriptBotId],
+  );
+  const chainScope =
+    draftScopeKey && activeSnapshot && session.data?.session.id
+      ? JSON.stringify([
+          draftScopeKey,
+          session.data.session.id,
+          currentSpaceSelectionGeneration(),
+          activeSnapshot.threadId,
+          activeSnapshot.clearGeneration,
+          activeSnapshot.memberGrant,
+        ])
+      : undefined;
+  const chain = useReplyChain(
+    chainScope,
+    activeSnapshot?.threadId,
+    activeSnapshot?.messages,
+    readReplyChain,
+  );
+  const chainReturn = useRef<{ scope: string; top: number } | undefined>(undefined);
+  const openReplyChain = useCallback(
+    (id: string) => {
+      if (!chainScope) return;
+      chainReturn.current = { scope: chainScope, top: messageScroll.current?.scrollTop ?? 0 };
+      chain.open(id);
+    },
+    [chainScope, chain.open],
+  );
+  useLayoutEffect(() => {
+    if (!chain.active) chainReturn.current = undefined;
+  }, [chain.active]);
   const displayMessages = useMemo(
     () =>
-      inGroup || showBotMessages
-        ? transcriptMessages
-        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
-    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
+      chain.active
+        ? conversationMessages(chain.messages)
+        : inGroup || showBotMessages
+          ? transcriptMessages
+          : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [
+      chain.active,
+      chain.messages,
+      delegatedApprovals,
+      inGroup,
+      showBotMessages,
+      transcriptMessages,
+    ],
   );
+  useLayoutEffect(() => {
+    if (
+      chain.active &&
+      scrollRequest &&
+      !chain.messages.some((m) => m.id === scrollRequest.messageId)
+    )
+      chain.close();
+  }, [chain.active, chain.messages, chain.close, scrollRequest]);
   const activeHelper = selectedHelper ? findSubagent(displayMessages, selectedHelper) : undefined;
   useLayoutEffect(() => {
     if (helperSelection && !activeHelper) setHelperSelection(null);
@@ -4836,7 +4895,7 @@ export function ShellPage() {
       )
         return false;
       const submitted = readComposerDraft(originThreadKey);
-      if (submitted.version !== submittedVersion) return false;
+      if (submitted.version !== submittedVersion || (chain.active && !chain.target)) return false;
       const attachments = submitted.attachments;
       const replyIssue = subagentReplyIssue(submitted.replyTarget, {
         attachments: attachments.length,
@@ -4895,12 +4954,15 @@ export function ShellPage() {
           routineIds: plan.routineIds,
           attachments,
           replyToMessageId: reroutedToGroup ? undefined : submitted.replyTarget?.id,
+          replyChainId: reroutedToGroup || submitted.replyTarget ? undefined : chain.anchor,
           replyQuote,
         }),
         {
           replyToMessageId: reroutedToGroup
             ? undefined
-            : (pageReply.replyToMessageId ?? submitted.replyTarget?.id),
+            : (pageReply.replyToMessageId ??
+              submitted.replyTarget?.id ??
+              (plan.trimmed === USAGE_COMMAND ? undefined : chain.target?.id)),
           fromPage: pageReply.replyToMessageId && !submitted.replyTarget?.id ? true : undefined,
           pageContext: pageReply.pageContext,
         },
@@ -5139,6 +5201,9 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      chain.anchor,
+      chain.target,
+      chain.active,
       memberGrant,
       sharedChat,
       bootstrapMe?.spaceId,
@@ -7325,7 +7390,11 @@ export function ShellPage() {
         data-beside-computer={besideComputer || undefined}
         aria-hidden={chatCovered || undefined}
         inert={chatCovered}
-        style={peerFullPage ? { width: layout.panelWidth } : undefined}
+        style={{
+          width: peerFullPage ? layout.panelWidth : undefined,
+          // The sidebar and panel can finish their width transitions on different frames.
+          minWidth: isDesktop && !peerFullPage ? MIN_CHAT_WIDTH : undefined,
+        }}
         className={cn(
           "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
           peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
@@ -7414,7 +7483,7 @@ export function ShellPage() {
                           !inGroup && active?.title ? "workspace-bot-title" : undefined
                         }
                         onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                        className="app-no-drag flex min-w-0 items-center gap-3"
+                        className="app-no-drag flex min-w-7 items-center gap-3"
                       >
                         {inGroup ? (
                           <GroupAvatar members={groupMembers} size={28} />
@@ -7467,7 +7536,13 @@ export function ShellPage() {
                     ) : null}
                   </div>
                 </div>
-                <div className={besideComputer ? "hidden" : "flex items-center gap-1"}>
+                <div
+                  className={
+                    besideComputer
+                      ? "hidden"
+                      : "flex shrink-0 items-center gap-1 @max-xl/conversation:gap-0.5 @max-xl/conversation:*:min-w-8 @max-xl/conversation:*:px-1.5"
+                  }
+                >
                   {active?.chatAccess?.kind === "member" ? (
                     <Button
                       className="app-no-drag"
@@ -7486,6 +7561,7 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`Bot messages`}
                           aria-pressed={showBotMessages}
                           onClick={() => {
                             const enabled = !showBotMessages;
@@ -7494,7 +7570,10 @@ export function ShellPage() {
                             writeBotMessagesPreference(enabled);
                           }}
                         >
-                          <Trans>Bot messages</Trans>
+                          <MessagesSquare className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Bot messages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7502,13 +7581,17 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`On hand`}
                           aria-expanded={panel === "on-hand" && panelVisible}
                           onClick={() => {
                             setOnHandSelection(undefined);
                             setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
                           }}
                         >
-                          <Trans>On hand</Trans>
+                          <ListTodo className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>On hand</Trans>
+                          </span>
                           {onHandCount > 0 ? (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {onHandCount}
@@ -7521,12 +7604,14 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
-                          aria-label={t`Pages`}
+                          title={t`Pages`}
                           aria-expanded={panel === "pages"}
                           onClick={() => setPanel(panel === "pages" ? null : "pages")}
                         >
                           <Layers className="size-4" />
-                          <Trans>Pages</Trans>
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Pages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7546,7 +7631,7 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                         >
                           <Monitor className="size-4" strokeWidth={1.6} />
-                          <span className="hidden md:inline">
+                          <span className="hidden md:@xl/conversation:inline">
                             <Trans>Computer</Trans>
                           </span>
                         </Button>
@@ -7628,7 +7713,8 @@ export function ShellPage() {
               </Button>
             </div>
           ) : !inNewChat &&
-            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
+            (threadDisconnected ||
+              (!active && !activeSnapshot && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
@@ -7650,6 +7736,32 @@ export function ShellPage() {
               <Button variant="ghost" size="sm" onClick={retryCurrentThread}>
                 <Trans>Retry now</Trans>
               </Button>
+            </div>
+          ) : null}
+          {chain.active ? (
+            <div className="conversation-gutter flex h-10 shrink-0 items-center gap-2 border-b border-border text-sm">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t`Back to chat`}
+                title={t`Back to chat`}
+                onClick={chain.close}
+              >
+                <ArrowLeft className="size-4 rtl:rotate-180" />
+              </Button>
+              <span className="font-medium">
+                <Trans>Replies</Trans>
+              </span>
+              {chain.loading ? (
+                <span role="status" className="text-xs text-muted-foreground">
+                  <Trans>Loading…</Trans>
+                </span>
+              ) : null}
+              {chain.failed ? (
+                <Button size="sm" variant="outline" onClick={chain.retry}>
+                  <Trans>Retry now</Trans>
+                </Button>
+              ) : null}
             </div>
           ) : null}
           {inNewChat ? (
@@ -7674,7 +7786,12 @@ export function ShellPage() {
             </div>
           ) : (
             <Transcript
-              key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              key={chain.anchor ?? activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              initialScrollTop={
+                !chain.active && chainScope && chainReturn.current?.scope === chainScope
+                  ? chainReturn.current.top
+                  : undefined
+              }
               scrollRef={messageScroll}
               paused={peerFullPage || (computerOpen && !besideComputer)}
               preserveFollowingOnPause={computerOpen && !peerFullPage}
@@ -7703,21 +7820,26 @@ export function ShellPage() {
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               hasOlder={
-                activeSnapshot?.olderCursor != null ||
-                currentHoldingTimeline?.olderRunCursor != null
+                chain.active
+                  ? chain.hasOlder
+                  : activeSnapshot?.olderCursor != null ||
+                    currentHoldingTimeline?.olderRunCursor != null
               }
               loadingOlder={
-                loadingOlder ||
-                (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
+                chain.active
+                  ? chain.loadingOlder
+                  : loadingOlder ||
+                    (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
               }
               holdingItems={currentOnHand?.items}
-              holdingActivity={holdingActivity}
+              holdingActivity={chain.active ? undefined : holdingActivity}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              workingStatus={workingStatus}
+              workingStatus={chain.active ? undefined : workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={async () => {
+                if (chain.active) return chain.loadOlder();
                 const [messages, runs] = await Promise.all([loadOlder(), loadOlderHoldingRuns()]);
                 return Boolean(messages || runs);
               }}
@@ -7737,6 +7859,7 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
+              onOpenReplyChain={chain.active || !chainScope ? undefined : openReplyChain}
               subagentDetails={subagentDetails}
               selectedPeerReceiptId={peerConversation?.receiptId}
               onOpenPeerMessages={(peer, trigger) => {
@@ -7829,6 +7952,7 @@ export function ShellPage() {
               onScreenQuestionSent={imageMessageSent}
               disabled={
                 !draftScopeKey ||
+                (chain.active && !chain.target) ||
                 Boolean(recordingSkill) ||
                 (inNewChat && pendingChat.botIds.length === 0)
               }
@@ -7857,6 +7981,7 @@ export function ShellPage() {
               runErrorId={displayedRunErrorId}
               onAddKey={() => openSettings("models")}
               imageAdmissionMessages={activeSnapshot?.messages}
+              chainTargetId={chain.target?.id}
               imageSendRefusal={
                 imageSendRefusal?.draftKey === draftScopeKey &&
                 imageSendRefusal?.version === composerDraft.version
