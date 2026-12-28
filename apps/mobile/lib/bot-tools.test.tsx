@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import BotTools from "../app/(settings)/bot-tools";
+import { registerSettingsSheet } from "./settings-sheet";
 
 const leave = { type: "GO_BACK", target: "settings" };
 type Prevent = (event: { data: { action: typeof leave } }) => void;
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   prevent: undefined as Prevent | undefined,
   dispatch: vi.fn(),
   back: vi.fn(),
+  canGoBack: true,
   alert: vi.fn(),
 }));
 
@@ -46,7 +48,7 @@ vi.mock("expo-router/react-navigation", () => ({
 vi.mock("expo-router", () => ({
   useNavigation: () => ({ dispatch: state.dispatch }),
   useLocalSearchParams: () => ({ spaceId: "space", botId: state.id }),
-  useRouter: () => ({ back: state.back }),
+  useRouter: () => ({ back: state.back, canGoBack: () => state.canGoBack }),
   useIsFocused: () => true,
   Stack: {
     Screen: ({
@@ -142,6 +144,8 @@ const search = (value: string) =>
 beforeEach(() => {
   vi.resetAllMocks();
   state.id = bot.id;
+  state.canGoBack = true;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.prevent = undefined;
   state.rpc.mockResolvedValue(bot);
   container = document.createElement("div");
@@ -151,6 +155,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
 });
 
 it("stages searchable switches and merges only intentional changes into the latest tool list", async () => {
@@ -306,5 +311,54 @@ it.each(["Save", "Discard"])(
     expect(state.dispatch).not.toHaveBeenCalled();
     expect(state.back).not.toHaveBeenCalled();
     expect(find("remember")!.checked).toBe(true);
+  },
+);
+
+it("closes a first-screen tool editor through the settings sheet after saving", async () => {
+  state.canGoBack = false;
+  const dismiss = vi.fn();
+  const unregister = registerSettingsSheet(dismiss);
+  try {
+    await render();
+    await toggle("remember");
+    state.rpc.mockResolvedValueOnce(bot).mockResolvedValueOnce({
+      ...bot,
+      disabledBuiltinTools: [...bot.disabledBuiltinTools, "remember"],
+    });
+    await act(async () => save().click());
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(state.back).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
+
+it.each(["header", "alert"])(
+  "protects later edits if saving via the %s leaves the screen mounted",
+  async (source) => {
+    await render();
+    await toggle("remember");
+    state.rpc.mockResolvedValueOnce(bot).mockResolvedValueOnce({
+      ...bot,
+      disabledBuiltinTools: [...bot.disabledBuiltinTools, "remember", "archive_bot"],
+    });
+    if (source === "header") {
+      await act(async () => save().click());
+    } else {
+      await close();
+      await choose("Save");
+    }
+    expect(save().disabled).toBe(true);
+    expect(find("archive_bot")!.checked).toBe(false);
+    state.alert.mockClear();
+    state.dispatch.mockClear();
+    await toggle("remember");
+    expect(save().disabled).toBe(false);
+    await close();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.alert).toHaveBeenCalledOnce();
+    await choose("Keep editing");
+    expect(find("remember")!.checked).toBe(true);
+    expect(state.rpc).toHaveBeenCalledTimes(3);
   },
 );

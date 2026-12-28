@@ -8,6 +8,7 @@ import { SettingsGroup, SettingsRow, SettingsSwitch } from "../../components/set
 import { trailingHeaderOptions } from "../../components/sheet-header";
 import { useI18n } from "../../lib/i18n";
 import { native } from "../../lib/native";
+import { closeSettingsSheet } from "../../lib/settings-sheet";
 import { useSpaceSettings, useSpaceSettingsKey } from "../../lib/space-settings";
 
 export default function BotTools() {
@@ -51,7 +52,7 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const prompting = useRef(false);
-  const [exitAfterSave, setExitAfterSave] = useState<() => void>();
+  const exitAfterSave = useRef<(() => void) | null>(null);
 
   const read = useCallback(
     (bot: Bot) => {
@@ -84,7 +85,7 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   }, [attempt, botId, read, rpc, isCurrent]);
 
   // The close button, swipe and system back can all remove the parent settings sheet.
-  usePreventRemove(changes.size > 0 && !exitAfterSave, ({ data }) => {
+  usePreventRemove(changes.size > 0, ({ data }) => {
     if (saving.current || prompting.current || !isCurrent()) return;
     prompting.current = true;
     const leave = () => navigation.dispatch(data.action);
@@ -116,10 +117,18 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
 
   // Release the native dismissal guard before navigating after a verified write.
   useEffect(() => {
-    if (exitAfterSave && isCurrent()) exitAfterSave();
-  }, [exitAfterSave, isCurrent]);
+    if (changes.size || !exitAfterSave.current) return;
+    const exit = exitAfterSave.current;
+    exitAfterSave.current = null;
+    if (isCurrent()) exit();
+  }, [changes.size, isCurrent]);
 
-  async function save(exit = () => router.back()) {
+  function closeAfterSave() {
+    if (router.canGoBack()) router.back();
+    else closeSettingsSheet();
+  }
+
+  async function save(exit = closeAfterSave) {
     if (!initial || !changes.size || saving.current || !isCurrent()) return;
     saving.current = true;
     setPending(true);
@@ -131,7 +140,11 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
       const disabled = disabledBuiltinToolSet(saved);
       for (const [name, enabled] of changes)
         if (disabled.has(name) === enabled) throw new Error("Tool setting not applied");
-      if (isCurrent()) setExitAfterSave(() => exit);
+      if (!isCurrent()) return;
+      // A parent can decline the navigation. Future edits must compare against the saved list.
+      exitAfterSave.current = exit;
+      setInitial(disabled);
+      setChanges(new Map());
     } catch {
       if (isCurrent()) Alert.alert(t("Could not save tool access"));
     } finally {
