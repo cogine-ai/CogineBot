@@ -238,7 +238,22 @@ export function changedPaths({ cwd, base, head }) {
 
 export function planForEnvironment(env = process.env, cwd = process.cwd()) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") {
-    return fullPlan("Main, manual, or unrecognized event; all checks retained.");
+    const result = fullPlan("Main, manual, or unrecognized event; all checks retained.");
+    if (env.GITHUB_REF === "refs/heads/main") {
+      // Start the longest suites first under the main matrix concurrency cap.
+      const priority = {
+        "shell-deploy": 1,
+        web: 2,
+        integration: 3,
+        unit: 4,
+        "shell-other": 5,
+        desktop: 6,
+        static: 7,
+      };
+      const rank = ({ lane }) => priority[lane] ?? 8;
+      result.matrix.include.sort((a, b) => rank(a) - rank(b));
+    }
+    return result;
   }
   try {
     const event = env.GITHUB_EVENT_PATH
