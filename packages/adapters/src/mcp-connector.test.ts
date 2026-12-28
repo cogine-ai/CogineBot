@@ -3168,7 +3168,7 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     }
   });
 
-  function blockedDiscovery(endpoint = SERVER.endpoint) {
+  function blockedDiscovery(endpoint = SERVER.endpoint, oauth?: McpOAuthBroker) {
     const server = {
       ...SHARED_SERVER,
       endpoint,
@@ -3197,6 +3197,7 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       } as never,
       { load } as never,
       { network: { ...TEST_NETWORK, fetch } },
+      oauth,
     );
     const result = (name: string) => ({
       tools: [{ name, inputSchema: { type: "object" as const } }],
@@ -3221,6 +3222,34 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     }
     return { server, connector, list, release, fail, findMany, updateMany, load, close };
   }
+
+  it("records health and guidance against the credential adopted during a forced check", async () => {
+    const providerFor = vi
+      .fn<McpOAuthBroker["providerFor"]>()
+      .mockImplementation(async (_server, _context, loaded, onPersisted) => {
+        onPersisted?.({ id: "replacement", ref: "fixture-ref", material: loaded!.material });
+        return undefined;
+      });
+    const { server, connector, release, updateMany, close } = blockedDiscovery(undefined, {
+      providerFor,
+    } as unknown as McpOAuthBroker);
+    try {
+      release();
+      const check = await connector.listServerTools({ ...server } as never, makeContext());
+      expect(check.health.status).toBe("ok");
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ secretId: "replacement" }),
+          data: expect.objectContaining({
+            healthStatus: "ok",
+            observedGuidanceHash: check.capabilities?.guidanceHash,
+          }),
+        }),
+      );
+    } finally {
+      await close();
+    }
+  });
 
   it("does not let a stale credential snapshot evict a rotated session or install cooldown", async () => {
     const { server, connector, findMany, list, release, updateMany, close } = blockedDiscovery();

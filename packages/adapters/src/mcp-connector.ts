@@ -390,6 +390,14 @@ type SessionEntry = ConnectedSession & {
   closing?: Promise<void>;
 };
 
+// Runtime OAuth can adopt a new record during connection or an RPC. Only the
+// session's own persistence callback can advance its credential identity.
+function observedServer(server: McpServer, entry?: SessionEntry): McpServer {
+  return entry?.recordId && entry.recordId !== server.secretId
+    ? { ...server, secretId: entry.recordId }
+    : server;
+}
+
 function unchangedAfterRedaction(
   value: unknown,
   secrets: string[],
@@ -1039,6 +1047,7 @@ export class McpConnector implements ConnectorProvider {
     if (!listed && !force && entry && entry.active > 0) {
       return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
     }
+    const observed = observedServer(server, entry);
     const latest = this.discoveries.get(key);
     const isNewer =
       !latest ||
@@ -1053,7 +1062,7 @@ export class McpConnector implements ConnectorProvider {
           DISCOVERY_BACKOFF_MAX_MS,
         );
         observation.failure = {
-          secretId: server.secretId,
+          secretId: observed.secretId,
           checkedAt,
           delay,
           until: Date.now() + delay,
@@ -1067,7 +1076,7 @@ export class McpConnector implements ConnectorProvider {
     if (isNewer || rugPullDetected) {
       const write = recordMcpServerHealth(
         this.prisma,
-        server,
+        observed,
         health,
         checkedAt,
         force || rugPullDetected,
@@ -1420,7 +1429,7 @@ export class McpConnector implements ConnectorProvider {
         ) {
           await recordMcpServerHealth(
             this.prisma,
-            server,
+            observedServer(server, acquired),
             {
               status: "ok",
               message: null,
