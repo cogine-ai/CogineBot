@@ -1025,9 +1025,14 @@ export class McpConnector implements ConnectorProvider {
         combineSignals(context.signal, AbortSignal.timeout(1_000)),
       ).catch(() => undefined);
     } finally {
-      if (entry) this.release(entry);
+      // Hold the session through the final install check. A concurrent failure
+      // could otherwise retire it before this successful probe can publish.
+      try {
+        if (listed) await active();
+      } finally {
+        if (entry) this.release(entry);
+      }
     }
-    if (listed) await active();
     context.signal.throwIfAborted();
     this.shutdown.signal.throwIfAborted();
     if (listed && entry && (entry.retired || this.stdioNeedsReplacement(entry))) {
