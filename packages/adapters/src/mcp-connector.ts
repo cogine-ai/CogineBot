@@ -1018,12 +1018,11 @@ export class McpConnector implements ConnectorProvider {
       return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
     }
     const latest = this.discoveries.get(key);
-    if (
+    const isNewer =
       !latest ||
       latest.revision < server.revision ||
-      (latest.revision === server.revision && latest.checkedAt < checkedAt) ||
-      rugPullDetected
-    ) {
+      (latest.revision === server.revision && latest.checkedAt < checkedAt);
+    if (isNewer) {
       const observation: DiscoveryState = { revision: server.revision, checkedAt };
       if (!listed) {
         if (entry) this.retire(key, entry);
@@ -1039,6 +1038,10 @@ export class McpConnector implements ConnectorProvider {
         };
       }
       this.discoveries.set(key, observation);
+    }
+    // Persist guidance changes through the database's timestamp guard without
+    // letting an older observation replace the latest in-memory catalog.
+    if (isNewer || rugPullDetected) {
       const write = recordMcpServerHealth(
         this.prisma,
         server,

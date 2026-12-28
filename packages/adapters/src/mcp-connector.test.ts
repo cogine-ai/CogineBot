@@ -3347,6 +3347,25 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     },
   );
 
+  it("keeps a newer forced catalog when a slower list also reports changed guidance", async () => {
+    const { server, connector, list, release, close } = blockedDiscovery();
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash: "a".repeat(64) });
+    try {
+      const old = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const check = await connector.listServerTools({ ...server } as never, makeContext());
+      expect(check.capabilities?.guidanceChanged).toBe(true);
+      expect(check.tools.map((tool) => tool.name)).toEqual(["fresh"]);
+      release();
+      await old;
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(["mcp__demo__fresh"]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  });
+
   it.each(["force", "revision", "allowlist", "user", "space", "scope", "rotation", "record"])(
     "isolates a pending read across a change of %s",
     async (change) => {
