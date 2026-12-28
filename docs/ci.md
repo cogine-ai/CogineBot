@@ -27,15 +27,22 @@ whole lanes rather than trying to infer individual browser journeys.
 
 ## Execution and coverage
 
+Main runs share two queues based on the first hexadecimal digit of the commit
+SHA (even or odd). Each run keeps the full matrix, with up to eight jobs at a
+time. Deployment and Web checks come first so shorter jobs can fill slots as
+they become available. Consecutive commits can share a queue or finish out of
+order. Both queues use the same mobile publication lock and check the latest
+main SHA before publishing. PRs keep their own per-PR cancellation policy.
+
 - Ordinary unit tests exclude shell integration tests. Deployment tests have
   their own job; the remaining shell tests have a second job. Local `pnpm test`
   still discovers the default complete suite.
 - `node scripts/check-ci-coverage.mjs` asks Vitest to discover each partition and
   verifies their union equals the default suite, with no duplicates or omissions.
   This check runs in the static lane, including every config/tooling change.
-- PostgreSQL uses two jobs. The harness partitions its existing suite list after
+- PostgreSQL uses three jobs. The harness partitions its existing suite list after
   optional spec filtering, then retains a fresh database and process per suite.
-- Web uses three Playwright shards and the existing full CI spec allowlist.
+- Web uses six Playwright shards and the existing full CI spec allowlist.
   Each shard gets its own backend and database. Files retain their existing
   internal sequencing; this does not enable full intra-file parallelism.
 - Successful PR screenshots are collected across Web shards, then all existing
@@ -55,8 +62,8 @@ node --test scripts/ci-router.test.mjs
 GITHUB_EVENT_NAME=pull_request CI_ROUTER_BASE=origin/main CI_ROUTER_HEAD=HEAD node scripts/ci-router.mjs
 node scripts/check-ci-coverage.mjs
 CI_TEST_LANE=shell-deploy pnpm test
-pnpm test:integration -- --sandbox=fake --runtime=scripted --shard=1/2
-pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard=1/3
+pnpm test:integration -- --sandbox=fake --runtime=scripted --shard=1/3
+pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard=1/6
 ```
 
 Invalid shard arguments, unmatched integration filters and empty integration

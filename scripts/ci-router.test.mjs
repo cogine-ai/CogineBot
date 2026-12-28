@@ -336,6 +336,26 @@ test("NUL-delimited Git output preserves spaces and rejects control-character pa
   );
 });
 
+test("main schedules long checks first without changing the full matrix", () => {
+  const full = routeChangedPaths([".github/workflows/repository-ci.yml"]).matrix.include;
+  const byName = (a, b) => a.check.localeCompare(b.check);
+  for (const event of ["push", "workflow_dispatch"]) {
+    const plan = planForEnvironment({ GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main" });
+    const checks = plan.matrix.include;
+    assert.equal(plan.has_checks, true);
+    assert.deepEqual(checks.toSorted(byName), full.toSorted(byName));
+    assert.deepEqual(
+      checks.slice(0, 8).map(({ lane }) => lane),
+      ["shell-deploy", "web", "web", "web", "web", "web", "web", "integration"],
+    );
+  }
+  const manual = planForEnvironment({
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/topic",
+  });
+  assert.deepEqual(manual.matrix.include, full);
+});
+
 test("push, manual, and unrecognized events always run every lane", () => {
   for (const event of ["push", "workflow_dispatch", "pull_request_target", "", undefined]) {
     assert.deepEqual(selected(planForEnvironment({ GITHUB_EVENT_NAME: event })), laneNames);

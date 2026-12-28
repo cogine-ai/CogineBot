@@ -16,8 +16,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: repository-ci-${{ github.event.pull_request.number || github.ref }}
-  # A main run may publish an OTA update; let it finish before the next main run.
+  # Split main by the first hex digit before allocating runners. Both queues
+  # drain without cancellation and share the production publish lock below.
+  group: >-
+    repository-ci-${{
+      github.ref == 'refs/heads/main' &&
+      ((startsWith(github.sha, '0') || startsWith(github.sha, '2') ||
+        startsWith(github.sha, '4') || startsWith(github.sha, '6') ||
+        startsWith(github.sha, '8') || startsWith(github.sha, 'a') ||
+        startsWith(github.sha, 'c') || startsWith(github.sha, 'e')) && 'main-even' || 'main-odd')
+      || github.event.pull_request.number || github.ref
+    }}
   queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -80,6 +89,8 @@ jobs:
     if: needs.repository.outputs.has_checks == 'true'
     strategy:
       fail-fast: false
+      # Two main runs share 16 matrix slots. Other refs retain the platform matrix limit.
+      max-parallel: ${{ github.ref == 'refs/heads/main' && 8 || 256 }}
       matrix: ${{ fromJSON(needs.repository.outputs.matrix) }}
     env:
       CI_SHARD: ${{ matrix.shard }}
