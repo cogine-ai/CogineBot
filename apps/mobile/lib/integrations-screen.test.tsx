@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
   },
   lastBot: "",
   importEpoch: 0,
-  scopeChanged: undefined as (() => void) | undefined,
+  scopeListeners: new Set<() => void>(),
 }));
 vi.mock("expo-router", () => ({
   router: { push: state.push },
@@ -49,9 +49,9 @@ vi.mock("./mobile-scope", () => ({
   captureMobileScope: () => ({ epoch: state.importEpoch, spaceId: "space-a" }),
   isMobileScopeCurrent: (scope: { epoch: number }) => scope.epoch === state.importEpoch,
   subscribeMobileScope: (changed: () => void) => {
-    state.scopeChanged = changed;
+    state.scopeListeners.add(changed);
     return () => {
-      state.scopeChanged = undefined;
+      state.scopeListeners.delete(changed);
     };
   },
 }));
@@ -232,7 +232,7 @@ beforeEach(() => {
   state.lastBot = "";
   state.focused = true;
   state.importEpoch = 0;
-  state.scopeChanged = undefined;
+  state.scopeListeners.clear();
   state.scope.mockReset().mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
   state.persisted.mockReset().mockResolvedValue(null);
   state.read.mockReset().mockReturnValue(null);
@@ -258,6 +258,11 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+function changeScope(increment = 1) {
+  state.importEpoch += increment;
+  for (const listener of state.scopeListeners) listener();
+}
+
 async function render(node: ReactNode = <Integrations />) {
   await act(async () => root.render(node));
 }
@@ -875,6 +880,56 @@ it("does not offer setup to an account-only flow", async () => {
   expect(container.textContent).not.toContain("Server integrations");
 });
 
+it("rechecks a matching search after space recovery without requiring a blur or a new query", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("No apps match your search.");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await fillSource("Search apps", "executor");
+  await act(async () => current.resolve({ canConfigure: true }));
+  const checks = state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get");
+  expect(checks.map(([, , options]) => !!options.skipSpaceAuthRecovery)).toEqual([false, true]);
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
+  });
+});
+
+it("removes a previous owner shortcut until the current scope grants access", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "executor");
+  expect(container.textContent).toContain("Server integrations");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  await act(async () => current.resolve({ canConfigure: false }));
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+  expect(container.textContent).toContain("No apps match your search.");
+  expect(state.push).not.toHaveBeenCalled();
+
+  await fillSource("Search apps", "Example");
+  await act(async () => {
+    changeScope();
+  });
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
 it("ignores an owner result that arrives after the scope changed", async () => {
   await render();
   await act(async () => resolveCatalog([item]));
@@ -887,8 +942,7 @@ it("ignores an owner result that arrives after the scope changed", async () => {
   await fillSource("Search apps", "exec");
   expect(container.textContent).not.toContain("No apps match your search.");
   await act(async () => {
-    state.importEpoch += 1;
-    state.scopeChanged?.();
+    changeScope();
     grant({ canConfigure: true });
   });
   expect(container.textContent).not.toContain("Server integrations");
@@ -1087,8 +1141,7 @@ it("closes the reviewed native credential on an actor or Space epoch change", as
   await beginImport();
   await press("Preview");
   await act(async () => {
-    state.importEpoch += 2;
-    state.scopeChanged?.();
+    changeScope(2);
   });
   await act(async () => wait.resolve(importPreview));
   expect(container.querySelector('[data-testid="openapi-import-review"]')).toBeNull();
@@ -1312,8 +1365,7 @@ it.each(["kind", "actor-space"])(
     await press("Verify and add");
     if (boundary === "actor-space")
       await act(async () => {
-        state.importEpoch += 2;
-        state.scopeChanged?.();
+        changeScope(2);
       });
     await openManualSource("graphql", "Next draft");
     await fillSource("Bearer token", "next-secret");

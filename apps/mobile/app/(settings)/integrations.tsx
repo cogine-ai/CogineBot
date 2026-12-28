@@ -184,7 +184,6 @@ export default function Integrations() {
         invalidateSourceReview();
         messagingRequest.current?.abort();
         setSlackTarget(null);
-        setExecutorAccess(null);
         setSlackError(false);
         setCredential("");
         setSourceKind(null);
@@ -273,18 +272,31 @@ export default function Integrations() {
   useFocusEffect(
     useCallback(() => {
       if (!matchesExecutor) return;
-      const scope = captureMobileScope();
+      // Recovery probes share the original signal. Cancel only when the search ends.
       const controller = new AbortController();
       const { signal } = controller;
-      const finish = (allowed: boolean) => {
-        if (!signal.aborted && isMobileScopeCurrent(scope))
-          setExecutorAccess(allowed ? scope : null);
-      };
-      void rpc<IntegrationSetupState>("integrationSetup/get", {}, { signal }).then(
-        (setup) => finish(setup?.canConfigure === true),
-        () => finish(false),
-      );
+      function checkAccess(skipSpaceAuthRecovery = false) {
+        const scope = captureMobileScope();
+        setExecutorAccess(undefined);
+        const finish = (allowed: boolean) => {
+          if (!signal.aborted && isMobileScopeCurrent(scope))
+            setExecutorAccess(allowed ? scope : null);
+        };
+        void rpc<IntegrationSetupState>(
+          "integrationSetup/get",
+          {},
+          { signal, skipSpaceAuthRecovery },
+        ).then(
+          (setup) => finish(setup?.canConfigure === true),
+          () => finish(false),
+        );
+      }
+      // Clearing or restoring a stale selection publishes a scope change. Its
+      // permission refresh must not start another recovery on a rejected selection.
+      const unsubscribe = subscribeMobileScope(() => checkAccess(true));
+      checkAccess();
       return () => {
+        unsubscribe();
         controller.abort();
         setExecutorAccess(undefined);
       };
