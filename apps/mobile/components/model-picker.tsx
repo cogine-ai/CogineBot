@@ -125,7 +125,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                 ) : null}
                 <Pressable
                   accessibilityRole="radio"
-                  accessibilityState={{ selected, disabled: blocked }}
+                  accessibilityState={{ selected, checked: selected, disabled: blocked }}
                   disabled={blocked}
                   style={({ pressed }) => [
                     styles.row,

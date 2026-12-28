@@ -215,11 +215,11 @@ export function extractDates(payload: unknown, today: string, previous?: Record<
     }
     const direct = labId(provider, lookup);
     let row = asRecord(listed?.[lookup]);
-    const providerDate = releaseDate(row, lookup, today);
     if (!row && provider === "cloudflare-ai-gateway" && id.startsWith("workers-ai/@cf/")) {
       lookup = id.slice("workers-ai/".length);
       row = asRecord(providerModels(providers, "cloudflare-workers-ai")?.[lookup]);
     }
+    const providerDate = releaseDate(row, lookup, today);
     const canonical = row?.id === lookup ? row.canonical_model_id : undefined;
     const key = `${provider}/${id}`;
     // A provider's explicit revision outranks the unversioned lab record.

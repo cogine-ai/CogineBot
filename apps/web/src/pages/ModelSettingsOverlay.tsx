@@ -721,12 +721,14 @@ export function ModelSettingsOverlay({
 
   async function refreshDefaults(readConnection = false) {
     try {
-      const revision = selectionRevisionRef.current;
+      // The initiating render owns the write even if navigation changes before it resolves.
       const updated = await refresh(undefined, {
         keepConnectionState: !readConnection,
         keepForm: true,
+        selectionRevision: settingsSelectionRevision,
       });
-      if (updated && pickingDefault && revision === selectionRevisionRef.current) back();
+      if (updated && pickingDefault && settingsSelectionRevision === selectionRevisionRef.current)
+        back();
     } catch (err) {
       if (contextCurrent()) setError(errorText(err, t`Could not load model defaults`));
     }

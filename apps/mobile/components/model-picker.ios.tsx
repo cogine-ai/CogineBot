@@ -34,10 +34,11 @@ import { useI18n } from "../lib/i18n";
 import { useMobileTokens, useResolvedAppearance } from "../lib/native";
 import { MenuPicker } from "./menu-picker";
 import type { ModelPickerProps, ModelPickerSheetProps } from "./model-picker-state";
-import { useModelPickerSheet } from "./model-picker-state";
+import { mobilePickerItems, useModelPickerSheet } from "./model-picker-state";
 
 export function ModelPicker(props: ModelPickerProps) {
-  const { label, models, value, disabled, displayValue, onChange } = props;
+  const { label, value, disabled, displayValue, onChange } = props;
+  const models = mobilePickerItems(props);
   const [open, setOpen] = useState(false);
   const scheme = useResolvedAppearance();
   const tokens = useMobileTokens();

@@ -1931,7 +1931,11 @@ function ModelsForm({
                 accessibilityLabel={entry.label}
                 accessibilityValue={entry.releaseDate ? { text: entry.releaseDate } : undefined}
                 accessibilityRole="radio"
-                accessibilityState={{ selected: entry.id === selected.id }}
+                accessibilityState={{
+                  selected: entry.id === selected.id,
+                  checked: entry.id === selected.id,
+                  disabled: pending === "connect",
+                }}
                 disabled={pending === "connect"}
                 onPress={() => {
                   selectionRevisionRef.current += 1;

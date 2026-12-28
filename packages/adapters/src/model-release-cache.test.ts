@@ -547,3 +547,28 @@ it("does not borrow a different deployment's alias or infer a missing image rele
   expect(await cache.annotate(entries)).toEqual(entries);
   expect(await cache.annotateImages([image])).toEqual([image]);
 });
+
+it("uses a Workers listing date only for the exact gateway route when its own row is absent", async () => {
+  const id = "@cf/meta/llama-4-scout-17b-16e-instruct";
+  const gateway = `workers-ai/${id}`;
+  const entries = [model("cloudflare-workers-ai", id), model("cloudflare-ai-gateway", gateway)];
+  const provider = "cloudflare-workers-ai";
+  for (const [name, row, expected] of [
+    ["missing", undefined, "2026-06-12"],
+    ["direct", { id: gateway, release_date: "2026-07-12" }, "2026-07-12"],
+    ["partial", { id: gateway, release_date: "2026-07" }, undefined],
+  ] as const) {
+    const providers = {
+      [provider]: { id: provider, models: { [id]: { id, release_date: "2026-06-12" } } },
+      "cloudflare-ai-gateway": { id: "cloudflare-ai-gateway", models: { [gateway]: row } },
+    };
+    const cache = new ModelReleaseCache(join(dir, name), {
+      now: () => now,
+      fetch: async () => Response.json({ models: {}, providers }),
+    });
+    expect((await cache.annotate(entries)).map((item) => item.releaseDate)).toEqual([
+      "2026-06-12",
+      expected,
+    ]);
+  }
+});

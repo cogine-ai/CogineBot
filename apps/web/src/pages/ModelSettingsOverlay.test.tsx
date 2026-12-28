@@ -2478,3 +2478,41 @@ it.each(["fixed", "legacy"] as const)(
     }
   },
 );
+
+it("keeps the backups page open when an earlier default selection finishes saving", async () => {
+  useCompatibleConnections();
+  const snapshot = {
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "openai-compatible", modelId: "model-a" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [],
+    followingSpaces: [{ id: "space-1", name: "Fixture space" }],
+  };
+  models.defaults.mockResolvedValue(snapshot);
+  const saving = deferred<void>();
+  models.setDefault.mockReturnValueOnce(saving.promise);
+  const view = await renderSettings(false, "main");
+  const backupsVisible = () =>
+    view.container.querySelector('[data-testid="model-backups"]')?.closest("[hidden]") === null;
+  try {
+    await act(async () =>
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Default model"]')!
+        .click(),
+    );
+    await act(async () =>
+      view.container.querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!.click(),
+    );
+    expect(models.setDefault).toHaveBeenCalledOnce();
+    await view.openBackups();
+    expect(backupsVisible()).toBe(true);
+    await act(async () => saving.resolve());
+    expect(backupsVisible()).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
