@@ -799,7 +799,7 @@ export class McpConnector implements ConnectorProvider {
         pending.controller.abort();
       }
     });
-    return { checkedAt: pending.checkedAt, promise };
+    return { checkedAt: pending.checkedAt, promise, pending };
   }
 
   private nextObservationTime() {
@@ -856,12 +856,7 @@ export class McpConnector implements ConnectorProvider {
       if (force) await withAbort(write, signal).catch(() => undefined);
       return { tools: [], health, checkedAt, offeredTools: [] };
     }
-    if (
-      !force &&
-      backoff &&
-      Date.now() < backoff.until &&
-      this.sessions.get(key)?.revision !== server.revision
-    ) {
+    if (!force && backoff && Date.now() < backoff.until) {
       return {
         tools: [unavailableTool(server)],
         health: backoff.health,
@@ -871,7 +866,7 @@ export class McpConnector implements ConnectorProvider {
     }
     const allowedKey = serverAllowedKey(server);
     const cachedDiscovery =
-      useRunCache && !force ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
+      useRunCache && !force && !backoff ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
     if (
       cachedDiscovery &&
       cachedDiscovery.revision === server.revision &&
@@ -910,6 +905,7 @@ export class McpConnector implements ConnectorProvider {
     this.startReaper();
 
     let entry: SessionEntry | undefined;
+    let pendingList: PendingToolList | undefined;
     let listed: Awaited<ReturnType<McpSession["listTools"]>> | undefined;
     let guidanceSnapshot: SanitizedMcpGuidanceSnapshot | undefined;
     let health: McpHealthUpdate;
@@ -935,6 +931,7 @@ export class McpConnector implements ConnectorProvider {
       const supportsTools = !caps || caps.tools !== undefined || (!caps.prompts && !caps.resources);
       if (supportsTools) {
         const read = this.listForDiscovery(entry, allowedKey, checkedAt, signal, force);
+        pendingList = read.pending;
         // Guidance probes run per caller, so each needs its own observation time
         // for the database and cache to order changes to prompts or resources.
         if (!server.allowServerGuidance) checkedAt = read.checkedAt;
@@ -1047,9 +1044,8 @@ export class McpConnector implements ConnectorProvider {
           guidanceSnapshot.capabilities.guidanceHash,
         ),
     );
-    // A request-local failure must not retire the transport under another probe.
-    // After release(), active counts only those other callers.
-    if (!listed && !force && entry && entry.active > 0) {
+    // One waiter's deadline says nothing about a listing still serving its peers.
+    if (!listed && signal.aborted && pendingList?.waiters) {
       return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
     }
     const observed = observedServer(server, entry);
@@ -1061,7 +1057,12 @@ export class McpConnector implements ConnectorProvider {
     if (isNewer) {
       const observation: DiscoveryState = { revision: server.revision, checkedAt };
       if (!listed) {
-        if (entry) this.retire(key, entry);
+        // Record the failure even when another call needs this transport. A newer
+        // successful probe can supersede the failure and repopulate the cache.
+        if (entry && this.sessions.get(key) === entry) {
+          if (entry.active === 0) this.retire(key, entry);
+          else this.discoveryCache.delete(key);
+        }
         const delay = Math.min(
           !force && backoff ? backoff.delay * 2 : DISCOVERY_BACKOFF_MS,
           DISCOVERY_BACKOFF_MAX_MS,

@@ -3191,8 +3191,10 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       {
         mcpServer: {
           findMany,
-          findFirst: async ({ where }: { where: { secretId: string } }) =>
-            where.secretId === server.secretId ? { id: server.id } : null,
+          findFirst: async ({ where }: { where: { secretId?: string } }) =>
+            where.secretId === undefined || where.secretId === server.secretId
+              ? { ...server }
+              : null,
           updateMany,
         },
         deploymentSettings: { findUnique: async () => ({ ownerUserId: "u1" }) },
@@ -3304,6 +3306,92 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     }
   });
 
+  it("keeps discovery health and cooldown when an ordinary call holds the session", async () => {
+    const { connector, list, fail, updateMany, close } = blockedDiscovery();
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const call = vi.spyOn(McpSession.prototype, "callTool").mockImplementation(async () => {
+      await gate;
+      return { content: [{ type: "text", text: "ok" }] };
+    });
+    try {
+      const listing = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const running = connector
+        .execute(
+          {
+            tool: "mcp__demo__echo",
+            route: {
+              connectorId: "mcp",
+              resourceId: SERVER.id,
+              resourceRevision: SERVER.revision,
+              toolName: "echo",
+            },
+            args: {},
+            executionId: "fixture",
+          },
+          makeContext(),
+        )
+        [Symbol.asyncIterator]()
+        .next();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+      fail(new Error("listing failed"));
+      const unavailable = await listing;
+      expect(unavailable).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      finish();
+      expect(await running).toMatchObject({ value: { type: "result" } });
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ healthStatus: "error" }) }),
+      );
+      expect(await connector.discoverTools(makeContext())).toEqual(unavailable);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      call.mockRestore();
+      await close();
+    }
+  });
+
+  it("does not let a failed background refresh retire a pending explicit check", async () => {
+    const { server, connector, list, release, updateMany, close } = blockedDiscovery();
+    const clock = vi.spyOn(performance, "now");
+    let reject!: (reason: Error) => void;
+    let resume!: () => void;
+    try {
+      release();
+      const original = await connector.discoverTools(makeContext());
+      list.mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+      );
+      clock.mockReturnValue(performance.now() + 61_000);
+      expect(await connector.discoverTools(makeContext())).toEqual(original);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      list.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resume = () => resolve({ tools: [] });
+          }),
+      );
+      const check = connector.check({ ...server } as never, makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      reject(new Error("refresh failed"));
+      await vi.waitFor(() => expect(updateMany).toHaveBeenCalledTimes(2));
+      resume();
+      expect(await check).toMatchObject({ status: "ok", toolCount: 0 });
+      expect(await connector.discoverTools(makeContext())).toEqual([]);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      resume?.();
+      clock.mockRestore();
+      await close();
+    }
+  });
+
   it.each(["listing", "install verification"])(
     "allows a forced check to recover when the older listing fails during %s",
     async (phase) => {
@@ -3336,7 +3424,10 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
         expect(await check).toMatchObject({ status: "ok", toolCount: 0 });
         expect(await connector.discoverTools(makeContext())).toEqual([]);
         expect(list).toHaveBeenCalledTimes(2);
-        expect(updateMany).toHaveBeenCalledOnce();
+        expect(updateMany.mock.calls.map(([write]) => write.data.healthStatus)).toEqual([
+          "error",
+          "ok",
+        ]);
       } finally {
         resume();
         await close();
