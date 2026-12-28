@@ -1,11 +1,11 @@
-import type { Actor } from "@rakazo/contracts";
-import { buildSkillMd, parseSkillMd } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
-import { IsolationError } from "@rakazo/db";
+import { buildSkillMd, parseSkillMd } from "@rakazo/core/agent-skill";
+import { IsolationError } from "@rakazo/db/scope";
 import { describe, expect, it, vi } from "vitest";
 import { createAgentSkillsService, resolveSkillContent } from "./agent-skills.js";
 
-const actor: Actor = {
+type SkillStore = Parameters<typeof createAgentSkillsService>[0];
+
+const actor = {
   spaceId: "space-1",
   userId: "user-1",
   email: "user@rakazo.test",
@@ -23,27 +23,41 @@ function savedSkill(name: string, source = "user") {
     source,
     installId: null,
     createdAt: new Date(0),
-    updatedAt: new Date(0),
+    updatedAt: new Date(1234),
   };
 }
 
-function setup(rows: ReturnType<typeof savedSkill>[] = []) {
+type SavedSkill = ReturnType<typeof savedSkill>;
+type CreateData = Pick<
+  SavedSkill,
+  "name" | "description" | "content" | "userId" | "spaceId" | "source"
+> & {
+  files?: Record<string, string>;
+};
+
+function setup(rows: SavedSkill[] = []) {
   type Where = {
     id?: string;
-    spaceId: string;
-    userId: string;
+    updatedAt?: Date;
+    spaceId?: string;
+    userId?: string;
     source?: string;
-    name?: { equals: string; mode: "insensitive" };
+    name?: { equals: string; mode?: "insensitive" };
     NOT?: { id: string };
     installId?: null;
     OR?: Where[];
     install?: unknown;
   };
-  const matches = (row: ReturnType<typeof savedSkill>, where: Where): boolean =>
+  const matches = (row: SavedSkill, where: Where): boolean =>
     Object.entries(where).every(([key, value]) => {
+      if (key === "updatedAt") return row.updatedAt.getTime() === where.updatedAt?.getTime();
       if (key === "OR") return where.OR?.some((branch) => matches(row, branch));
       if (key === "install") return false; // These fixtures are unattached user or legacy rows.
-      if (key === "name") return row.name.toLowerCase() === where.name?.equals.toLowerCase();
+      if (key === "name") {
+        return where.name?.mode === "insensitive"
+          ? row.name.toLowerCase() === where.name.equals.toLowerCase()
+          : row.name === where.name?.equals;
+      }
       if (key === "NOT") return row.id !== where.NOT?.id;
       return row[key as keyof typeof row] === value;
     });
@@ -54,28 +68,24 @@ function setup(rows: ReturnType<typeof savedSkill>[] = []) {
     findFirst: vi.fn(async ({ where }: { where: Where }) =>
       rows.find((row) => matches(row, where)),
     ),
-    create: vi.fn(
-      async ({
-        data,
-      }: {
-        data: Omit<ReturnType<typeof savedSkill>, "id" | "createdAt" | "updatedAt" | "installId">;
-      }) => {
-        const row = {
-          installId: null,
-          ...data,
-          id: `saved-${rows.length + 1}`,
-          createdAt: new Date(0),
-          updatedAt: new Date(0),
-        };
-        rows.push(row);
-        return row;
-      },
-    ),
+    create: vi.fn(async ({ data }: { data: CreateData }) => {
+      const row = {
+        installId: null,
+        ...data,
+        id: `saved-${rows.length + 1}`,
+        createdAt: new Date(0),
+        updatedAt: new Date(1234),
+      };
+      rows.push(row);
+      return row;
+    }),
     updateManyAndReturn: vi.fn(async ({ where, data }: { where: Where; data: object }) => {
-      const row = rows.find((row) => matches(row, where));
-      if (!row) return [];
-      Object.assign(row, data);
-      return [row];
+      const index = rows.findIndex((row) => matches(row, where));
+      if (index < 0) return [];
+      // A prior read must remain a snapshot even after a successful update.
+      const updated = { ...rows[index]!, ...data };
+      rows[index] = updated;
+      return [updated];
     }),
     deleteMany: vi.fn(async ({ where }: { where: Where }) => {
       const index = rows.findIndex((row) => matches(row, where));
@@ -86,7 +96,10 @@ function setup(rows: ReturnType<typeof savedSkill>[] = []) {
   };
   return {
     agentSkill,
-    service: createAgentSkillsService({ agentSkill } as unknown as PrismaClient),
+    // Only the five delegate methods exercised by the service are implemented here.
+    service: createAgentSkillsService({
+      agentSkill: agentSkill as unknown as SkillStore["agentSkill"],
+    }),
   };
 }
 
@@ -98,9 +111,18 @@ describe("built-in skill precedence in the API", () => {
     "keeps %j listed, readable and mutable",
     async (name) => {
       const { service } = setup([savedSkill(name)]);
-      expect((await service.list(actor)).filter(matchesInterrogate)).toEqual([
+      const summaries = await service.list(actor);
+      expect(summaries.filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "saved-1", name, readOnly: false }),
       ]);
+      for (const summary of summaries) expect(summary).not.toHaveProperty("content");
+      await expect(service.get(actor, { skillId: "builtin:Interrogate" })).resolves.toMatchObject({
+        id: "builtin:Interrogate",
+        name: "Interrogate",
+        source: "builtin",
+        readOnly: true,
+        content: expect.stringContaining("name: Interrogate"),
+      });
       expect((await service.listWithContent(actor)).filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "saved-1", content: expect.stringContaining("Saved steps") }),
       ]);
@@ -146,7 +168,12 @@ describe("built-in skill precedence in the API", () => {
       expect((await service.list(actor)).filter(matchesInterrogate)).toEqual([
         expect.objectContaining({ id: "builtin:Interrogate" }),
       ]);
-      await expect(service.get(actor, { skillId: "saved-1" })).rejects.toThrow();
+      expect((await service.listWithContent(actor)).filter(matchesInterrogate)).toEqual([
+        expect.objectContaining({ id: "builtin:Interrogate" }),
+      ]);
+      await expect(service.get(actor, { skillId: "saved-1" })).rejects.toBeInstanceOf(
+        IsolationError,
+      );
     },
   );
 });
@@ -154,7 +181,7 @@ describe("built-in skill precedence in the API", () => {
 describe("skill write preconditions", () => {
   it("rejects stale edits and removal without changing a newer version", async () => {
     const row = savedSkill("digest");
-    const { service } = setup([row]);
+    const { service, agentSkill } = setup([row]);
     const expectedUpdatedAt = row.updatedAt.toISOString();
     const next = await service.update(actor, { skillId: row.id, expectedUpdatedAt, body: "Newer" });
     expect(next.updatedAt).not.toBe(expectedUpdatedAt);
@@ -164,23 +191,30 @@ describe("skill write preconditions", () => {
     await expect(service.remove(actor, row.id, expectedUpdatedAt)).rejects.toMatchObject({
       code: "PRECONDITION_FAILED",
     });
+    expect(agentSkill.updateManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(agentSkill.deleteMany).not.toHaveBeenCalled();
     expect((await service.get(actor, { skillId: row.id })).content).toContain("Newer");
     await expect(service.remove(actor, row.id, next.updatedAt)).resolves.toEqual({ ok: true });
   });
 
-  it.each(["update", "remove"])(
-    "checks the row version in the %s predicate after reading",
-    async (operation) => {
+  it.each([
+    { operation: "update", versioned: true },
+    { operation: "remove", versioned: true },
+    { operation: "update", versioned: false },
+    { operation: "remove", versioned: false },
+  ])(
+    "checks the row version in the $operation predicate after reading (versioned: $versioned)",
+    async ({ operation, versioned }) => {
       const row = savedSkill("digest");
       const { service, agentSkill } = setup([row]);
-      const expectedUpdatedAt = row.updatedAt.toISOString();
+      const version = versioned ? { expectedUpdatedAt: row.updatedAt.toISOString() } : {};
       const write = operation === "remove" ? agentSkill.deleteMany : agentSkill.updateManyAndReturn;
       if (operation === "remove") agentSkill.deleteMany.mockResolvedValueOnce({ count: 0 });
       else agentSkill.updateManyAndReturn.mockResolvedValueOnce([]);
       const attempt =
         operation === "remove"
-          ? service.remove(actor, row.id, expectedUpdatedAt)
-          : service.update(actor, { skillId: row.id, expectedUpdatedAt, body: "Stale" });
+          ? service.remove(actor, row.id, version.expectedUpdatedAt)
+          : service.update(actor, { skillId: row.id, ...version, body: "Stale" });
       await expect(attempt).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
       expect(write).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -198,6 +232,52 @@ describe("skill write preconditions", () => {
 });
 
 describe("skill save preservation", () => {
+  it("lists the imported summary before any edits and requests stable name order", async () => {
+    const { service, agentSkill } = setup();
+    const content = "---\nname: Brief\ndescription: Summarize the day\n---\n\nRead my notes.";
+    const { id } = await service.create(actor, { content });
+    const summaries = await service.list(actor);
+    expect(summaries.find((entry) => entry.id === id)).toMatchObject({
+      name: "Brief",
+      description: "Summarize the day",
+    });
+    expect(agentSkill.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: [{ name: "asc" }, { id: "asc" }] }),
+    );
+  });
+
+  async function checkFieldEdits(content: string, name: string, metadata: object, body: string) {
+    const description = "Original description";
+    const check = (text: string, description: string, body: string) => {
+      expect(text).not.toMatch(
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: Checks forbidden YAML output codepoints deliberately.
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u,
+      );
+      expect(parseSkillMd(text)).toEqual({
+        name,
+        description,
+        body,
+        frontmatter: { ...metadata, name, description },
+      });
+    };
+    check(content, description, body);
+    const { service } = setup();
+    const saved = await service.create(actor, { content });
+    check(saved.content, description, body);
+    expect(saved).toMatchObject({ name, description });
+    const skillId = saved.id;
+    const edited = await service.update(actor, {
+      skillId,
+      expectedUpdatedAt: saved.updatedAt,
+      description: "Updated description",
+    });
+    check(edited.content, "Updated description", body);
+    expect(edited).toMatchObject({ name, description: "Updated description" });
+    await service.update(actor, { skillId, body: "# Edited body\n" });
+    const reloaded = await service.get(actor, { skillId });
+    check(reloaded.content, "Updated description", "# Edited body\n");
+  }
+
   it("preserves typed quoted metadata and arrays from import through field edits and reload", async () => {
     const metadata = {
       detail: String.raw`C:\fixtures, "quoted"`,
@@ -247,33 +327,14 @@ describe("skill save preservation", () => {
       "# Original body",
       "",
     ].join("\n");
-    const assertSaved = (content: string, description: string, body: string) => {
-      expect(content).not.toMatch(
-        // biome-ignore lint/suspicious/noControlCharactersInRegex: Checks forbidden YAML output codepoints deliberately.
-        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u,
-      );
-      const parsed = parseSkillMd(content);
-      if ("error" in parsed) throw new Error(parsed.error);
-      expect(parsed.frontmatter).toEqual({ ...metadata, name: "Fidelity recipe", description });
-      expect(parsed.body).toBe(body);
-    };
-    const { service } = setup();
-    const saved = await service.create(actor, { content: raw });
-    assertSaved(saved.content, "Original description", "# Original body\n");
-    const edited = await service.update(actor, {
-      skillId: saved.id,
-      description: "Updated description",
-    });
-    assertSaved(edited.content, "Updated description", "# Original body\n");
-    await service.update(actor, { skillId: saved.id, body: "# Edited body\n" });
-    const reloaded = await service.get(actor, { skillId: saved.id });
-    assertSaved(reloaded.content, "Updated description", "# Edited body\n");
+    await checkFieldEdits(raw, "Fidelity recipe", metadata, "# Original body\n");
   });
 
   it.each([0, 1, 2, 3])(
     "preserves raw imported metadata with %i trailing newlines through field edits",
     async (trailingNewlines) => {
       const indicator = trailingNewlines === 0 ? "|-" : trailingNewlines === 1 ? "|" : "|+";
+      const trailingLines = Array(Math.max(0, trailingNewlines - 1)).fill("");
       const raw = [
         "---",
         "name: Review recipe",
@@ -285,16 +346,16 @@ describe("skill save preservation", () => {
         "",
         "    indented step",
         "  Last line",
-        ...Array.from({ length: Math.max(0, trailingNewlines - 1) }, () => ""),
+        ...trailingLines,
         `indented: ${trailingNewlines === 0 ? "|2-" : trailingNewlines === 1 ? "|2" : "|2+"}`,
         "    first",
         "",
         "      second",
-        ...Array.from({ length: Math.max(0, trailingNewlines - 1) }, () => ""),
+        ...trailingLines,
         `other: ${indicator}`,
         "  Another block",
         "  with two lines",
-        ...Array.from({ length: Math.max(0, trailingNewlines - 1) }, () => ""),
+        ...trailingLines,
         "metadata:",
         "  owner: reviewers",
         "  enabled: true",
@@ -306,42 +367,15 @@ describe("skill save preservation", () => {
         "Keep the body.",
         "",
       ].join("\n");
-      const original = parseSkillMd(raw);
-      if ("error" in original) throw new Error(original.error);
-      expect(original.frontmatter.detail).toBe(
-        `First: preserve this\n\n  indented step\nLast line${"\n".repeat(trailingNewlines)}`,
-      );
-      expect(original.frontmatter.other).toBe(
-        `Another block\nwith two lines${"\n".repeat(trailingNewlines)}`,
-      );
-      expect(original.frontmatter.indented).toBe(
-        `  first\n\n    second${"\n".repeat(trailingNewlines)}`,
-      );
-      expect(original.frontmatter.blank).toBe("\n".repeat(trailingNewlines));
-
-      const { service } = setup();
-      const saved = await service.create(actor, { content: raw });
-      const imported = parseSkillMd(saved.content);
-      if ("error" in imported) throw new Error(imported.error);
-      expect(imported).toEqual(original);
-
-      const edited = await service.update(actor, {
-        skillId: saved.id,
-        description: "Updated description",
-      });
-      const descriptionEdited = parseSkillMd(edited.content);
-      if ("error" in descriptionEdited) throw new Error(descriptionEdited.error);
-      expect(descriptionEdited).toEqual({
-        ...original,
-        description: "Updated description",
-        frontmatter: { ...original.frontmatter, description: "Updated description" },
-      });
-
-      await service.update(actor, { skillId: saved.id, body: "# Edited steps\n" });
-      const reloaded = await service.get(actor, { skillId: saved.id });
-      const bodyEdited = parseSkillMd(reloaded.content);
-      if ("error" in bodyEdited) throw new Error(bodyEdited.error);
-      expect(bodyEdited).toEqual({ ...descriptionEdited, body: "# Edited steps\n" });
+      const suffix = "\n".repeat(trailingNewlines);
+      const metadata = {
+        blank: suffix,
+        detail: `First: preserve this\n\n  indented step\nLast line${suffix}`,
+        other: `Another block\nwith two lines${suffix}`,
+        indented: `  first\n\n    second${suffix}`,
+        metadata: { owner: "reviewers", enabled: true, version: 2 },
+      };
+      await checkFieldEdits(raw, "Review recipe", metadata, "# Original steps\n\nKeep the body.\n");
     },
   );
 
@@ -407,4 +441,152 @@ describe("skill save preservation", () => {
     expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
     expect(agentSkill.deleteMany).not.toHaveBeenCalled();
   });
+});
+
+const member = { ...actor, isDeploymentOwner: false };
+const fields = { name: "Agenda", description: "Plan a meeting", body: "First draft" };
+
+it("keeps storage, summaries and lookups consistent across edits and deletion", async () => {
+  const archive = savedSkill("Agenda archive");
+  const rows = [archive];
+  const { service } = setup(rows);
+  const files = { "docs/guide.md": "Keep these notes." };
+  const saved = await service.create(member, { ...fields, files });
+  const skillId = saved.id;
+  const [untouched, original] = structuredClone(rows);
+  expect(original).toMatchObject({ id: skillId, files, name: fields.name, source: "user" });
+
+  expect(saved).toStrictEqual({
+    id: skillId,
+    name: fields.name,
+    description: fields.description,
+    content: original?.content,
+    source: "user",
+    readOnly: false,
+    createdAt: original?.createdAt.toISOString(),
+    updatedAt: original?.updatedAt.toISOString(),
+  });
+
+  const description = "Bring the notes from the previous meeting. ".repeat(3).trim();
+  const edited = await service.update(member, { skillId, description });
+  const { content, updatedAt } = edited;
+  expect(Date.parse(updatedAt)).toBeGreaterThan(Date.parse(saved.updatedAt));
+  expect(rows).toStrictEqual([
+    untouched,
+    { ...original, description, content, updatedAt: new Date(updatedAt) },
+  ]);
+  expect(parseSkillMd(content)).toMatchObject({ ...fields, description });
+  expect(edited).toStrictEqual({ ...saved, description, content, updatedAt });
+
+  const full = await service.listWithContent(member);
+  const users = full.filter((entry) => entry.source === "user");
+  expect(users).toHaveLength(2);
+  expect(users).toContainEqual(edited);
+  expect(users).toContainEqual(await service.get(member, { skillId: archive.id }));
+  expect(await service.list(member)).toStrictEqual(full.map(({ content: _, ...entry }) => entry));
+  for (const lookup of [{ skillId }, { name: " agenda " }, { skillId, name: archive.name }]) {
+    expect(await service.get(member, lookup)).toStrictEqual(edited);
+  }
+
+  await expect(service.remove(member, skillId, updatedAt)).resolves.toEqual({ ok: true });
+  expect(rows).toStrictEqual([untouched]);
+  expect(await service.listWithContent(member)).toEqual(full.filter((s) => s.id !== skillId));
+  await expect(service.get(member, { skillId })).rejects.toBeInstanceOf(IsolationError);
+});
+
+it("renames and clears a skill and advances its version under clock skew", async () => {
+  const updatedAt = new Date(Date.now() + 60_000);
+  const content = buildSkillMd({ ...fields, frontmatter: { audience: "team" } });
+  const row = { ...savedSkill(fields.name), ...fields, content, updatedAt };
+  const { service: api } = setup([row]);
+  const saved = await api.update(member, { skillId: row.id, name: "  Standup ", body: "" });
+  expect(saved.name).toBe("Standup");
+  expect(saved.createdAt).toBe(new Date(0).toISOString());
+  expect(await api.get(member, { name: "standup" })).toEqual(saved);
+  await expect(api.get(member, { name: fields.name })).rejects.toBeInstanceOf(IsolationError);
+  expect(parseSkillMd(saved.content)).toMatchObject({
+    name: "Standup",
+    body: "",
+    description: fields.description,
+    frontmatter: { audience: "team" },
+  });
+  expect(Date.parse(saved.updatedAt)).toBeGreaterThan(updatedAt.getTime());
+});
+
+it("sends the owner and files on create and reports concurrent name collisions", async () => {
+  const duplicate = Object.assign(new Error("duplicate"), { code: "P2002" });
+  const { agentSkill, service: api } = setup();
+  const { create } = agentSkill;
+  create.mockRejectedValueOnce(duplicate);
+  const files = { "manual.md": "Notes" };
+  await expect(api.create(member, { ...fields, files })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect(create.mock.calls[0]?.[0]?.data).toMatchObject({
+    userId: member.userId,
+    spaceId: member.spaceId,
+    source: "user",
+    files,
+  });
+});
+
+it("replaces the whole document from BOM-prefixed CRLF input, keeping body line endings", () => {
+  const prior = { content: buildSkillMd({ ...fields, frontmatter: { retired: true } }) };
+  const content = "\uFEFF---\r\nname: Sync\r\ndescription: Status\r\n---\r\n\r\nA\r\n\r\nB\r\n";
+  const result = resolveSkillContent({ prior, content, ...fields });
+  const header = { name: "Sync", description: "Status" };
+  expect(result).toMatchObject(header);
+  expect(parseSkillMd(result.content)).toEqual({
+    ...header,
+    frontmatter: header,
+    body: "A\r\n\r\nB\r\n",
+  });
+  expect(result.content).toBe("---\nname: Sync\ndescription: Status\n---\n\nA\r\n\r\nB\r\n");
+});
+
+it("uses structured fields when the supplied document is blank", () => {
+  const result = resolveSkillContent({ ...fields, content: " \t\n" });
+  expect(parseSkillMd(result.content)).toMatchObject(fields);
+});
+
+it("reports invalid documents and field edits as bad requests", () => {
+  const prior = { content: buildSkillMd(fields) };
+  const badRequest = expect.objectContaining({ code: "BAD_REQUEST" });
+  expect(() => resolveSkillContent({ prior, content: "broken" })).toThrow(badRequest);
+  expect(() => resolveSkillContent({ ...fields, prior: { content: "broken" } })).toThrow(
+    badRequest,
+  );
+  for (const edit of [{ name: " " }, { description: "\t" }, { name: "a".repeat(81) }]) {
+    expect(() => resolveSkillContent({ prior, ...edit })).toThrow(badRequest);
+  }
+});
+
+it("rejects duplicate names on creation and rename before writing", async () => {
+  const row = savedSkill(fields.name);
+  const other = { ...savedSkill("Digest"), id: "saved-2" };
+  const { service, agentSkill } = setup([row, other]);
+  for (const name of [" INTERROGATE ", " DIGEST "]) {
+    await expect(service.create(member, { ...fields, name })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(service.update(member, { skillId: row.id, name })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+  }
+  expect(agentSkill.create).not.toHaveBeenCalled();
+  expect(agentSkill.updateManyAndReturn).not.toHaveBeenCalled();
+});
+
+it("maps unique violations on rename and propagates unrelated storage errors", async () => {
+  const row = savedSkill(fields.name);
+  const { service, agentSkill } = setup([row]);
+  const edit = { skillId: row.id, name: "Updated" };
+  const duplicate = Object.assign(new Error("duplicate"), { code: "P2002" });
+  agentSkill.updateManyAndReturn.mockRejectedValueOnce(duplicate);
+  await expect(service.update(member, edit)).rejects.toMatchObject({ code: "CONFLICT" });
+  const unavailable = Object.assign(new Error("offline"), { code: "P1001" });
+  agentSkill.updateManyAndReturn.mockRejectedValueOnce(unavailable);
+  agentSkill.create.mockRejectedValueOnce(unavailable);
+  await expect(service.update(member, edit)).rejects.toBe(unavailable);
+  await expect(service.create(member, { ...fields, name: edit.name })).rejects.toBe(unavailable);
 });

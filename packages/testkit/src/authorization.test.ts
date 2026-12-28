@@ -6,8 +6,10 @@ import {
   ExpoPushProvider,
   listNativeRoutineTriggersBatch,
   loadPushToken,
+  skillReadFromTool,
 } from "@rakazo/adapters";
 import type {
+  AgentSkill,
   Artifact,
   ArtifactWithContent,
   appContract,
@@ -16,6 +18,7 @@ import type {
   Space,
   SpaceNavigation,
 } from "@rakazo/contracts";
+import { parseSkillMd } from "@rakazo/core/agent-skill";
 import {
   claimEmptySpaceDeletionForMember,
   deleteEmptySpaceForMember,
@@ -732,6 +735,46 @@ describeWithDatabase("API authorization and resource isolation", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("protects a shared skill from stale editors and exposes the winning edit to tools", async () => {
+    const cookie = await signup(app, `skill-owner-${stamp}@rakazo.test`, "Skill Owner");
+    const actor = await rpc<Actor>(app, cookie, "me");
+    const body = "    keep indentation\n\nNext step\n";
+    const original = await rpc<AgentSkill>(app, cookie, "agentSkills/create", {
+      content: `---\nname: Daily Review\ndescription: Original\ntags: ["01", false]\n---\n\n${body}`,
+    });
+    await rpc(app, cookie, "agentSkills/create", { name: "Brief", description: "Quick notes" });
+    const version = { skillId: original.id, expectedUpdatedAt: original.updatedAt };
+    const updated = await rpc<AgentSkill>(app, cookie, "agentSkills/update", {
+      ...version,
+      description: "Revised",
+    });
+    expect(updated.updatedAt).not.toBe(original.updatedAt);
+    const stale = await raw(app, cookie, "agentSkills/remove", version);
+    expect(stale.status).toBe(412);
+
+    const catalog = await rpc<Omit<AgentSkill, "content">[]>(app, cookie, "agentSkills/list");
+    expect(catalog.filter((entry) => entry.source === "user")).toMatchObject([
+      { name: "Brief", description: "Quick notes" },
+      { name: "Daily Review", description: "Revised" },
+    ]);
+    const read = await skillReadFromTool(handles.prisma, actor, { name: "daily review" });
+    expect(read).toMatchObject({ description: "Revised", content: updated.content });
+    expect(parseSkillMd(updated.content)).toMatchObject({
+      description: "Revised",
+      body,
+      frontmatter: { tags: ["01", false] },
+    });
+    await rpc(app, cookie, "agentSkills/remove", {
+      skillId: original.id,
+      expectedUpdatedAt: updated.updatedAt,
+    });
+    await expect(
+      skillReadFromTool(handles.prisma, actor, { skillId: original.id }),
+    ).resolves.toMatchObject({
+      error: "Skill not found.",
+    });
   });
 
   it("keeps approval rules private to each user in a shared Space", async () => {

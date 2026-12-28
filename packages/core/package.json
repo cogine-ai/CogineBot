@@ -13,6 +13,10 @@
       "types": "./src/ui-locale.ts",
       "default": "./src/ui-locale.ts"
     },
+    "./agent-skill": {
+      "types": "./src/agent-skill.ts",
+      "default": "./src/agent-skill.ts"
+    },
     "./agent-backup": {
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
