@@ -10481,3 +10481,875 @@ msgstr "将回复推送到 {0}"
 #: src/pages/RoutineEditor.tsx
 msgid "Send replies to linked chat"
 msgstr "将回复推送到已连接的聊天"
+
+#: src/components/BotPackageImport.tsx
+msgid " · Review tool access in the imported bot"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "· by Milo"
+msgstr ""
+
+#. placeholder {0}: preview.inviter
+#: src/components/SpaceMembersSettings.tsx
+msgid "{0} invited you. You’ll have access to shared content in this Space."
+msgstr "{0} 邀请你加入。你将能访问该空间的共享内容。"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "A public HTTPS API URL is required."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Acts as"
+msgstr ""
+
+#. placeholder {0}: p.name
+#. placeholder {1}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0} to {1} and this bot? They’ll see shared content in this Space."
+msgstr ""
+
+#. placeholder {0}: p.name
+#. placeholder {1}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0} to {1}? They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone."
+msgstr ""
+
+#. placeholder {0}: p.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Add {0} to {name}? They’ll see shared content in this Space."
+msgstr "将 {0} 加入 {name}？对方将能看到该空间的共享内容。"
+
+#. placeholder {0}: p.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0}?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Add to Space"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Additional connections exceed the import limit."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Advanced Slack data access"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "After"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "After saving, verify the Request URL and enable these bot events in Slack. Grant the matching bot scopes separately."
+msgstr ""
+
+#. placeholder {0}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Allow everyone in {0} to use this bot?"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Allow legacy search for an eligible Slack app"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Allow user data processing"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Also import this model’s API key"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr "持有链接的任何人均可加入一次。链接七天后失效。"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "App installation"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "app_uninstalled and tokens_revoked update account status. They do not trigger Routines."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Application scopes"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Applies to new playback."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Applies to new runs."
+msgstr ""
+
+#. placeholder {0}: bot.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Archive {0}? Active runs will stop and routines will be disabled."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Ask an administrator to enable access to selected files."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Before"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Bot memory"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Bot token"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Can edit"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Can use"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr "取消待接受的邀请"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Change messages and labels"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Change undone"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Channel ID"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Check verification"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Checking Slack connection…"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Choose accessible files"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Choose the backup again to resume importing the API key."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Configure the Pub/Sub topic, push subscription and service account in Google Cloud first. Saving these fields does not verify delivery."
+msgstr ""
+
+#: src/components/AskCard.tsx
+msgid "Confirmed"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect with access to the files and folders you choose in Google."
+msgstr ""
+
+#. placeholder {0}: providerLabel(selected)
+#: src/pages/Onboarding.tsx
+msgid "Copy a new key from your {0} dashboard and paste it here."
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr "复制邀请链接"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Could not check Slack connection"
+msgstr ""
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Could not export"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr "无法加载成员"
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not load Slack event subscriptions"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Could not read the API key. Choose the backup again."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not save Slack event subscription"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Could not save. Review the current settings and try again."
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not send steering message to T3."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not stop Slack event subscription"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not stop the T3 session."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Could not update settings. Try again."
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Couldn’t update memory."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and change task lists and tasks"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and copy app files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible documents"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible presentations"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible spreadsheets"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and use app files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create drafts and send mail"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Current settings"
+msgstr ""
+
+#: src/pages/PluginsOverlay.tsx
+msgid "Custom connector"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Direct message channel ID"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Direct message to this Slack bot"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Discard and reload"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Drive event"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Drive file changed"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Drive file moved to trash"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Each person returns to their own chat. Shared history stays separate."
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Edit {label}"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Edit team bot"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Enter a label ID or a thread ID."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Enter JSON with appId, installationId and privateKeyPem for the configured installation."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Enter the Slack App ID, signing secret and bot subscriptions."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Events"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Everyone gets a private chat. Only you and the Space owner can edit the team bot."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Everyone in Space"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "File ID"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Find files and read metadata"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "For workspace connections, runs on direct messages or eligible channel mentions from the linked account."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App ID"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App installation"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "GitHub App private key JSON"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Gmail event"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Gmail push notifications"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Gmail thread or labels changed"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Google Cloud project ID"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "I will enable these bot events in Slack"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Import API key"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Installation ID"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invalid invite link"
+msgstr "邀请链接无效"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr "邀请已发送"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr "邀请已取消"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr "邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr "通过邮件邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr "邀请链接"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join"
+msgstr "加入"
+
+#. placeholder {0}: preview.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join {0}?"
+msgstr "加入 {0}？"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join by link"
+msgstr "通过链接加入"
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Label IDs (any match, one per line)"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave {name}? Your runs will stop and the Space owner will take over your team bots."
+msgstr "退出 {name}？你的运行将停止，空间所有者将接管你的团队机器人。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr "退出空间"
+
+#: src/components/TeamAudience.tsx
+msgid "Limit access to the maintainer and Space owner? Other members’ runs will stop."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Linear API key"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Maintainer"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manage all accessible Drive files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manage labels"
+msgstr ""
+
+#: src/pages/PluginsOverlay.tsx
+msgid "MCP"
+msgstr ""
+
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr "成员"
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Message in a Slack channel"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "New Gmail message"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "New members can see bot memory and shared history, including files, when shared chat is active."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "New members can see bot memory."
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "No connected accounts for application events"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Only you and the Space owner will have access until you add people."
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr "打开空间"
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Personal API key"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Private chats"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Push callback audience"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Push service account email"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible documents"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible presentations"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible spreadsheets"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read all accessible Drive files"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Read aloud"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read mail"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read task lists and tasks"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Refresh settings"
+msgstr ""
+
+#. placeholder {0}: p.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Remove {0} from {name}? Their runs will stop and you’ll take over their team bots."
+msgstr "将 {0} 移出 {name}？对方的运行将停止，你将接管其团队机器人。"
+
+#. placeholder {0}: p.name
+#: src/components/TeamAudience.tsx
+msgid "Remove {0} from this bot? Their runs will stop."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Remove from groups to limit access."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Replace event credentials"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Replace signing secret"
+msgstr ""
+
+#: src/lib/run-status-label.ts
+msgid "Replying…"
+msgstr "正在回复…"
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Request URL verified"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Requires Slack platform eligibility and approved data handling."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Restore access for the current audience?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Resume access"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Resume the shared chat?"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Retry Slack connection check"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Review current settings"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Review tool access in the imported bot before using these connections."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Save event subscription"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Save team bot"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Select the original backup to resume this model connection."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Selected people"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Send mail"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Set up Slack events"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Settings history"
+msgstr ""
+
+#. placeholder {0}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Share with everyone in {0}?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Share with the Space owner?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-settings.tsx
+msgid "Shared chat"
+msgstr ""
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Shared chat · Everyone can edit"
+msgstr ""
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Shared chat · Only you and the Space owner can edit"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Signing secret"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack App ID"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Slack bot event"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Slack bot token"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Slack data access"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack event subscriptions"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Slack message trigger is available."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack Request URL"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Slack user token"
+msgstr ""
+
+#. js-lingui-explicit-id
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "modelSettings.spaceDefault"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Space memory"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+#: src/components/TeamAudience.tsx
+msgid "Space owner"
+msgstr "空间所有者"
+
+#: src/components/TeamAudience.tsx
+msgid "Start a shared chat?"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Steer or follow up directly in T3…"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Stop Slack events?"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Stop T3 session"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Stopping…"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Subscribe to Slack events"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Subscription resource name"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Suggestion"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Suggestions"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Switch to private chats?"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr "团队机器人"
+
+#: src/lib/run-error.ts
+msgid "The connection to the model failed after repeated attempts. Try again."
+msgstr "多次尝试后仍无法连接模型，请重试。"
+
+#: src/lib/run-error.ts
+msgid "The model hit its output limit before finishing its reply."
+msgstr "模型在回复完成前已达到输出上限。"
+
+#: src/lib/run-error.ts
+msgid "The model hit its output limit before writing a response."
+msgstr "模型在开始回复前已达到输出上限。"
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "The previous connection is unavailable."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "The shared chat starts empty. Private chats stay private."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "They’ll see the shared history and files. Private chats stay private."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection is disabled in the backup."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection needs a public HTTPS MCP address with a supported path."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection needs manual setup."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection's tool restrictions cannot be carried over."
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr "此邀请不可用。"
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "This Slack bot is mentioned"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "This stops delivery here. Remove the event subscription in Slack separately."
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Thread ID (optional)"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Thread timestamp (optional)"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Topic resource name"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Turn off team access? Members’ runs will stop. Private chats are kept."
+msgstr ""
+
+#. placeholder {0}: window.location.origin
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}/api/v1/messaging/webhook/lark</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Update connection status"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Use a private computer to limit access."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Use Google Pub/Sub"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "User"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "User token"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Verify the Request URL in Slack"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "View settings"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Wait for the computer switch to finish."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Web and desktop need a working voice provider. Device voice applies where enabled."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Who can use"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Without Pub/Sub, enabled Gmail routines use periodic change checks."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Your history, memory, connections and computer stay private."
+msgstr ""
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Your private memory"
+msgstr ""
