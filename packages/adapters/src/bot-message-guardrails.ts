@@ -69,19 +69,34 @@ export async function hasRecentSpaceBillingExhaustion(
   }
 
   const windowStart = new Date(now.getTime() - BILLING_BREAKER_WINDOW_MS);
-  const recentFailures = await runModel.findMany({
-    where: {
-      spaceId,
-      status: "failed",
-      updatedAt: { gte: windowStart },
-    },
-    orderBy: [{ updatedAt: "desc" }],
-    take: 10,
-    select: { error: true, updatedAt: true },
-  });
-
-  const latestBillingFailure = recentFailures.find((row) => isBillingExhaustedError(row.error));
-  if (!latestBillingFailure) return false;
+  // Walk the status/updatedAt/id index newest first. Page size bounds memory, not
+  // the breaker window. A failed timestamp can be shared by many runs.
+  const pageSize = 64;
+  let before: { id: string; updatedAt: Date } | undefined;
+  let latestBillingFailure: { updatedAt: Date } | undefined;
+  while (!latestBillingFailure) {
+    const failures: { id: string; error: string | null; updatedAt: Date }[] =
+      await runModel.findMany({
+        where: {
+          spaceId,
+          status: "failed",
+          error: { not: null },
+          updatedAt: { gte: windowStart, lte: before?.updatedAt },
+          ...(before && {
+            OR: [
+              { updatedAt: { lt: before.updatedAt } },
+              { updatedAt: before.updatedAt, id: { lt: before.id } },
+            ],
+          }),
+        },
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: pageSize,
+        select: { id: true, error: true, updatedAt: true },
+      });
+    latestBillingFailure = failures.find((row) => isBillingExhaustedError(row.error));
+    if (!latestBillingFailure && failures.length < pageSize) return false;
+    before = failures.at(-1);
+  }
 
   // A live run that started after the billing failure and already produced a model tool call
   // proves credits or model configuration recovered without waiting for that run to finish.
