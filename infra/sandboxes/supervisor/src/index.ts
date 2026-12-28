@@ -2236,6 +2236,7 @@ export async function controlDesktop(
   settleMs: number,
 ) {
   const signal = AbortSignal.timeout(computerControlTimeoutMs(actions, settleMs));
+  const steps = containerActionSteps(actions, display, browserProfile);
   let response: Response;
   try {
     response = await fetch(endpoint.url, {
@@ -2248,7 +2249,7 @@ export async function controlDesktop(
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        steps: containerActionSteps(actions, display, browserProfile),
+        steps,
         display,
         observe,
         settleMs,
@@ -2272,7 +2273,7 @@ export async function controlDesktop(
   if (typeof payload.completed !== "number")
     throw new Error("computer control returned no completion count");
   return {
-    completed: payload.completed,
+    completed: steps.length === actions.length ? payload.completed : actions.length,
     ...(payload.observation ? { observation: payload.observation } : {}),
   };
 }

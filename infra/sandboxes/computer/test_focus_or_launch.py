@@ -282,6 +282,19 @@ class ControlArgvTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], control.FOCUS_COMPLETION_SEC)
         self.assertGreater(control.FOCUS_COMPLETION_SEC, control.LAUNCH_SPAWN_POLL_SEC)
 
+    def test_xdotool_type_uses_fast_delay_without_changing_wire_argv(self):
+        argv = ["env", "DISPLAY=:1", "xdotool", "type", "--clearmodifiers", "--", "hello world"]
+        self.assertTrue(control.allowed_control_argv(argv, ":1"))
+        with patch.object(
+            control.subprocess, "run", return_value=subprocess.CompletedProcess(argv, 0)
+        ) as run:
+            control.run_control_argv(argv, ":1")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["env", "DISPLAY=:1", "xdotool", "type", "--delay", "2", "--clearmodifiers", "--", "hello world"],
+        )
+        self.assertEqual(run.call_args.kwargs["timeout"], control.CONTROL_TIMEOUT_SEC)
+
     def test_slow_focus_is_not_reported_before_the_wrapper_exits(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "rakazo-focus-or-launch"

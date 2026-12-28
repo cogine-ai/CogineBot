@@ -159,27 +159,47 @@ const MAX_CONTROL_ACTIONS = 24;
 const MAX_MAPPED_WAIT_MS = 5_000;
 // control.py waits this long for one focus wrapper (FOCUS_COMPLETION_SEC).
 const FOCUS_ACTION_BUDGET_MS = 13_400;
+// xdotool type defaults to 12ms/keystroke on containers without --delay tuning;
+// chunking at 300 code points keeps each control.py step (~3.6s) safely under
+// CONTROL_TIMEOUT_SEC (10s) while keeping wire argv backwards-compatible.
+export const MAX_TYPING_CHUNK_CHARS = 300;
+const TYPING_CHAR_BUDGET_MS = 20;
 // One control request already accepts 24 actions. Focus is the slow step, so the
 // HTTP ceiling covers a full batch of them plus settle. Each focus step stays 13.4s.
 const CONTROL_MAX_TIMEOUT_MS =
   CONTROL_BASE_TIMEOUT_MS + MAX_CONTROL_ACTIONS * FOCUS_ACTION_BUDGET_MS + MAX_MAPPED_WAIT_MS;
 
-/** Bound the HTTP control deadline by focus steps, mapped waits, and settle time. */
+function chunkTypingText(text: string): string[] {
+  if (text.length <= MAX_TYPING_CHUNK_CHARS) return [text];
+  const codePoints = Array.from(text);
+  if (codePoints.length <= MAX_TYPING_CHUNK_CHARS) return [text];
+  const chunks: string[] = [];
+  for (let offset = 0; offset < codePoints.length; offset += MAX_TYPING_CHUNK_CHARS) {
+    chunks.push(codePoints.slice(offset, offset + MAX_TYPING_CHUNK_CHARS).join(""));
+  }
+  return chunks;
+}
+
+/** Bound the HTTP control deadline by focus steps, mapped waits, typing length, and settle time. */
 export function computerControlTimeoutMs(
   actions: Array<z.infer<typeof computerActionSchema>>,
   settleMs = 0,
 ) {
   let waits = 0;
   let focusSteps = 0;
+  let typingMs = 0;
   for (const action of actions) {
     if (action.kind === "wait") waits += Math.min(Math.max(action.ms, 0), MAX_MAPPED_WAIT_MS);
     else if (action.kind === "focus") focusSteps += 1;
+    else if (action.kind === "clipboard")
+      typingMs += Array.from(action.text).length * TYPING_CHAR_BUDGET_MS;
   }
   return Math.min(
     CONTROL_MAX_TIMEOUT_MS,
     CONTROL_BASE_TIMEOUT_MS +
       waits +
       focusSteps * FOCUS_ACTION_BUDGET_MS +
+      typingMs +
       Math.min(Math.max(settleMs, 0), MAX_MAPPED_WAIT_MS),
   );
 }
@@ -512,7 +532,14 @@ export function containerActionSteps(
   display = ":1",
   browserProfile?: string,
 ) {
-  return actions.map((action) => containerActionStep(action, display, browserProfile));
+  return actions.flatMap((action) => {
+    if (action.kind === "clipboard") {
+      return chunkTypingText(action.text).map((text) =>
+        containerActionStep({ kind: "clipboard", text }, display, browserProfile),
+      );
+    }
+    return [containerActionStep(action, display, browserProfile)];
+  });
 }
 
 export function normalizeWorkspaceRelative(value: string) {
