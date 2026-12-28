@@ -56,6 +56,7 @@ import {
   stopExtraScreenCommand,
   teardownReleasedScreen,
   withKeyedLock,
+  withKeyedLockWithTimeout,
 } from "./supervisor-logic.js";
 
 const token = resolveSupervisorToken(process.env);
@@ -740,13 +741,83 @@ describe("sandbox supervisor input containment", () => {
     expect(interactiveScreenCommand(false, "lease-old")).toContain("RAKAZO_CONTROL_RELEASED");
   });
 
+  it("proceeds unlocked via withKeyedLockWithTimeout when an earlier holder is wedged", async () => {
+    const locks = new Map<string, Promise<unknown>>();
+    let releaseFirst!: () => void;
+    const first = withKeyedLock(
+      locks,
+      "computer-1",
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+
+    const timedOut = await withKeyedLockWithTimeout(locks, "computer-1", 20, async (acquired) => {
+      return acquired;
+    });
+    expect(timedOut).toBe(false);
+    // The original holder still owns its lock entry until it settles.
+    expect(locks.has("computer-1")).toBe(true);
+
+    releaseFirst();
+    await first;
+    expect(locks.has("computer-1")).toBe(false);
+
+    const acquiredAfter = await withKeyedLockWithTimeout(
+      locks,
+      "computer-1",
+      50,
+      async (acquired) => acquired,
+    );
+    expect(acquiredAfter).toBe(true);
+    expect(locks.has("computer-1")).toBe(false);
+  });
+
+  it("acquires via withKeyedLockWithTimeout when an earlier holder finishes before the deadline", async () => {
+    const locks = new Map<string, Promise<unknown>>();
+    const order: string[] = [];
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let releaseFirst!: () => void;
+    const first = withKeyedLock(
+      locks,
+      "computer-1",
+      () =>
+        new Promise<void>((resolve) => {
+          order.push("first-start");
+          releaseFirst = () => {
+            order.push("first-end");
+            resolve();
+          };
+          firstEntered();
+        }),
+    );
+
+    await entered;
+    const second = withKeyedLockWithTimeout(locks, "computer-1", 500, async (acquired) => {
+      order.push(`second-${acquired}`);
+      return acquired;
+    });
+    setTimeout(() => releaseFirst(), 15);
+    await expect(second).resolves.toBe(true);
+    await first;
+    expect(order).toEqual(["first-start", "first-end", "second-true"]);
+    expect(locks.has("computer-1")).toBe(false);
+  });
+
   it("assigns distinct screen indexes per Team bot and starts extra displays", () => {
     const assigned = new Map<string, ScreenAssignment>();
     expect(nextScreenIndex(assigned, "writer")).toBe(0);
     expect(nextScreenIndex(assigned, "researcher")).toBe(1);
     expect(nextScreenIndex(assigned, "writer")).toBe(0);
     expect(ensureScreenCommand(0, "writer", "view-token")).toContain("-display :1");
-    expect(ensureScreenCommand(0, "writer", "view-token")).toContain("seq 1 100");
+    expect(ensureScreenCommand(0, "writer", "view-token")).toContain("deadline=$((SECONDS + 10))");
+    expect(ensureScreenCommand(0, "writer", "view-token")).toContain(
+      "timeout -k 1 2 xdpyinfo -display :1",
+    );
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("Xvfb :2");
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("sockets/view-2-");
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("0.0.0.0:6080");

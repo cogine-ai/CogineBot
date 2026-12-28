@@ -927,7 +927,12 @@ export function createRouter(deps: RouterDeps) {
     ...createBoardAndTicketRoutes(bindings),
     skills: {
       list: authed.skills.list.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
+        try {
+          await repos.getBot(context.actor, input.botId);
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
         return taughtSkills.list(context.actor, input.botId);
       }),
       get: authed.skills.get.handler(async ({ context, input }) =>

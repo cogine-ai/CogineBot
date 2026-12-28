@@ -475,6 +475,15 @@ function renderStopScreenTransportsCommand(index: number | undefined, env = DEFA
   ].join("\n");
 }
 
+const DISPLAY_PROBE_TIMEOUT_SECONDS = 2;
+
+function displayReadyCommand(display: string) {
+  // Shell functions (such as unit-test stubs) are invisible to external `timeout`;
+  // call them directly and bound real `xdpyinfo` binaries so a grabbed Xvfb
+  // display cannot hang screen probes indefinitely.
+  return `{ if declare -F xdpyinfo >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then xdpyinfo -display ${display} >/dev/null 2>&1; else timeout -k 1 ${DISPLAY_PROBE_TIMEOUT_SECONDS} xdpyinfo -display ${display} >/dev/null 2>&1; fi; }`;
+}
+
 function renderStopExtraScreenCommand(
   index: number | undefined,
   screenId: string,
@@ -504,8 +513,8 @@ function renderStopDesktopCommand(
             : []),
           `pkill -f ${quoteLayout(`[X]vfb ${layout.display} -screen`)} || true`,
           `pkill -f ${quoteLayout(`[f]luxbox -rc ${fluxHome}/.fluxbox/init`)} || true`,
-          `for i in $(seq 1 20); do if ! xdpyinfo -display ${layout.display} >/dev/null 2>&1; then break; fi; sleep 0.1; done`,
-          `if xdpyinfo -display ${layout.display} >/dev/null 2>&1; then echo 'computer screen failed to stop' >&2; exit 1; fi`,
+          `deadline=$((SECONDS + 3)); while [ "$SECONDS" -lt "$deadline" ]; do if ! ${displayReadyCommand(layout.display)}; then break; fi; sleep 0.1; done`,
+          `if ${displayReadyCommand(layout.display)}; then echo 'computer screen failed to stop' >&2; exit 1; fi`,
           `rm -f /tmp/.X${layout.displayNumber}-lock /tmp/.X11-unix/X${layout.displayNumber}`,
           ...(env.preservePrimaryDisplay ? ["fi"] : []),
         ]),
@@ -538,7 +547,7 @@ function renderEnsureScreenCommand(
   const setupDisplay =
     index === 0 && env.preservePrimaryDisplay
       ? [
-          `for i in $(seq 1 100); do xdpyinfo -display ${layout.display} >/dev/null 2>&1 && break; sleep 0.1; done`,
+          `deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done`,
         ]
       : [
           // A display created before the Terminal entry already answers xdpyinfo, so the
@@ -546,12 +555,12 @@ function renderEnsureScreenCommand(
           // so leave the display and window manager running.
           `mkdir -p ${fluxHome}/.fluxbox`,
           `printf '[begin] (Desktop)\\n[exec] (Browser) {%s}\\n[exec] (Terminal) {%s}\\n[end]\\n' ${browserLauncherPath(layout.displayNumber)} ${shellQuote(TERMINAL_MENU_COMMAND)} >${fluxHome}/.fluxbox/menu`,
-          `if ! xdpyinfo -display ${layout.display} >/dev/null 2>&1; then`,
+          `if ! ${displayReadyCommand(layout.display)}; then`,
           `  mkdir -p /tmp/rakazo ${fluxHome}/.fluxbox /tmp/.X11-unix`,
           `  rm -f /tmp/.X${layout.displayNumber}-lock /tmp/.X11-unix/X${layout.displayNumber}`,
           `  nohup Xvfb ${layout.display} -screen 0 1280x800x24 -ac +extension RANDR +render -noreset -nolisten tcp 8>&- 9>&- </dev/null >${log}-xvfb.log 2>&1 &`,
-          `  for i in $(seq 1 100); do xdpyinfo -display ${layout.display} >/dev/null 2>&1 && break; sleep 0.1; done`,
-          `  xdpyinfo -display ${layout.display} >/dev/null 2>&1 || exit 1`,
+          `  deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done`,
+          `  ${displayReadyCommand(layout.display)} || exit 1`,
           `  if [ -f /etc/rakazo/fluxbox/init ]; then cp /etc/rakazo/fluxbox/init ${fluxHome}/.fluxbox/init; else printf "session.screen0.toolbar.visible: false\\n" >${fluxHome}/.fluxbox/init; fi`,
           `  cp /etc/rakazo/fluxbox/apps ${fluxHome}/.fluxbox/apps 2>/dev/null || true`,
           `  printf '\\nsession.menuFile: %s\\n' ${fluxHome}/.fluxbox/menu >>${fluxHome}/.fluxbox/init`,
@@ -587,7 +596,7 @@ function renderEnsureScreenCommand(
     `printf %s ${shellQuote(browserLauncherCommand(index, screenId, env))} >${browserLauncherPath(layout.displayNumber)}`,
     `chmod 700 ${browserLauncherPath(layout.displayNumber)}`,
     ...setupDisplay,
-    `xdpyinfo -display ${layout.display} >/dev/null 2>&1 || exit 1`,
+    `${displayReadyCommand(layout.display)} || exit 1`,
     `mkdir -p /tmp/rakazo ${shellQuote(path.posix.dirname(profile))}`,
     ...browserRunningFunction(profile, pidFile),
     `printf %s ${shellQuote(profile)} >/tmp/rakazo/browser-profile-${layout.displayNumber}`,

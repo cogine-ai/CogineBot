@@ -226,7 +226,9 @@ describe("computer loopback provision lifecycle", () => {
       },
     });
     expect(response.status).toBe(200);
-    const command = String(container.exec.mock.calls[0]?.[0]?.Cmd?.[2] ?? "");
+    const cmd = container.exec.mock.calls[0]?.[0]?.Cmd ?? [];
+    expect(cmd[0]).toBe("timeout");
+    const command = String(cmd.at(-1) ?? "");
     expect(command).toContain("Browser.close");
     expect(command).toContain(".browser-profiles'/chromium ");
     expect(command).toContain(".browser-profiles'/chromium-bot-");
@@ -235,6 +237,72 @@ describe("computer loopback provision lifecycle", () => {
     expect(container.exec.mock.invocationCallOrder[0]).toBeLessThan(
       container.stop.mock.invocationCallOrder[0] ?? 0,
     );
+  });
+
+  it("forces container stop instead of deadlocking when the screen lock is wedged", async () => {
+    vi.useFakeTimers();
+    try {
+      const { supervisorApp } = await import("./index.js");
+      let execStarted!: () => void;
+      const inScreenSetup = new Promise<void>((resolve) => {
+        execStarted = resolve;
+      });
+      let unblockWedgedExec!: (error: Error) => void;
+      const wedgedExec = new Promise<never>((_resolve, reject) => {
+        unblockWedgedExec = reject;
+      });
+      const container = {
+        inspect: vi.fn(async () => ({
+          Config: {
+            Labels: { "rakazo.managed": "true", "rakazo.botId": "bot", "rakazo.spaceId": "space" },
+          },
+          State: { Running: true, StartedAt: "boot-wedged" },
+          HostConfig: { NetworkMode: computerNetworkNameFor("bot") },
+          NetworkSettings: {
+            Ports: { "6080/tcp": [{ HostIp: "127.0.0.1", HostPort: screenPort }] },
+          },
+        })),
+        exec: vi.fn(async () => {
+          execStarted();
+          return wedgedExec;
+        }),
+        stop: vi.fn(async () => {
+          unblockWedgedExec(new Error("container stopped"));
+        }),
+      };
+      mocks.docker.getContainer.mockReturnValue(container);
+      const headers = {
+        authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+        "x-rakazo-bot-id": "bot",
+        "x-rakazo-space-id": "space",
+      };
+      const wedgedScreen = supervisorApp.request("/computers/wedged-stop/screen-mode", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ interactive: false, revokeControl: false }),
+      });
+      await inScreenSetup;
+
+      const stopRequest = supervisorApp.request("/computers/wedged-stop/stop", {
+        method: "POST",
+        headers,
+      });
+      await vi.advanceTimersByTimeAsync(10_500);
+      const stopResponse = await stopRequest;
+      expect(stopResponse.status).toBe(200);
+      await expect(stopResponse.json()).resolves.toMatchObject({
+        id: "wedged-stop",
+        ok: true,
+        powerState: "stopped",
+      });
+      expect(container.stop).toHaveBeenCalledOnce();
+      // Should skip quiesce exec when the screen lock timed out.
+      expect(container.exec).toHaveBeenCalledOnce();
+      const screenResponse = await wedgedScreen;
+      expect(screenResponse.status).toBe(400);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
