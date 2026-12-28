@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const modelScope = vi.hoisted(() => ({ generation: 0 }));
+vi.mock("../model-picker", () => import("../model-picker-test"));
 vi.mock("../../lib/rpc", () => ({
   currentSpaceSelectionGeneration: () => modelScope.generation,
   rpc: {

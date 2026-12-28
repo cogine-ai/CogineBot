@@ -5112,7 +5112,16 @@ msgstr ""
 msgid "Show list"
 msgstr ""
 
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Release date unknown"
+msgstr "रिलीज़ की तारीख अज्ञात है"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "कम दिखाएँ"
+
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "और दिखाएँ"
@@ -8964,3 +8973,11 @@ msgstr "गोपनीय"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "वेबसाइट एक्सेस प्रबंधित करें"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "डिफ़ॉल्ट मॉडल"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "मॉडल चुनें"

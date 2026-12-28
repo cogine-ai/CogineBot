@@ -1,9 +1,9 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ImageModelOption, SpaceImageModelSettings } from "@rakazo/contracts";
-import { NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { ModelPicker } from "./model-picker";
 
 const row =
   "flex min-h-[54px] flex-wrap items-center justify-between gap-x-3.5 gap-y-1 px-4 py-1.5";
@@ -178,28 +178,31 @@ export function ImageModelDefaultRow({
         ) : null}
         {error ? <p className="text-[12.5px] text-destructive">{error}</p> : null}
       </div>
-      <NativeSelect
+      <ModelPicker
         id={id}
-        aria-label={t`Image generation`}
+        label={t`Image generation`}
         value={currentValue}
         disabled={Boolean(disabled) || saving}
-        onChange={(event) => void handleChange(event.target.value)}
-      >
-        <NativeSelectOption value="">{t`Use current connection`}</NativeSelectOption>
-        {state.unresolved && state.choice ? (
-          <NativeSelectOption value={currentValue} disabled>
-            {`${state.choice.provider} · ${state.choice.modelId}`}
-          </NativeSelectOption>
-        ) : null}
-        {state.options.map((opt) => {
-          const key = choiceKey(opt.credentialId, opt.modelId);
-          return (
-            <NativeSelectOption key={key} value={key}>
-              {optionDisplayLabel(opt, disambiguatedLabels)}
-            </NativeSelectOption>
-          );
-        })}
-      </NativeSelect>
+        models={[
+          { id: "", label: t`Use current connection`, fixed: true },
+          ...(state.unresolved && state.choice
+            ? [
+                {
+                  id: currentValue,
+                  label: `${state.choice.provider} · ${state.choice.modelId}`,
+                  disabled: true,
+                  fixed: true,
+                },
+              ]
+            : []),
+          ...state.options.map((opt) => ({
+            ...opt,
+            id: choiceKey(opt.credentialId, opt.modelId),
+            label: optionDisplayLabel(opt, disambiguatedLabels),
+          })),
+        ]}
+        onChange={(value) => void handleChange(value)}
+      />
     </div>
   );
 }

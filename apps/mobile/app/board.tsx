@@ -1,7 +1,7 @@
 import type { ListTicketsOutput } from "@rakazo/contracts";
 import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
-import { Text, TextInput } from "react-native";
+import { Text, TextInput, View } from "react-native";
 import { MenuPicker } from "../components/menu-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeDisclosure } from "../components/native-disclosure";
@@ -32,17 +32,30 @@ export default function Board() {
   const [filters, setFilters] = useState(false);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const all = { key: "", label: t("All") };
+  const search = query.trim().toLowerCase();
   const matches = tickets.filter(
     (ticket) =>
       (!status || ticket.status === status) &&
       (!priority || ticket.priority === priority) &&
       (!owner || ticket.assigneeBotId === owner) &&
-      [ticket.ref, ticket.title, ticket.description]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
+      [ticket.ref, ticket.title, ticket.description].join(" ").toLowerCase().includes(search),
   );
   const filtered = !!(owner || status || priority);
+  const noMatch = tickets.length > 0 && matches.length === 0;
+
+  function clearFilters() {
+    setOwner("");
+    setStatus("");
+    setPriority("");
+  }
+
+  function showAll() {
+    setQuery("");
+    clearFilters();
+    setFilters(false);
+    setClosed({});
+  }
+
   return (
     <>
       <Stack.Screen
@@ -68,6 +81,9 @@ export default function Board() {
               accessibilityLabel={t("Search tasks")}
               value={query}
               onChangeText={setQuery}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
               clearButtonMode="while-editing"
               style={{
                 minHeight: 44,
@@ -102,15 +118,11 @@ export default function Board() {
                   value={priority}
                   onChange={setPriority}
                 />
-                {filtered ? (
+                {filtered && (!noMatch || search) ? (
                   <SettingsRow
                     accessibilityRole="button"
                     title={t("Clear filters")}
-                    onPress={() => {
-                      setOwner("");
-                      setStatus("");
-                      setPriority("");
-                    }}
+                    onPress={clearFilters}
                   />
                 ) : null}
               </SettingsGroup>
@@ -147,7 +159,17 @@ export default function Board() {
                 </NativeDisclosure>
               ) : null;
             })}
-            {!matches.length ? (
+            {noMatch ? (
+              <View style={{ alignItems: "center", gap: 12, paddingTop: 16 }}>
+                <Text style={{ color: native.secondaryLabel }}>{t("No matching tasks")}</Text>
+                <NativeActionButton
+                  label={t("Show all")}
+                  prominence="plain"
+                  style={{ alignSelf: "center" }}
+                  onPress={showAll}
+                />
+              </View>
+            ) : !tickets.length ? (
               <Text style={{ color: native.secondaryLabel }}>
                 {bots.length ? t("No tasks") : t("Create a bot first")}
               </Text>

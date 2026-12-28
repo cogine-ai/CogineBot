@@ -5112,7 +5112,16 @@ msgstr "Afficher l'ordinateur"
 msgid "Show list"
 msgstr "Afficher la liste"
 
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Release date unknown"
+msgstr "Date de sortie inconnue"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "Afficher moins"
+
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "Afficher plus"
@@ -8964,3 +8973,11 @@ msgstr "Confidentiel"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "Gérer l’accès aux sites web"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "Modèle par défaut"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "Choisir un modèle"

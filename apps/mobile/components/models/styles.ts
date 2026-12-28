@@ -151,13 +151,6 @@ export function createModelsStyles() {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: native.fillPressed,
     },
-    modelRowChoice: {
-      flex: 1,
-      alignSelf: "stretch",
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 12,
-    },
     modelLabel: {
       flex: 1,
       color: native.label,

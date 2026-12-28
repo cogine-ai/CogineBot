@@ -47,6 +47,7 @@ export const ImageModelChoiceSchema = z.strictObject({
 export type ImageModelChoice = z.infer<typeof ImageModelChoiceSchema>;
 
 export const ImageModelOptionSchema = z.strictObject({
+  releaseDate: z.iso.date().optional(),
   provider: z.string(),
   providerName: z.string(),
   modelId: z.string(),

@@ -8,8 +8,9 @@ import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
 const state = vi.hoisted(() => ({
-  params: {} as { serverId?: string; mode?: string },
+  params: {} as { serverId?: string; mode?: string; provider?: string },
   generation: 0,
+  recovering: false,
   selection: "space" as string | null,
   scope: vi.fn(),
   rpc: vi.fn(),
@@ -46,6 +47,11 @@ vi.mock("./integrations-cache", () => ({
   integrationsCacheScope: state.scope,
 }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => !state.recovering,
+  subscribeSpaceSelectionPending: (notify: () => void) => {
+    state.listeners.add(notify);
+    return () => state.listeners.delete(notify);
+  },
   selectedSpaceId: () => state.selection,
   rpc: state.rpc,
   captureApiRequestContext: async () => ({ headers: {} }),
@@ -229,6 +235,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   state.params = {};
   state.generation = 0;
+  state.recovering = false;
   state.selection = "space";
   state.scope.mockResolvedValue({ spaceId: "space" });
   server = { ...row };
@@ -291,6 +298,74 @@ it("opens native server setup from Direct MCP without leaving the app", async ()
   expect(state.link).not.toHaveBeenCalled();
   expect(calls("integrationSetup/save")).toHaveLength(0);
 });
+
+it("selects Executor from a search hint only after checking server permission", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: true, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).toContain("Add Executor");
+  expect(node.textContent).not.toContain("Add MCP server");
+  expect(calls("integrationSetup/get")).toHaveLength(1);
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+  expect(state.router.push).not.toHaveBeenCalled();
+});
+
+it("rejects a stale Executor shortcut when the server no longer allows configuration", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
+});
+
+it("rechecks configuration rights if the session changes during setup", async () => {
+  state.params = { provider: "executor" };
+  let resolve!: (result: { canConfigure: boolean; providers: [] }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await act(async () => root.render(<IntegrationSetup />));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await switchAccount();
+  await act(async () => resolve({ canConfigure: true, providers: [] }));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(calls("integrationSetup/get")).toHaveLength(2);
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
+});
+
+it.each(["confirmed", "restored"])(
+  "keeps Executor setup closed until the Space is %s without restarting recovery",
+  async (outcome) => {
+    state.params = { provider: "executor" };
+    state.rpc.mockResolvedValue({ canConfigure: true, providers: [] });
+    await act(async () => root.render(<IntegrationSetup />));
+    expect(node.textContent).toContain("Add Executor");
+    state.recovering = true;
+    state.selection = null;
+    await switchAccount();
+    expect(node.textContent).not.toContain("Add Executor");
+    expect(calls("integrationSetup/get")).toHaveLength(1);
+    state.recovering = false;
+    if (outcome === "confirmed") {
+      await act(async () => {
+        for (const notify of state.listeners) notify();
+      });
+      expect(node.textContent).toContain("Add Executor");
+    } else {
+      state.selection = "space";
+      state.rpc.mockRejectedValueOnce(new Error("Unavailable"));
+      await switchAccount();
+      expect(node.textContent).toContain("Could not load integrations");
+      expect(node.textContent).not.toContain("Add Executor");
+    }
+    expect(
+      calls("integrationSetup/get").map(([, , options]) => !!options?.skipSpaceAuthRecovery),
+    ).toEqual([false, true]);
+    expect(state.router.push).not.toHaveBeenCalled();
+  },
+);
 
 it("opens Executor setup natively and passes only the form choice to the route", async () => {
   state.rpc.mockResolvedValueOnce({
@@ -878,6 +953,65 @@ const unchecked = {
   code: null,
   checkedAt: null,
 } as const;
+
+it.each(["ok", "error"] as const)(
+  "qualifies a saved %s result with its check time in the list and details",
+  async (status) => {
+    const checkedAt = "2024-09-20T01:02:00Z";
+    const date = new Intl.DateTimeFormat("en-US", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(new Date(checkedAt));
+    server = {
+      ...server,
+      health: { ...unchecked, status, checkedAt, toolCount: 7 },
+      oauthStatus: "reconnect",
+    };
+    for (const params of [{}, { serverId: "one" }]) {
+      await render(params);
+      expect(node.textContent).toContain("Last check");
+      expect(node.textContent).toContain(date);
+      expect(node.textContent).toContain(
+        status === "ok" ? "Reachable · 7 tools" : "Could not connect",
+      );
+      expect(node.textContent).toContain("OAuth expired");
+    }
+    expect(calls("mcp/servers/check")).toHaveLength(0);
+    expect(calls("mcp/oauth/begin")).toHaveLength(0);
+  },
+);
+
+it.each([null, "invalid"])(
+  "keeps an undated result historical without inventing a date (%s)",
+  async (checkedAt) => {
+    server = { ...server, health: { ...unchecked, status: "ok", checkedAt } };
+    await render();
+    expect(node.textContent).toContain("Last check");
+    expect(node.textContent).toContain("Reachable");
+    expect(node.textContent).not.toMatch(/Invalid Date|1970|just now/i);
+  },
+);
+
+it("distinguishes an unchecked configuration and replaces the time after a manual test", async () => {
+  server = { ...server, health: unchecked };
+  await render({ serverId: "one" });
+  expect(node.textContent).toContain("No check recorded");
+  const checkedAt = "2025-05-14T11:52:00Z";
+  const probe = { ...unchecked, status: "error" as const, checkedAt };
+  state.rpc.mockImplementationOnce(async () => {
+    server = { ...server, health: probe };
+    return probe;
+  });
+  await press("Test connection");
+  expect(node.textContent).not.toContain("No check recorded");
+  expect(node.textContent).toContain("Could not connect");
+  expect(node.textContent).toContain(
+    new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeStyle: "short" }).format(
+      new Date(checkedAt),
+    ),
+  );
+  expect(calls("mcp/servers/check")).toHaveLength(1);
+});
 
 it("only contacts an enabled server after a tap and reads back the saved health", async () => {
   server = { ...server, health: unchecked };

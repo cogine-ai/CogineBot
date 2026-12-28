@@ -115,6 +115,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Status: "Статус",
   Priority: "Приоритет",
   "Clear filters": "Сбросить фильтры",
+  "No matching tasks": "Нет подходящих задач",
   "No tasks": "Нет задач",
   "Create a bot first": "Сначала создайте бота",
   "In progress": "В работе",
@@ -167,6 +168,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "Не удалось обновить память.",
   Decline: "Отклонить",
   Discard: "Отменить изменения",
+  "Save changes to tool access?": "Сохранить изменения доступа к инструментам?",
+  "Keep editing": "Продолжить редактирование",
   "Discard changes?": "Отменить изменения?",
   "Discard and reload": "Отменить изменения и загрузить заново",
   "Each person returns to their own chat. Shared history stays separate.":
@@ -712,6 +715,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} не ответил вовремя. Повторите попытку.",
   "{summary} Resets {date}.": "{summary} Сброс: {date}.",
+  Template: "Шаблон",
   "Blank bot": "Пустой бот",
   "Try example": "Попробовать пример",
   "Open bot": "Открыть бота",
@@ -1560,6 +1564,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Share: "Поделиться",
   "Share {name}": "Поделиться {name}",
   Show: "Показать",
+  "Release date unknown": "Дата выпуска неизвестна",
   "Show more": "Показать ещё",
   "Show {label}": "Показать {label}",
   "Sign in": "Войти",
@@ -2088,6 +2093,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Add header": "Добавить заголовок",
   "Header name": "Имя заголовка",
   "Header value": "Значение заголовка",
+  "Last check": "Последняя проверка",
+  "No check recorded": "Нет данных о проверках",
   "OAuth status unavailable": "Статус OAuth недоступен",
   "Connection status unavailable.": "Статус подключения недоступен.",
 

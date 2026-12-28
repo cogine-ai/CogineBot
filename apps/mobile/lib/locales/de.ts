@@ -119,6 +119,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Status: "Status",
   Priority: "Priorität",
   "Clear filters": "Filter löschen",
+  "No matching tasks": "Keine passenden Aufgaben",
   "No tasks": "Keine Aufgaben",
   "Create a bot first": "Erstelle zuerst einen Bot",
   "In progress": "In Bearbeitung",
@@ -171,6 +172,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "Das Gedächtnis konnte nicht aktualisiert werden.",
   Decline: "Ablehnen",
   Discard: "Verwerfen",
+  "Save changes to tool access?": "Änderungen am Tool-Zugriff speichern?",
+  "Keep editing": "Weiter bearbeiten",
   "Discard changes?": "Änderungen verwerfen?",
   "Discard and reload": "Änderungen verwerfen und neu laden",
   "Each person returns to their own chat. Shared history stays separate.":
@@ -728,6 +731,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} hat zu lange zum Antworten gebraucht. Versuche es erneut.",
   "{summary} Resets {date}.": "{summary} Zurücksetzung am {date}.",
+  Template: "Vorlage",
   "Blank bot": "Leerer Bot",
   "Try example": "Beispiel ausprobieren",
   "Open bot": "Bot öffnen",
@@ -1489,6 +1493,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Removing…": "Wird entfernt…",
   "Search public catalog": "Öffentlichen Katalog durchsuchen",
   "Search apps": "Apps suchen",
+  "Release date unknown": "Veröffentlichungsdatum unbekannt",
   "Show more": "Mehr anzeigen",
   "Tool sources": "Toolquellen",
   Tools: "Tools",
@@ -2110,6 +2115,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Add header": "Header hinzufügen",
   "Header name": "Headername",
   "Header value": "Headerwert",
+  "Last check": "Letzte Prüfung",
+  "No check recorded": "Noch keine Prüfung erfasst",
   "OAuth status unavailable": "OAuth-Status nicht verfügbar",
   "Connection status unavailable.": "Verbindungsstatus nicht verfügbar.",
 

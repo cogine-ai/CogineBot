@@ -7,7 +7,7 @@ import { useI18n } from "../lib/i18n";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
 import { native, useThemedStyles } from "../lib/native";
 import { errorText } from "../lib/user-error";
-import { MenuPicker } from "./menu-picker";
+import { ModelPicker } from "./model-picker";
 
 function choiceKey(credentialId: string, modelId: string): string {
   return JSON.stringify([credentialId, modelId]);
@@ -123,9 +123,10 @@ export function ImageModelSettingsRows({
     : "";
 
   const choices = [
-    { key: "", label: t("Use current connection") },
+    { id: "", label: t("Use current connection"), fixed: true },
     ...state.options.map((opt) => ({
-      key: choiceKey(opt.credentialId, opt.modelId),
+      ...opt,
+      id: choiceKey(opt.credentialId, opt.modelId),
       label: optionDisplayLabel(opt, disambiguatedLabels),
     })),
   ];
@@ -185,9 +186,9 @@ export function ImageModelSettingsRows({
   return (
     <View style={styles.section} testID="image-model-settings-rows">
       <View style={styles.card}>
-        <MenuPicker
+        <ModelPicker
           label={t("Image generation")}
-          choices={choices}
+          models={choices}
           value={currentValue}
           displayValue={
             state.unresolved && state.choice

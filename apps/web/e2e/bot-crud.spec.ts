@@ -158,7 +158,7 @@ test("bot creation, editing, and deletion persist", async ({ page }, testInfo) =
     "true",
   );
   await studio.press("Escape");
-  const modelSelect = settings.getByRole("combobox", { name: "Model", exact: true });
+  const modelSelect = settings.getByRole("button", { name: "Model", exact: true });
   const teamComputer = settings.getByRole("button", { name: "Team" });
   await expect(teamComputer).toBeVisible();
   await expect(modelSelect).toBeVisible();
@@ -526,26 +526,19 @@ test("Bot settings offer the selected connection's confirmed subscription models
   await completeOnboarding(page);
   await page.locator("main").getByRole("button", { name: "Chief", exact: true }).click();
   const settings = page.getByTestId("bot-settings");
-  const model = settings.getByRole("combobox", { name: "Model", exact: true });
+  const model = settings.getByRole("button", { name: "Model", exact: true });
   const retry = settings.getByRole("button", { name: "Retry", exact: true });
   await expect(retry).toBeVisible();
-  await expect(model.locator("option")).toHaveCount(1);
+  await expect(model).toContainText("Space default");
   directory = [sol, astra];
   await retry.click();
-  await expect(model.locator("option")).toHaveText([
-    /Space default/,
-    `Subscription · ${sol}`,
-    `Subscription · ${astra}`,
-  ]);
-  // A native popup is outside the browser screenshot. Expand the same select to show its options.
-  const select = settings
-    .locator("select")
-    .filter({ has: page.locator("option", { hasText: astra }) });
-  await select.evaluate((element: HTMLSelectElement) => {
-    element.size = element.options.length;
-    element.style.height = "auto";
-  });
-  await select.scrollIntoViewIfNeeded();
+  await model.click();
+  const popup = page.getByRole("dialog", { name: "Model", exact: true });
+  const labels = popup.locator("[data-model-label]");
+  await expect(labels).toHaveCount(3);
+  await expect(labels).toContainText([/Space default/]);
+  for (const id of [sol, astra])
+    await expect(popup.getByText(`Subscription · ${id}`, { exact: true })).toBeVisible();
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);

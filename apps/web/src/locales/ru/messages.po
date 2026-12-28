@@ -5112,7 +5112,16 @@ msgstr ""
 msgid "Show list"
 msgstr ""
 
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Release date unknown"
+msgstr "Дата выпуска неизвестна"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "Свернуть"
+
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "Показать ещё"
@@ -9020,3 +9029,11 @@ msgstr "Конфиденциально"
 #: src/components/AskCard.tsx
 msgid "Manage website access"
 msgstr "Настроить доступ к сайтам"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Default model"
+msgstr "Модель по умолчанию"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Choose model"
+msgstr "Выбрать модель"

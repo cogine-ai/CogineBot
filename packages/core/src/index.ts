@@ -65,6 +65,7 @@ export * from "./model-connection-form.js";
 export * from "./model-oauth.js";
 export * from "./model-probe.js";
 export * from "./model-providers.js";
+export * from "./model-recency.js";
 export * from "./model-settings-form.js";
 export * from "./openapi-import-review.js";
 export * from "./page-citations.js";

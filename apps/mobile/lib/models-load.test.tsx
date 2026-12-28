@@ -15,7 +15,8 @@ import {
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
   modelConnectionLabel,
 } from "@rakazo/contracts";
-import { AiConsentBlocked, modelOptionKey } from "@rakazo/core";
+import type { ModelPickerItem } from "@rakazo/core";
+import { AiConsentBlocked, modelOptionKey, modelPickerRows } from "@rakazo/core";
 import { setStringAsync } from "expo-clipboard";
 import type { ReactNode } from "react";
 import { act, useEffect, useLayoutEffect } from "react";
@@ -28,6 +29,9 @@ import SpaceSettings from "../app/(settings)/space-settings";
 import RoutineDetail from "../app/routine";
 import RoutineEditor from "../app/routine-edit";
 import type { MenuPickerChoice } from "../components/menu-picker";
+import { MenuPicker } from "../components/menu-picker";
+import type * as ModelPickerModule from "../components/model-picker";
+import { ModelPickerSheet } from "../components/model-picker";
 import { resetI18nForTests } from "./i18n";
 import { presentMessageActionSheet } from "./message-action-sheet";
 import { useSpaceSettings } from "./space-settings";
@@ -133,6 +137,7 @@ vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
 vi.mock("../components/glass-title", () => ({ glassHeaderOptions: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
   SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../components/row-accessories", () => ({ Checkmark: () => null, Chevron: () => null }));
@@ -193,6 +198,22 @@ vi.mock("../components/native-switch", () => ({
     />
   ),
 }));
+vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
+vi.mock("../components/model-picker", async (importOriginal) => {
+  const actual = await importOriginal<typeof ModelPickerModule>();
+  return {
+    ...actual,
+    ModelPicker: ({ models, ...rest }: React.ComponentProps<typeof actual.ModelPicker>) => (
+      <MenuPicker
+        {...rest}
+        choices={modelPickerRows(models, rest.value, "", true).visible.map((item) => ({
+          key: item.id,
+          label: item.label,
+        }))}
+      />
+    ),
+  };
+});
 vi.mock("../components/menu-picker", () => ({
   MenuPicker: ({
     label,
@@ -234,6 +255,25 @@ vi.mock("react-native", () => {
   );
   return {
     View,
+    Modal: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
+    FlatList: ({
+      data,
+      renderItem,
+      ListEmptyComponent,
+      ListFooterComponent,
+    }: {
+      data: ModelPickerItem[];
+      renderItem: (entry: { item: ModelPickerItem }) => ReactNode;
+      ListEmptyComponent: ReactNode;
+      ListFooterComponent: ReactNode;
+    }) => (
+      <div>
+        {data.length
+          ? data.map((item) => <div key={item.id}>{renderItem({ item })}</div>)
+          : ListEmptyComponent}
+        {ListFooterComponent}
+      </div>
+    ),
     Platform: { OS: "ios" },
     ScrollView: View,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -331,6 +371,29 @@ function button(label: string) {
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
 }
+function backupAction(match = "") {
+  const action = [
+    ...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button[aria-pressed]'),
+  ].find((item) => item.textContent?.includes(match));
+  if (!action) throw new Error("Missing backup choice");
+  return action;
+}
+
+function serverPicker() {
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Model"]');
+  if (!picker) throw new Error("Missing server model picker");
+  return picker;
+}
+
+async function chooseServerModel(id: string) {
+  const picker = serverPicker();
+  expect([...picker.options].map((option) => option.value)).toContain(id);
+  await act(async () => {
+    picker.value = id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 function approvalPicker() {
   const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Approval model"]');
   if (!picker) throw new Error("Missing approval model picker");
@@ -906,6 +969,39 @@ it("names unavailable backup models before an Expo Space override omits them", a
   expect(container.textContent).toContain("Approval model source · This Space");
 });
 
+it("sorts account menu choices across providers while retaining undated custom models", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const choices = [
+    { provider: "openai-compatible", modelId: "model-a" },
+    { provider: "openai", modelId: "earlier" },
+    { provider: "anthropic", modelId: "later" },
+  ];
+  state.rpc.mockImplementation(async (procedure: string) => {
+    if (procedure === "me") return { ...(await normal(procedure)), defaultModelUnavailable: null };
+    if (procedure === "models/list")
+      return [
+        ...catalog,
+        { provider: "openai", id: "earlier", label: "Earlier", releaseDate: "2025-01-01" },
+        { provider: "anthropic", id: "later", label: "Later", releaseDate: "2026-01-01" },
+      ];
+    if (procedure === "models/defaults")
+      return {
+        account: { value: null, revision: 0 },
+        space: { value: false, revision: 0 },
+        effective: { choice: null, source: "system", unavailable: null },
+        choices,
+        followingSpaces: [],
+      };
+    return normal(procedure);
+  });
+  await act(async () => root.render(<Models />));
+  const menu = container.querySelector<HTMLSelectElement>('select[aria-label="My default model"]')!;
+  expect([...menu.options].map((option) => option.value)).toEqual([
+    "",
+    ...choices.reverse().map(defaultModelChoiceKey),
+  ]);
+});
+
 it("discards an old account model confirmation and saves only through the current Space", async () => {
   const choice = { provider: "openai-compatible", modelId: "model-a" };
   const snapshot: ModelDefaults = {
@@ -1123,7 +1219,7 @@ it("ignores a late directory result after choosing another saved connection", as
   expect(picker.value).toBe(other.id);
   expect(baseUrl().value).toBe(other.baseUrl);
   expect(container.textContent).not.toContain("obsolete-model");
-  expect(button("other-model").getAttribute("aria-pressed")).toBe("true");
+  expect(serverPicker().value).toBe("other-model");
 });
 
 it("reopens saved connection fields after a failed save and reads back only committed backup choices", async () => {
@@ -1149,11 +1245,7 @@ it("reopens saved connection fields after a failed save and reads back only comm
   }
   async function addBackup() {
     await act(async () => button("Add connected model").click());
-    const choice = vi
-      .mocked(presentMessageActionSheet)
-      .mock.lastCall?.[0].actions.find((action) => action.text.endsWith(" · model-b"));
-    if (!choice) throw new Error("Missing model-b choice");
-    await act(async () => choice.onPress());
+    await act(async () => backupAction(" · model-b").click());
   }
   await act(async () => root.render(<Models />));
   await edit(baseUrl(), "https://draft.example.test/v1");
@@ -1331,13 +1423,10 @@ it("updates an open backup picker only from its own connection save receipt", as
   await act(async () => root.render(<Models />));
   await act(async () => button("Save").click());
   await act(async () => button("Add connected model").click());
-  const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-  if (!menu) throw new Error("Missing backup model picker");
-  const choice = menu.actions.find((action) => action.text.endsWith(" · model-b"));
-  if (!choice) throw new Error("Missing model-b option");
+  const choice = backupAction(" · model-b");
   revision = 9;
   await act(async () => saving.resolve({ ...credential, connectionRevision: revision }));
-  await act(async () => choice.onPress());
+  await act(async () => choice.click());
   await act(async () => button("Save backups").click());
   expect(state.rpc.mock.calls.find(([name]) => name === "models/setBackups")?.[1]).toEqual([
     {
@@ -1354,12 +1443,11 @@ it.each(["space", "session", "api"] as const)(
   async (owner) => {
     await act(async () => root.render(<Models />));
     await act(async () => button("Add connected model").click());
-    const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-    if (!menu) throw new Error("Missing backup model picker");
+    const choice = backupAction();
     if (owner === "space") state.spaceGeneration += 2;
     else if (owner === "session") state.sessionGeneration += 2;
     else state.apiBase = "https://replacement.example.test";
-    await act(async () => menu.actions[0]!.onPress());
+    await act(async () => choice.click());
     expect(button("Save backups").disabled).toBe(true);
     expect(container.textContent).not.toContain("1. Server");
   },
@@ -1968,9 +2056,8 @@ it("retains a staged unavailable backup and its captured revision after a connec
   });
   await act(async () => root.render(<Models />));
   await act(async () => button("Add connected model").click());
-  const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-  if (!menu) throw new Error("Missing backup model picker");
-  await act(async () => menu.actions[0]!.onPress());
+  const choice = backupAction();
+  await act(async () => choice.click());
   const enabledModel = container.querySelector<HTMLInputElement>('input[aria-label="model-b"]');
   if (!enabledModel) throw new Error("Missing enabled model switch");
   await act(async () => enabledModel.click());
@@ -2160,7 +2247,7 @@ it("keeps a newer revision captured by an explicit backup retry", async () => {
   });
   await act(async () => root.render(<Models />));
   await act(async () => button("Save").click());
-  await act(async () => button("model-b").click());
+  await chooseServerModel("model-b");
   await act(async () => button("Use this model").click());
   retry = true;
   await act(async () => button("Retry").click());
@@ -2832,6 +2919,22 @@ it("keeps an explicit native saved-header clear when editing only a cosmetic end
   ).toEqual({});
 });
 
+it("returns from manual entry to a saved server model without probing or saving", async () => {
+  await act(async () => root.render(<Models />));
+  await chooseServerModel("");
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Model id"]')!;
+  await edit(input, "custom");
+  expect(serverPicker().value).toBe("");
+  await chooseServerModel("model-b");
+  expect(serverPicker().value).toBe("model-b");
+  expect(container.querySelector('input[aria-label="Model id"]')).toBeNull();
+  expect(
+    state.rpc.mock.calls.some(
+      ([name]) => name === "models/connect" || name === "models/probeOpenAiCompatible",
+    ),
+  ).toBe(false);
+});
+
 it("shows all native compatible rows for an empty search and preserves hidden enabled choices", async () => {
   const ids = ["model-a", "model-b", ...Array.from({ length: 9 }, (_, index) => `extra-${index}`)];
   const normal = state.rpc.getMockImplementation()!;
@@ -3012,14 +3115,14 @@ it.each(["save", "reset"] as const)(
       return normal(procedure, input);
     });
     await act(async () => root.render(<Models />));
-    await act(async () => button("model-b").click());
+    await chooseServerModel("model-b");
     await act(async () => modelSettingsButton("Advanced").click());
     expect(modelSettingsOutput().value).toBe("512");
     if (action === "save") await edit(modelSettingsOutput(), "2048");
     await act(async () =>
       modelSettingsButton(action === "save" ? "Save" : "Reset to defaults").click(),
     );
-    expect(button("model-b").getAttribute("aria-pressed")).toBe("true");
+    expect(serverPicker().value).toBe("model-b");
     expect(modelSettingsOutput().value).toBe(action === "save" ? "2048" : "");
     expect(modelSettingsPanel().textContent).toContain("Saved.");
     expect(saved["model-a"]).toEqual({ maxTokens: 1024 });
@@ -3122,6 +3225,32 @@ function useCatalogConnection() {
   });
   return state.rpc.getMockImplementation()!;
 }
+
+it("keeps a staged older model visible while folding and searching the native catalog", async () => {
+  const normal = useCatalogConnection();
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    const result = await normal(procedure, input);
+    if (procedure !== "models/list") return result;
+    return [
+      { ...result[0], releaseDate: "2020-01-01" },
+      { ...result[1], releaseDate: new Date().toISOString().slice(0, 10) },
+      { ...result[1], id: "undated", label: "undated" },
+    ];
+  });
+  await act(async () => root.render(<Models />));
+  expect(button("model-a").getAttribute("aria-pressed")).toBe("true");
+  expect(container.textContent).not.toContain("undated");
+  await act(async () => button("Show more").click());
+  expect(container.textContent).toContain("Release date unknown");
+  await act(async () => button("Show less").click());
+  const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+  await edit(search, "undated");
+  expect(button("model-a").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => button("undated").click());
+  await edit(search, "");
+  expect(button("undated").getAttribute("aria-pressed")).toBe("true");
+  expect(state.rpc.mock.calls.some(([method]) => method === "models/connect")).toBe(false);
+});
 
 it("exposes only per-model advanced settings for a connected catalog model", async () => {
   useCatalogConnection();
@@ -3937,4 +4066,33 @@ it("configures Space image generation model and per-model compatible image proto
       requestContext: expect.any(Object),
     }),
   );
+});
+
+it("searches folded entries in the mobile sheet and returns the exact connection key", async () => {
+  const choose = vi.fn();
+  const close = vi.fn();
+  const models = Array.from({ length: 14 }, (_, i) => ({
+    id: `key-${i}`,
+    modelId: `model-${i}`,
+    label: `Model ${i}`,
+  }));
+  await act(async () =>
+    root.render(
+      <ModelPickerSheet
+        label="Model"
+        value="key-13"
+        models={models}
+        onChange={choose}
+        onClose={close}
+      />,
+    ),
+  );
+  expect(backupAction("Model 13").getAttribute("aria-pressed")).toBe("true");
+  expect(container.textContent).not.toContain("Model 11");
+  const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+  await edit(search, "model-11");
+  expect(container.textContent).toContain("Release date unknown");
+  await act(async () => backupAction("Model 11").click());
+  expect(choose).toHaveBeenCalledWith("key-11");
+  expect(close).toHaveBeenCalledOnce();
 });

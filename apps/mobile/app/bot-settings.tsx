@@ -18,6 +18,7 @@ import {
   normalizeCreateBotProfile,
 } from "@rakazo/contracts";
 import {
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   effectiveDefaultModelCredential,
@@ -47,6 +48,7 @@ import { ComputerModePicker } from "../components/computer-mode-picker";
 import { glassHeaderOptions } from "../components/glass-title";
 import type { MenuPickerChoice } from "../components/menu-picker";
 import { MenuPicker, MenuPickerMenu } from "../components/menu-picker";
+import { ModelPicker } from "../components/model-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
@@ -295,20 +297,6 @@ function BotSettings({
   const spaceDefaultLabel = me?.defaultModel
     ? `${t("Space default")} (${catalogLabel(catalog, me.defaultProvider, me.defaultModel) ?? me.defaultModel})`
     : t("Space default");
-
-  const modelChoices: MenuPickerChoice[] = useMemo(() => {
-    const choices: MenuPickerChoice[] = [{ key: "", label: spaceDefaultLabel }];
-    if (selectedModelKey && !connectedOptions.some((option) => option.key === selectedModelKey)) {
-      choices.push({
-        key: selectedModelKey,
-        label: selectedModel?.modelId ?? selectedModelKey,
-      });
-    }
-    for (const option of connectedOptions) {
-      choices.push({ key: option.key, label: option.label });
-    }
-    return choices;
-  }, [connectedOptions, selectedModel?.modelId, selectedModelKey, spaceDefaultLabel]);
 
   const thinkingChoices: MenuPickerChoice[] = useMemo(
     () => [
@@ -1068,9 +1056,17 @@ function BotSettings({
         {advancedOpen ? (
           <View>
             <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
-              <MenuPicker
-                fullWidth
-                choices={modelChoices}
+              <ModelPicker
+                models={[
+                  { id: "", label: spaceDefaultLabel, fixed: true },
+                  ...catalogPickerItems(connectedOptions, catalog),
+                ]}
+                displayValue={
+                  selectedModelKey &&
+                  !connectedOptions.some((option) => option.key === selectedModelKey)
+                    ? (selectedModel?.modelId ?? selectedModelKey)
+                    : undefined
+                }
                 label={t("Model")}
                 onChange={selectModel}
                 value={selectedModelKey}

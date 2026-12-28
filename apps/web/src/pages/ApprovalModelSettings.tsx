@@ -4,8 +4,9 @@ import type {
   ApprovalEditorOption,
 } from "@rakazo/chat-ui/approval-model-settings";
 import { useApprovalModelSettings } from "@rakazo/chat-ui/approval-model-settings";
-import type { ApprovalModelDefaults, ModelCredential } from "@rakazo/contracts";
+import type { ApprovalModelDefaults, ModelCatalogEntry, ModelCredential } from "@rakazo/contracts";
 import { backupChoiceKey } from "@rakazo/contracts";
+import { catalogPickerItems } from "@rakazo/core";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,6 +27,7 @@ import { newClientId } from "../lib/client-id";
 import { thinkingLevelLabel } from "../lib/model-catalog";
 import { useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { ModelPicker } from "./model-picker";
 import {
   modelSettingsCard,
   modelSettingsGroupLabel,
@@ -38,12 +40,14 @@ const modelLabel = ({ modelLabel, connectionLabel }: ApprovalEditorOption) =>
   connectionLabel ? `${modelLabel} · ${connectionLabel}` : modelLabel;
 
 export function ApprovalModelSettings({
+  catalog,
   connections,
   onSaved,
   onOpen,
   open,
   spaceName,
 }: {
+  catalog: ModelCatalogEntry[];
   connections: ModelCredential[];
   onSaved(): void;
   onOpen(): void;
@@ -53,6 +57,15 @@ export function ApprovalModelSettings({
   const { i18n, t } = useLingui();
   const rpc = useSpaceRpc();
   const isCurrent = useSpaceRpcCurrent();
+  const pickerModels = (options: ApprovalEditorOption[]) =>
+    catalogPickerItems(
+      options.map((option) => ({
+        ...option,
+        key: backupChoiceKey(option),
+        label: modelLabel(option),
+      })),
+      catalog,
+    );
   const id = useId();
   const backupPickerId = useId();
   const transport = useMemo(
@@ -203,36 +216,42 @@ export function ApprovalModelSettings({
           <label className="text-[15px]" htmlFor={id}>
             <Trans>Model</Trans>
           </label>
-          <NativeSelect
+          <ModelPicker
             id={id}
-            aria-label={t`Approval model`}
+            label={t`Approval model`}
             value={selection}
             disabled={!view.editable}
-            className="min-w-0 max-w-[300px] [&>select]:h-9 [&>select]:rounded-[11px]"
-            title={view.option ? modelLabel(view.option) : undefined}
-            onChange={(event) => {
-              const value = event.target.value;
+            models={[
+              {
+                id: "",
+                label:
+                  view.phase === "loading" && !view.settings ? t`Loading models…` : defaultLabel,
+                fixed: true,
+              },
+              ...(unavailable || view.unpickedPrimary
+                ? [
+                    {
+                      id: UNAVAILABLE_CHOICE,
+                      label:
+                        (view.unpickedPrimary?.modelId ??
+                          view.option?.modelLabel ??
+                          view.selection?.modelId ??
+                          "") +
+                        (view.optionReadFailed || view.phase === "loading"
+                          ? ""
+                          : ` · ${t`Unavailable`}`),
+                      fixed: true,
+                      disabled: true,
+                    },
+                  ]
+                : []),
+              ...pickerModels(view.primaryOptions),
+            ]}
+            onChange={(value) => {
               const option = view.primaryOptions.find((item) => backupChoiceKey(item) === value);
               if (!value || option) view.pick(option ?? null);
             }}
-          >
-            <NativeSelectOption value="">
-              {view.phase === "loading" && !view.settings ? t`Loading models…` : defaultLabel}
-            </NativeSelectOption>
-            {unavailable || view.unpickedPrimary ? (
-              <NativeSelectOption value={UNAVAILABLE_CHOICE} disabled>
-                {view.unpickedPrimary?.modelId ??
-                  view.option?.modelLabel ??
-                  view.selection?.modelId}
-                {view.optionReadFailed || view.phase === "loading" ? "" : ` · ${t`Unavailable`}`}
-              </NativeSelectOption>
-            ) : null}
-            {view.primaryOptions.map((option) => (
-              <NativeSelectOption key={backupChoiceKey(option)} value={backupChoiceKey(option)}>
-                {modelLabel(option)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          />
         </div>
         {view.selection &&
         view.option &&
@@ -354,28 +373,19 @@ export function ApprovalModelSettings({
           ) : null}
           <div className="relative flex min-h-[54px] items-center px-4">
             <Plus className="pointer-events-none absolute start-4 size-4" aria-hidden="true" />
-            <NativeSelect
+            <ModelPicker
               id={backupPickerId}
-              aria-label={t`Approval model backups`}
+              label={t`Approval model backups`}
               value=""
-              className="w-full [&>select]:h-10 [&>select]:border-0 [&>select]:bg-transparent [&>select]:ps-7 [&>select]:text-[15px] [&>select]:font-medium"
+              placeholder={t`Add connected model`}
+              className="h-10 w-full justify-between border-0 ps-7"
               disabled={!view.editable || view.backupOptions.length === 0}
-              onChange={(event) => {
-                const option = view.backupOptions.find(
-                  (item) => backupChoiceKey(item) === event.target.value,
-                );
+              models={pickerModels(view.backupOptions)}
+              onChange={(value) => {
+                const option = view.backupOptions.find((item) => backupChoiceKey(item) === value);
                 if (option) view.addBackup(option);
               }}
-            >
-              <NativeSelectOption value="" disabled>
-                <Trans>Add connected model</Trans>
-              </NativeSelectOption>
-              {view.backupOptions.map((option) => (
-                <NativeSelectOption key={backupChoiceKey(option)} value={backupChoiceKey(option)}>
-                  {modelLabel(option)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            />
           </div>
         </div>
       </section>

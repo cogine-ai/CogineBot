@@ -1,14 +1,14 @@
 import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
 import { McpServerToolCatalogSchema } from "@rakazo/contracts";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
 import { McpServerForm } from "../../components/mcp-server-form";
 import type { ToolSelection } from "../../components/mcp-tool-access";
 import { McpToolAccess } from "../../components/mcp-tool-access";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { selectedSpaceId } from "../../lib/api";
-import { t, useI18n } from "../../lib/i18n";
+import { dateLocaleForUi, t, useI18n } from "../../lib/i18n";
 import { integrationsCacheScope } from "../../lib/integrations-cache";
 import type { MobileMcpServer } from "../../lib/mcp-bot-scope";
 import { readMcpServer, sameBotVisibility } from "../../lib/mcp-bot-scope";
@@ -71,13 +71,22 @@ function transportLabel(server: McpServer) {
   return server.transport === "streamable_http" ? "HTTP" : server.transport.toUpperCase();
 }
 
-function statusText(server: McpServer) {
+function statusText(server: McpServer, checkTime: Intl.DateTimeFormat) {
   if (!server.enabled) return t("Disabled");
-  const parts = [connectionText(server.health), authorizationText(server)].filter(Boolean);
+  const health = server.health;
+  const parts = [connectionText(health), authorizationText(server)].filter(Boolean);
+  if (health?.status === "ok" || health?.status === "error") {
+    const time = health.checkedAt ? Date.parse(health.checkedAt) : Number.NaN;
+    const label = Number.isFinite(time)
+      ? [t("Last check"), checkTime.format(time)].join(" · ")
+      : t("Last check");
+    return [label, parts.join(" · ")].join("\n");
+  }
   return parts.length ? parts.join(" · ") : undefined;
 }
 
 function connectionText(health: McpServer["health"]) {
+  if (health?.status === "unknown") return t("No check recorded");
   if (health?.status === "error") return t("Could not connect");
   if (health?.status === "installing") return t("Installing…");
   if (health?.status !== "ok") return;
@@ -105,7 +114,12 @@ function McpPage({
   const adding = form !== undefined;
   const client = useSpaceSettings(spaceId);
   const { rpc, isCurrent } = client;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const checkTime = useMemo(
+    () =>
+      new Intl.DateTimeFormat(dateLocaleForUi(locale), { dateStyle: "short", timeStyle: "short" }),
+    [locale],
+  );
   const router = useRouter();
   const [rows, setRows] = useState<MobileMcpServer[]>();
   const [busy, setBusy] = useState(false);
@@ -318,7 +332,7 @@ function McpPage({
                 <SettingsRow
                   key={row.id}
                   title={row.name}
-                  detail={statusText(row)}
+                  detail={statusText(row, checkTime)}
                   value={transportLabel(row)}
                   accessibilityRole="button"
                   chevron="right"
@@ -360,7 +374,7 @@ function McpPage({
                   server.endpoint ? new URL(server.endpoint).host : (server.command ?? server.name)
                 }
                 value={transportLabel(server)}
-                detail={statusText(server)}
+                detail={statusText(server, checkTime)}
               />
               {available && server.enabled && server.oauthStatus !== "unknown"
                 ? button(
