@@ -465,6 +465,7 @@ export function SettingsOverlay({
                         ownerKey={ownerKey}
                         spaceId={space?.id ?? null}
                         activeBotId={space?.id === currentSpaceId ? currentBotId : undefined}
+                        isDeploymentOwner={isDeploymentOwner}
                         onConnectionsChanged={onConnectionsChanged}
                       />
                     ) : null}

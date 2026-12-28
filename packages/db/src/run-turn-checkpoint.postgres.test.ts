@@ -1620,6 +1620,75 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
     expect(await loadRunTurnCheckpoint(prisma, f.run)).toBe("keep");
   });
 
+  it("round-trips repeated large checkpoints via parameterized SQL without using Prisma upsert", async () => {
+    const f = await seed();
+    let rawCalls = 0;
+    let upsertCalls = 0;
+    const tracked = prisma.$extends({
+      query: {
+        $executeRaw({ args, query }) {
+          rawCalls += 1;
+          return query(args);
+        },
+        externalEffect: {
+          upsert({ args, query }) {
+            upsertCalls += 1;
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+
+    const payload = `中文引号"\\${"x".repeat(256 * 1024)}`;
+    let expected = "";
+    for (let step = 0; step < 12; step += 1) {
+      expected = JSON.stringify({ step, payload });
+      await saveRunTurnCheckpoint(tracked, f.run, "worker", 7, expected);
+    }
+    expect(rawCalls).toBe(12);
+    expect(upsertCalls).toBe(0);
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBe(expected);
+    expect(
+      await prisma.externalEffect.count({
+        where: { runId: f.run.id, kind: "runtime_checkpoint" },
+      }),
+    ).toBe(1);
+
+    // Overwriting an existing string blob with blob === undefined stores SQL NULL cleanly.
+    await saveRunTurnCheckpoint(tracked, f.run, "worker", 7, undefined, "secret-overwrite");
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBeUndefined();
+    const nulledRow = await prisma.externalEffect.findUniqueOrThrow({
+      where: { idempotencyKey: JSON.stringify(["runtime_checkpoint", f.run.id]) },
+    });
+    expect(nulledRow.result).toBeNull();
+    expect(nulledRow.request).toEqual({
+      pendingSecretEffectId: "secret-overwrite",
+      capture: "none",
+    });
+
+    // Initial insert with blob === undefined also stores SQL NULL cleanly.
+    const secretOnly = await seed();
+    await saveRunTurnCheckpoint(tracked, secretOnly.run, "worker", 7, undefined, "secret-initial");
+    expect(await loadRunTurnCheckpoint(prisma, secretOnly.run)).toBeUndefined();
+
+    // Scope mismatch on the same idempotencyKey must fail closed instead of overwriting.
+    const wrongScope = await seed();
+    await prisma.externalEffect.create({
+      data: {
+        idempotencyKey: JSON.stringify(["runtime_checkpoint", wrongScope.run.id]),
+        runId: wrongScope.run.id,
+        spaceId: otherSpaceId,
+        kind: "runtime_checkpoint",
+        status: "runtime_checkpoint",
+        request: {},
+        result: "corrupt",
+      },
+    });
+    await expect(
+      saveRunTurnCheckpoint(prisma, wrongScope.run, "worker", 7, "new-turn"),
+    ).rejects.toThrow("Unsupported turn checkpoint");
+  });
+
   it("clears a save that acquired the Run lock before cancellation", async () => {
     const f = await seed();
     let entered!: () => void;
@@ -1633,12 +1702,9 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
     // This query extension pauses the real transaction after its real Run write lock.
     const blocked = prisma.$extends({
       query: {
-        externalEffect: {
-          async upsert({ args, query }) {
-            entered();
-            await gate;
-            return query(args);
-          },
+        $executeRaw({ args, query }) {
+          entered();
+          return gate.then(() => query(args));
         },
       },
     }) as unknown as PrismaClient;

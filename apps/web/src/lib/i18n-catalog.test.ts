@@ -436,3 +436,33 @@ it("keeps hardcoded CJK UI literals out of web, mobile, and shared contract UI s
     expect(zhCatalog.includes(`msgid "${source}"\nmsgstr "${translation}"`), source).toBe(true);
   }
 });
+
+it("keeps source messages in production Lingui descriptors and translates space member chrome", () => {
+  const viteConfig = readFileSync(
+    fileURLToPath(new URL("../../vite.config.ts", import.meta.url)),
+    "utf8",
+  );
+  expect(viteConfig).toContain(
+    '"@lingui/babel-plugin-lingui-macro", { descriptorFields: "message" }',
+  );
+
+  const zhCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+    "utf8",
+  );
+  const enCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/en/messages.po", import.meta.url)),
+    "utf8",
+  );
+  for (const [source, zh] of Object.entries({
+    Members: "成员",
+    Invite: "邀请",
+    "Space owner": "空间拥有者",
+    "Copy invite link": "复制邀请链接",
+    "Team bots": "团队 Bot",
+    "Leave Space": "离开空间",
+  })) {
+    expect(enCatalog.includes(`msgid "${source}"\nmsgstr "${source}"`), `en:${source}`).toBe(true);
+    expect(zhCatalog.includes(`msgid "${source}"\nmsgstr "${zh}"`), `zh-CN:${source}`).toBe(true);
+  }
+});

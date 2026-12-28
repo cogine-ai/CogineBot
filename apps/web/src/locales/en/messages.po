@@ -9439,6 +9439,66 @@ msgstr "Send replies to {0}"
 msgid "Send replies to linked chat"
 msgstr "Send replies to linked chat"
 
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr "Members"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr "Invite"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Space owner"
+msgstr "Space owner"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr "Copy invite link"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr "Invite by email"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr "Team bots"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr "Leave Space"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr "Cancel open invites"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr "Could not load members"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr "Invitation sent"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr "Invitations canceled"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr "Invite link"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr "Anyone with the link can join once. It expires in seven days."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr "This invitation is unavailable."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr "Open Space"
+
 #: src/components/BotPackageImport.tsx
 msgid " · Review tool access in the imported bot"
 msgstr " · Review tool access in the imported bot"
@@ -9658,10 +9718,6 @@ msgstr "Always ask"
 msgid "Anthropic Messages"
 msgstr "Anthropic Messages"
 
-#: src/components/SpaceMembersSettings.tsx
-msgid "Anyone with the link can join once. It expires in seven days."
-msgstr "Anyone with the link can join once. It expires in seven days."
-
 #: src/pages/PluginsOverlay.tsx
 msgid "App bundles · Channel, MCP & Skills"
 msgstr "App bundles · Channel, MCP & Skills"
@@ -9788,10 +9844,6 @@ msgstr "Can see images"
 #: src/components/TeamAudience.tsx
 msgid "Can use"
 msgstr "Can use"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Cancel open invites"
-msgstr "Cancel open invites"
 
 #: src/pages/ModelDefaultSettings.tsx
 msgid "Change"
@@ -9945,10 +9997,6 @@ msgstr "Conversation"
 msgid "Copy a new key from your {0} dashboard and paste it here."
 msgstr "Copy a new key from your {0} dashboard and paste it here."
 
-#: src/components/SpaceMembersSettings.tsx
-msgid "Copy invite link"
-msgstr "Copy invite link"
-
 #: src/components/integrations/AppBundleDetail.tsx
 #: src/pages/McpServersOverlay.tsx
 msgid "Could not check MCP server"
@@ -9985,10 +10033,6 @@ msgstr "Could not load Bots in this space."
 #: src/pages/bots/Detail.tsx
 msgid "Could not load details"
 msgstr "Could not load details"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Could not load members"
-msgstr "Could not load members"
 
 #: src/pages/shell/on-hand.tsx
 msgid "Could not load On hand"
@@ -10367,26 +10411,6 @@ msgid "Invalid invite link"
 msgstr "Invalid invite link"
 
 #: src/components/SpaceMembersSettings.tsx
-msgid "Invitation sent"
-msgstr "Invitation sent"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Invitations canceled"
-msgstr "Invitations canceled"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Invite"
-msgstr "Invite"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Invite by email"
-msgstr "Invite by email"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Invite link"
-msgstr "Invite link"
-
-#: src/components/SpaceMembersSettings.tsx
 msgid "Join"
 msgstr "Join"
 
@@ -10426,10 +10450,6 @@ msgstr "Leave blank to keep saved Encrypt Key"
 #: src/pages/LarkMessagingSettings.tsx
 msgid "Leave blank to keep saved Verification Token"
 msgstr "Leave blank to keep saved Verification Token"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Leave Space"
-msgstr "Leave Space"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Left"
@@ -10516,10 +10536,6 @@ msgstr "MCP configured"
 #: src/components/integrations/AppBundleDetail.tsx
 msgid "MCP server URL"
 msgstr "MCP server URL"
-
-#: src/pages/SettingsOverlay.tsx
-msgid "Members"
-msgstr "Members"
 
 #: src/pages/shell/bot-settings.tsx
 msgid "Memory and skills"
@@ -10683,10 +10699,6 @@ msgstr "Only you and the Space owner will have access until you add people."
 #: src/pages/SlackWorkspaceSettings.tsx
 msgid "Open Slack"
 msgstr "Open Slack"
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "Open Space"
-msgstr "Open Space"
 
 #: src/live/Live.tsx
 msgid "Open tasks"
@@ -11148,11 +11160,6 @@ msgstr "Space default"
 msgid "Space memory"
 msgstr "Space memory"
 
-#: src/components/SpaceMembersSettings.tsx
-#: src/components/TeamAudience.tsx
-msgid "Space owner"
-msgstr "Space owner"
-
 #: src/pages/ModelDefaultSettings.tsx
 msgid "Spaces that follow this setting use it for new runs."
 msgstr "Spaces that follow this setting use it for new runs."
@@ -11251,10 +11258,6 @@ msgstr "T3 session ended"
 msgid "Task"
 msgstr "Task"
 
-#: src/components/SpaceMembersSettings.tsx
-msgid "Team bots"
-msgstr "Team bots"
-
 #: src/pages/Shell.tsx
 #: src/pages/shell/holding-progress.tsx
 #: src/pages/shell/on-hand.tsx
@@ -11316,10 +11319,6 @@ msgstr "This connection needs manual setup."
 #: src/components/BotPackageImport.tsx
 msgid "This connection's tool restrictions cannot be carried over."
 msgstr "This connection's tool restrictions cannot be carried over."
-
-#: src/components/SpaceMembersSettings.tsx
-msgid "This invitation is unavailable."
-msgstr "This invitation is unavailable."
 
 #: src/pages/shell/image-input-choice.tsx
 #: src/pages/shell/ImageEditor.tsx

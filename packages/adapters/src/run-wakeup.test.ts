@@ -833,4 +833,91 @@ describe("durable direct run wakeups", () => {
       await f.starter.stop();
     }
   });
+
+  it("skips queued thread-serialized runs while an active peer holds the same thread, then dispatches once the peer finishes", async () => {
+    const f = fixture();
+    let peerActive = true;
+    const queuedRows = new Map([
+      [
+        "blocked-routine",
+        {
+          id: "blocked-routine",
+          createdAt: new Date(1_000),
+          botId: "bot-1",
+          threadId: "thread-1",
+          status: "queued",
+          trigger: "routine",
+          origin: "human",
+          holdingId: null,
+          quotaWait: null,
+          startedAt: null,
+          leaseFence: 0,
+          bot: { computerId: "computer-1" },
+        },
+      ],
+      [
+        "free-routine",
+        {
+          id: "free-routine",
+          createdAt: new Date(2_000),
+          botId: "bot-2",
+          threadId: "thread-2",
+          status: "queued",
+          trigger: "routine",
+          origin: "human",
+          holdingId: null,
+          quotaWait: null,
+          startedAt: null,
+          leaseFence: 0,
+          bot: { computerId: "computer-2" },
+        },
+      ],
+    ]);
+    f.findMany.mockImplementation(async (args) => {
+      const where = (
+        args as {
+          where: {
+            trigger?: { in?: string[]; notIn?: string[] };
+            threadId?: { in?: string[] };
+          };
+        }
+      ).where;
+      if (where.threadId?.in) {
+        return peerActive
+          ? [
+              {
+                id: "active-peer",
+                threadId: "thread-1",
+                botId: "bot-1",
+                bot: { computerId: "computer-1" },
+              },
+            ]
+          : [];
+      }
+      if (where.trigger?.in) {
+        return [...queuedRows.values()].filter((row) => row.status === "queued");
+      }
+      return [];
+    });
+    const handler = vi.fn(async ({ runId }) => {
+      const row = queuedRows.get(runId);
+      if (row) row.status = "completed";
+    });
+    try {
+      await f.host.start({ "run.continue": handler } as unknown as BackgroundJobHandlers);
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+      expect(handler).toHaveBeenCalledWith({ runId: "free-routine" }, expect.any(Object));
+      // Allow several recovery scans while peer is active: blocked-routine must never be dispatched.
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(queuedRows.get("blocked-routine")!.status).toBe("queued");
+
+      peerActive = false;
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      expect(handler).toHaveBeenLastCalledWith({ runId: "blocked-routine" }, expect.any(Object));
+      expect(queuedRows.get("blocked-routine")!.status).toBe("completed");
+    } finally {
+      await f.host.stop();
+    }
+  });
 });
