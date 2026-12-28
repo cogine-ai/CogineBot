@@ -115,7 +115,7 @@ export async function settleWorkPoolOwnerNotificationPush(
   pushStatus: "sent" | "skipped",
   chatPending = false,
 ): Promise<number> {
-  if (!claim.id || typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
+  if (typeof prisma.workPoolOwnerNotification?.updateMany !== "function") return 0;
   const result = await prisma.workPoolOwnerNotification.updateMany({
     where: {
       ...claim,
@@ -131,7 +131,7 @@ export async function releaseWorkPoolOwnerNotification(
   prisma: Pick<PrismaClient, "workPoolOwnerNotification">,
   claim: WorkPoolOwnerNotificationClaim,
 ): Promise<number> {
-  if (!claim.id || typeof prisma.workPoolOwnerNotification?.deleteMany !== "function") return 0;
+  if (typeof prisma.workPoolOwnerNotification?.deleteMany !== "function") return 0;
   const result = await prisma.workPoolOwnerNotification.deleteMany({
     where: {
       ...claim,
