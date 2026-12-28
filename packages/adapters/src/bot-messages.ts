@@ -694,6 +694,8 @@ export async function messageBot(
             collaborationStatus: true,
             origin: true,
             status: true,
+            startedAt: true,
+            createdAt: true,
             peerOutcomeText: true,
             sourceMessageId: true,
             receivedOutsideMessage: true,
@@ -792,6 +794,10 @@ export async function messageBot(
           runId: run.id,
           trigger: run.trigger ?? senderStillRunning.trigger,
           returnsToSender,
+          activeCallerStartedAt:
+            senderStillRunning.status === "running"
+              ? (senderStillRunning.startedAt ?? senderStillRunning.createdAt)
+              : null,
         });
         if (!guardrail.allowed) {
           return { ok: false as const, error: guardrail.error };

@@ -1990,7 +1990,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
       // Do not run a bot_message wake concurrently with an active run on the same (thread, bot).
       // Leaving it queued lets startNextWaitingRun wake it cleanly against committed history.
       const peerThreadBusy = async (tx: Prisma.TransactionClient) => {
-        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+        if (typeof tx.$queryRaw === "function") {
+          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+        }
         const now = new Date();
         const competing = await tx.run.findFirst({
           where: {
@@ -2048,7 +2050,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           started = await runAsSystem("admit a holding-fenced run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
+                // Canonical lock order: threads (peerThreadBusy) -> scratchpad_items (holdingBusy).
+                if (run.status === "queued" && (await peerThreadBusy(tx))) return false;
                 if (await holdingBusy(tx, holdingId)) return false;
+                return claimAndStart(tx);
+              }),
+            ),
+          );
+        } else if (
+          run.trigger === "routine" &&
+          run.status === "queued" &&
+          typeof deps.prisma.$transaction === "function" &&
+          typeof deps.prisma.$queryRaw === "function"
+        ) {
+          started = await runAsSystem("admit a routine run", () =>
+            withTransactionRetry(() =>
+              deps.prisma.$transaction(async (tx) => {
+                if (await peerThreadBusy(tx)) return false;
                 return claimAndStart(tx);
               }),
             ),

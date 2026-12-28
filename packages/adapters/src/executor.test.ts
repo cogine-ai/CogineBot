@@ -3023,6 +3023,91 @@ description: Prepare standup notes
     expect(runtimeRun).not.toHaveBeenCalled();
   });
 
+  it("defers queued routine and holding runs while another run is active on the same (thread, bot)", async () => {
+    for (const variant of [
+      { label: "routine", trigger: "routine", holdingId: null },
+      { label: "holding", trigger: "holding", holdingId: "holding-1" },
+    ] as const) {
+      const runtimeRun = vi.fn();
+      const updateMany = vi.fn(async () => ({ count: 1 }));
+      const rawLocks: string[] = [];
+      const runRow = {
+        id: `run-${variant.label}`,
+        spaceId: "space-1",
+        botId: "bot-1",
+        userId: "user-1",
+        threadId: "thread-1",
+        taskId: "task-1",
+        status: "queued",
+        trigger: variant.trigger,
+        origin: "human",
+        holdingId: variant.holdingId,
+        leaseFence: 0,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        startedAt: null,
+        wakeAt: null,
+        quotaWait: null,
+        sourceMessageId: null,
+        scriptedState: null,
+        updatedAt: new Date("2026-12-28T02:00:00.000Z"),
+        task: { prompt: "scheduled work" },
+      };
+      const tx = {
+        $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+          rawLocks.push(strings.join(""));
+          return [{ id: "locked" }];
+        }),
+        run: {
+          findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+            if (where.threadId === "thread-1" && where.botId === "bot-1") {
+              return { id: "active-competing-run" };
+            }
+            return null;
+          }),
+          updateMany,
+        },
+      };
+      const prisma = {
+        $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+        $queryRaw: tx.$queryRaw,
+        run: {
+          findUnique: vi.fn(async () => runRow),
+          updateMany,
+        },
+        bot: {
+          findUniqueOrThrow: vi.fn(async () => ({
+            id: "bot-1",
+            name: "Bot",
+            spaceId: "space-1",
+            userId: "user-1",
+            archivedAt: null,
+            computerId: null,
+          })),
+        },
+      } as unknown as PrismaClient;
+
+      const executor = createRunExecutor({
+        prisma,
+        runtime: {
+          describe: () => ({ capabilities: { scripted: false } }),
+          run: runtimeRun,
+        },
+        memoryProviders: { resolve: vi.fn(async () => null) },
+        memory: { read: vi.fn(async () => ({ documents: [] })) },
+        events: { append: vi.fn(async () => undefined), finalizeRun: vi.fn() },
+        jobs: { enqueue: vi.fn(async () => undefined) },
+        secrets: [],
+      } as unknown as Parameters<typeof createRunExecutor>[0]);
+
+      await executor.continueRun(runRow.id, "worker-1");
+
+      expect(rawLocks[0]).toContain("FROM threads");
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(runtimeRun).not.toHaveBeenCalled();
+    }
+  });
+
   it("resolves a per-bot model override with that provider’s credential", async () => {
     const findFirst = vi.fn(
       async (args: { where: { credential?: { provider?: string }; isDefault?: boolean } }) => {
