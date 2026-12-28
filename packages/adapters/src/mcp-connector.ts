@@ -909,7 +909,9 @@ export class McpConnector implements ConnectorProvider {
       const supportsTools = !caps || caps.tools !== undefined || (!caps.prompts && !caps.resources);
       if (supportsTools) {
         const read = this.listForDiscovery(entry, allowedKey, checkedAt, signal, force);
-        checkedAt = read.checkedAt;
+        // Guidance probes run per caller, so each needs its own observation time
+        // for the database and cache to order changes to prompts or resources.
+        if (!server.allowServerGuidance) checkedAt = read.checkedAt;
         listed = await read.promise.catch((error: unknown) => {
           if (isMcpMethodNotFound(error)) return { tools: [] };
           throw error;

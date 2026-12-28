@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatchTransaction } from "./connector-dispatch.js";
 import { InfisicalSecretStore } from "./infisical-secret-store.js";
 import { allowlistDrift, McpConnector } from "./mcp-connector.js";
+import { sanitizeGuidanceSnapshot } from "./mcp-context-boundary.js";
 import type { McpOAuthBroker, OAuthMaterial } from "./mcp-oauth.js";
 import { StoredMcpOAuthProvider } from "./mcp-oauth.js";
 import { McpSession } from "./mcp-transport.js";
@@ -3346,6 +3347,43 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       }
     },
   );
+
+  it("orders independent guidance observations even when callers share one tool list", async () => {
+    const { server, connector, list, release, updateMany, close } = blockedDiscovery();
+    const original = { prompts: [{ name: "guide" }] };
+    const changed = { prompts: [{ name: "changed" }] };
+    const approvedGuidanceHash = sanitizeGuidanceSnapshot(original).capabilities.guidanceHash;
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash });
+    const capabilities = vi
+      .spyOn(McpSession.prototype, "serverCapabilities")
+      .mockReturnValue({ tools: {}, prompts: {} });
+    const prompts = vi
+      .spyOn(McpSession.prototype, "listPrompts")
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(changed);
+    try {
+      const first = connector.discoverTools(makeContext());
+      const second = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      release();
+      expect(await first).toHaveLength(2);
+      expect(await second).toHaveLength(1);
+      expect(list).toHaveBeenCalledOnce();
+      expect(prompts).toHaveBeenCalledTimes(2);
+      const [matching, drift] = updateMany.mock.calls.map(([write]) => write.data);
+      expect(matching.observedGuidanceHash).toBe(approvedGuidanceHash);
+      expect(drift.observedGuidanceHash).toBe(
+        sanitizeGuidanceSnapshot(changed).capabilities.guidanceHash,
+      );
+      expect(drift.healthCheckedAt.getTime()).toBeGreaterThan(matching.healthCheckedAt.getTime());
+      expect(await connector.discoverTools(makeContext())).toHaveLength(1);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      prompts.mockRestore();
+      capabilities.mockRestore();
+      await close();
+    }
+  });
 
   it("keeps a newer forced catalog when a slower list also reports changed guidance", async () => {
     const { server, connector, list, release, close } = blockedDiscovery();
