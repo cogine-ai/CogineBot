@@ -3,6 +3,7 @@ import type {
   Connection,
   ConnectionCatalogItem,
   GithubRepositories,
+  IntegrationSetupState,
   MessagingInstallations,
   NativeAppId,
   NativeBeginInput,
@@ -51,7 +52,12 @@ import { OpenApiImportReview } from "../../components/openapi-import-review";
 import { Chevron } from "../../components/row-accessories";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import type { ApiRequestContext } from "../../lib/api";
-import { captureApiRequestContext, rpc } from "../../lib/api";
+import {
+  captureApiRequestContext,
+  isSpaceSelectionSettled,
+  rpc,
+  subscribeSpaceSelectionPending,
+} from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
 import type { IntegrationsCacheScope, IntegrationsSnapshot } from "../../lib/integrations-cache";
@@ -257,12 +263,63 @@ export default function Integrations() {
     (app) => catalogFilter === "all" || connectionAppSummary(app, connections).isConnected,
   );
   const renderedApps = catalogApps.slice(0, visibleCount);
-  const showMcp = t("MCP servers").toLowerCase().includes(query.trim().toLowerCase());
+  const searchTerm = query.trim().toLowerCase();
+  const showMcp = t("MCP servers").toLowerCase().includes(searchTerm);
+  const matchesExecutor =
+    catalogFilter === "all" &&
+    accountOnly !== "1" &&
+    !detailKey &&
+    !!searchTerm &&
+    "executor".includes(searchTerm);
+  const [executorAccess, setExecutorAccess] = useState<ReturnType<
+    typeof captureMobileScope
+  > | null>();
+  useFocusEffect(
+    useCallback(() => {
+      if (!matchesExecutor) return;
+      // Recovery probes share the original signal. Cancel only when the search ends.
+      const controller = new AbortController();
+      const { signal } = controller;
+      let waitingForSpace = false;
+      function checkAccess(skipSpaceAuthRecovery = false) {
+        setExecutorAccess(undefined);
+        waitingForSpace = !isSpaceSelectionSettled();
+        if (waitingForSpace) return;
+        const scope = captureMobileScope();
+        const finish = (allowed: boolean) => {
+          if (!signal.aborted && isMobileScopeCurrent(scope))
+            setExecutorAccess(allowed ? scope : null);
+        };
+        void rpc<IntegrationSetupState>(
+          "integrationSetup/get",
+          {},
+          { signal, skipSpaceAuthRecovery },
+        ).then(
+          (setup) => finish(setup?.canConfigure === true),
+          () => finish(false),
+        );
+      }
+      // Clearing or restoring a stale selection publishes a scope change. Its
+      // permission refresh must not start another recovery on a rejected selection.
+      const unsubscribe = subscribeMobileScope(() => checkAccess(true));
+      const stopWaiting = subscribeSpaceSelectionPending(() => {
+        if (waitingForSpace && isSpaceSelectionSettled()) checkAccess(true);
+      });
+      checkAccess();
+      return () => {
+        unsubscribe();
+        stopWaiting();
+        controller.abort();
+        setExecutorAccess(undefined);
+      };
+    }, [matchesExecutor]),
+  );
+  const showExecutor = matchesExecutor && executorAccess && isMobileScopeCurrent(executorAccess);
   const messagingTarget = cacheScope.current;
   const showMessaging =
     !!messagingTarget &&
     isIntegrationsScopeCurrent(messagingTarget) &&
-    t("External messaging").toLowerCase().includes(query.trim().toLowerCase());
+    t("External messaging").toLowerCase().includes(searchTerm);
 
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
@@ -1375,6 +1432,25 @@ export default function Integrations() {
                 onPress={() => router.push("/(settings)/mcp")}
               />
             ) : null}
+            {showExecutor ? (
+              <SettingsRow
+                title="Executor"
+                detail={t("Server integrations")}
+                accessibilityRole="button"
+                chevron="right"
+                onPress={() => {
+                  if (
+                    mounted.current &&
+                    isSpaceSelectionSettled() &&
+                    isMobileScopeCurrent(executorAccess)
+                  )
+                    router.push({
+                      pathname: "/integration-setup",
+                      params: { provider: "executor" },
+                    });
+                }}
+              />
+            ) : null}
             {showMessaging && messagingTarget ? (
               <SettingsRow
                 title={t("External messaging")}
@@ -1507,7 +1583,8 @@ export default function Integrations() {
             {catalogReady &&
             catalog.length > 0 &&
             !catalogApps.length &&
-            !((showMcp || showMessaging) && query.trim()) ? (
+            !(matchesExecutor && executorAccess !== null) &&
+            !((showMcp || showMessaging) && searchTerm) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>

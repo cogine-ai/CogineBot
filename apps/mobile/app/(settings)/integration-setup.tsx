@@ -1,23 +1,37 @@
 import type { IntegrationSetupState } from "@rakazo/contracts";
-import { useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
 import { NotionEventLinks } from "../../components/notion-event-links";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
-import { rpc } from "../../lib/api";
+import { isSpaceSelectionSettled, rpc, subscribeSpaceSelectionPending } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
+import { mobileScopeKey, subscribeMobileScope } from "../../lib/mobile-scope";
 import { native, useThemedStyles } from "../../lib/native";
 import { closeSettingsSheet } from "../../lib/settings-sheet";
 
 export default function IntegrationSetup() {
+  const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [origin] = useState(scope);
+  const settled = useSyncExternalStore(
+    subscribeSpaceSelectionPending,
+    isSpaceSelectionSettled,
+    isSpaceSelectionSettled,
+  );
+  if (!settled) return <ActivityIndicator />;
+  return <SetupForm key={scope} scope={scope} reload={scope !== origin} />;
+}
+
+function SetupForm({ scope, reload }: { scope: string; reload: boolean }) {
+  const { provider } = useLocalSearchParams<{ provider?: string }>();
   const router = useRouter();
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
   const [state, setState] = useState<IntegrationSetupState | null>(null);
-  const [choice, setChoice] = useState("direct");
+  const [choice, setChoice] = useState(provider === "executor" ? "executor" : "direct");
   const [key, setKey] = useState("");
   const [clientId, setClientId] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -31,17 +45,21 @@ export default function IntegrationSetup() {
       mounted.current = false;
     };
   }, []);
+  const current = () => mounted.current && mobileScopeKey() === scope && isSpaceSelectionSettled();
   useEffect(() => {
-    void rpc<IntegrationSetupState>("integrationSetup/get")
+    // A failed recovery can restore the original selection with a new generation.
+    void rpc<IntegrationSetupState>("integrationSetup/get", {}, { skipSpaceAuthRecovery: reload })
       .then((setup) => {
-        if (!mounted.current) return;
-        if (!setup.canConfigure) {
+        if (!current()) return;
+        if (setup.canConfigure !== true) {
           router.replace("/integrations");
           return;
         }
         setState(setup);
       })
-      .catch(() => setError(t("Could not load integrations")));
+      .catch(() => {
+        if (current()) setError(t("Could not load integrations"));
+      });
   }, []);
   const choices = [
     { value: "direct", label: t("Direct MCP") },
@@ -52,6 +70,7 @@ export default function IntegrationSetup() {
   const managed = choice === "composio" || choice === "pipedream";
   const configured = state?.providers.find((provider) => provider.id === choice)?.configured;
   async function save() {
+    if (!current()) return;
     setBusy(true);
     setError(null);
     try {
@@ -68,7 +87,7 @@ export default function IntegrationSetup() {
             },
       );
       setKey("");
-      if (mounted.current) router.replace("/integrations");
+      if (current()) router.replace("/integrations");
     } catch {
       setError(t("Could not verify or save these credentials"));
     } finally {
@@ -123,18 +142,21 @@ export default function IntegrationSetup() {
             title={choice === "executor" ? t("Add Executor") : t("Add MCP server")}
             accessibilityRole="button"
             chevron="right"
-            onPress={() =>
-              router.push({
-                pathname: "/(settings)/mcp",
-                params: { mode: choice === "executor" ? "executor" : "add" },
-              })
-            }
+            onPress={() => {
+              if (current())
+                router.push({
+                  pathname: "/(settings)/mcp",
+                  params: { mode: choice === "executor" ? "executor" : "add" },
+                });
+            }}
           />
           <SettingsRow
             title={t("MCP servers")}
             accessibilityRole="button"
             chevron="right"
-            onPress={() => router.push("/(settings)/mcp")}
+            onPress={() => {
+              if (current()) router.push("/(settings)/mcp");
+            }}
           />
         </SettingsGroup>
       ) : (

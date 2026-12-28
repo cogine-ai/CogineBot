@@ -161,6 +161,13 @@ let pendingSpaceSelection: {
   sessionGeneration: number;
 } | null = null;
 const pendingSpaceSelectionListeners = new Set<() => void>();
+let recoveringSpaceGeneration: number | null = null;
+
+/** A destination is provisional during both a selection write and a recovery
+ * probe. Observe settlement through subscribeSpaceSelectionPending. */
+export function isSpaceSelectionSettled(): boolean {
+  return !isSpaceSelectionPending() && recoveringSpaceGeneration !== spaceSelectionGeneration;
+}
 
 export function isSpaceSelectionPending(): boolean {
   const pending = pendingSpaceSelection;
@@ -1194,8 +1201,6 @@ export async function rpc<T>(
           apiGeneration: requestApiGeneration,
           spaceGeneration: requestSpaceGeneration + 1,
         };
-        cachedSpaceId = "";
-        bumpSpaceSelectionGeneration();
         const retrySameProc = SPACE_AUTH_RECOVERY_SAFE_PROCS.has(proc);
         // Share the original deadline/cancellation with recovery calls instead
         // of starting a second full timeout behind the first request.
@@ -1212,7 +1217,11 @@ export async function rpc<T>(
           skipSpaceAuthRecovery: true,
           [REJECTED_SESSION_DRAFT]: preparedDraft,
         };
+        cachedSpaceId = "";
+        recoveringSpaceGeneration = preparedDraft.spaceGeneration;
         try {
+          bumpSpaceSelectionGeneration();
+          publishSpaceSelectionPending();
           if (retrySameProc) {
             const result = await rpc<T>(proc, body, recoveryOptions);
             // A Space selected while the retry was in flight already owns both
@@ -1228,6 +1237,11 @@ export async function rpc<T>(
             bumpSpaceSelectionGeneration();
           }
           throw retryError;
+        } finally {
+          if (recoveringSpaceGeneration === preparedDraft.spaceGeneration) {
+            recoveringSpaceGeneration = null;
+            publishSpaceSelectionPending();
+          }
         }
         if (!selectedSpaceId()) await clearStaleSpaceSelection();
         throw new Error(message);

@@ -32,6 +32,7 @@ import {
   IDLE_TIMEOUT_MS,
   isServerReachable,
   isSpaceSelectionPending,
+  isSpaceSelectionSettled,
   loadApiBase,
   MAX_MOBILE_AUTH_RESPONSE_BYTES,
   MAX_MOBILE_RPC_RESPONSE_BYTES,
@@ -157,6 +158,7 @@ describe("mobile API authentication", () => {
     try {
       const selecting = selectSpace("space-a");
       expect(isSpaceSelectionPending()).toBe(true);
+      expect(isSpaceSelectionSettled()).toBe(false);
       expect(selectedSpaceId()).toBe("space-a");
       releaseCleanup();
       await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
@@ -165,6 +167,7 @@ describe("mobile API authentication", () => {
       releaseWrite();
       await expect(selecting).resolves.toBe(true);
       expect(isSpaceSelectionPending()).toBe(false);
+      expect(isSpaceSelectionSettled()).toBe(true);
       expect(pendingEvents).toEqual([true, false]);
       expect(spaceEvents).toHaveBeenCalledTimes(originalSpaceEvents);
     } finally {
@@ -1225,6 +1228,44 @@ describe("mobile API authentication", () => {
       await clearSpace();
     }
   });
+
+  it.each([200, 503])(
+    "reports a provisional Space until the recovery probe settles (%i)",
+    async (status) => {
+      mockSecureStore(new Map());
+      await saveSessionToken("synthetic-session");
+      await selectSpace("space-a");
+      const probe = deferredFetch();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          url.endsWith("/spaces/list")
+            ? probe.fetchMock()
+            : rpcErrorResponse(401, "UNAUTHORIZED", "Unauthorized"),
+        ),
+      );
+      const events: boolean[] = [];
+      const stop = subscribeSpaceSelectionPending(() => events.push(isSpaceSelectionSettled()));
+      const request = rpc("integrationSetup/get").catch(() => undefined);
+      try {
+        await probe.fetchStarted;
+        expect(selectedSpaceId()).toBeNull();
+        expect(isSpaceSelectionSettled()).toBe(false);
+        probe.resolveFetch(
+          status === 200 ? jsonResponse({ json: [] }) : rpcErrorResponse(503, "BUSY", "Busy"),
+        );
+        await request;
+        expect(events).toEqual([false, true]);
+        expect(isSpaceSelectionSettled()).toBe(true);
+        expect(selectedSpaceId()).toBe(status === 200 ? null : "space-a");
+      } finally {
+        stop();
+        probe.resolveFetch(jsonResponse({ json: [] }));
+        await request;
+        await clearSpace();
+      }
+    },
+  );
 
   it("does not restore a Space after sign-out clears a pending recovery", async () => {
     const storage = new Map<string, string>();

@@ -8,8 +8,9 @@ import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
 const state = vi.hoisted(() => ({
-  params: {} as { serverId?: string; mode?: string },
+  params: {} as { serverId?: string; mode?: string; provider?: string },
   generation: 0,
+  recovering: false,
   selection: "space" as string | null,
   scope: vi.fn(),
   rpc: vi.fn(),
@@ -46,6 +47,11 @@ vi.mock("./integrations-cache", () => ({
   integrationsCacheScope: state.scope,
 }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => !state.recovering,
+  subscribeSpaceSelectionPending: (notify: () => void) => {
+    state.listeners.add(notify);
+    return () => state.listeners.delete(notify);
+  },
   selectedSpaceId: () => state.selection,
   rpc: state.rpc,
   captureApiRequestContext: async () => ({ headers: {} }),
@@ -229,6 +235,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   state.params = {};
   state.generation = 0;
+  state.recovering = false;
   state.selection = "space";
   state.scope.mockResolvedValue({ spaceId: "space" });
   server = { ...row };
@@ -291,6 +298,74 @@ it("opens native server setup from Direct MCP without leaving the app", async ()
   expect(state.link).not.toHaveBeenCalled();
   expect(calls("integrationSetup/save")).toHaveLength(0);
 });
+
+it("selects Executor from a search hint only after checking server permission", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: true, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).toContain("Add Executor");
+  expect(node.textContent).not.toContain("Add MCP server");
+  expect(calls("integrationSetup/get")).toHaveLength(1);
+  expect(calls("integrationSetup/save")).toHaveLength(0);
+  expect(state.router.push).not.toHaveBeenCalled();
+});
+
+it("rejects a stale Executor shortcut when the server no longer allows configuration", async () => {
+  state.params = { provider: "executor" };
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await act(async () => root.render(<IntegrationSetup />));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
+});
+
+it("rechecks configuration rights if the session changes during setup", async () => {
+  state.params = { provider: "executor" };
+  let resolve!: (result: { canConfigure: boolean; providers: [] }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await act(async () => root.render(<IntegrationSetup />));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false, providers: [] });
+  await switchAccount();
+  await act(async () => resolve({ canConfigure: true, providers: [] }));
+  expect(node.textContent).not.toContain("Add Executor");
+  expect(calls("integrationSetup/get")).toHaveLength(2);
+  expect(state.router.replace).toHaveBeenCalledWith("/integrations");
+});
+
+it.each(["confirmed", "restored"])(
+  "keeps Executor setup closed until the Space is %s without restarting recovery",
+  async (outcome) => {
+    state.params = { provider: "executor" };
+    state.rpc.mockResolvedValue({ canConfigure: true, providers: [] });
+    await act(async () => root.render(<IntegrationSetup />));
+    expect(node.textContent).toContain("Add Executor");
+    state.recovering = true;
+    state.selection = null;
+    await switchAccount();
+    expect(node.textContent).not.toContain("Add Executor");
+    expect(calls("integrationSetup/get")).toHaveLength(1);
+    state.recovering = false;
+    if (outcome === "confirmed") {
+      await act(async () => {
+        for (const notify of state.listeners) notify();
+      });
+      expect(node.textContent).toContain("Add Executor");
+    } else {
+      state.selection = "space";
+      state.rpc.mockRejectedValueOnce(new Error("Unavailable"));
+      await switchAccount();
+      expect(node.textContent).toContain("Could not load integrations");
+      expect(node.textContent).not.toContain("Add Executor");
+    }
+    expect(
+      calls("integrationSetup/get").map(([, , options]) => !!options?.skipSpaceAuthRecovery),
+    ).toEqual([false, true]);
+    expect(state.router.push).not.toHaveBeenCalled();
+  },
+);
 
 it("opens Executor setup natively and passes only the form choice to the route", async () => {
   state.rpc.mockResolvedValueOnce({

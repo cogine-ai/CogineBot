@@ -25,7 +25,9 @@ const state = vi.hoisted(() => ({
   },
   lastBot: "",
   importEpoch: 0,
-  scopeChanged: undefined as (() => void) | undefined,
+  recovering: false,
+  pendingListeners: new Set<() => void>(),
+  scopeListeners: new Set<() => void>(),
 }));
 vi.mock("expo-router", () => ({
   router: { push: state.push },
@@ -38,6 +40,11 @@ vi.mock("expo-router", () => ({
   },
 }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => !state.recovering,
+  subscribeSpaceSelectionPending: (notify: () => void) => {
+    state.pendingListeners.add(notify);
+    return () => state.pendingListeners.delete(notify);
+  },
   rpc: state.rpc,
   captureApiRequestContext: async () => ({
     apiBase: "https://example.test",
@@ -49,9 +56,9 @@ vi.mock("./mobile-scope", () => ({
   captureMobileScope: () => ({ epoch: state.importEpoch, spaceId: "space-a" }),
   isMobileScopeCurrent: (scope: { epoch: number }) => scope.epoch === state.importEpoch,
   subscribeMobileScope: (changed: () => void) => {
-    state.scopeChanged = changed;
+    state.scopeListeners.add(changed);
     return () => {
-      state.scopeChanged = undefined;
+      state.scopeListeners.delete(changed);
     };
   },
 }));
@@ -232,7 +239,9 @@ beforeEach(() => {
   state.lastBot = "";
   state.focused = true;
   state.importEpoch = 0;
-  state.scopeChanged = undefined;
+  state.scopeListeners.clear();
+  state.pendingListeners.clear();
+  state.recovering = false;
   state.scope.mockReset().mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
   state.persisted.mockReset().mockResolvedValue(null);
   state.read.mockReset().mockReturnValue(null);
@@ -258,6 +267,11 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+function changeScope(increment = 1) {
+  state.importEpoch += increment;
+  for (const listener of state.scopeListeners) listener();
+}
+
 async function render(node: ReactNode = <Integrations />) {
   await act(async () => root.render(node));
 }
@@ -821,6 +835,149 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   expect(container.textContent).toContain("New space appAdd");
 });
 
+it("shows a matching Executor settings shortcut only after the current owner check", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.some(([path]) => path === "integrationSetup/get")).toBe(false);
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "  eXecUtOr ");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
+  });
+  expect(
+    state.rpc.mock.calls.some(
+      ([path]) => path === "integrationSetup/save" || path === "mcp/servers/create",
+    ),
+  ).toBe(false);
+  await press("Connected");
+  expect(container.textContent).not.toContain("Server integrations");
+});
+
+it.each([false, null, "true"])(
+  "does not offer server settings without explicit permission (%j)",
+  async (canConfigure) => {
+    await render();
+    await act(async () => resolveCatalog([item]));
+    state.rpc.mockResolvedValueOnce({ canConfigure });
+    await fillSource("Search apps", "Executor");
+    expect(container.textContent).not.toContain("Server integrations");
+    expect(container.textContent).toContain("No apps match your search.");
+  },
+);
+
+it("fails closed on a failed permission check and keeps ordinary results available", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockRejectedValueOnce(new Error("internal diagnostic"));
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("internal diagnostic");
+  expect(container.textContent).not.toContain("Server integrations");
+  await fillSource("Search apps", "Example");
+  expect(container.textContent).toContain("Example app");
+});
+
+it("does not offer setup to an account-only flow", async () => {
+  state.params = { accountOnly: "1" };
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("Server integrations");
+});
+
+it("rechecks a matching search after space recovery without requiring a blur or a new query", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("No apps match your search.");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await fillSource("Search apps", "executor");
+  await act(async () => current.resolve({ canConfigure: true }));
+  const checks = state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get");
+  expect(checks.map(([, , options]) => !!options.skipSpaceAuthRecovery)).toEqual([false, true]);
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
+  });
+});
+
+it("removes a previous owner shortcut until the current scope grants access", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "executor");
+  expect(container.textContent).toContain("Server integrations");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  await act(async () => current.resolve({ canConfigure: false }));
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+  expect(container.textContent).toContain("No apps match your search.");
+  expect(state.push).not.toHaveBeenCalled();
+
+  await fillSource("Search apps", "Example");
+  await act(async () => {
+    changeScope();
+  });
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
+it("does not offer Executor or query the provisional Space while recovery is pending", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValue({ canConfigure: true });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("Server integrations");
+  state.recovering = true;
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(1);
+  state.recovering = false;
+  await act(async () => {
+    for (const notify of state.pendingListeners) notify();
+  });
+  expect(container.textContent).toContain("Server integrations");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
+it("ignores an owner result that arrives after the scope changed", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  let grant!: (v: { canConfigure: boolean }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((resolve) => {
+      grant = resolve;
+    }),
+  );
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await act(async () => {
+    changeScope();
+    grant({ canConfigure: true });
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
 it("opens MCP management from the app list and its search without installing a tool source", async () => {
   await render();
   await act(async () => resolveCatalog([item]));
@@ -1013,8 +1170,7 @@ it("closes the reviewed native credential on an actor or Space epoch change", as
   await beginImport();
   await press("Preview");
   await act(async () => {
-    state.importEpoch += 2;
-    state.scopeChanged?.();
+    changeScope(2);
   });
   await act(async () => wait.resolve(importPreview));
   expect(container.querySelector('[data-testid="openapi-import-review"]')).toBeNull();
@@ -1238,8 +1394,7 @@ it.each(["kind", "actor-space"])(
     await press("Verify and add");
     if (boundary === "actor-space")
       await act(async () => {
-        state.importEpoch += 2;
-        state.scopeChanged?.();
+        changeScope(2);
       });
     await openManualSource("graphql", "Next draft");
     await fillSource("Bearer token", "next-secret");

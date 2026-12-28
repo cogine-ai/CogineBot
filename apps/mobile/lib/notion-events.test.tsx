@@ -18,6 +18,8 @@ const app = vi.hoisted(() => ({
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: app.copy }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => true,
+  subscribeSpaceSelectionPending: () => () => {},
   rpc: app.rpc,
   captureApiRequestContext: async () => ({ headers: {}, apiBase: "https://example.test" }),
 }));
