@@ -324,6 +324,26 @@ describe("ChatGPT plan stream completion", () => {
     },
   );
 
+  it.each(["\n\n", "\r\n\n", "\n\r\n", "\r\n\r\n"])(
+    "limits individual UTF-8 frames excluding %j regardless of chunk boundaries",
+    async (separator) => {
+      const limit = 2 * 1024 * 1024;
+      const seed = { type: "response.output_text.delta", delta: "中🎉" };
+      const padding = limit - new TextEncoder().encode(`data: ${JSON.stringify(seed)}`).length;
+      for (const extra of [-1, 0, 1]) {
+        const event = { ...seed, delta: `${"x".repeat(padding + extra)}${seed.delta}` };
+        const expected = [event, complete]
+          .map((item) => `data: ${JSON.stringify(item)}\n\n`)
+          .join("");
+        for (const chunkSize of [16383, limit - 4, limit + 1, limit * 2]) {
+          const result = readStream(sse([event, complete], { separator, chunkSize }));
+          if (extra > 0) await expect(result).rejects.toThrow(/event is too large/);
+          else await expect(result).resolves.toBe(expected);
+        }
+      }
+    },
+  );
+
   it("counts all fragments toward the event size limit", async () => {
     const delta = { type: "response.output_text.delta", delta: "x".repeat(2 * 1024 * 1024) };
     await expect(readStream(sse([delta, complete], { chunkSize: 16 * 1024 }))).rejects.toThrow(
