@@ -120,12 +120,25 @@ describe("production mobile OTA workflow", () => {
     expect(mobileJob).not.toMatch(/contents:\s*write|packages:\s*write/);
   });
 
-  it("splits main by SHA prefix and keeps PR cancellation scoped to the PR", () => {
+  it("admits main runs one at a time and locks a whole run, never individual shards", () => {
+    const entry = readFileSync(
+      new URL("../../../.github/workflows/main-ci.yml", import.meta.url),
+      "utf8",
+    );
+    expect(entry).toContain("push:\n    branches: [main]");
+    expect(entry).toContain("workflow_dispatch:");
+    expect(entry).toContain(
+      "group: repository-ci-admission\n      queue: max\n      cancel-in-progress: false",
+    );
+    expect(entry).toContain("run: node scripts/ci-slot.mjs");
+    expect(entry).toContain("needs: admit");
+    expect(entry).toContain("uses: ./.github/workflows/repository-ci.yml");
+    expect(entry).toMatch(/slot: \$\{\{ needs\.admit\.outputs\.slot \}\}/);
+    expect(workflow).toContain("on:\n  pull_request:\n  workflow_call:");
+    expect(workflow).not.toContain("  push:");
     const group = workflow.split("\n  group: ")[1]!.split("\n  queue:")[0]!;
     expect(group).toContain("github.ref == 'refs/heads/main' &&");
-    const prefixes = [...group.matchAll(/startsWith\(github\.sha, '([0-9a-f])'\)/g)];
-    expect(prefixes.map((match) => match[1]).join("")).toBe("02468ace");
-    expect(group).toContain("&& 'main-even' || 'main-odd'");
+    expect(group).toContain("inputs.slot == 'odd' && 'main-odd' || 'main-even'");
     expect(group).toContain("|| github.event.pull_request.number || github.ref");
     expect(workflow).toMatch(
       /max-parallel: \$\{\{ github\.ref == 'refs\/heads\/main' && 8 \|\| 256 \}\}/,

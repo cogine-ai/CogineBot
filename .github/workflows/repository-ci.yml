@@ -1,11 +1,15 @@
 name: Repository CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      EXPO_TOKEN:
+        required: false
     inputs:
+      slot:
+        type: string
+        required: true
       upload_artifacts:
         description: Upload generated screenshots and diagnostics
         type: boolean
@@ -16,15 +20,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Split main by the first hex digit before allocating runners. Both queues
-  # drain without cancellation and share the production publish lock below.
+  # Keep both lock names during rollout. Only these locks grant execution,
+  # including when a rerun reuses a slot or two admissions see stale state.
   group: >-
     repository-ci-${{
-      github.ref == 'refs/heads/main' &&
-      ((startsWith(github.sha, '0') || startsWith(github.sha, '2') ||
-        startsWith(github.sha, '4') || startsWith(github.sha, '6') ||
-        startsWith(github.sha, '8') || startsWith(github.sha, 'a') ||
-        startsWith(github.sha, 'c') || startsWith(github.sha, 'e')) && 'main-even' || 'main-odd')
+      github.ref == 'refs/heads/main' && (inputs.slot == 'odd' && 'main-odd' || 'main-even')
       || github.event.pull_request.number || github.ref
     }}
   queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
@@ -75,7 +75,7 @@ jobs:
           node-version: 24.22.3
       - run: node scripts/check-repository.mjs
       - run: bash scripts/lint-workflows.sh
-      - run: node --test scripts/ci-router.test.mjs
+      - run: node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
       - name: Route checks from the PR diff
         id: route
         run: node scripts/ci-router.mjs
