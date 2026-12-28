@@ -126,10 +126,12 @@ import {
   Gauge,
   Layers,
   LayoutGrid,
+  ListTodo,
   LogOut,
   Maximize2,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -219,6 +221,7 @@ import { conversationMessages } from "../lib/conversation-messages";
 import { desktopBridge, windowChromeKind } from "../lib/desktop";
 import {
   calculateDesktopWorkspaceLayout,
+  MIN_CHAT_WIDTH,
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { useGroupPeerReplies } from "../lib/group-peer-replies";
@@ -7387,7 +7390,11 @@ export function ShellPage() {
         data-beside-computer={besideComputer || undefined}
         aria-hidden={chatCovered || undefined}
         inert={chatCovered}
-        style={peerFullPage ? { width: layout.panelWidth } : undefined}
+        style={{
+          width: peerFullPage ? layout.panelWidth : undefined,
+          // The sidebar and panel can finish their width transitions on different frames.
+          minWidth: isDesktop && !peerFullPage ? MIN_CHAT_WIDTH : undefined,
+        }}
         className={cn(
           "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
           peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
@@ -7476,7 +7483,7 @@ export function ShellPage() {
                           !inGroup && active?.title ? "workspace-bot-title" : undefined
                         }
                         onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                        className="app-no-drag flex min-w-0 items-center gap-3"
+                        className="app-no-drag flex min-w-7 items-center gap-3"
                       >
                         {inGroup ? (
                           <GroupAvatar members={groupMembers} size={28} />
@@ -7529,7 +7536,13 @@ export function ShellPage() {
                     ) : null}
                   </div>
                 </div>
-                <div className={besideComputer ? "hidden" : "flex items-center gap-1"}>
+                <div
+                  className={
+                    besideComputer
+                      ? "hidden"
+                      : "flex shrink-0 items-center gap-1 @max-xl/conversation:gap-0.5 @max-xl/conversation:*:min-w-8 @max-xl/conversation:*:px-1.5"
+                  }
+                >
                   {active?.chatAccess?.kind === "member" ? (
                     <Button
                       className="app-no-drag"
@@ -7548,6 +7561,7 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`Bot messages`}
                           aria-pressed={showBotMessages}
                           onClick={() => {
                             const enabled = !showBotMessages;
@@ -7556,7 +7570,10 @@ export function ShellPage() {
                             writeBotMessagesPreference(enabled);
                           }}
                         >
-                          <Trans>Bot messages</Trans>
+                          <MessagesSquare className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Bot messages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7564,13 +7581,17 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`On hand`}
                           aria-expanded={panel === "on-hand" && panelVisible}
                           onClick={() => {
                             setOnHandSelection(undefined);
                             setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
                           }}
                         >
-                          <Trans>On hand</Trans>
+                          <ListTodo className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>On hand</Trans>
+                          </span>
                           {onHandCount > 0 ? (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {onHandCount}
@@ -7583,12 +7604,14 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
-                          aria-label={t`Pages`}
+                          title={t`Pages`}
                           aria-expanded={panel === "pages"}
                           onClick={() => setPanel(panel === "pages" ? null : "pages")}
                         >
                           <Layers className="size-4" />
-                          <Trans>Pages</Trans>
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Pages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7608,7 +7631,7 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                         >
                           <Monitor className="size-4" strokeWidth={1.6} />
-                          <span className="hidden md:inline">
+                          <span className="hidden md:@xl/conversation:inline">
                             <Trans>Computer</Trans>
                           </span>
                         </Button>
