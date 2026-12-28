@@ -14263,7 +14263,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
         } else if (!deps.shutdownSignal?.aborted) {
           // Even when pausing for takeover (retaining computer lease), wake any queued
-          // peer collaboration run on this bot that was deferred by `peerThreadBusy`.
+          // run on this (thread, bot) that was deferred by `peerThreadBusy`.
           const nextQueuedPeer = await deps.prisma.run
             .findFirst?.({
               where: {
@@ -14271,7 +14271,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 botId: run.botId,
                 id: { not: runId },
                 status: "queued",
-                trigger: "bot_message",
+                OR: [
+                  { trigger: { in: ["bot_message", "routine", "holding"] } },
+                  { holdingId: { not: null } },
+                ],
               },
               orderBy: { createdAt: "asc" },
               select: { id: true },

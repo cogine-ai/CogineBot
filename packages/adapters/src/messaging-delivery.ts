@@ -517,6 +517,15 @@ async function enqueueActionNeededNotices(
   }
 }
 
+function providerSupportsFiles(messaging: MessagingSurface, provider: string): boolean {
+  return (
+    typeof messaging.platforms === "function" &&
+    messaging
+      .platforms()
+      .some((item) => item.provider === provider && Boolean(item.capabilities.files))
+  );
+}
+
 async function enqueueReplyParts(
   deps: MessagingDeliveryDeps,
   replies: ReadonlyArray<{
@@ -526,9 +535,10 @@ async function enqueueReplyParts(
   route: Route,
   options?: { attachmentBody?: string },
 ) {
+  const canSendFiles = providerSupportsFiles(deps.messaging, route.provider);
   for (const { message, text } of replies) {
     const bodies = text ? splitOutboundBody(route.provider, text) : [];
-    const artifacts = replyArtifacts(message.blocks);
+    const artifacts = canSendFiles ? replyArtifacts(message.blocks) : [];
     const common = { ...route, sourceMessageId: message.id, createdAt: message.createdAt };
     const primaryKey = `msg:${message.id}`;
     const parts = [
@@ -1228,6 +1238,10 @@ async function recordRejectedSend(
     },
   };
   if (exhausted && row.artifactId) {
+    const prefix = row.body.trim();
+    const noticeBody = prefix
+      ? `${prefix} An attachment could not be sent.`
+      : "An attachment could not be sent.";
     await deps.prisma.$transaction(async (tx) => {
       const changed = await tx.messagingOutbound.updateMany(update);
       if (changed.count !== 1) return;
@@ -1239,7 +1253,7 @@ async function recordRejectedSend(
             identityId: row.identityId,
             threadId: row.threadId,
             provider,
-            body: "An attachment could not be sent.",
+            body: noticeBody,
             sourceMessageId: row.sourceMessageId,
             createdAt: row.createdAt,
             partIndex: 2_147_483_647,
