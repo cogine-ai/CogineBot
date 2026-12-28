@@ -42,7 +42,7 @@ export function mcpHealthError(
   };
 }
 
-type HealthServer = Pick<McpServer, "id" | "spaceId" | "userId" | "revision"> &
+type HealthServer = Pick<McpServer, "id" | "spaceId" | "userId" | "revision" | "secretId"> &
   Partial<Pick<McpServer, "installId">>;
 
 /** Reject old configurations and observations older than the recorded status.
@@ -68,6 +68,7 @@ export async function recordMcpServerHealth(
         spaceId: server.spaceId,
         userId: server.userId,
         revision: server.revision,
+        secretId: server.secretId,
         enabled: true,
         ...(server.installId
           ? {

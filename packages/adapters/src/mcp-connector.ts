@@ -327,7 +327,10 @@ function savedLoopbackAccessToken(material: OAuthMaterial, endpoint: URL): strin
   return oauth?.tokens?.access_token;
 }
 
+class StaleMcpServerError extends Error {}
+
 type DiscoveryFailure = {
+  secretId: string | null;
   checkedAt: Date;
   until: number;
   delay: number;
@@ -338,6 +341,20 @@ type DiscoveryState = {
   checkedAt: Date;
   failure?: DiscoveryFailure;
 };
+
+function currentDiscoveryFailure(server: McpServer, state?: DiscoveryState) {
+  if (
+    !state?.failure ||
+    state.revision !== server.revision ||
+    state.failure.secretId !== server.secretId
+  )
+    return undefined;
+  const recovered =
+    server.healthRevision === server.revision &&
+    server.healthStatus === "ok" &&
+    (server.healthCheckedAt?.getTime() ?? 0) > state.failure.checkedAt.getTime();
+  return recovered ? undefined : state.failure;
+}
 
 type ConnectedSession = {
   session: McpSession;
@@ -791,14 +808,8 @@ export class McpConnector implements ConnectorProvider {
   ) {
     context.signal.throwIfAborted();
     const key = this.sessionKey(server, context);
-    const previous = this.discoveries.get(key);
+    const backoff = currentDiscoveryFailure(server, this.discoveries.get(key));
     let checkedAt = this.nextObservationTime();
-    const recovered =
-      server.healthRevision === server.revision &&
-      server.healthStatus === "ok" &&
-      (server.healthCheckedAt?.getTime() ?? 0) > (previous?.failure?.checkedAt.getTime() ?? 0);
-    const backoff =
-      previous?.revision === server.revision && !recovered ? previous.failure : undefined;
     const signal = combineSignals(
       context.signal,
       this.shutdown.signal,
@@ -986,6 +997,8 @@ export class McpConnector implements ConnectorProvider {
     } catch (error) {
       context.signal.throwIfAborted();
       this.shutdown.signal.throwIfAborted();
+      if (error instanceof StaleMcpServerError) throw error;
+      if (entry?.retired) throw new Error("MCP session changed; retry");
       const reason = signal.aborted ? new Error("MCP tool discovery timed out") : error;
       const secrets = entry
         ? [
@@ -1021,9 +1034,9 @@ export class McpConnector implements ConnectorProvider {
           guidanceSnapshot.capabilities.guidanceHash,
         ),
     );
-    // A forced probe can supersede pendingList while other readers still use the session.
+    // A request-local failure must not retire the transport under another probe.
     // After release(), active counts only those other callers.
-    if (!listed && signal.aborted && entry && entry.active > 0) {
+    if (!listed && !force && entry && entry.active > 0) {
       return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
     }
     const latest = this.discoveries.get(key);
@@ -1040,6 +1053,7 @@ export class McpConnector implements ConnectorProvider {
           DISCOVERY_BACKOFF_MAX_MS,
         );
         observation.failure = {
+          secretId: server.secretId,
           checkedAt,
           delay,
           until: Date.now() + delay,
@@ -1347,13 +1361,7 @@ export class McpConnector implements ConnectorProvider {
         if (server.installId)
           await assertManagedPluginActive(this.prisma, server.installId, context);
         const observation = this.discoveries.get(this.sessionKey(server, context));
-        const failure = observation?.failure;
-        const recovered =
-          server.healthRevision === server.revision &&
-          server.healthStatus === "ok" &&
-          (server.healthCheckedAt?.getTime() ?? 0) > (failure?.checkedAt.getTime() ?? 0);
-        const health =
-          observation?.revision === server.revision && !recovered ? failure?.health : undefined;
+        const health = currentDiscoveryFailure(server, observation)?.health;
         yield health
           ? {
               type: "error",
@@ -1959,13 +1967,29 @@ export class McpConnector implements ConnectorProvider {
     const sessionKey = this.sessionKey(server, context);
     const existing = this.sessions.get(sessionKey);
     if (existing && this.stdioNeedsReplacement(existing)) this.retire(sessionKey, existing);
-    // OAuth rotation can replace the stored record without a configuration revision.
-    if (
-      existing &&
-      !existing.retired &&
-      existing.revision === server.revision &&
-      (existing.recordId ?? null) === (server.secretId ?? null)
-    ) {
+    // OAuth can replace the record without changing revision. A queued snapshot
+    // must prove it is current before displacing a different live credential.
+    const sameRevision = existing && !existing.retired && existing.revision === server.revision;
+    if (sameRevision && (existing.recordId ?? null) !== (server.secretId ?? null)) {
+      const recordId = existing.recordId;
+      const current = await withAbort(
+        this.prisma.mcpServer.findFirst({
+          where: {
+            id: server.id,
+            spaceId: context.spaceId,
+            userId: context.userId,
+            revision: server.revision,
+            enabled: true,
+            secretId: server.secretId,
+          },
+          select: { id: true },
+        }),
+        context.signal,
+      );
+      if (!current) throw new StaleMcpServerError("MCP server credentials changed; retry");
+      if (this.sessions.get(sessionKey) !== existing || existing.recordId !== recordId)
+        return this.sessionFor(server, context);
+    } else if (sameRevision) {
       try {
         await this.assertBuiltinFeishuOwner(server, context);
       } catch (error) {
@@ -1975,7 +1999,7 @@ export class McpConnector implements ConnectorProvider {
       if (existing.ref && server.secretId) {
         try {
           const plaintext = await this.secrets.load(existing.ref, {
-            recordId: existing.recordId ?? server.secretId,
+            recordId: server.secretId,
             signal: context.signal,
           });
           if (credentialDigest(plaintext) !== existing.digest) this.retire(sessionKey, existing);

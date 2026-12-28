@@ -3178,13 +3178,22 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       assignments: [{ botId: "bot-1" }],
     };
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const findMany = vi.fn(async () => [{ ...server }]);
     const fetch = mcpFetch({ failNext: false, initializations: 0 }, endpoint);
     const load = vi.fn().mockResolvedValue(JSON.stringify({ secret: "fixture-initial" }));
     const connector = new McpConnector(
       {
-        mcpServer: { findMany: async () => [{ ...server }], updateMany },
+        mcpServer: {
+          findMany,
+          findFirst: async ({ where }: { where: { secretId: string } }) =>
+            where.secretId === server.secretId ? { id: server.id } : null,
+          updateMany,
+        },
         deploymentSettings: { findUnique: async () => ({ ownerUserId: "u1" }) },
-        secret: { findFirst: async () => ({ id: server.secretId, ciphertext: server.secretId }) },
+        secret: {
+          findFirst: async ({ where }: { where: { id: string } }) =>
+            where.id === server.secretId ? { id: where.id, ciphertext: where.id } : null,
+        },
       } as never,
       { load } as never,
       { network: { ...TEST_NETWORK, fetch } },
@@ -3210,8 +3219,71 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
       list.mockRestore();
       await connector.close();
     }
-    return { server, connector, list, release, fail, updateMany, load, close };
+    return { server, connector, list, release, fail, findMany, updateMany, load, close };
   }
+
+  it("does not let a stale credential snapshot evict a rotated session or install cooldown", async () => {
+    const { server, connector, findMany, list, release, updateMany, close } = blockedDiscovery();
+    const stale = { ...server };
+    server.secretId = "fixture-replacement";
+    try {
+      release();
+      const current = await connector.discoverTools(makeContext());
+      expect(current).toHaveLength(1);
+      findMany.mockResolvedValueOnce([stale]);
+      expect(await connector.discoverTools(makeContext())).toEqual([]);
+      expect(await connector.discoverTools(makeContext())).toEqual(current);
+      expect(list).toHaveBeenCalledOnce();
+      expect(updateMany).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  });
+
+  it("does not apply a previous credential's cooldown to its replacement", async () => {
+    const { server, connector, list, fail, close } = blockedDiscovery();
+    try {
+      const first = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      fail(new Error("listing failed"));
+      expect(await first).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      server.secretId = "fixture-replacement";
+      expect(await connector.discoverTools(makeContext())).toMatchObject([
+        { name: "mcp__demo__fresh" },
+      ]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it("allows a forced check to recover when the older listing fails first", async () => {
+    const { server, connector, list, fail, updateMany, close } = blockedDiscovery();
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      const old = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      list.mockImplementationOnce(async () => {
+        await gate;
+        return { tools: [] };
+      });
+      const check = connector.check({ ...server } as never, makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      fail(new Error("listing failed"));
+      expect(await old).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      resume();
+      expect(await check).toMatchObject({ status: "ok", toolCount: 0 });
+      expect(await connector.discoverTools(makeContext())).toEqual([]);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(updateMany).toHaveBeenCalledOnce();
+    } finally {
+      resume();
+      await close();
+    }
+  });
 
   it("discards a list completed after the session grant expired", async () => {
     const endpoint = "http://localhost:8123/api/mcp";
