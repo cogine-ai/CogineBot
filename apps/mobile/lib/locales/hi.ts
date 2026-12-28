@@ -118,6 +118,7 @@ export const HI_MESSAGES: Record<string, string> = {
   Status: "स्थिति",
   Priority: "प्राथमिकता",
   "Clear filters": "फ़िल्टर हटाएँ",
+  "No matching tasks": "कोई मेल खाता कार्य नहीं मिला",
   "No tasks": "कोई काम नहीं",
   "Create a bot first": "पहले एक बॉट बनाएँ",
   "In progress": "प्रगति में",

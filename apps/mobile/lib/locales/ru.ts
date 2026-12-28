@@ -115,6 +115,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Status: "Статус",
   Priority: "Приоритет",
   "Clear filters": "Сбросить фильтры",
+  "No matching tasks": "Нет подходящих задач",
   "No tasks": "Нет задач",
   "Create a bot first": "Сначала создайте бота",
   "In progress": "В работе",

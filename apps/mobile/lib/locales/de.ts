@@ -119,6 +119,7 @@ export const DE_MESSAGES: Record<string, string> = {
   Status: "Status",
   Priority: "Priorität",
   "Clear filters": "Filter löschen",
+  "No matching tasks": "Keine passenden Aufgaben",
   "No tasks": "Keine Aufgaben",
   "Create a bot first": "Erstelle zuerst einen Bot",
   "In progress": "In Bearbeitung",
