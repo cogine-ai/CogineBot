@@ -2890,7 +2890,7 @@ async function applyContainerActions(
       script,
       JSON.stringify(containerActionSteps(actions, display, browserProfile)),
     ],
-    { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+    { timeoutMs: Math.max(SCREEN_COMMAND_TIMEOUT_MS, computerControlTimeoutMs(actions, 0)) },
   );
   if (result.code !== 0)
     throw new Error(result.stderr || result.stdout || "computer action failed");
