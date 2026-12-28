@@ -655,6 +655,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider} ने जवाब देने में बहुत समय लिया। फिर कोशिश करें।",
   "{summary} Resets {date}.": "{summary} {date} को रीसेट होगा।",
+  Template: "टेम्पलेट",
   "Blank bot": "खाली बॉट",
   "Try example": "उदाहरण आज़माएँ",
   "Open bot": "बॉट खोलें",

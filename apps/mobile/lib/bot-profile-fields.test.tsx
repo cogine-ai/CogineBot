@@ -816,6 +816,68 @@ describe("native profile fields", () => {
     );
   });
 
+  it("puts all previews in one checked menu and keeps import separate", async () => {
+    await act(async () => root.render(<NewBot />));
+    const picker = container.querySelector('[data-menu="Template"]');
+    expect(picker?.querySelectorAll("button")).toHaveLength(BOT_TEMPLATES.length + 1);
+    expect(picker?.querySelector('[data-state="on"]')?.textContent).toBe("Blank bot");
+    expect(picker?.textContent).not.toContain("Import bot");
+    expect(container.textContent).toContain("Import bot");
+    await submit("资料研究");
+    await submit("文档整理");
+    expect(container.querySelector('[data-menu="Template"] [data-state="on"]')?.textContent).toBe(
+      "文档整理",
+    );
+    await submit("Blank bot");
+    expect(field("Name this bot").value).toBe("");
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me"]);
+  });
+
+  it("retains edits when reselecting or cancelling and confirms replacing only the same preview", async () => {
+    await act(async () => root.render(<NewBot />));
+    await submit("资料研究");
+    await change(field("Name this bot"), "Edited name");
+    await submit("资料研究");
+    expect(field("Name this bot").value).toBe("Edited name");
+    expect(mocks.alert).not.toHaveBeenCalled();
+    await submit("文档整理");
+    expect(mocks.alert).toHaveBeenLastCalledWith("Discard changes?", undefined, [
+      expect.objectContaining({ style: "cancel", text: "Cancel" }),
+      expect.objectContaining({ style: "destructive", text: "Discard changes" }),
+    ]);
+    const cancel = mocks.alert.mock.calls[0]![2][0];
+    act(() => {
+      cancel.onPress?.();
+    });
+    expect(field("Name this bot").value).toBe("Edited name");
+    await submit("Blank bot");
+    const stale = mocks.alert.mock.calls[1]![2][1];
+    await change(field("Name this bot"), "Newer edit");
+    act(() => {
+      stale.onPress();
+    });
+    expect(field("Name this bot").value).toBe("Newer edit");
+    await submit("文档整理");
+    act(() => {
+      mocks.alert.mock.calls[2]![2][1].onPress();
+    });
+    expect(field("Name this bot").value).toBe("文档整理");
+    expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me"]);
+  });
+
+  it("prompts before replacing an edited blank draft but not after an undo", async () => {
+    await act(async () => root.render(<NewBot />));
+    await change(field("Instructions"), "Custom instructions");
+    await submit("测试");
+    expect(mocks.alert).toHaveBeenCalledOnce();
+    expect(field("Instructions").value).toBe("Custom instructions");
+    await change(field("Instructions"), "");
+    await submit("测试");
+    expect(mocks.alert).toHaveBeenCalledOnce();
+    expect(field("Name this bot").value).toBe("测试");
+  });
+
   it("snapshots the selected language and preserves edits when the interface language changes", async () => {
     templateLocale = "en";
     await act(async () => root.render(<NewBot />));

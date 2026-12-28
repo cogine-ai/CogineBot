@@ -662,6 +662,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "{provider} took too long to respond. Try again.":
     "{provider}의 응답 시간이 초과되었습니다. 다시 시도하세요.",
   "{summary} Resets {date}.": "{summary} {date}에 초기화됩니다.",
+  Template: "템플릿",
   "Blank bot": "빈 봇",
   "Try example": "예시 사용",
   "Open bot": "봇 열기",
