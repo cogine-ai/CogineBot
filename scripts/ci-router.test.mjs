@@ -260,12 +260,14 @@ test("web groups keep Vite fixtures and module routes on the dev server", () => 
   ]) {
     assert.ok(dev[0].specs.includes(spec), spec);
   }
-  for (const spec of [
-    "workspace-shell",
-    "model-settings",
-    "current-models",
-    "model-picker-search",
-  ]) {
+  // The development group must share ordinary work instead of sitting idle.
+  assert.ok(
+    dev[0].specs.some((spec) => {
+      const file = new URL(`../apps/web/e2e/${spec}.spec.ts`, import.meta.url);
+      return !/\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(file, "utf8"));
+    }),
+  );
+  for (const spec of ["model-settings", "chat-reliability"]) {
     assert.ok(
       preview.some((job) => job.specs.includes(spec)),
       spec,
