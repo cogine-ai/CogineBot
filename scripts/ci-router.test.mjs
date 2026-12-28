@@ -238,6 +238,43 @@ test("web groups cover every spec exactly once with separate harness settings", 
   for (const { specs } of jobs) assert.ok(specs.length > 0);
 });
 
+test("web groups keep Vite fixtures and module routes on the dev server", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const dev = jobs.filter((job) => job.preview === false);
+  const preview = jobs.filter((job) => job.preview === true);
+  assert.equal(dev.length, 1);
+  assert.equal(preview.length, 5);
+  for (const spec of [
+    "avatar-editor",
+    "chart-links",
+    "chat-progress-messages",
+    "conversation-cards",
+    "live",
+    "load-failure",
+    "pages",
+    "response-streaming",
+    "tool-activity",
+    "tool-activity-disclosure",
+  ]) {
+    assert.ok(dev[0].specs.includes(spec), spec);
+  }
+  // The development group must share ordinary work instead of sitting idle.
+  assert.ok(
+    dev[0].specs.some((spec) => {
+      const file = new URL(`../apps/web/e2e/${spec}.spec.ts`, import.meta.url);
+      return !/\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(file, "utf8"));
+    }),
+  );
+  for (const spec of ["model-settings", "chat-reliability"]) {
+    assert.ok(
+      preview.some((job) => job.specs.includes(spec)),
+      spec,
+    );
+  }
+});
+
 test("full matrix preserves all partitions and execution limits", () => {
   const result = routeChangedPaths(["package.json"]);
   assert.equal(result.has_checks, true);

@@ -38,7 +38,10 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "pnpm dev",
+    command:
+      process.env.PLAYWRIGHT_USE_PREVIEW === "1"
+        ? "pnpm preview --host 127.0.0.1 --strictPort"
+        : "pnpm dev",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

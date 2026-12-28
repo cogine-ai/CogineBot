@@ -49,15 +49,23 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
-// Specs averaging at least four worker minutes on CI, in seconds rounded
-// to the nearest minute. Generated cases make their size a poor predictor.
+// Worker seconds for specs averaging at least two minutes across full runs,
+// rounded to 30s. Generated cases make file size a poor predictor.
 const webTimings = new Map([
-  ["model-settings", 720],
-  ["chat-reliability", 600],
-  ["space-settings", 360],
-  ["onboarding-design", 300],
-  ["pages", 300],
-  ["peer-messages", 240],
+  ["model-settings", 780],
+  ["chat-reliability", 450],
+  ["space-settings", 300],
+  ["onboarding-design", 240],
+  ["pages", 210],
+  ["group-member-settings", 180],
+  ["peer-messages", 180],
+  ["choice-card", 150],
+  ["composer-send-failure", 150],
+  ["onboarding-conversation", 150],
+  ["bot-templates", 120],
+  ["group-chat-creation", 120],
+  ["page-browser", 120],
+  ["routine-crud", 120],
 ]);
 
 function webGroups() {
@@ -69,10 +77,19 @@ function webGroups() {
     if (!/^[a-z0-9-]+\.spec\.ts$/.test(file)) throw new Error(`Unexpected spec name: ${file}`);
     const spec = file.slice(0, -".spec.ts".length);
     const extra = spec === "board" || spec === "onboarding-model-skip";
-    // Round to whole KB so small edits rarely reshuffle the matrix. A separate
-    // backend for an extra spec costs about 30 seconds with two workers.
-    const weight =
-      webTimings.get(spec) ?? 5 * (1 + Math.round(statSync(new URL(file, directory)).size / 1024));
+    const source = new URL(file, directory);
+    // Smaller specs averaged 3.3 worker seconds per KB. Round sizes to limit reshuffling.
+    const weight = webTimings.get(spec) ?? 3.3 * (1 + Math.round(statSync(source).size / 1024));
+    // The default build omits fixture HTML, the separate live entry and Vite source routes.
+    if (
+      !extra &&
+      /\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(source, "utf8"))
+    ) {
+      groups[0].specs.push(spec);
+      groups[0].weight += weight;
+      continue;
+    }
+    // A separate backend for an extra spec costs about 30 seconds with two workers.
     files.push({ spec, extra, weight: weight + (extra ? 60 : 0) });
   }
 
@@ -84,7 +101,7 @@ function webGroups() {
     else group.specs.push(spec);
     group.weight += weight;
   }
-  return groups.map(({ specs, extra }) => ({ specs, extra }));
+  return groups.map(({ specs, extra }, index) => ({ specs, extra, preview: index !== 0 }));
 }
 
 function plan(lanes, reason) {

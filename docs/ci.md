@@ -58,11 +58,13 @@ main SHA before publishing. PRs keep their own per-PR cancellation policy.
 - The existing Linux desktop job runs all desktop specs in its virtual
   display, including the packaged protocol checks. Keep real Electron
   windows off the developer desktop during routine local validation.
-- Six Web jobs discover the specs in `apps/web/e2e`. The router assigns
-  whole files to the lightest group first, using approximate worker seconds
+- Six Web jobs discover the specs in `apps/web/e2e`. One uses Vite dev for
+  fixture HTML, the separate live page, raw file aliases and TSX routes.
+  Five serve a prebuilt client via Vite preview. After placing dev-only
+  files, the router balances the rest across all six groups using worker seconds
   for long specs and file sizes for the rest. To rebalance, sum the test
   durations per file across shards and use the median of several full runs.
-  Board and first-run model checks each need a separate harness invocation.
+  Board and first-run model checks each use a separate dev server invocation.
   The fake browser jobs keep failure traces with screenshots and DOM snapshots
   instead of encoding a separate video for every test.
 - Successful PR screenshots are collected across Web shards, then all existing

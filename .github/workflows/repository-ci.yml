@@ -242,9 +242,16 @@ jobs:
         run: |
           set -euo pipefail
           infra/sandboxes/computer/install-agent-browser.sh "$RUNNER_TEMP/page-browser-engine"
+      - name: Bundle the web client for preview shards
+        if: matrix.lane == 'web' && matrix.preview
+        env:
+          VITE_DEFAULT_UI_LOCALE: en
+        # Preserve test-mode Lingui fallback messages for untranslated UI.
+        run: pnpm --filter @rakazo/web exec vite build
       - name: Run selected web specs with the official offline harness
         if: matrix.lane == 'web'
         env:
+          PLAYWRIGHT_USE_PREVIEW: ${{ matrix.preview && '1' || '0' }}
           CI_WEB_SPECS: ${{ join(matrix.specs, '|') }}
           RAKAZO_AGENT_BROWSER: ${{ runner.temp }}/page-browser-engine/agent-browser
         run: |
