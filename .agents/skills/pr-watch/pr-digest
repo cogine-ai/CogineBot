@@ -147,7 +147,7 @@ digest() {
   # block from the inside out — truncating at the first one drops the prose
   # that follows it, and cutting to the last one drops the prose between.
   local clean_def='
-    def clean:
+    def prose:
       gsub("<!--[\\s\\S]*?-->"; "")
       | reduce range(0; 6) as $_ (.;
           sub("<details>(?:(?!<details>)[\\s\\S])*?</details>"; ""))
@@ -156,18 +156,33 @@ digest() {
       | explode
       | map(select(. >= 32 and (. < 127 or . > 159)))
       | implode
-      | sub("^ +"; "") | sub(" +$"; "") | .[0:$n];'
+      | sub("^ +"; "") | sub(" +$"; "");
+    def clean: prose | .[0:$n];'
 
   # Deploy tables, rate-limit notices, screenshot galleries, and sticky bot
   # summaries are status chrome — not findings that need a reply. Actionable
   # bot conversation comments are not noise and must block green.
   local noise_def='
+    def clean_dashboard:
+      startswith("<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ")
+      and (prose == "")
+      and (try (
+        split("\n")[1] | ltrimstr("<!-- codex-review-state:v1 ") | rtrimstr(" -->") | fromjson
+        | (.code_review.has_any_findings == false and .code_review.has_unresolved_findings == false)
+          and all((.code_review, .security_review);
+            .commit_sha == $head and .status == "completed"
+            and has("has_any_findings") and has("has_unresolved_findings")
+            and (.has_any_findings == false or .has_any_findings == null)
+            and (.has_unresolved_findings == false or .has_unresolved_findings == null))
+      ) catch false);
     def noise:
       .user.type == "Bot" and (
         (.user.login == "vercel[bot]" and (.body | startswith("[vc]: ")))
         or (.user.login == "coderabbitai[bot]" and (.body |
           startswith("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->")
-          or startswith("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->")))
+          or startswith("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->")
+          or startswith("<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->")))
+        or (.user.login == "chatgpt-codex-connector[bot]" and (.body | clean_dashboard))
         or (.user.login == "greptile-apps[bot]" and (.body | startswith("<h3>Greptile Summary</h3>")))
         or (.user.login == "github-actions[bot]" and (.body |
           startswith("<!-- rakazo-playwright-screenshots -->\n### Playwright screenshots")))
@@ -200,10 +215,11 @@ digest() {
   local convo noise_n convo_open
   convo=$(api --paginate "repos/$repo/issues/$pr/comments?per_page=100" | jq -s 'add // []') \
     || die "could not read conversation comments"
-  noise_n=$(jq "
+  noise_n=$(jq --arg head "$head" --argjson n "$BODY_CHARS" "
+    $clean_def
     $noise_def
     [.[] | select(noise)] | length" <<<"$convo")
-  convo_open=$(jq --arg me "$viewer" --argjson n "$BODY_CHARS" "
+  convo_open=$(jq --arg head "$head" --arg me "$viewer" --argjson n "$BODY_CHARS" "
     $clean_def
     $noise_def
     $link_def
