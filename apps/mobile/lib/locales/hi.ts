@@ -1983,6 +1983,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Add header": "हेडर जोड़ें",
   "Header name": "हेडर नाम",
   "Header value": "हेडर मान",
+  "Last check": "पिछली जाँच",
+  "No check recorded": "जाँच का कोई रिकॉर्ड नहीं है",
   "OAuth status unavailable": "OAuth की स्थिति उपलब्ध नहीं है",
   "Connection status unavailable.": "कनेक्शन की स्थिति उपलब्ध नहीं है।",
   Enabled: "सक्षम",

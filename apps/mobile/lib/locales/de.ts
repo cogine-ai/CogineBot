@@ -2112,6 +2112,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Add header": "Header hinzufügen",
   "Header name": "Headername",
   "Header value": "Headerwert",
+  "Last check": "Letzte Prüfung",
+  "No check recorded": "Noch keine Prüfung erfasst",
   "OAuth status unavailable": "OAuth-Status nicht verfügbar",
   "Connection status unavailable.": "Verbindungsstatus nicht verfügbar.",
 

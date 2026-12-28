@@ -2051,6 +2051,8 @@ export const ES_MESSAGES: Record<string, string> = {
   "Add header": "Añadir cabecera",
   "Header name": "Nombre del encabezado",
   "Header value": "Valor del encabezado",
+  "Last check": "Última comprobación",
+  "No check recorded": "Sin comprobaciones registradas",
   "OAuth status unavailable": "Estado de OAuth no disponible",
   "Connection status unavailable.": "Estado de conexión no disponible.",
   Enabled: "Activado",
