@@ -1,32 +1,15 @@
 import type { ModelPickerItem } from "@rakazo/core";
-import { modelPickerRows } from "@rakazo/core";
 import { useRef, useState } from "react";
-import {
-  FlatList,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useI18n } from "../lib/i18n";
 import { native, useThemedStyles } from "../lib/native";
+import type { ModelPickerProps, ModelPickerSheetProps } from "./model-picker-state";
+import { useModelPickerSheet } from "./model-picker-state";
 import { NativeActionButton } from "./native-action-button";
 import { NativeSymbol } from "./native-symbol";
 
-type Props = {
-  label: string;
-  models: ModelPickerItem[];
-  value: string;
-  onChange: (id: string) => void;
-  disabled?: boolean;
-  displayValue?: string;
-};
-
-export function ModelPicker(props: Props) {
+export function ModelPicker(props: ModelPickerProps) {
   const { label, models, value, disabled, displayValue } = props;
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = useState(false);
@@ -62,35 +45,29 @@ export function ModelPicker(props: Props) {
   );
 }
 
-export function ModelPickerSheet({
-  label,
-  models,
-  value,
-  disabled,
-  onChange,
-  onClose,
-}: Props & { onClose: () => void }) {
+export function ModelPickerSheet(props: ModelPickerSheetProps) {
+  const { label, value, disabled, onClose } = props;
   const { t } = useI18n();
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
-  const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState(false);
   const list = useRef<FlatList<ModelPickerItem>>(null);
-  const { visible, firstUndated, canExpand, searching } = modelPickerRows(
-    models,
-    value,
+  const {
+    visible,
+    firstUndated,
+    canExpand,
+    searching,
     query,
+    setQuery,
     expanded,
-  );
+    setExpanded,
+    choose,
+  } = useModelPickerSheet(props);
   const reset = () => list.current?.scrollToOffset({ offset: 0, animated: false });
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <View
         accessibilityViewIsModal
-        style={[
-          styles.page,
-          { paddingTop: Platform.OS === "ios" ? 8 : insets.top + 8, paddingBottom: insets.bottom },
-        ]}
+        style={[styles.page, { paddingTop: insets.top + 8, paddingBottom: insets.bottom }]}
       >
         <View style={styles.row}>
           <Text accessibilityRole="header" style={[styles.name, styles.bold]}>
@@ -155,11 +132,7 @@ export function ModelPickerSheet({
                     pressed && styles.pressed,
                     blocked && styles.disabled,
                   ]}
-                  onPress={() => {
-                    if (blocked) return;
-                    onClose();
-                    if (!selected) onChange(item.id);
-                  }}
+                  onPress={() => choose(item)}
                 >
                   <View style={styles.copy}>
                     <Text style={[styles.name, selected && styles.bold]}>{item.label}</Text>

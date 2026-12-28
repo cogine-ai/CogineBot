@@ -48,9 +48,10 @@ async function chooseProviderModel(target: Page | Locator, modelId: string) {
 
 async function openChoices(trigger: Locator) {
   await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-controls", /.+/);
   const popup = trigger
     .page()
-    .getByRole("dialog", { name: (await trigger.getAttribute("aria-label"))!, exact: true });
+    .locator(`[role="dialog"][id=${JSON.stringify(await trigger.getAttribute("aria-controls"))}]`);
   await expect(popup).toBeVisible();
   const expand = popup.getByRole("button", { name: "Show more", exact: true });
   if (await expand.isVisible()) await expand.click();
@@ -1878,8 +1879,9 @@ test("keeps enabled models and exact connection bindings across two model server
     await expect(settings).toBeVisible();
     const model = settings.getByRole("button", { name: "Model", exact: true });
     const binding = JSON.stringify(["openai-compatible", "second-model", second?.id]);
-    await expect(model).toContainText("second-model");
+    await expect(model).toContainText("Space default (shared-model)");
     const available = await openChoices(model);
+    await expect(available).toContainText("second-model");
     const choices = await available
       .locator("button[data-model-id]")
       .evaluateAll((rows) => rows.map((row) => row.getAttribute("value") ?? ""));
@@ -2144,7 +2146,10 @@ for (const width of [1280, 390]) {
     await searchProviderCatalog(settings, "openai-compatible");
     await settings.getByRole("button", { name: /OpenAI-compatible/ }).click();
     await settings.getByLabel("Connection", { exact: true }).selectOption(connections[0]!.id);
-    await selectModel(settings.getByLabel("Models from server", { exact: true }), "model-b");
+    await selectModel(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+      "model-b",
+    );
     const panel = settings.getByTestId("model-settings-panel");
     await expect(panel.getByRole("heading", { name: /Limits/ })).toBeVisible();
 
@@ -2181,10 +2186,9 @@ for (const width of [1280, 390]) {
     await limit.press("Enter");
     await savedResponse;
     await expect(panel.getByRole("status")).toHaveText("Saved");
-    await expect(settings.getByLabel("Models from server", { exact: true })).toHaveAttribute(
-      "value",
-      "model-b",
-    );
+    await expect(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+    ).toHaveAttribute("value", "model-b");
     await expect(panel.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await context.fill("64000");
     await context.blur();
@@ -2206,10 +2210,9 @@ for (const width of [1280, 390]) {
     const reset = (await read()).find((entry) => entry.id === connections[0]!.id)!;
     expect(reset.modelSettings).toEqual({ "model-b": {} });
     expect(reset.modelId).toBe("model-a");
-    await expect(settings.getByLabel("Models from server", { exact: true })).toHaveAttribute(
-      "value",
-      "model-b",
-    );
+    await expect(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+    ).toHaveAttribute("value", "model-b");
     expect(reset.thinkingLevel).toBe("low");
     await expect(panel.getByLabel("Maximum output tokens", { exact: true })).toHaveAttribute(
       "placeholder",
@@ -2226,9 +2229,15 @@ for (const width of [1280, 390]) {
     await searchProviderCatalog(page, "openai-compatible");
     await page.getByRole("button", { name: /OpenAI-compatible/ }).click();
     await page.getByLabel("Connection", { exact: true }).selectOption(connections[0]!.id);
-    await selectModel(page.getByLabel("Models from server", { exact: true }), "model-b");
+    await selectModel(
+      page.getByRole("button", { name: "Models from server", exact: true }),
+      "model-b",
+    );
     await expect(panel.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0);
-    await selectModel(settings.getByLabel("Models from server", { exact: true }), "model-a");
+    await selectModel(
+      settings.getByRole("button", { name: "Models from server", exact: true }),
+      "model-a",
+    );
 
     await expect(
       panel.getByRole("switch", { name: "Supports thinking", exact: true }),
@@ -3748,7 +3757,8 @@ test("redesigned model settings save account and Space choices and provider limi
     "正在使用 Scripted runtime",
   );
   const sections = main.getByRole("region");
-  await expect(sections.first()).toHaveAccessibleName("提供方");
+  await expect(sections.first()).toHaveAccessibleName("默认设置");
+  await expect(main.getByRole("region", { name: "已连接" })).toContainText("Scripted runtime");
   await expect(main.getByRole("button", { name: "添加提供方" })).toBeVisible();
   await captureScreenshot(page, testInfo, "a1-model-settings-scope-zh");
   await provider.click();
