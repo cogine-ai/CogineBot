@@ -9438,3 +9438,63 @@ msgstr "Send replies to {0}"
 #: src/pages/RoutineEditor.tsx
 msgid "Send replies to linked chat"
 msgstr "Send replies to linked chat"
+
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr "Members"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr "Invite"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Space owner"
+msgstr "Space owner"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr "Copy invite link"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr "Invite by email"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr "Team bots"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr "Leave Space"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr "Cancel open invites"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr "Could not load members"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr "Invitation sent"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr "Invitations canceled"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr "Invite link"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr "Anyone with the link can join once. It expires in seven days."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr "This invitation is unavailable."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr "Open Space"

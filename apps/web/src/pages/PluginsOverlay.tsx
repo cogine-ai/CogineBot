@@ -170,6 +170,7 @@ export function PluginsOverlay({
   onConnectionsChanged,
   ownerKey = null,
   spaceId = null,
+  isDeploymentOwner = false,
 }: {
   onClose: () => void;
   embedded?: boolean;
@@ -185,6 +186,7 @@ export function PluginsOverlay({
   onConnectionsChanged?: () => void;
   ownerKey?: string | null;
   spaceId?: string | null;
+  isDeploymentOwner?: boolean;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -1427,10 +1429,20 @@ export function PluginsOverlay({
                 </span>
               )}
             </h3>
-            <Button size="sm" disabled={pending !== null} onClick={() => void connect(item)}>
-              <Plus aria-hidden className="size-4" />
-              <Trans>Add account</Trans>
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              {isDeploymentOwner && item.connectorId === "native" ? (
+                <a
+                  href="/integrations/setup"
+                  className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                >
+                  <Trans>Application credentials</Trans>
+                </a>
+              ) : null}
+              <Button size="sm" disabled={pending !== null} onClick={() => void connect(item)}>
+                <Plus aria-hidden className="size-4" />
+                <Trans>Add account</Trans>
+              </Button>
+            </div>
           </div>
           <div className="flex min-w-0 flex-col gap-3 [&>div+div]:border-t [&>div+div]:pt-4">
             {current.length ? (

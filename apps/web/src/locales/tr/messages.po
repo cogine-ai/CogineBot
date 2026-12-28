@@ -8989,3 +8989,63 @@ msgstr "Yanıtları {0} kanalına gönder"
 #: src/pages/RoutineEditor.tsx
 msgid "Send replies to linked chat"
 msgstr "Yanıtları bağlı sohbete gönder"
+
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Space owner"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr ""
