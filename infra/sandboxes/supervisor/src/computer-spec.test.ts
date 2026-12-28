@@ -1932,4 +1932,45 @@ describe("computer home storage", () => {
     // Steady state waits on Xvfb instead of polling, so the trap runs immediately.
     expect(start).toMatch(/^wait "\$XVFB_PID"$/m);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "blocks interactive ImageMagick import calls while allowing explicit -window captures",
+    () => {
+      const root = path.resolve(import.meta.dirname, "../../computer");
+      const wrapper = path.join(root, "rakazo-import");
+      const temp = mkdtempSync(path.join(tmpdir(), "rakazo-import-"));
+      try {
+        const fakeRealImport = path.join(temp, "real-import");
+        writeFileSync(fakeRealImport, '#!/bin/sh\nprintf "REAL:%s\\n" "$*"\n', { mode: 0o755 });
+        const env = { ...process.env, RAKAZO_REAL_IMPORT: fakeRealImport };
+
+        for (const args of [
+          ["json,", "numpy", "as", "np,", "math,", "os"],
+          ["os"],
+          ["screenshot.png"],
+          ["-window", "-silent", "screenshot.png"],
+          ["-window"],
+        ]) {
+          const blocked = spawnSync(wrapper, args, { env, encoding: "utf8" });
+          expect(blocked.status, args.join(" ")).toBe(2);
+          expect(blocked.stdout).toBe("");
+          expect(blocked.stderr).toContain("python3");
+          expect(blocked.stderr).toContain("-window root");
+        }
+
+        for (const args of [
+          ["-window", "root", "png:-"],
+          ["-window", "0x1234", "out.png"],
+          ["-version"],
+          ["--help"],
+        ]) {
+          const allowed = spawnSync(wrapper, args, { env, encoding: "utf8" });
+          expect(allowed.status, allowed.stderr).toBe(0);
+          expect(allowed.stdout.trim()).toBe(`REAL:${args.join(" ")}`);
+        }
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    },
+  );
 });

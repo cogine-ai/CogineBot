@@ -2882,12 +2882,16 @@ async function applyContainerActions(
     "    result = subprocess.run(step['argv'])",
     "    if result.returncode: sys.exit(result.returncode)",
   ].join("\n");
-  const result = await runContainerCommand(container, [
-    "python3",
-    "-c",
-    script,
-    JSON.stringify(containerActionSteps(actions, display, browserProfile)),
-  ]);
+  const result = await runBoundedScreenCommand(
+    container,
+    [
+      "python3",
+      "-c",
+      script,
+      JSON.stringify(containerActionSteps(actions, display, browserProfile)),
+    ],
+    { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+  );
   if (result.code !== 0)
     throw new Error(result.stderr || result.stdout || "computer action failed");
 }
@@ -2905,7 +2909,9 @@ async function observeContainer(container: Docker.Container, display = ":1") {
     "import -window root png:- 2>/dev/null | base64 -w0",
     'printf "\\n"',
   ].join("; ");
-  const result = await runContainerCommand(container, ["bash", "-lc", command]);
+  const result = await runBoundedScreenCommand(container, ["bash", "-lc", command], {
+    timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+  });
   if (result.code !== 0) throw new Error(result.stderr || result.stdout || "screen capture failed");
   return parseObservation(result.stdout);
 }

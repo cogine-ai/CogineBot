@@ -15,6 +15,7 @@ export const COMPUTER_IMAGE_CONTEXT_FILES = [
   "rakazo-browser",
   "rakazo-focus-or-launch",
   "rakazo-page-browser",
+  "rakazo-import",
   "page_secrets.py",
   "install-agent-browser.sh",
   "project-tools/project_patch.py",
