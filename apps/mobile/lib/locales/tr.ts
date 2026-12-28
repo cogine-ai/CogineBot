@@ -170,6 +170,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "Bellek güncellenemedi.",
   Decline: "Reddet",
   Discard: "Vazgeç",
+  "Save changes to tool access?": "Araç erişimi değişiklikleri kaydedilsin mi?",
+  "Keep editing": "Düzenlemeye devam et",
   "Discard changes?": "Değişiklikler atılsın mı?",
   "Discard and reload": "Değişiklikleri at ve yeniden yükle",
   "Each person returns to their own chat. Shared history stays separate.":

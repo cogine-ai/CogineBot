@@ -171,6 +171,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Couldn’t update memory.": "메모리를 업데이트할 수 없습니다.",
   Decline: "거절",
   Discard: "버리기",
+  "Save changes to tool access?": "도구 접근 권한 변경 사항을 저장할까요?",
+  "Keep editing": "계속 편집",
   "Discard changes?": "변경 사항을 버릴까요?",
   "Discard and reload": "버리고 다시 불러오기",
   "Each person returns to their own chat. Shared history stays separate.":
