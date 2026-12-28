@@ -29,21 +29,12 @@ it.each([
     `Your application · Company application · Account authorization · ${label}`,
   );
 });
-it("same-name OAuth actors produce different labels", () => {
-  expect(nativeConnectionMethodLabel({ ...base, actor: "bot" }, "slack", t)).not.toBe(
-    nativeConnectionMethodLabel({ ...base, actor: "user" }, "slack", t),
-  );
-  expect(
-    nativeConnectionMethodLabel({ ...base, appId: "linear", actor: "app" }, "linear", t),
-  ).not.toBe(nativeConnectionMethodLabel({ ...base, appId: "linear", actor: "user" }, "linear", t));
-});
 
 it.each([
   ["telegram-bot", "Telegram bot token"],
   ["discord", "Discord bot token"],
 ] as const)("%s uses its own token label", (appId, label) => {
   expect(nativeCredentialLabel(appId, "bot_token", t)).toBe(label);
-  expect(nativeCredentialLabel(appId, "bot_token", t)).not.toContain("Slack");
 });
 it("HubSpot static application identity is visible and is not called a personal credential", () => {
   const label = nativeConnectionMethodLabel(

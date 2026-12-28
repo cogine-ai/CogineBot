@@ -416,7 +416,9 @@ it("displays server-managed built-in badge and subtitle for built-in Feishu MCP 
   });
 
   await act(async () => root.render(<AppBundleDetail state={state} onRefresh={vi.fn()} />));
-  expect(container.textContent).toContain("Built-in");
+  expect(Array.from(container.querySelectorAll("span"), (node) => node.textContent)).toContain(
+    "Built-in",
+  );
   expect(container.textContent).toContain("Managed by server · Built-in Feishu MCP");
   expect(container.textContent).not.toContain("builtin:feishu-mcp");
 });

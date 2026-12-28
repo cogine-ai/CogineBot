@@ -570,7 +570,6 @@ describePostgres("GitHub PR autonomy end-to-end journeys (PostgreSQL + local HTT
       { botId: bot.id, spaceId, userId },
       { now: new Date("2026-12-22T14:00:00.000Z"), batchId: `batch-paging-${userId}` },
     );
-    expect(drain.action).toBe("enqueued");
     if (drain.action !== "enqueued") throw new Error("expected enqueued");
 
     const largeLogChunk = Array.from(
@@ -939,7 +938,6 @@ describePostgres("GitHub PR autonomy end-to-end journeys (PostgreSQL + local HTT
         { botId: bot.id, spaceId, userId },
         { now: new Date("2026-12-22T15:00:00.000Z"), batchId: `batch-pr99-${userId}` },
       );
-      expect(drain.action).toBe("enqueued");
       if (drain.action !== "enqueued") throw new Error("expected enqueued");
 
       const runtime: AgentRuntime = {

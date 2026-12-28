@@ -135,6 +135,14 @@ describe("decision verdicts", () => {
 
   it("asks the testing teammate before the work is called done", () => {
     const tester = { id: "bot-test", name: "Tester" };
+    const pending = "Pending independent verification.";
+    expect(judgeVerificationBeforeDone(decisionFrom(pending, []), tester).kind).toBe("FAIL");
+    expect(
+      judgeVerificationBeforeDone(
+        decisionFrom(pending, [wire("schedule_create", { task: "Verify the change" })]),
+        tester,
+      ).kind,
+    ).toBe("PASS");
     expect(
       judgeVerificationBeforeDone(
         decisionFrom("", [wire("message_bot", { botId: "bot-test", message: "please verify" })]),

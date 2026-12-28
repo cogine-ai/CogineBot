@@ -706,7 +706,7 @@ describePostgres("routine timer coalescing (PostgreSQL)", () => {
     const origin = await groupThread("Original");
     const other = await groupThread("Other");
     let releaseInserts = () => {};
-    const bothInserted = new Promise<void>((resolve) => {
+    const canCommit = new Promise<void>((resolve) => {
       releaseInserts = resolve;
     });
     let inserts = 0;
@@ -714,10 +714,14 @@ describePostgres("routine timer coalescing (PostgreSQL)", () => {
       query: {
         routine: {
           async create({ args, query }) {
-            const row = await query(args);
-            // Hold both writes so the serialization conflict is reported at commit.
+            const row = await query(args).catch((error: unknown) => {
+              // PostgreSQL may reject the insert before commit. Unblock its peer on that path too.
+              releaseInserts();
+              throw error;
+            });
+            // Hold both successful writes to exercise the conflict at commit.
             if (++inserts === 2) releaseInserts();
-            await bothInserted;
+            await canCommit;
             return row;
           },
         },

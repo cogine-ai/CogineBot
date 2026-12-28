@@ -1,18 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, requireModelSetup, signup } from "./helpers";
+import { captureScreenshot, openModelOnboarding } from "./helpers";
 
 test("onboarding uses compact model selects without misleading latest labels", async ({
   page,
 }, testInfo) => {
-  await requireModelSetup(page);
-  const stamp = Date.now();
-  await signup(page, `model-labels-${stamp}@rakazo.test`, "password12", `Model labels ${stamp}`);
-  await expect(page.getByRole("heading", { name: "Connect a model" })).toBeVisible({
-    timeout: 20_000,
-  });
-
-  const provider = page.getByRole("combobox", { name: "Provider" });
-  await expect(provider).toContainText("OpenRouter");
+  const provider = await openModelOnboarding(page, "model-labels");
   await page.getByLabel("API key").fill("openrouter-only-key");
   await provider.click();
   await expect(page.getByRole("option", { name: "ChatGPT", exact: true }).first()).toBeVisible();

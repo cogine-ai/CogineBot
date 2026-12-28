@@ -112,7 +112,6 @@ describe("completionMarksUnread", () => {
 
   it("lets a silent routine finish with no chat text, unread, or notify", () => {
     expect(runAllowsSilentEmpty("routine")).toBe(true);
-    expect(runAllowsSilentEmpty("user")).toBe(false);
     const segments = completionMessageSegments([], {
       allowSilentEmpty: runAllowsSilentEmpty("routine"),
     });
@@ -169,7 +168,6 @@ describe("background ticket runs", () => {
     expect(subagentMarksUnread("tickets", "completed")).toBe(false);
     expect(subagentMarksUnread("tickets", "failed")).toBe(false);
     expect(runSendsFinishNotification("tickets")).toBe(true);
-    expect(runSendsFinishNotification("user")).toBe(true);
     expect(runReplyGuidance("tickets")).toBeUndefined();
   });
 

@@ -107,7 +107,7 @@ const state=()=>JSON.parse(fs.readFileSync(process.env.FW_MANAGER,'utf8'));
 const save=s=>fs.writeFileSync(process.env.FW_MANAGER,JSON.stringify(s));
 const bad=(key)=>fault[key]===true;
 if(name==='stat'){
- const file=args.at(-1),s=fs.lstatSync(file),mode=(s.mode&0o7777).toString(8),owner=fault.owner===file?99:0,format=args[1];
+ const file=args.at(-1),s=fs.lstatSync(file),mode=fault.sgid===file?"2700":(s.mode&0o7777).toString(8),owner=fault.owner===file?99:0,format=args[1];
  process.stdout.write(format==='%a'?mode+'\\n':format==='%u'?owner+'\\n':format==='%u %h'?owner+' '+s.nlink+'\\n':owner+' '+mode+(format.includes('%h')?' '+s.nlink:'')+'\\n');
 }else if(name==='find'){
  if(bad('findFail'))process.exit(1);
@@ -290,7 +290,7 @@ os.execvp(sys.argv[3],sys.argv[3:])
       return { child, done };
     },
     apply() {
-      return this.run(["apply", "/bin/true"]);
+      return this.run(["apply", "true"]);
     },
     pending: () => existsSync(path.join(state, "token")),
     timer: () =>
@@ -763,7 +763,7 @@ describe("firewall change rollback", () => {
     "a 1 b 2\ninjected",
   ])("rejects invalid SSH connection %j before mutation", (connection) => {
     const f = fixture();
-    expect(f.run(["apply", "/bin/true"], { SSH_CONNECTION: connection }).status).not.toBe(0);
+    expect(f.run(["apply", "true"], { SSH_CONNECTION: connection }).status).not.toBe(0);
     expect(f.calls()).toEqual([]);
   });
 
@@ -1598,8 +1598,12 @@ describe("firewall change rollback", () => {
   it("rejects an SGID state directory without correcting its permissions", () => {
     const f = fixture();
     mkdirSync(f.state, { mode: 0o700 });
-    chmodSync(f.state, 0o2700);
-    expect(f.apply().status).toBe(1);
+    // macOS strips the SGID bit on directories. Model Linux stat there as we do for ownership.
+    if (process.platform === "darwin") f.faults({ sgid: f.state });
+    else chmodSync(f.state, 0o2700);
+    const result = f.apply();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Firewall state directory must have mode 700");
     expect(f.calls().some((call) => call[0] === "systemd-run")).toBe(false);
   });
 

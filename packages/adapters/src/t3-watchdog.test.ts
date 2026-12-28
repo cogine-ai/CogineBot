@@ -49,7 +49,6 @@ describe("evaluateMidFlightT3Watchdog", () => {
       lastPosition: 12,
       lastUpdatedAt: start,
     });
-    expect(stalled.alert).not.toBeNull();
     expect(stalled.alert?.reason).toBe("silent_stall");
     expect(stalled.alert?.dedupeKey).toBe(t3WatchdogDedupeKey("run-stall-1", "silent_stall"));
     expect(stalled.alert?.summary).toContain("10m");
@@ -116,7 +115,6 @@ describe("evaluateMidFlightT3Watchdog", () => {
       ],
     });
 
-    expect(result.alert).not.toBeNull();
     expect(result.alert?.reason).toBe("command_loop");
     expect(result.alert?.dedupeKey).toBe(t3WatchdogDedupeKey("run-loop-1", "command_loop"));
     expect(result.alert?.metadata.consecutiveFailures).toBe(4);
@@ -507,7 +505,6 @@ describe("evaluateMidFlightT3Watchdog", () => {
       status: "running",
       now,
     });
-    expect(snapshot).not.toBeNull();
     expect(snapshot?.lastPosition).toBe(4);
     expect(snapshot?.recentCommands).toHaveLength(4);
 

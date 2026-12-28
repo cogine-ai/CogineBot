@@ -3,9 +3,10 @@
 Repository CI selects checks from a pull request's changes. The router compares
 its actual head with the merge base of its target branch, including deleted
 paths and both sides of renames. Mixed changes take the union of their checks.
-The always-run repository job also executes the existing Compose shell smoke
-checks. These validate the self-host documentation, including the digest-verified
-startup example, using a fake Docker CLI without a daemon or network.
+The other shell job runs the Compose smoke checks through Vitest. When the
+shell jobs are absent, the repository job runs the same scripts directly.
+These check the self-host documentation and digest-verified startup example
+with a fake Docker CLI, without a daemon or network.
 
 A missing comparison, empty diff, unknown path, shared package, dependency or CI
 configuration change selects the complete matrix. Main pushes and manual runs
@@ -13,7 +14,7 @@ also select the complete matrix.
 
 | Changed scope | Selected application checks |
 | --- | --- |
-| Allowlisted root documents and documentation assets | None; repository validation and router tests still run |
+| Allowlisted root documents and documentation assets | Only repository validation and router tests |
 | Marketing pages, components, layouts, styles and static assets | Marketing build |
 | Marketing API, middleware, fetch helpers and other site files | Lint/typecheck, ordinary unit tests and marketing build |
 | `infra/compose/`, backup/restore scripts, shell test files | Lint/typecheck, ordinary unit tests and both shell test lanes |
@@ -22,22 +23,48 @@ also select the complete matrix.
 
 The exact allowlist is in `scripts/ci-router.mjs`. Add a narrower route only when
 its transitive consumers and required tests are understood. Each run's repository
-job summary records the reason and selected lanes. This first version routes
-whole lanes rather than trying to infer individual browser journeys.
+job summary records the reason and selected lanes. Browser changes select the
+entire Web E2E lane.
 
 ## Execution and coverage
 
-- Ordinary unit tests exclude shell integration tests. Deployment tests have
-  their own job; the remaining shell tests have a second job. Local `pnpm test`
-  still discovers the default complete suite.
-- `node scripts/check-ci-coverage.mjs` asks Vitest to discover each partition and
-  verifies their union equals the default suite, with no duplicates or omissions.
-  This check runs in the static lane, including every config/tooling change.
-- PostgreSQL uses two jobs. The harness partitions its existing suite list after
-  optional spec filtering, then retains a fresh database and process per suite.
-- Web uses three Playwright shards and the existing full CI spec allowlist.
-  Each shard gets its own backend and database. Files retain their existing
-  internal sequencing; this does not enable full intra-file parallelism.
+Main runs share two queues based on the first hexadecimal digit of the commit
+SHA (even or odd). Each run keeps the full matrix, with up to eight jobs at a
+time. Deployment and Web checks come first so shorter jobs can fill slots as
+they become available. Consecutive commits can share a queue or finish out of
+order. Both queues use the same mobile publication lock and check the latest
+main SHA before publishing. PRs keep their own per-PR cancellation policy.
+
+- The default `pnpm test` runs the offline suite. CI splits it into two unit
+  shards and two shell jobs. The deployment job runs four independent files
+  with fresh fixtures. Tests starting from a deployed checkout restore a
+  private copy of a per-file snapshot made by running the deployment script
+  against the fake Docker CLI. The other shell job covers the remaining scripts.
+  Vitest also runs the offline Python helper suites once per full run via
+  `infra/sandboxes/supervisor/src/page-browser-helper.test.ts` and the
+  focus helper. The two computer-image programs remain opt-in.
+- The Compose backup round trip requires `VERIFY_COMPOSE_BACKUP=1` and a
+  running test deployment. It dumps the configured database and restores into
+  a disposable database. Offline discovery never contacts that deployment.
+- Three PostgreSQL jobs discover `*.postgres.test.ts` under app and package
+  source directories plus the original journey suites in
+  `packages/testkit/src/cli/integration-suites.ts`. Keep offline tests in
+  ordinary test files. The harness filters by spec before sharding, then uses
+  a fresh database and process per file. CI reuses Vitest's filesystem cache
+  for transformed modules across these processes.
+- `node scripts/check-ci-coverage.mjs` checks Vitest discovery for the offline
+  lanes and the PostgreSQL list against discovery with database tests enabled.
+  It fails on overlaps and omissions without starting a database.
+- The existing Linux desktop job runs all desktop specs in its virtual
+  display, including the packaged protocol checks. Keep real Electron
+  windows off the developer desktop during routine local validation.
+- Six Web jobs discover the specs in `apps/web/e2e`. The router assigns
+  whole files to the lightest group first, using approximate worker seconds
+  for long specs and file sizes for the rest. To rebalance, sum the test
+  durations per file across shards and use the median of several full runs.
+  Board and first-run model checks each need a separate harness invocation.
+  The fake browser jobs keep failure traces with screenshots and DOM snapshots
+  instead of encoding a separate video for every test.
 - Successful PR screenshots are collected across Web shards, then all existing
   acceptance screenshot groups are required and published under their existing
   names. Missing required screenshots still fail validation. Intermediate shard
@@ -48,15 +75,15 @@ whole lanes rather than trying to infer individual browser journeys.
   Main's mobile update waits for this result. Repositories requiring a status
   check can select the stable `CI result` name in their branch rules.
 
-Examples:
+To check routing and run individual partitions locally
 
 ```sh
 node --test scripts/ci-router.test.mjs
 GITHUB_EVENT_NAME=pull_request CI_ROUTER_BASE=origin/main CI_ROUTER_HEAD=HEAD node scripts/ci-router.mjs
 node scripts/check-ci-coverage.mjs
 CI_TEST_LANE=shell-deploy pnpm test
-pnpm test:integration -- --sandbox=fake --runtime=scripted --shard=1/2
-pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard=1/3
+pnpm test:integration -- --sandbox=fake --runtime=scripted --shard=1/3
+pnpm test:e2e -- --sandbox=fake --runtime=scripted --spec=workspace-shell.spec.ts
 ```
 
 Invalid shard arguments, unmatched integration filters and empty integration
@@ -66,10 +93,9 @@ prerequisites; partition coverage checks test discovery, not runtime acceptance.
 
 ## Performance budget
 
-Aim for ordinary PR feedback within 5–10 minutes. Measure job wall time and the
-slowest test files after changes; splitting jobs does not guarantee this budget.
-The deployment file remains internally sequential and can still take over ten
-minutes. Additional splitting should follow evidence instead of multiplying all
-jobs. Complete runs preserve the existing regression coverage; they also build
-the marketing site. Real model, sandbox and native-device acceptance remains a
-separate validation task.
+Aim for ordinary PR feedback within 5–10 minutes. Compare the median time
+from workflow creation to completion and the sum of active job durations
+across repeated complete runs of the same revision. Report failed runs and
+retries separately. Use the slowest job and its file durations to decide
+which groups need rebalancing. Real model, sandbox and native-device
+acceptance remains separate.

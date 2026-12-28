@@ -220,6 +220,7 @@ test("This computer installs and starts the stack, then opens the app", async ()
     `${stackDir} | ${IMAGE_TAG} | compose version --short`,
     `${stackDir} | ${IMAGE_TAG} | info --format {{.ServerVersion}}`,
     `${stackDir} | ${IMAGE_TAG} | ${compose} pull`,
+    `${stackDir} | ${IMAGE_TAG} | ${compose} stop --timeout 120 api worker`,
     `${stackDir} | ${IMAGE_TAG} | ${compose} up -d --wait --wait-timeout 300`,
   ]);
 });

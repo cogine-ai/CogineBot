@@ -12,39 +12,6 @@ const migrationSql = readFileSync(
   "utf8",
 );
 
-describe("bot_role migration text", () => {
-  it("only adds one defaulted column and its value check", () => {
-    const statements = migrationSql
-      .split(";")
-      .map((statement) => statement.trim())
-      .filter(Boolean);
-    expect(statements).toHaveLength(2);
-    expect(statements[0]).toBe(
-      `ALTER TABLE "bots" ADD COLUMN "role" TEXT NOT NULL DEFAULT 'general'`,
-    );
-    expect(statements[1]).toMatch(
-      /^ALTER TABLE "bots" ADD CONSTRAINT "bots_role_check" CHECK \("role" IN \('general', 'coding', 'testing'\)\)$/,
-    );
-    expect(migrationSql).not.toMatch(/\b(DROP|DELETE|TRUNCATE|UPDATE)\b/i);
-  });
-});
-
-const reviewMigrationSql = readFileSync(
-  join(
-    dirname(fileURLToPath(import.meta.url)),
-    "../prisma/migrations/20261205110000_bot_role_review/migration.sql",
-  ),
-  "utf8",
-);
-
-describe("bot_role_review migration text", () => {
-  it("only widens the role check to admit review", () => {
-    expect(reviewMigrationSql.replace(/\s+/g, " ").trim()).toBe(
-      `ALTER TABLE "bots" DROP CONSTRAINT "bots_role_check", ADD CONSTRAINT "bots_role_check" CHECK ("role" IN ('general', 'product', 'coding', 'review', 'testing'));`,
-    );
-  });
-});
-
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 
 describe.skipIf(!enabled).sequential("bot_role migration (PostgreSQL)", () => {

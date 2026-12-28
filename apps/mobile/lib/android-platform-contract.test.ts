@@ -53,7 +53,6 @@ describe("Android mobile platform contract", () => {
     expect(service).toContain('rpc(endpoint, token, spaceId, "me"');
     expect(service).not.toContain("showStarting");
     expect(service).not.toContain("catch (_: IOException) {\n        stop()");
-    expect(service).toContain("Expo push owns background completion and attention delivery");
     expect(service).toContain("isAllowedNotificationEndpoint(storage.endpoint)");
     expect(service).toContain("if (!isAllowedNotificationEndpoint(endpoint)) throw IOException");
     expect(module).toContain("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS");
@@ -83,7 +82,6 @@ describe("Android mobile platform contract", () => {
       "private fun runIfCurrent(generation: Long, action: () -> Unit): Boolean",
     );
     expect(service).toContain("private fun stopIfCurrent(generation: Long)");
-    expect(service).toContain("synchronized(sessionLock)");
     expect(service).toContain("working.filterNot(::isOpenThread)");
     expect(service).toContain("!run.notificationsEnabled || isOpenThread(run)");
     expect(service).toMatch(

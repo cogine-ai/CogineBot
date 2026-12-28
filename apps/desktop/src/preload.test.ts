@@ -3,6 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 import type { RakazoDesktop, RakazoSetup } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { desktopBridgeKeys } from "../test-fixtures/preload.js";
 
 function runPreload(
   file: string,
@@ -36,21 +37,10 @@ describe("desktop preload bridge", () => {
     const [globalName, bridge] = exposeInMainWorld.mock.calls[0] as [string, RakazoDesktop];
     expect(globalName).toBe("rakazoDesktop");
     expect(bridge.platform).toBe("linux");
-    expect(Object.keys(bridge).sort()).toEqual([
-      "localSettings",
-      "oauth",
-      "platform",
-      "pointAndAsk",
-      "update",
-      "window",
-    ]);
-    expect(Object.keys(bridge.window).sort()).toEqual([
-      "close",
-      "minimize",
-      "state",
-      "toggleMaximize",
-    ]);
-    expect(Object.keys(bridge.update).sort()).toEqual(["check", "download", "install", "state"]);
+    expect(Object.keys(bridge).sort()).toEqual(desktopBridgeKeys.root);
+    expect(Object.keys(bridge.window).sort()).toEqual(desktopBridgeKeys.window);
+    expect(Object.keys(bridge.update).sort()).toEqual(desktopBridgeKeys.update);
+    expect(Object.keys(bridge.pointAndAsk!).sort()).toEqual(desktopBridgeKeys.pointAndAsk);
 
     await bridge.oauth.open?.("https://provider.example.com/authorize");
     await bridge.oauth.cancel?.("https://provider.example.com/authorize");
@@ -73,19 +63,6 @@ describe("desktop preload bridge", () => {
       "desktop.update.check",
       "desktop.update.download",
       "desktop.update.install",
-    ]);
-  });
-
-  it("keeps setup off the app bridge so a connected server cannot re-point the app", () => {
-    const { exposeInMainWorld } = runPreload("preload.cjs");
-    const [, bridge] = exposeInMainWorld.mock.calls[0] as [string, Record<string, unknown>];
-    expect(Object.keys(bridge).sort()).toEqual([
-      "localSettings",
-      "oauth",
-      "platform",
-      "pointAndAsk",
-      "update",
-      "window",
     ]);
   });
 

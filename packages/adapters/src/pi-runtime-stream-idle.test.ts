@@ -647,7 +647,6 @@ it.each([401, 403, 429])("classifies an SDK error when its HTTP %i body stalls",
 
     const terminal = await result;
     expect(terminal.stopReason).toBe("error");
-    expect(terminal.errorMessage).toBeDefined();
     expect(terminal.errorMessage).toContain(
       status === 429 ? MODEL_STREAM_IDLE_TIMEOUT_MESSAGE : String(status),
     );

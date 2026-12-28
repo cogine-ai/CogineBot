@@ -12,6 +12,7 @@ test("browser sign-in returns a callback and shows the return-to-app message", a
   if (!address || typeof address === "string") throw new Error("Missing callback port");
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   const callback = `http://127.0.0.1:${address.port}/callback`;
+  const callbackUrl = `${callback}?code=example-code&state=example-state`;
   const authorization = new URL("https://provider.example.com/authorize");
   authorization.searchParams.set("redirect_uri", callback);
   authorization.searchParams.set("state", "example-state");
@@ -22,12 +23,12 @@ test("browser sign-in returns a callback and shows the return-to-app message", a
       signal: controller.signal,
       // Simulate the provider redirect without contacting a provider.
       openExternal: async () => {
-        await page.goto(`${callback}?code=example-code&state=example-state`);
+        await page.goto(callbackUrl);
       },
       onCallback: (value) => received.push(value),
     });
     await expect(page.getByText("You can close this tab and return to CogineBot.")).toBeVisible();
-    expect(received).toEqual([{ code: "example-code", state: "example-state" }]);
+    expect(received).toEqual([{ code: "example-code", state: "example-state", callbackUrl }]);
     await captureScreenshot(page, testInfo, "browser-auth-complete");
   } finally {
     controller.abort();

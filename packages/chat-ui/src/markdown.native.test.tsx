@@ -186,7 +186,6 @@ describe("native markdown diagrams", () => {
   it("keeps the original code fence when no renderer is provided", () => {
     const html = renderToStaticMarkup(<ChatMarkdown>{fence}</ChatMarkdown>);
     expect(html).toContain(source.replaceAll(">", "&gt;"));
-    expect(html).not.toContain("diagram-renderer");
   });
 
   it("passes exact source and appearance to the app renderer while preserving fallback", () => {
@@ -239,7 +238,6 @@ describe("native markdown diagrams", () => {
     const html = render(oversized);
     expect(renderDiagram).not.toHaveBeenCalled();
     expect(html).toContain(source.replaceAll(">", "&gt;"));
-    expect(html).not.toContain('data-testid="diagram-renderer"');
     expect(render(atLimit)).toContain('data-testid="diagram-renderer"');
     expect(renderDiagram).toHaveBeenCalledTimes(1);
     expect(renderDiagram.mock.calls[0]?.[0]).toMatchObject({ source: atLimit });

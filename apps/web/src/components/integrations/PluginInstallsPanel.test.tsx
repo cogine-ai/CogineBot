@@ -592,7 +592,6 @@ it("guides an owned imported server with explicit secret-preserving enable and n
   await click("Refresh");
   await click("Set up connections");
   expect(node.textContent).not.toContain("Unrelated");
-  expect(button("Enable connection")).toBeTruthy();
   expect(api.update).not.toHaveBeenCalled();
   await click("Enable connection");
   expect(api.update.mock.calls[0]?.[0]).toEqual({

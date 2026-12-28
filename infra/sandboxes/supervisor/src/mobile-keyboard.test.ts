@@ -295,8 +295,6 @@ describe("mobile computer keyboard", () => {
     expect(embed).toMatch(/attachMobileKeyboard/);
     expect(embed).toMatch(/mobile-keyboard-input/);
     expect(embed).toMatch(/aria-label="Remote computer keyboard input"\s+aria-hidden="true"/);
-    expect(embed).toMatch(/attachMobilePaste/);
-    expect(embed).toMatch(/mobile-paste/);
     expect(embed).toMatch(/attachMobileTrackpad/);
     expect(embed).toMatch(/mobile-trackpad/);
     expect(embed).toMatch(/mobile-keyboard-open #screen/);

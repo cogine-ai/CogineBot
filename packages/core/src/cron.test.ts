@@ -447,7 +447,6 @@ describe("cronIntervalAmounts", () => {
 
   it("lists a saved custom amount only when it fits the unit", () => {
     expect(cronIntervalAmounts("minutes", 7)).toContain(7);
-    expect(cronIntervalAmounts("hours", 4)).toContain(4);
     expect(cronIntervalAmounts("hours", 4)).toEqual([1, 2, 3, 4, 5, 10, 15]);
     expect(cronIntervalAmounts("hours", 45)).not.toContain(45);
     for (const unit of ["minutes", "hours", "days"] as const) {

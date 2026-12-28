@@ -1,4 +1,5 @@
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 export function isRealSandboxProvider(provider = process.env.SANDBOX_PROVIDER) {
   return provider === "e2b" || provider === "daytona" || provider === "box";
@@ -24,6 +25,46 @@ export async function rpc<T>(page: Page, procedure: string, body: unknown): Prom
   return parsed.json as T;
 }
 
+export async function openModelOnboarding(page: Page, scenario: string) {
+  await page.route("**/rpc/me", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { json: Record<string, unknown> };
+    await route.fulfill({
+      response,
+      json: {
+        json: {
+          ...body.json,
+          needsModel: true,
+          defaultProvider: "openrouter",
+          defaultModel: "openai/gpt-5.6-luna",
+        },
+      },
+    });
+  });
+
+  const stamp = Date.now();
+  await signup(page, `${scenario}-${stamp}@rakazo.test`, "password12", "Model fixture");
+  await expect(page.getByRole("heading", { name: "Connect a model" })).toBeVisible({
+    timeout: 20_000,
+  });
+
+  const provider = page.getByRole("combobox", { name: "Provider", exact: true });
+  await expect(provider).toContainText("OpenRouter");
+  return provider;
+}
+
+export async function searchProviderCatalog(target: Page | Locator, query: string) {
+  const search = target.getByPlaceholder("Search providers or models");
+  const back = target.getByRole("button", { name: "Back to models", exact: true });
+  const add = target.getByRole("button", { name: "Add provider", exact: true });
+  await expect(search.or(back).or(add).filter({ visible: true }).first()).toBeVisible();
+  if (!(await search.isVisible())) {
+    if (await back.isVisible()) await back.click();
+    await add.click();
+  }
+  await search.fill(query);
+}
+
 export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
   await page.waitForURL(/\/(onboarding|app)/, { timeout: 20_000 });
   const integrations = page.getByRole("heading", {
@@ -46,24 +87,6 @@ export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
     await captureScreenshot(page, testInfo, "03-create-first-bot");
     await captureScreenshot(page, testInfo, "06-onboarding-complete");
   }
-}
-
-export async function requireModelSetup(page: Page) {
-  await page.route("**/rpc/me", async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as { json: Record<string, unknown> };
-    await route.fulfill({
-      response,
-      json: {
-        json: {
-          ...body.json,
-          needsModel: true,
-          defaultProvider: "openrouter",
-          defaultModel: "openai/gpt-5.6-luna",
-        },
-      },
-    });
-  });
 }
 
 export async function signup(

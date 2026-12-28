@@ -195,7 +195,6 @@ describe("directory", () => {
       (total, match) => total + (match[1]?.length ?? 0),
       0,
     );
-    expect(escapedChars).toBeLessThanOrEqual(BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH);
     expect(escapedChars).toBe(BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH);
     expect(escapedChars).toBeLessThan(expanding.length * 5 * 2);
   });
@@ -400,7 +399,6 @@ describe("group members roster", () => {
       (total, match) => total + (match[1]?.length ?? 0),
       0,
     );
-    expect(escapedChars).toBeLessThanOrEqual(BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH);
     expect(escapedChars).toBe(BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH);
     expect(escapedChars).toBeLessThan(expanding.length * 5 * 2);
   });
