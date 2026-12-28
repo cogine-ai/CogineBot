@@ -52,7 +52,12 @@ import { OpenApiImportReview } from "../../components/openapi-import-review";
 import { Chevron } from "../../components/row-accessories";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import type { ApiRequestContext } from "../../lib/api";
-import { captureApiRequestContext, rpc } from "../../lib/api";
+import {
+  captureApiRequestContext,
+  isSpaceSelectionSettled,
+  rpc,
+  subscribeSpaceSelectionPending,
+} from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import { useI18n } from "../../lib/i18n";
 import type { IntegrationsCacheScope, IntegrationsSnapshot } from "../../lib/integrations-cache";
@@ -275,9 +280,12 @@ export default function Integrations() {
       // Recovery probes share the original signal. Cancel only when the search ends.
       const controller = new AbortController();
       const { signal } = controller;
+      let waitingForSpace = false;
       function checkAccess(skipSpaceAuthRecovery = false) {
-        const scope = captureMobileScope();
         setExecutorAccess(undefined);
+        waitingForSpace = !isSpaceSelectionSettled();
+        if (waitingForSpace) return;
+        const scope = captureMobileScope();
         const finish = (allowed: boolean) => {
           if (!signal.aborted && isMobileScopeCurrent(scope))
             setExecutorAccess(allowed ? scope : null);
@@ -294,9 +302,13 @@ export default function Integrations() {
       // Clearing or restoring a stale selection publishes a scope change. Its
       // permission refresh must not start another recovery on a rejected selection.
       const unsubscribe = subscribeMobileScope(() => checkAccess(true));
+      const stopWaiting = subscribeSpaceSelectionPending(() => {
+        if (waitingForSpace && isSpaceSelectionSettled()) checkAccess(true);
+      });
       checkAccess();
       return () => {
         unsubscribe();
+        stopWaiting();
         controller.abort();
         setExecutorAccess(undefined);
       };
@@ -1427,7 +1439,11 @@ export default function Integrations() {
                 accessibilityRole="button"
                 chevron="right"
                 onPress={() => {
-                  if (mounted.current && isMobileScopeCurrent(executorAccess))
+                  if (
+                    mounted.current &&
+                    isSpaceSelectionSettled() &&
+                    isMobileScopeCurrent(executorAccess)
+                  )
                     router.push({
                       pathname: "/integration-setup",
                       params: { provider: "executor" },

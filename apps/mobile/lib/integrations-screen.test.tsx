@@ -25,6 +25,8 @@ const state = vi.hoisted(() => ({
   },
   lastBot: "",
   importEpoch: 0,
+  recovering: false,
+  pendingListeners: new Set<() => void>(),
   scopeListeners: new Set<() => void>(),
 }));
 vi.mock("expo-router", () => ({
@@ -38,6 +40,11 @@ vi.mock("expo-router", () => ({
   },
 }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => !state.recovering,
+  subscribeSpaceSelectionPending: (notify: () => void) => {
+    state.pendingListeners.add(notify);
+    return () => state.pendingListeners.delete(notify);
+  },
   rpc: state.rpc,
   captureApiRequestContext: async () => ({
     apiBase: "https://example.test",
@@ -233,6 +240,8 @@ beforeEach(() => {
   state.focused = true;
   state.importEpoch = 0;
   state.scopeListeners.clear();
+  state.pendingListeners.clear();
+  state.recovering = false;
   state.scope.mockReset().mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
   state.persisted.mockReset().mockResolvedValue(null);
   state.read.mockReset().mockReturnValue(null);
@@ -927,6 +936,26 @@ it("removes a previous owner shortcut until the current scope grants access", as
   await act(async () => {
     changeScope();
   });
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
+it("does not offer Executor or query the provisional Space while recovery is pending", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValue({ canConfigure: true });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("Server integrations");
+  state.recovering = true;
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(1);
+  state.recovering = false;
+  await act(async () => {
+    for (const notify of state.pendingListeners) notify();
+  });
+  expect(container.textContent).toContain("Server integrations");
   expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
 });
 
