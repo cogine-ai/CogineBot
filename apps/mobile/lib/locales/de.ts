@@ -1,4 +1,6 @@
 export const DE_MESSAGES: Record<string, string> = {
+  "View replies": "Antworten anzeigen",
+  Replies: "Antworten",
   "Version history": "Versionsverlauf",
   "Restore this version?": "Diese Version wiederherstellen?",
   "Anyone with the link will see this version.": "Alle mit dem Link sehen dann diese Version.",
@@ -1117,6 +1119,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Always allowed": "Immer erlaubt",
   Answer: "Antwort",
   Answered: "Beantwortet",
+  "This background action needs your confirmation.":
+    "Diese Hintergrundaktion erfordert deine Bestätigung.",
+  "Confirm important background actions": "Wichtige Hintergrundaktionen bestätigen",
   Approve: "Genehmigen",
   "Approve this server to let your agent use its tools.":
     "Genehmige diesen Server, damit dein Agent seine Tools nutzen kann.",
@@ -1573,6 +1578,14 @@ export const DE_MESSAGES: Record<string, string> = {
   More: "Mehr",
   "Needs attention": "Aufmerksamkeit erforderlich",
   "Notification settings": "Benachrichtigungseinstellungen",
+  "Primary Bot": "Primärer Bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Beim Wechsel werden die Erinnerungen des bisherigen primären Bots deaktiviert.",
+  "Proactive reminders": "Proaktive Erinnerungen",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Erinnere mich an Aufgaben in diesem Chat, die seit einem Tag ruhen. Bis zu vier Prüfungen täglich.",
+  "Urgent email": "Dringende E-Mails",
+  "Schedule changes": "Terminverschiebungen",
   Notifications: "Benachrichtigungen",
   Organic: "Organisch",
   "Questions, approvals, takeover": "Fragen, Freigaben, Übernahme",

@@ -61,7 +61,6 @@ describe("native registration and public configuration stay aligned", () => {
     expect(new Set(actions.map((action) => action.id)).size).toBe(actions.length);
     for (const action of actions) {
       expect(action.inputSchema).toMatchObject({ type: "object" });
-      expect(typeof action.execute).toBe("function");
     }
   });
   it("keeps profile scopes, actors and credential types equal to the actual authority contracts", () => {

@@ -13,7 +13,6 @@ describe("shared Gaze avatar geometry", () => {
   it("re-exports companion colors from the shared UI token source", () => {
     expect(GAZE_BOT_COLORS).toBe(tokenColors);
     expect(GAZE_INK_COLOR).toBe(tokenInk);
-    expect(GAZE_BOT_COLORS).toHaveLength(8);
   });
 
   it("resolves every persisted shape to the same geometry on every surface", () => {

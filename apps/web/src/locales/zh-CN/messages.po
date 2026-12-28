@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "回复串"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "查看回复串"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "批注"
@@ -900,6 +908,14 @@ msgstr "应用配置已变更"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "审批边界"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "后台重要操作需确认"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "这项后台操作需要你确认。"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -4000,6 +4016,30 @@ msgstr "没有仍在运行的任务"
 msgid "Nothing remembered yet"
 msgstr "暂无记忆"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "主 Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "切换后，原主 Bot 的主动提醒会关闭。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "主动提醒"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "提醒我本对话中一天没进展的待办。每天最多检查 4 次。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "紧急邮件"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "日程改期"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "通知"
@@ -4083,6 +4123,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr "仅可访问已共享给此集成的页面。"
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "已全部处理"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "打开聊天"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

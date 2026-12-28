@@ -917,6 +917,7 @@ export const ActionApprovalRuleSchema = z.object({
 export type ActionApprovalRule = z.infer<typeof ActionApprovalRuleSchema>;
 
 export const ActionAutoReviewSettingsSchema = z.object({
+  confirmBackgroundActions: z.boolean().optional(),
   enabled: z.boolean(),
   checkerAvailable: z.boolean(),
 });

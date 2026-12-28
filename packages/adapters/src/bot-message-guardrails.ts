@@ -56,6 +56,7 @@ export async function hasRecentSpaceBillingExhaustion(
   db: GuardrailDb,
   spaceId: string,
   now: Date = new Date(),
+  options?: { activeCallerStartedAt?: Date | null },
 ): Promise<boolean> {
   const runModel = db.run as
     | {
@@ -81,6 +82,15 @@ export async function hasRecentSpaceBillingExhaustion(
 
   const latestBillingFailure = recentFailures.find((row) => isBillingExhaustedError(row.error));
   if (!latestBillingFailure) return false;
+
+  // A live run that started after the billing failure and already produced a model tool call
+  // proves credits or model configuration recovered without waiting for that run to finish.
+  if (
+    options?.activeCallerStartedAt &&
+    options.activeCallerStartedAt > latestBillingFailure.updatedAt
+  ) {
+    return false;
+  }
 
   const recovery = await runModel.findFirst({
     where: {
@@ -116,13 +126,18 @@ export async function checkBotMessageGuardrails(
     runId: string;
     trigger?: string | null;
     returnsToSender: boolean;
+    activeCallerStartedAt?: Date | null;
     now?: Date;
   },
 ): Promise<BotMessageGuardrailResult> {
   const now = input.now ?? new Date();
 
   // 1. Billing circuit breaker stops all peer dispatches (even replies) from hammering a 402 wall.
-  if (await hasRecentSpaceBillingExhaustion(tx, input.spaceId, now)) {
+  if (
+    await hasRecentSpaceBillingExhaustion(tx, input.spaceId, now, {
+      activeCallerStartedAt: input.activeCallerStartedAt,
+    })
+  ) {
     return {
       allowed: false,
       reason: "billing_exhausted",

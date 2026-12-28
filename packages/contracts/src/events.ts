@@ -116,6 +116,8 @@ const AskMessageBlock = z.object({
   approvalEffectId: Id.optional(),
   /** Why the runtime requested approval, independent of the available actions. */
   approvalReason: z.enum(["cross_chat_history", "new_website"]).optional(),
+  /** Older clients interpret every additional approvalReason as a website request. */
+  backgroundConfirmation: z.literal(true).optional(),
   botSettings: BotSettingsCardSchema.optional(),
   /** The pending card presents an exact list of connector actions. */
   approvalScope: z.literal("connector_batch").optional(),

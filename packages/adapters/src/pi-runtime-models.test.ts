@@ -116,7 +116,6 @@ describe("request model catalogs", () => {
     const entry = listPiCatalog().find((model) => model.provider === provider && model.id === id);
     expect(entry).toBeDefined();
     const model = modelsForRequest({ model: { provider, id } }, provider).getModel(provider, id);
-    expect(model).toBeDefined();
     expect(model?.input).toContain("image");
     expect(modelAcceptsImageInput(provider, id)).toBe(true);
     expect(entry?.thinkingLevels).toEqual(getSupportedThinkingLevels(model!));

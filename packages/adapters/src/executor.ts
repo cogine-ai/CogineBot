@@ -825,6 +825,7 @@ import {
 import { taskCatalogFromTool } from "./task-catalog.js";
 import {
   loadTaskOwnerMessages,
+  missingOwnerMessageIds,
   ownerWaitingTaskLines,
   runHasTaskContext,
   taskOwnerMessageContext,
@@ -1989,7 +1990,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
       // Do not run a bot_message wake concurrently with an active run on the same (thread, bot).
       // Leaving it queued lets startNextWaitingRun wake it cleanly against committed history.
       const peerThreadBusy = async (tx: Prisma.TransactionClient) => {
-        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+        if (typeof tx.$queryRaw === "function") {
+          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+        }
         const now = new Date();
         const competing = await tx.run.findFirst({
           where: {
@@ -2047,7 +2050,23 @@ export function createRunExecutor(deps: ExecutorDeps) {
           started = await runAsSystem("admit a holding-fenced run", () =>
             withTransactionRetry(() =>
               deps.prisma.$transaction(async (tx) => {
+                // Canonical lock order: threads (peerThreadBusy) -> scratchpad_items (holdingBusy).
+                if (run.status === "queued" && (await peerThreadBusy(tx))) return false;
                 if (await holdingBusy(tx, holdingId)) return false;
+                return claimAndStart(tx);
+              }),
+            ),
+          );
+        } else if (
+          run.trigger === "routine" &&
+          run.status === "queued" &&
+          typeof deps.prisma.$transaction === "function" &&
+          typeof deps.prisma.$queryRaw === "function"
+        ) {
+          started = await runAsSystem("admit a routine run", () =>
+            withTransactionRetry(() =>
+              deps.prisma.$transaction(async (tx) => {
+                if (await peerThreadBusy(tx)) return false;
                 return claimAndStart(tx);
               }),
             ),
@@ -2876,14 +2895,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ? taskOwnerMessageContext(taskOwnerMessages)
           : undefined;
         const taskOwnerMessageIds = taskOwnerMessages.map(({ id }) => id);
-        if (taskOwnerMessageIds.some((id) => !run.ownerMessageIds?.includes(id))) {
+        const newOwnerMessageIds = missingOwnerMessageIds(taskOwnerMessageIds, run.ownerMessageIds);
+        if (newOwnerMessageIds.length) {
           await deps.prisma.run.updateMany({
             where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
-            data: {
-              ownerMessageIds: {
-                push: taskOwnerMessageIds.filter((id) => !run.ownerMessageIds?.includes(id)),
-              },
-            },
+            data: { ownerMessageIds: { push: newOwnerMessageIds } },
           });
         }
         const acceptedPageMessageIds = new Set(
@@ -6576,17 +6592,39 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (SEMANTIC_MEMORY_MUTATION_TOOLS.has(name) && semanticMemoryTarget) {
             effectRequest = { memoryWrite: 1, args, target: semanticMemoryTarget };
           }
-          const requiresApprovalByDefault =
-            requiresUnattendedApproval ||
+          const consequentialAction =
             memoryWriteGated ||
             routineUpdateGated ||
-            siteGate === "new" ||
             (!dedicatedCloudT3Read &&
               ((genericBatch &&
                 toolRequiresApproval(wireToolName, viaConnector, declaredReadOnly)) ||
                 approvalTools.some((tool) =>
                   toolRequiresApproval(tool.toolName, viaConnector, tool.readOnly),
                 )));
+          const requiresApprovalByDefault =
+            requiresUnattendedApproval || consequentialAction || siteGate === "new";
+          const backgroundConfirmationRequired = async (tx?: Prisma.TransactionClient) => {
+            if (!consequentialAction) return false;
+            const member = await (tx ?? deps.prisma).spaceMember.findUnique({
+              where: { spaceId_userId: { spaceId: run.spaceId, userId: run.userId } },
+              select: { confirmBackgroundActions: true },
+            });
+            if (!member?.confirmBackgroundActions) return false;
+            if (!directHistorySource || run.parentRunId || run.receivedOutsideMessage !== false)
+              return true;
+            if (tx) {
+              // A delivery marks the run before inserting steering. Serialize that mark
+              // with dispatch, even when it arrived after the reviewer returned.
+              const [current] = await tx.$queryRaw<{ receivedOutsideMessage: boolean | null }[]>`
+                SELECT "receivedOutsideMessage" FROM "runs"
+                WHERE id = ${run.id} AND "spaceId" = ${run.spaceId} AND "userId" = ${run.userId}
+                FOR UPDATE
+              `;
+              if (current?.receivedOutsideMessage !== false) return true;
+            }
+            return trust.receivedOutsideMessage(tx);
+          };
+          let confirmBackground = await backgroundConfirmationRequired();
           const gated = requiresApprovalByDefault || connectorReadGated;
           const historyWebReadWaived =
             !viaConnector &&
@@ -6622,6 +6660,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             imageTarget?.driver === "openai-compatible" &&
             (await trust.isTainted());
           const requiresMandatoryApproval =
+            confirmBackground ||
             requiresUnattendedApproval ||
             taintedCustomImageNeedsApproval ||
             generationNeedsApproval ||
@@ -7728,10 +7767,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ): Promise<unknown | undefined> => {
             const effect = applied!.effect;
             const settingsChanged = "Automatic review settings changed.";
-            const claimWithReviewConsent = (verdict: NonNullable<typeof guardedVerdict>) =>
+            const claimWithCurrentPolicy = (verdict: typeof guardedVerdict) =>
               deps.prisma.$transaction(async (tx) => {
-                // The claim admits execution. Edits and the enable switch share this lock.
+                // Preferences and reviewer edits take the exclusive side of this lock.
                 await lockSpaceModelSelection(tx, run, "read");
+                if (await backgroundConfirmationRequired(tx)) return "background";
+                if (!verdict) {
+                  context.signal.throwIfAborted();
+                  return claimIntendedEffect(tx, effect.id);
+                }
                 const current =
                   (!verdict.connection ||
                     (await lockInheritedApprovalConnection(tx, run.userId, verdict.connection))) &&
@@ -7753,12 +7797,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const claimed =
               from === "approved" && effect.requiresPeerApprovalRecheck
                 ? await claimDelegatedApprovedEffect(deps.prisma, delegatedApprovalScope(effect.id))
-                : from === "intended" && guardedVerdict
-                  ? await claimWithReviewConsent(guardedVerdict)
+                : from === "intended" && (guardedVerdict || consequentialAction)
+                  ? await claimWithCurrentPolicy(guardedVerdict)
                   : await (from === "approved" ? claimApprovedEffect : claimIntendedEffect)(
                       deps.prisma,
                       effect.id,
                     );
+            if (claimed === "background") {
+              confirmBackground = true;
+              reviewReason = undefined;
+              return requestApproval();
+            }
             if (claimed === "withdrawn") {
               reviewReason = settingsChanged;
               appliedReviewDecision = "error";
@@ -7956,7 +8005,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               else if (connectorReadGated)
                 detailReason =
                   "This run has external input and the connection has not been approved for it.";
-              else if (requiresUnattendedApproval)
+              else if (requiresUnattendedApproval && !confirmBackground)
                 detailReason = "This action needs confirmation when run in the background.";
             }
             const loginApproval = generation?.success && generation.data.type === "login";
@@ -7991,6 +8040,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     : batch,
                 allowRunWebRead: historyWebReadGrantable,
                 allowBatchAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
                   !historyWebReadScope &&
                   (connectorApproval?.connectorId
@@ -8001,12 +8051,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   detail: sharedPageUpdate.detail,
                 },
                 allowSiteAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
                   !historyWebReadScope &&
                   !approvalResolved.matchingRules.some(
                     (rule) => rule.matchKind === "site" && rule.effect === "require_approval",
                   ),
                 allowToolAlways:
+                  !confirmBackground &&
                   !historyActionNeedsApproval &&
                   !historyWebReadScope &&
                   !routineUpdateGated &&
@@ -8020,6 +8072,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               },
             );
             if (approvalReason) block.approvalReason = approvalReason;
+            else if (confirmBackground && !detailReason) block.backgroundConfirmation = true;
             // Voice reads only the main text. Keep the complete destination in that text
             // and preserve the ordinary approval contract for same-owner peer Runs.
             if (loginApproval && generationNotice)
@@ -12062,8 +12115,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       t3Route.resourceId !== continuation?.serverId ||
                       dispatchCall.args.threadId !== continuation?.t3ThreadId
                         ? taskOwnerMessageIds
-                        : taskOwnerMessageIds.filter(
-                            (id) => !continuation?.ownerMessageIds?.includes(id),
+                        : missingOwnerMessageIds(
+                            taskOwnerMessageIds,
+                            continuation?.ownerMessageIds,
                           ),
                     requestRunId,
                   },

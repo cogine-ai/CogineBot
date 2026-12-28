@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  globSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -106,6 +106,7 @@ test("deployment and every shell suite select static and shell", () => {
     "scripts/restore-page-share-fence.sql",
     "scripts/install-ci-cjk-fonts.mjs",
     "packages/testkit/src/deploy-script.test.ts",
+    "packages/testkit/src/deploy-script-fixture.ts",
     "packages/testkit/src/firewall-script.test.ts",
     "packages/testkit/src/backup-scripts.test.ts",
     "packages/testkit/src/compose.backup.test.ts",
@@ -222,6 +223,55 @@ test("unsafe paths and empty comparisons cannot suppress checks", () => {
   }
 });
 
+test("web groups cover every spec exactly once with separate harness settings", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const directory = fileURLToPath(new URL("../apps/web/e2e/", import.meta.url));
+  const files = globSync("**/*.spec.ts", { cwd: directory });
+  const extra = jobs.flatMap(({ extra }) => extra ?? []);
+  assert.deepEqual(extra.sort(), ["board", "onboarding-model-skip"]);
+  const selected = [...jobs.flatMap(({ specs }) => specs), ...extra].map(
+    (spec) => `${spec}.spec.ts`,
+  );
+  assert.deepEqual(selected.sort(), files.sort());
+  for (const { specs } of jobs) assert.ok(specs.length > 0);
+});
+
+test("web groups keep Vite fixtures and module routes on the dev server", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const dev = jobs.filter((job) => job.preview === false);
+  const preview = jobs.filter((job) => job.preview === true);
+  assert.equal(dev.length, 1);
+  assert.equal(preview.length, 5);
+  for (const spec of [
+    "avatar-editor",
+    "chart-links",
+    "chat-progress-messages",
+    "conversation-cards",
+    "load-failure",
+    "pages",
+    "response-streaming",
+    "tool-activity",
+    "tool-activity-disclosure",
+  ]) {
+    assert.ok(dev[0].specs.includes(spec), spec);
+  }
+  for (const spec of [
+    "workspace-shell",
+    "model-settings",
+    "current-models",
+    "model-picker-search",
+  ]) {
+    assert.ok(
+      preview.some((job) => job.specs.includes(spec)),
+      spec,
+    );
+  }
+});
+
 test("full matrix preserves all partitions and execution limits", () => {
   const result = routeChangedPaths(["package.json"]);
   assert.equal(result.has_checks, true);
@@ -237,7 +287,7 @@ test("full matrix preserves all partitions and execution limits", () => {
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane === "web").map(({ shard }) => shard),
-    ["1/1", "1/5", "2/5", "3/5", "4/5", "5/5"],
+    ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   );
   assert.deepEqual(
     entries.filter(({ lane }) => lane.startsWith("shell-")).map(({ lane }) => lane),
@@ -258,33 +308,6 @@ test("full matrix preserves all partitions and execution limits", () => {
     assert.equal(typeof entry.check, "string");
     assert.equal(typeof entry.shard, "string");
     assert.equal(entry.timeout, executionLimits[entry.lane]);
-  }
-});
-
-test("web partitions keep source-only fixtures and module routes on the dev server", () => {
-  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
-    ({ lane }) => lane === "web",
-  );
-  const [dev, ...preview] = jobs;
-  assert.equal(dev.preview, false);
-  assert.ok(preview.every((job) => job.preview && job.spec === preview[0].spec));
-  const directory = new URL("../apps/web/e2e/", import.meta.url);
-  const matches = (job, file) => new RegExp(job.spec).test(`/e2e/${file}`);
-  const files = readdirSync(directory).filter((file) => file.endsWith(".spec.ts"));
-  for (const file of files) {
-    const onDev = matches(dev, file);
-    const onPreview = matches(preview[0], file);
-    assert.ok(!(onDev && onPreview), file);
-    if (onPreview) {
-      const source = readFileSync(new URL(file, directory), "utf8");
-      assert.doesNotMatch(source, /\/e2e\/fixtures\/|\/@fs|\\\.tsx/u, file);
-    }
-  }
-  for (const file of ["load-failure", "pages", "avatar-editor", "conversation-cards"]) {
-    assert.ok(matches(dev, `${file}.spec.ts`), file);
-  }
-  for (const file of ["workspace-shell", "chat-reliability", "model-settings", "t3-session"]) {
-    assert.ok(matches(preview[0], `${file}.spec.ts`), file);
   }
 });
 
@@ -369,6 +392,26 @@ test("NUL-delimited Git output preserves spaces and rejects control-character pa
     ),
     laneNames,
   );
+});
+
+test("main schedules long checks first without changing the full matrix", () => {
+  const full = routeChangedPaths([".github/workflows/repository-ci.yml"]).matrix.include;
+  const byName = (a, b) => a.check.localeCompare(b.check);
+  for (const event of ["push", "workflow_dispatch"]) {
+    const plan = planForEnvironment({ GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main" });
+    const checks = plan.matrix.include;
+    assert.equal(plan.has_checks, true);
+    assert.deepEqual(checks.toSorted(byName), full.toSorted(byName));
+    assert.deepEqual(
+      checks.slice(0, 8).map(({ lane }) => lane),
+      ["shell-deploy", "web", "web", "web", "web", "web", "web", "integration"],
+    );
+  }
+  const manual = planForEnvironment({
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/topic",
+  });
+  assert.deepEqual(manual.matrix.include, full);
 });
 
 test("push, manual, and unrecognized events always run every lane", () => {

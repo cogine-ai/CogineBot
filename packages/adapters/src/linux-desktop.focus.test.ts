@@ -143,6 +143,12 @@ describe("provider focus command", () => {
     expect(readFileSync(activated, "utf8").trim()).toBe("0x00000002");
 
     rmSync(activated, { force: true });
+    const aliased = await focusCommand({ kind: "focus", application: "org.gnome.Terminal" });
+    const raisedAlias = runFocus(aliased);
+    expect(raisedAlias.status, raisedAlias.stderr).toBe(0);
+    expect(readFileSync(activated, "utf8").trim()).toBe("0x00000002");
+
+    rmSync(activated, { force: true });
     const command = await focusCommand({
       kind: "focus",
       application: sleeper,

@@ -1,4 +1,6 @@
 export const HI_MESSAGES: Record<string, string> = {
+  "View replies": "जवाब देखें",
+  Replies: "जवाब",
   Annotate: "टिप्पणी करें",
   "Remove annotation": "टिप्पणी हटाएँ",
   "Add a comment": "टिप्पणी लिखें",
@@ -1041,6 +1043,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android ने सूचनाएँ अवरुद्ध कीं।",
   Answer: "उत्तर",
   Answered: "उत्तर दिया गया",
+  "This background action needs your confirmation.": "बैकग्राउंड में इस कार्रवाई के लिए आपकी पुष्टि ज़रूरी है।",
+  "Confirm important background actions": "बैकग्राउंड की ज़रूरी कार्रवाइयों की पुष्टि करें",
   Approve: "मंज़ूर करें",
   "Approve this server to let your agent use its tools.":
     "एजेंट को इसके टूल इस्तेमाल करने देने के लिए सर्वर मंज़ूर करें।",
@@ -1376,6 +1380,14 @@ export const HI_MESSAGES: Record<string, string> = {
   "Not now": "अभी नहीं",
   "Now using {label}.": "अब {label} इस्तेमाल हो रहा है।",
   Now: "अभी",
+  "Primary Bot": "मुख्य बॉट",
+  "Switching turns off reminders for your previous primary Bot.":
+    "बदलने पर पिछले मुख्य बॉट के रिमाइंडर बंद हो जाएंगे।",
+  "Proactive reminders": "सक्रिय रिमाइंडर",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "इस चैट में एक दिन से रुके काम याद दिलाएँ। दिन में ज़्यादा से ज़्यादा चार बार जाँचें।",
+  "Urgent email": "ज़रूरी ईमेल",
+  "Schedule changes": "समय में बदलाव",
   Notifications: "सूचनाएं",
   "No longer active": "अब सक्रिय नहीं",
   "Notification settings": "सूचना सेटिंग",

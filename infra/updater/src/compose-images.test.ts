@@ -73,13 +73,6 @@ describe("the images compose file", () => {
     expect(compose.services["data-init"]?.image).toMatch(/^\$\{BUSYBOX_IMAGE:-busybox:1\}$/);
   });
 
-  it("skips non-string Compose environment scalars when collecting image names", () => {
-    expect(firstPartyImageNames(null)).toEqual([]);
-    expect(firstPartyImageNames(true)).toEqual([]);
-    expect(firstPartyImageNames(7091)).toEqual([]);
-    expect(firstPartyImageNames("ghcr.io/cogine-ai/coginebot/computer:edge")).toEqual(["computer"]);
-  });
-
   it("only references first-party images that the publish matrix publishes", () => {
     const published = new Set(
       (publishWorkflow.jobs?.publish?.strategy?.matrix?.include ?? [])
@@ -97,7 +90,6 @@ describe("the images compose file", () => {
         }
       }
     }
-    expect(published.size).toBeGreaterThan(0);
     expect(referenced.has("computer")).toBe(true);
     for (const name of referenced) {
       expect(

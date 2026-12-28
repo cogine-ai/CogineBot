@@ -33,9 +33,7 @@ describe("waitlist", () => {
     ).resolves.toBe(true);
 
     expect(fetchImpl).toHaveBeenCalledOnce();
-    const call = fetchImpl.mock.calls[0];
-    expect(call).toBeDefined();
-    const [url, init] = call!;
+    const [url, init] = fetchImpl.mock.calls[0]!;
     expect(String(url)).toBe("https://us.i.posthog.com/i/v0/e/");
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     const payload = JSON.parse(String(init?.body));

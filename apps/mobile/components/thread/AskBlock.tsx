@@ -320,16 +320,18 @@ export function ChoiceAskCard({
           {draft ? <Text style={{ color: tokens.mutedForeground }}> · {draft.account}</Text> : null}
         </Text>
       ) : null}
-      {ask.approvalReason ? (
+      {ask.approvalReason || ask.backgroundConfirmation ? (
         <>
           <Text
             style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5, lineHeight: 20 }}
           >
-            {ask.approvalReason === "cross_chat_history"
-              ? t(
-                  "This run read history from other chats, so this action still needs confirmation.",
-                )
-              : t("This website needs approval before it can be accessed.")}
+            {ask.backgroundConfirmation
+              ? t("This background action needs your confirmation.")
+              : ask.approvalReason === "cross_chat_history"
+                ? t(
+                    "This run read history from other chats, so this action still needs confirmation.",
+                  )
+                : t("This website needs approval before it can be accessed.")}
           </Text>
           {ask.approvalReason === "new_website" &&
           ask.status !== "answered" &&

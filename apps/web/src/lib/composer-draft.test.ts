@@ -347,7 +347,11 @@ describe("template example insertion into the actual draft store", () => {
     { selectedMentions: [mention] },
     { replyTarget: reply },
     { replyQuote: "" },
-    { attachments: [{ id: "file", threadKey: key, file: new File(["x"], "x.txt") }] },
+    {
+      attachments: [
+        { id: "file", threadKey: key, file: new File(["x"], "x.txt", { lastModified: 0 }) },
+      ],
+    },
   ])("preserves every occupied draft slot: %o", (patch) => {
     const original = writeComposerDraft(key, patch);
     expect(insertEmptyComposerDraft(key, "Example", () => true)).toBe(false);

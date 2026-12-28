@@ -131,6 +131,24 @@ it("renders Manage website access shortcut on mobile only for pending new_websit
       ),
     );
     expect(container.textContent).not.toContain("Manage website access");
+
+    await act(async () =>
+      root.render(
+        <ChoiceAskCard
+          ask={{
+            ...pendingNewSite,
+            approvalReason: undefined,
+            backgroundConfirmation: true,
+            site: undefined,
+          }}
+          canAnswer
+          onAnswer={answer}
+          onManageWebsiteAccess={manageWebsiteAccess}
+        />,
+      ),
+    );
+    expect(container.textContent).not.toContain("Manage website access");
+    expect(container.textContent).toContain("This background action needs your confirmation.");
   } finally {
     await act(async () => root.unmount());
     container.remove();

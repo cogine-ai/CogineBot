@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BotSettingsScreen from "../app/bot-settings";
 import { MenuPicker } from "../components/menu-picker";
+import type { NativeSwitchProps } from "./native-controls";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -109,8 +110,20 @@ vi.mock("react-native", () => {
         value,
         onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value),
       }),
-    Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
-      createElement("button", { type: "button", onClick: onPress }, children),
+    Pressable: ({
+      children,
+      onPress,
+      accessibilityRole,
+    }: {
+      children?: ReactNode;
+      onPress: () => void;
+      accessibilityRole?: string;
+    }) =>
+      createElement(
+        "button",
+        { type: "button", role: accessibilityRole, onClick: onPress },
+        children,
+      ),
   };
 });
 vi.mock("./native", () => ({
@@ -121,7 +134,7 @@ vi.mock("./native", () => ({
 }));
 vi.mock("./i18n", () => {
   const t = (text: string, values?: { name: string }) => text.replace("{name}", values?.name ?? "");
-  return { t, useI18n: () => ({ t }) };
+  return { t, getActiveUiLocale: () => "zh-CN", useI18n: () => ({ t }) };
 });
 vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
@@ -149,7 +162,17 @@ vi.mock("../components/native-action-button", () => ({
     </button>
   ),
 }));
-vi.mock("../components/native-switch", () => ({ NativeSwitch: () => null }));
+vi.mock("../components/native-switch", () => ({
+  NativeSwitch: ({ accessibilityLabel, value, disabled, onValueChange }: NativeSwitchProps) => (
+    <input
+      aria-label={accessibilityLabel}
+      type="checkbox"
+      checked={value}
+      disabled={disabled}
+      onChange={(e) => onValueChange(e.target.checked)}
+    />
+  ),
+}));
 vi.mock("../components/row-accessories", () => ({ Chevron: () => null }));
 vi.mock("../components/native-symbol", () => ({
   NativeSymbol: ({ ios, android }: { ios: string; android: string }) =>
@@ -203,6 +226,7 @@ describe("bot settings device voice menu", () => {
           color: "#62A8EC",
           computerMode: "team",
         };
+      if (procedure === "bots/privateReminders") return null;
       if (procedure === "me") return {};
       return [];
     });
@@ -220,6 +244,69 @@ describe("bot settings device voice menu", () => {
   });
   const render = async () => act(async () => root.render(<BotSettingsScreen />));
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("exposes a button to reload unavailable private reminder settings", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    const read = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({
+      primary: false,
+      enabled: false,
+      revision: "loaded",
+      sources: [],
+    });
+    mocks.rpc.mockImplementation(async (proc: string, input) => {
+      if (proc === "bots/get") return { ...(await normal(proc)), spaceId: "studio" };
+      if (proc === "bots/privateReminders") return read();
+      return normal(proc, input);
+    });
+    await render();
+    const reload = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((row) =>
+      row.textContent?.includes("Reload"),
+    );
+    expect(reload).toBeDefined();
+    await act(async () => reload!.click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('input[aria-label="Primary Bot"]')).not.toBeNull();
+  });
+
+  it("saves private reminder consent independently of the mobile profile form", async () => {
+    const normal = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (procedure: string, input) => {
+      if (procedure === "bots/get")
+        return {
+          ...(await normal(procedure)),
+          spaceId: "studio",
+          chatAccess: { kind: "creator", shared: false },
+        };
+      if (procedure === "bots/privateReminders")
+        return { primary: true, enabled: false, revision: "prior", sources: [] };
+      if (procedure === "bots/setPrivateReminders")
+        return {
+          primary: true,
+          enabled: true,
+          revision: "saved",
+          sources: [{ key: "calendar", kind: "calendar", name: "Studio", selected: false }],
+        };
+      return normal(procedure, input);
+    });
+    await render();
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    expect(checkbox("Primary Bot")?.checked).toBe(true);
+    expect(checkbox("Proactive reminders")?.checked).toBe(false);
+    expect(checkbox("Schedule changes · Studio")).toBeNull();
+    await act(async () => checkbox("Proactive reminders")!.click());
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "bots/setPrivateReminders",
+      {
+        botId: mocks.botId,
+        revision: "prior",
+        change: { kind: "enabled", value: true, locale: "zh-CN" },
+      },
+      expect.anything(),
+    );
+    expect(checkbox("Schedule changes · Studio")?.checked).toBe(false);
+    expect(mocks.rpc.mock.calls.some(([proc]) => proc === "bots/update")).toBe(false);
+  });
 
   describe("bot role", () => {
     const click = async (label: string) =>

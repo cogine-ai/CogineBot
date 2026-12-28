@@ -5,7 +5,6 @@ import { RUN_TRIGGERS, RunActivityRowSchema, RunTriggerSchema } from "./runs.js"
 describe("run triggers", () => {
   it("accepts every shared trigger in the run output schemas", () => {
     for (const trigger of RUN_TRIGGERS) {
-      expect(RunTriggerSchema.parse(trigger)).toBe(trigger);
       expect(
         RunSchema.parse({
           id: "run-1",

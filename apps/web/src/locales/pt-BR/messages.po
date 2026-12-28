@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Respostas"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Ver respostas"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Anotar"
@@ -844,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Limites de aprovação"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Confirmar ações importantes em segundo plano"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Esta ação em segundo plano precisa da sua confirmação."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3952,6 +3968,30 @@ msgstr "Nada ainda está em execução"
 msgid "Nothing remembered yet"
 msgstr "Nada memorizado ainda"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Bot principal"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "A troca desativa os lembretes do bot principal anterior."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Lembretes proativos"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Avise sobre tarefas sem progresso há um dia nesta conversa. Até quatro verificações por dia."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "E-mails urgentes"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Alterações de horário"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Notificações"
@@ -4035,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Tudo em dia"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Abrir conversa"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

@@ -21,7 +21,8 @@ describe("collaboration transcript markers", () => {
     expect(html).toContain('class="flex min-h-8 w-fit max-w-full');
     expect(html).toContain('class="truncate font-medium text-foreground"');
     expect(html).toContain("rakazo-bot-avatar");
-    expect(html).toContain("Message from Research");
+    expect(html).toContain(">Message from<");
+    expect(html).toContain(">Research<");
     expect(html).not.toContain("{peer}");
     expect(html).not.toContain('data-testid="peer-confidential-badge"');
   });
@@ -43,7 +44,7 @@ describe("collaboration transcript markers", () => {
 
     expect(html).toContain('data-testid="peer-confidential-badge"');
     expect(html).toContain('aria-label="Messaged Analyst. Private. Waiting for reply"');
-    expect(html).toContain("Private");
+    expect(html).toContain(">Private<");
   });
 
   it("shows the short narration status in the existing working row", () => {

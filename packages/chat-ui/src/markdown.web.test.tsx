@@ -109,7 +109,6 @@ describe("web markdown remote images", () => {
     const image = container.querySelector("a img");
     expect(image?.getAttribute("src")).toBe("https://badge.example.test/tap-linked.svg");
     expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(container.querySelector("a button")).toBeNull();
     expect(container.querySelector("button")).toBeNull();
 
     await act(async () => {

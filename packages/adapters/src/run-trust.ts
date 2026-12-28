@@ -367,8 +367,9 @@ export function createRunTrust(
         select: { id: true },
       }),
     );
-  const receivedOutsideMessage = async () =>
-    (outsideMessageReceived ||= await receivedOutsideSteering(prisma));
+  const receivedOutsideMessage = async (
+    store: Pick<Prisma.TransactionClient, "steeringMessage"> = prisma,
+  ) => (outsideMessageReceived ||= await receivedOutsideSteering(store));
   const hasOutsideInput = async (
     tx?: Pick<Prisma.TransactionClient, "attempt" | "steeringMessage">,
   ) => {

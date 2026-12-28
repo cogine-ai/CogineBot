@@ -147,6 +147,53 @@ describe("pr-digest", () => {
     expect(runDigest({ conversation: [comment({ body, user, kind })] }).status).toBe(expected);
   });
 
+  const limit = [
+    "<!-- coderabbit-ai-generated:v1 -->",
+    "",
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->",
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->",
+    "> [!WARNING]",
+    "> ## Review limit reached",
+  ].join("\n");
+  const summary = () => {
+    const clean = {
+      commit_sha: "abc",
+      status: "completed",
+      has_any_findings: false,
+      has_unresolved_findings: false,
+    };
+    const state = {
+      code_review: clean,
+      security_review: { ...clean, has_any_findings: null, has_unresolved_findings: null },
+    };
+    return `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify(state)} -->\n<details><summary>Codex Review Summary</summary>Completed</details>`;
+  };
+
+  it("does not request replies to quota notices and finished clean review dashboards", () => {
+    const conversation = [
+      comment({ user: "coderabbitai[bot]", kind: "Bot", body: limit }),
+      comment({ id: 13, user: "chatgpt-codex-connector[bot]", kind: "Bot", body: summary() }),
+    ];
+    expect(runDigest({ conversation }).status).toBe(0);
+    expect(runDigest({ conversation, inline: [original] }).status).toBe(11);
+  });
+
+  it.each([
+    ["coderabbitai[bot]", `${limit.split("\n")[0]}\nPlease fix this`],
+    ["coderabbitai[bot]", limit.split("\n").slice(0, 3).join("\n")],
+    ["unknown[bot]", limit],
+    ["unknown[bot]", summary()],
+    ["chatgpt-codex-connector[bot]", summary().replaceAll("abc", "old")],
+    ["chatgpt-codex-connector[bot]", summary().replace("completed", "running")],
+    ["chatgpt-codex-connector[bot]", summary().replace("false", "true")],
+    ["chatgpt-codex-connector[bot]", summary().replaceAll("null", "true")],
+    ["chatgpt-codex-connector[bot]", summary().replace('{"code_review"', "{broken")],
+    ["chatgpt-codex-connector[bot]", `${summary()}\nPlease fix this`],
+  ])("keeps actionable or unverified notices from %s open", (user, body) => {
+    const result = runDigest({ conversation: [comment({ user, body, kind: "Bot" })] });
+    expect(result.status).toBe(11);
+  });
+
   it.each([
     { states: ["APPROVED"], expected: 0 },
     { states: ["COMMENTED"], expected: 0 },

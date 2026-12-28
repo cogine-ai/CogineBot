@@ -44,6 +44,7 @@ const payloadSchemas = {
   "cloud_agent.poll": z.object({ agentId: z.string().min(1) }),
   "t3.thread.watch": z.object({ bindingId: z.string().min(1) }),
   "holding.wake": z.object({ holdingId: z.string().min(1) }),
+  "reminder.check": z.strictObject({ memberId: z.string().min(1), revision: z.string().min(1) }),
   "signal.pool.drain": z.object({
     botId: z.string().min(1),
     spaceId: z.string().min(1),

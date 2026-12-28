@@ -2033,7 +2033,6 @@ describe("computer event reduction", () => {
     );
 
     expect(running).toMatchObject({ state: "running", screenAvailable: true });
-    expect(unknown).toMatchObject({ state: "running", screenAvailable: true });
     expect(unknown).toBe(running);
   });
 
@@ -2800,7 +2799,6 @@ describe("external memory cleanup uncertainty", () => {
     expect((next as ThreadSnapshot & { observedClearSeq?: number }).observedClearSeq).toBe(
       initial.cursor,
     );
-    expect(next.messages).toHaveLength(initial.messages.length);
     expect(next.messages).toMatchObject(initial.messages);
     expect(next.run).toEqual(initial.run);
     expect(reduceThreadSnapshot(next, update)).toBe(next);

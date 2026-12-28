@@ -507,7 +507,7 @@ it.each(["Alex", null])(
     const write = api.rpc.mock.calls.find((call) => call[0] === "plugins/uninstall")!;
     expect(write[1]).toEqual({ installId: managed.id, expectedRevision: 1 });
     expect(node.textContent).not.toContain("Member plugin");
-    expect(button("Install plugin")).toBeDefined();
+    button("Install plugin");
     expect(api.rpc.mock.calls.filter((call) => call[0] === "plugins/install")).toHaveLength(0);
   },
 );

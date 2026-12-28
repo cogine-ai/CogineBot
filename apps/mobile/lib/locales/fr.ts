@@ -1,4 +1,6 @@
 export const FR_MESSAGES: Record<string, string> = {
+  "View replies": "Voir les réponses",
+  Replies: "Réponses",
   Annotate: "Annoter",
   "Remove annotation": "Supprimer l’annotation",
   "Add a comment": "Ajouter un commentaire",
@@ -1085,6 +1087,9 @@ export const FR_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android a bloqué les notifications.",
   Answer: "Répondre",
   Answered: "Répondu",
+  "This background action needs your confirmation.":
+    "Cette action en arrière-plan nécessite votre confirmation.",
+  "Confirm important background actions": "Confirmer les actions importantes en arrière-plan",
   Approve: "Approuver",
   "Approve this server to let your agent use its tools.":
     "Approuvez ce serveur pour permettre à votre agent d’utiliser ses outils.",
@@ -1427,6 +1432,14 @@ export const FR_MESSAGES: Record<string, string> = {
   "Not now": "Pas maintenant",
   "Now using {label}.": "Utilise désormais {label}.",
   Now: "Maintenant",
+  "Primary Bot": "Bot principal",
+  "Switching turns off reminders for your previous primary Bot.":
+    "Ce changement désactive les rappels de votre ancien bot principal.",
+  "Proactive reminders": "Rappels proactifs",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "Me rappeler les tâches de cette discussion sans avancée depuis un jour. Quatre vérifications par jour au maximum.",
+  "Urgent email": "E-mails urgents",
+  "Schedule changes": "Changements d’horaire",
   Notifications: "Notifications",
   "No longer active": "Plus actif",
   "Notification settings": "Paramètres des notifications",

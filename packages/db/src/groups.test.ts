@@ -29,7 +29,6 @@ describe("listSpaceGroupsForSpaces", () => {
         thread: {
           id: "thread-1",
           unread: true,
-          messages: [{ blocks: [{ kind: "text", text: "Escalation pending" }] }],
         },
         members: [
           { bot: { id: "bot-1", name: "Triage", color: "#111", runs: [] } },
@@ -44,7 +43,12 @@ describe("listSpaceGroupsForSpaces", () => {
         ],
       },
     ]);
-    const repos = createGroupRepos({ chatGroup: { findMany } } as unknown as PrismaClient);
+    const repos = createGroupRepos({
+      chatGroup: { findMany },
+      $queryRaw: async () => [
+        { threadId: "thread-1", blocks: [{ kind: "text", text: "Escalation pending" }] },
+      ],
+    } as unknown as PrismaClient);
     const actor = {
       spaceId: "workspace-1",
       userId: "user-1",
@@ -112,11 +116,12 @@ describe("group conversation previews", () => {
       ]),
     );
     const prisma = {
+      $queryRaw: async () => [],
       chatGroup: {
         findMany: vi.fn(async () => [
           {
             ...group,
-            thread: { id: "thread-1", unread: true, messages: [] },
+            thread: { id: "thread-1", unread: true },
           },
         ]),
       },
@@ -139,10 +144,9 @@ describe("group conversation previews", () => {
       { seq: 2, runId: "user-run", blocks: [{ kind: "text", text: "See you by the lake." }] },
     ];
     const prisma = {
+      $queryRaw: async () => messages.map((message) => ({ threadId: "thread-1", ...message })),
       chatGroup: {
-        findMany: vi.fn(async () => [
-          { ...group, thread: { id: "thread-1", unread: false, messages } },
-        ]),
+        findMany: vi.fn(async () => [{ ...group, thread: { id: "thread-1", unread: false } }]),
       },
       run: { findMany: vi.fn(async () => [{ id: "peer-run" }]) },
     };
@@ -157,20 +161,18 @@ describe("group conversation previews", () => {
 
   it("looks back through a peer-only window without loading an entire transcript", async () => {
     const prisma = {
+      $queryRaw: async () => [
+        {
+          threadId: "thread-1",
+          seq: 17,
+          runId: "peer-run",
+          blocks: [{ kind: "steps", steps: [{ label: "Private activity", count: 1 }] }],
+        },
+      ],
       chatGroup: {
         findFirst: vi.fn(async () => ({
           ...group,
-          thread: {
-            id: "thread-1",
-            unread: false,
-            messages: [
-              {
-                seq: 17,
-                runId: "peer-run",
-                blocks: [{ kind: "steps", steps: [{ label: "Private activity", count: 1 }] }],
-              },
-            ],
-          },
+          thread: { id: "thread-1", unread: false },
         })),
       },
       run: { findMany: vi.fn(async () => [{ id: "peer-run" }]) },
@@ -564,7 +566,7 @@ describe("createGroup", () => {
       archivedAt: null,
       createdAt: new Date("2026-10-10T00:00:00.000Z"),
       updatedAt: new Date("2026-10-10T00:00:00.000Z"),
-      thread: { id: "thread-1", unread: false, messages: [] },
+      thread: { id: "thread-1", unread: false },
       members: [
         { bot: { id: "lead", name: "Lead", color: "#111", runs: [] } },
         { bot: { id: "build", name: "Build", color: "#222", runs: [] } },
@@ -588,6 +590,7 @@ describe("createGroup", () => {
     // The bots come back in a different order than the caller asked for, so the recorded
     // order has to come from the input, not from the lookup.
     const prisma = {
+      $queryRaw: async () => [],
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
       bot: {
         findMany: vi.fn(async () => [

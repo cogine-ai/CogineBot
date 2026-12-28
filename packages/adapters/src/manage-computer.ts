@@ -50,6 +50,25 @@ function inferExhaustionKind(error: unknown): ComputerResourceExhaustionKind {
   return "exec_unresponsive";
 }
 
+async function hasOtherOwnComputerLease(
+  prisma: PrismaClient,
+  input: { computerId: string; botId: string; runId: string },
+): Promise<boolean> {
+  const lease = await prisma.computerExecutionLease.findFirst({
+    where: {
+      computerId: input.computerId,
+      botId: input.botId,
+      runId: { not: input.runId },
+      expiresAt: { gt: new Date() },
+    },
+    select: { id: true },
+  });
+  return Boolean(lease);
+}
+
+const OWN_LEASE_INSPECT_NOTE =
+  "Another in-flight run of this bot currently holds the computer lock. Wait for it to finish instead of retrying computer tools or recovering the computer.";
+
 async function queryActiveTeammates(
   prisma: PrismaClient,
   input: {
@@ -219,16 +238,22 @@ export async function executeManageComputerTool(
     where: { id: options.computerId },
   });
   const takeoverActive = options.heldForTakeover || hasActiveComputerControl(stored);
-  const activeBots =
+  const [activeBots, ownOtherRunHoldingLease] = await Promise.all([
     options.computerMode === "team"
-      ? await queryActiveTeammates(deps.prisma, {
+      ? queryActiveTeammates(deps.prisma, {
           computerId: options.computerId,
           botId: options.botId,
           runId: options.runId,
           controlBotId: stored.controlBotId,
           takeoverActive,
         })
-      : [];
+      : Promise.resolve([]),
+    hasOtherOwnComputerLease(deps.prisma, {
+      computerId: options.computerId,
+      botId: options.botId,
+      runId: options.runId,
+    }),
+  ]);
 
   if (action === "inspect") {
     const notRunning =
@@ -240,6 +265,9 @@ export async function executeManageComputerTool(
         state: stored.state,
         running: false,
         ...(takeoverActive ? { takeoverActive: true } : {}),
+        ...(ownOtherRunHoldingLease
+          ? { ownOtherRunHoldingLease: true, note: OWN_LEASE_INSPECT_NOTE }
+          : {}),
         computerHealth: enrichHealthWithTeammates(
           undefined,
           options.computerMode,
@@ -266,6 +294,9 @@ export async function executeManageComputerTool(
       state: stored.state,
       running: stored.state === "running",
       ...(takeoverActive ? { takeoverActive: true } : {}),
+      ...(ownOtherRunHoldingLease
+        ? { ownOtherRunHoldingLease: true, note: OWN_LEASE_INSPECT_NOTE }
+        : {}),
       computerHealth,
     };
   }
@@ -339,6 +370,16 @@ export async function executeManageComputerTool(
   }
 
   // action === "recover_computer"
+  if (ownOtherRunHoldingLease) {
+    return {
+      ok: false,
+      action: "recover_computer",
+      reason: "own_run_active",
+      ownOtherRunHoldingLease: true,
+      error:
+        "Cannot recover the computer while another in-flight run of this bot holds its execution lease. Wait for that run to finish.",
+    };
+  }
   if (takeoverActive || activeBots.length > 0) {
     return {
       ok: false,

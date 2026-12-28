@@ -24,6 +24,7 @@ import {
   screenPorts,
   shellQuote,
   stopAllDesktopBrowsersCommand,
+  TERMINAL_APPLICATIONS,
 } from "@rakazo/core/node/desktop-runtime";
 import {
   BrowserStoppedReleaseError,
@@ -402,10 +403,13 @@ function browserActionCommand(
   env: DesktopEnvironment,
 ) {
   if (action.kind === "focus") {
-    const command = focusOrLaunchActionCommand(action, layout);
+    const normalizedAction = isTerminalApplication(action.application)
+      ? { ...action, application: "xterm" }
+      : action;
+    const command = focusOrLaunchActionCommand(normalizedAction, layout);
     // The browser launcher is absolute. Other apps and URIs are workspace-relative,
     // same as the launch path below.
-    if (isChromiumBrowser(action.application)) return command;
+    if (isChromiumBrowser(normalizedAction.application)) return command;
     return `cd ${shellQuote(env.workspaceDir)}\n${command}`;
   }
   const browser =
@@ -413,14 +417,18 @@ function browserActionCommand(
       ? /^https?:\/\//i.test(action.path)
         ? action.path
         : pathToFileURL(workspacePath(env.workspaceDir, action.path), { windows: false }).href
-      : action.kind === "launch" && BROWSER_APPLICATIONS.has(action.application.toLowerCase())
+      : action.kind === "launch" && isChromiumBrowser(action.application)
         ? (action.uri ?? "about:blank")
         : undefined;
   if (browser !== undefined) {
     return `nohup ${browserLauncherPath(layout.displayNumber)} ${shellQuote(browser)} </dev/null >/tmp/rakazo/browser-open-${layout.displayNumber}.log 2>&1 &`;
   }
+  const normalizedAction =
+    action.kind === "launch" && isTerminalApplication(action.application)
+      ? { ...action, application: "xterm" }
+      : action;
   const workspace = env.workspaceDir;
-  return `cd ${shellQuote(workspace)}\n${extraDisplayActionCommand(layout, action)}`;
+  return `cd ${shellQuote(workspace)}\n${extraDisplayActionCommand(layout, normalizedAction)}`;
 }
 
 // Chrome-family WM_CLASS components. Matched whole, so "xterm" does not raise "uxterm".
@@ -429,7 +437,11 @@ const CHROME_WM_CLASSES = "chromium|chromium-browser|google-chrome|google-chrome
 // Launch maps every BROWSER_APPLICATIONS name, including firefox, onto the
 // Chromium launcher. Focus must use that same set or it cannot raise the window launch opened.
 function isChromiumBrowser(application: string) {
-  return BROWSER_APPLICATIONS.has(application.toLowerCase());
+  return BROWSER_APPLICATIONS.has(application.trim().toLowerCase());
+}
+
+function isTerminalApplication(application: string) {
+  return TERMINAL_APPLICATIONS.has(application.trim().toLowerCase());
 }
 
 // Same 0.2s quick-failure window as rakazo-focus-or-launch. A GUI that stays

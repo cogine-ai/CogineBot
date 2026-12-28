@@ -83,6 +83,35 @@ describe("hasRecentSpaceBillingExhaustion", () => {
     await expect(hasRecentSpaceBillingExhaustion(db as never, "space-1", now)).resolves.toBe(false);
   });
 
+  it("clears when an active caller run started after the billing failure", async () => {
+    const failedAt = new Date(now.getTime() - 120_000);
+    const callerStartedAt = new Date(now.getTime() - 30_000);
+    const db = {
+      run: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            error: '402: {"message":"Insufficient Balance"}',
+            updatedAt: failedAt,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+    };
+    await expect(
+      hasRecentSpaceBillingExhaustion(db as never, "space-1", now, {
+        activeCallerStartedAt: callerStartedAt,
+      }),
+    ).resolves.toBe(false);
+    expect(db.run.findFirst).not.toHaveBeenCalled();
+
+    // A caller that started BEFORE the failure does not bypass the breaker.
+    await expect(
+      hasRecentSpaceBillingExhaustion(db as never, "space-1", now, {
+        activeCallerStartedAt: new Date(failedAt.getTime() - 10_000),
+      }),
+    ).resolves.toBe(true);
+  });
+
   it("ignores non-billing failures inside the window", async () => {
     const db = {
       run: {

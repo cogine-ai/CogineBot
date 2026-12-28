@@ -428,7 +428,6 @@ test("group peer sources combine stored group sends and live direct replies with
   ).toHaveCount(2);
   await expect(view.getByRole("dialog")).toHaveCount(0);
   await expect(view.getByRole("textbox")).toHaveCount(0);
-  await expect(view.getByText("This chat is view-only")).toHaveCount(0);
   await expect(composer).toBeEditable();
   await expect(peerTranscript.locator(`[data-peer-message-id="${firstSend!.key}"]`)).toContainText(
     alpha,

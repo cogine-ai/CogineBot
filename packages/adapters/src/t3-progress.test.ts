@@ -94,7 +94,6 @@ describe("mid-flight T3 progress signals", () => {
       status: "running",
       now,
     });
-    expect(snapshot).not.toBeNull();
     expect(snapshot?.commits).toHaveLength(1);
     expect(snapshot?.commits[0]?.position).toBe(7);
     expect(snapshot?.commits[0]?.commitLine).toContain("[main 7e0d4b8]");
@@ -102,7 +101,6 @@ describe("mid-flight T3 progress signals", () => {
     expect(snapshot?.completedTestCommands).toHaveLength(1);
 
     const evaluated = evaluateMidFlightT3Progress(null, snapshot!);
-    expect(evaluated.signal).not.toBeNull();
     expect(evaluated.signal?.reason).toBe("milestone_commit");
     expect(evaluated.signal?.dedupeKey).toBe(t3ProgressDedupeKey("run-2", "commit", 7));
     expect(evaluated.signal?.summary).toContain("[main 7e0d4b8]");
@@ -679,7 +677,6 @@ describe("mid-flight T3 progress signals", () => {
       status: "running",
       now,
     });
-    expect(snapshot).not.toBeNull();
     expect(snapshot?.recentFiles).toEqual([
       "/home/rakazo/.rakazo-t3/scratch/pulseops/src/reports.js",
     ]);

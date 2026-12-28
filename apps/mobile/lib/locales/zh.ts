@@ -1,4 +1,6 @@
 export const ZH_MESSAGES: Record<string, string> = {
+  "View replies": "查看回复串",
+  Replies: "回复串",
   "Version history": "版本历史",
   "Restore this version?": "恢复此版本？",
   "Anyone with the link will see this version.": "有链接的人都将看到这个版本。",
@@ -1069,6 +1071,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Android blocked notifications.": "Android 已阻止通知。",
   Answer: "回答",
   Answered: "已回答",
+  "This background action needs your confirmation.": "这项后台操作需要你确认。",
+  "Confirm important background actions": "后台重要操作需确认",
   Approve: "批准",
   "Approve this server to let your agent use its tools.":
     "批准此服务器后，Agent 才能使用它的工具。",
@@ -1405,6 +1409,14 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Not now": "暂不",
   "Now using {label}.": "正在使用 {label}。",
   Now: "现在",
+  "Primary Bot": "主 Bot",
+  "Switching turns off reminders for your previous primary Bot.":
+    "切换后，原主 Bot 的主动提醒会关闭。",
+  "Proactive reminders": "主动提醒",
+  "Remind me about items idle for a day in this chat. Up to four checks a day.":
+    "提醒我本对话中一天没进展的待办。每天最多检查 4 次。",
+  "Urgent email": "紧急邮件",
+  "Schedule changes": "日程改期",
   Notifications: "通知",
   "No longer active": "已失效",
   "Notification settings": "通知设置",

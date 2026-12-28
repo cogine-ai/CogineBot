@@ -13,6 +13,14 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "Yanıtlar"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "Yanıtları göster"
+
 #: src/lib/pages.ts
 msgid "Annotate"
 msgstr "Not ekle"
@@ -844,6 +852,14 @@ msgstr ""
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "Onay sınırları"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "Önemli arka plan işlemlerini onayla"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "Bu arka plan işlemi için onayınız gerekiyor."
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -3952,6 +3968,30 @@ msgstr "Hâlâ çalışan bir şey yok"
 msgid "Nothing remembered yet"
 msgstr "Henüz hatırlanan bir şey yok"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "Birincil bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "Değiştirince önceki birincil botun hatırlatmaları kapanır."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "Proaktif hatırlatmalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "Bu sohbette bir gündür ilerlemeyen işleri hatırlat. Günde en fazla dört kontrol."
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "Acil e-postalar"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "Program değişiklikleri"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Bildirimler"
@@ -4035,6 +4075,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr ""
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "Tümü tamamlandı"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "Sohbeti aç"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx

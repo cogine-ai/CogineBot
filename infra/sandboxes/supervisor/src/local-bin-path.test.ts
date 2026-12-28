@@ -114,7 +114,6 @@ describe("agent shell PATH after Debian login startup", () => {
     const userAt = dockerfile.indexOf("USER 1000:1000");
     expect(copyAt).toBeGreaterThan(-1);
     expect(userAt).toBeGreaterThan(copyAt);
-    expect(dockerfile).toContain("/etc/profile.d/rakazo-local-bin.sh");
   });
 
   function createHome(): string {

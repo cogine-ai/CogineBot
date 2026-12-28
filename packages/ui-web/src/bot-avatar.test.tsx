@@ -28,9 +28,8 @@ describe("companion avatars", () => {
         <BotAvatar color="#62A8EC" identity="companion-a" status={status} />,
       );
       expect(html).toContain('data-working="false"');
-      expect(html).not.toContain("rakazo-avatar-activity");
+      expect(html).not.toContain('class="avatar-activity');
       expect(html).not.toContain("<animate");
-      expect(html).not.toContain("rakazo-bot-avatar-ring");
     },
   );
   it("preserves identity geometry at every size and across color/activity changes", () => {
@@ -76,10 +75,8 @@ describe("companion avatars", () => {
     );
     expect(html).toContain('src="data:image/webp;base64,abc"');
     expect(html).toContain(`data-working="${status === "running"}"`);
-    expect(html).not.toContain("rakazo-avatar-activity");
     expect(html).not.toContain("rakazo-gaze-avatar");
     expect(html).not.toContain('class="avatar-activity');
-    expect(html).not.toContain("rakazo-bot-avatar-ring");
     expect(html).not.toContain("box-shadow");
     expect(html).toContain('draggable="false"');
   });

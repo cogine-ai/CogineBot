@@ -15,7 +15,6 @@ import NewBot from "../app/new";
 import type { ThreadComposerHandle } from "../components/thread-composer";
 import { ThreadComposer } from "../components/thread-composer";
 import { insertMobileBotExample, readMobileBotExample } from "./bot-template-examples";
-import { allowFocusPrompt, scheduleFocusPrompt } from "./focus-prompt";
 
 const testFileUrl = import.meta.url;
 
@@ -240,7 +239,6 @@ vi.mock("@expo/ui/community/menu", () => ({
     ),
 }));
 
-vi.mock("./focus-prompt", () => ({ allowFocusPrompt: vi.fn(), scheduleFocusPrompt: vi.fn() }));
 vi.mock("../components/sheet-header", () => ({
   trailingHeaderOptions: () => ({}),
   cancelHeaderOptions: (_label: string, close: () => void) => {
@@ -339,6 +337,7 @@ describe("native profile fields", () => {
     };
     mocks.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
       if (procedure === "bots/get") return acceptedBot;
+      if (procedure === "bots/privateReminders") return null;
       if (procedure === "bots/create") return createdBot(input);
       if (procedure === "me") return { userId: "user-1", spaceId: "space-1" };
       return [];
@@ -382,6 +381,7 @@ describe("native profile fields", () => {
     const request = deferred<unknown>();
     mocks.rpc.mockImplementation(async (method: string) => {
       if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
       if (method === "export/botSettings") return request.promise;
       return [];
     });
@@ -424,6 +424,7 @@ describe("native profile fields", () => {
       const request = deferred<unknown>();
       mocks.rpc.mockImplementation(async (method: string) => {
         if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+        if (method === "bots/privateReminders") return null;
         if (method === "export/botSettings") return request.promise;
         return [];
       });
@@ -459,9 +460,11 @@ describe("native profile fields", () => {
   });
 
   it("opens tools and credentials with the loaded Bot and Space without saving the profile", async () => {
-    mocks.rpc.mockImplementation(async (method: string) =>
-      method === "bots/get" ? { ...acceptedBot, spaceId: "studio" } : [],
-    );
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
+      return [];
+    });
     await act(async () => root.render(<BotSettingsScreen />));
     expect(container.textContent).not.toContain("Built-in tools");
     await submit("Advanced");
@@ -876,7 +879,7 @@ describe("native profile fields", () => {
   );
 
   it.each(["template", "blank"] as const)(
-    "creates the %s preview without scheduling the legacy focus flow",
+    "opens the new thread after creating a %s preview",
     async (mode) => {
       await act(async () => root.render(<NewBot />));
       const template = BOT_TEMPLATES[0]!;
@@ -889,8 +892,6 @@ describe("native profile fields", () => {
         params: { botId: "created-fixture", name },
       });
       expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me", "bots/create"]);
-      expect(allowFocusPrompt).not.toHaveBeenCalled();
-      expect(scheduleFocusPrompt).not.toHaveBeenCalled();
     },
   );
 
