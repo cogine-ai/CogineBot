@@ -28,12 +28,25 @@ entire Web E2E lane.
 
 ## Execution and coverage
 
-Main runs share two queues based on the first hexadecimal digit of the commit
-SHA (even or odd). Each run keeps the full matrix, with up to eight jobs at a
-time. Deployment and Web checks come first so shorter jobs can fill slots as
-they become available. Consecutive commits can share a queue or finish out of
-order. Both queues use the same mobile publication lock and check the latest
-main SHA before publishing. PRs keep their own per-PR cancellation policy.
+[Main CI](../.github/workflows/main-ci.yml) handles main pushes and manual
+runs. Main runs wait in one GitHub concurrency group. Only the job at the
+front uses a runner to check for a free validation slot every 15 seconds.
+GitHub orders admissions by when they start waiting and allows up to 100
+pending jobs per group. Commit order and completion order can differ.
+
+Each admission calls [Repository CI](../.github/workflows/repository-ci.yml)
+once. Two native concurrency groups lock entire validations, with up to eight
+matrix jobs per run. Their existing even and odd names allow older runs to
+drain under the same locks. The names no longer depend on commit hashes.
+A stale read or a failed-job rerun can queue behind a busy slot without
+exceeding the limit. After three consecutive API failures or 90 minutes
+without a free slot, the job warns and queues directly on one lock.
+GitHub releases the lock when the run finishes, fails or is cancelled.
+
+Both slots keep the full matrix, prioritizing deployment and Web checks.
+Mobile publication still requires a passing result, holds a separate shared
+lock and checks the latest main SHA. PRs call Repository CI directly and keep
+per-PR cancellation. Manual runs outside main skip admission.
 
 - The default `pnpm test` runs the offline suite. CI splits it into two unit
   shards and two shell jobs. The deployment job runs four independent files
@@ -78,7 +91,7 @@ main SHA before publishing. PRs keep their own per-PR cancellation policy.
 To check routing and run individual partitions locally
 
 ```sh
-node --test scripts/ci-router.test.mjs
+node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
 GITHUB_EVENT_NAME=pull_request CI_ROUTER_BASE=origin/main CI_ROUTER_HEAD=HEAD node scripts/ci-router.mjs
 node scripts/check-ci-coverage.mjs
 CI_TEST_LANE=shell-deploy pnpm test

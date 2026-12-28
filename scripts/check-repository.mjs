@@ -73,6 +73,7 @@ const active = readdirSync(path.join(root, ".github/workflows"))
   .filter((file) => /\.ya?ml$/.test(file))
   .sort();
 const reviewedWorkflows = [
+  "main-ci.yml",
   "publish-server-image.yml",
   "release-android-apk.yml",
   "release-desktop.yml",
