@@ -11074,3 +11074,31 @@ msgstr ""
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "도구 {count}개"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "도구 1개"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "자격 증명 저장됨"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "마지막 확인"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "확인 기록 없음"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "OAuth 상태를 확인할 수 없음"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "접속 가능"

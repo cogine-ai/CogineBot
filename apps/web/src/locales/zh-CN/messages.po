@@ -11352,3 +11352,31 @@ msgstr ""
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "{count} 个工具"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 个工具"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "凭据已保存"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "上次检测"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "暂无检测记录"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "OAuth 授权状态暂不可用"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "服务可达"

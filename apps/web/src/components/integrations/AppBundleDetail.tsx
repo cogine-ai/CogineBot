@@ -10,6 +10,7 @@ import { useSpaceRpc, useSpaceRpcCurrent } from "../../lib/space-rpc";
 import { errorText } from "../../lib/user-error";
 import { LarkMessagingSettings } from "../../pages/LarkMessagingSettings";
 import { IntegrationAppIcon } from "./IntegrationAppIcon";
+import { McpServerStatus } from "./McpServerStatus";
 import { McpTelemetryBar } from "./McpTelemetryBar";
 import { McpToolAccess } from "./McpToolAccess";
 import { MCP_SERVER_PRESETS } from "./mcp-presets";
@@ -287,36 +288,7 @@ export function AppBundleDetail({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{server.name}</span>
-                          {!server.enabled ? (
-                            <span className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                              <Trans>Disabled</Trans>
-                            </span>
-                          ) : server.health?.status === "ok" ? (
-                            <span className="rounded-full bg-success/12 px-2 py-0.5 text-[10.5px] font-medium text-success">
-                              {server.health.toolCount !== null ? (
-                                <Trans>Connected · {server.health.toolCount} tools</Trans>
-                              ) : (
-                                <Trans>Connected</Trans>
-                              )}
-                            </span>
-                          ) : server.health?.status === "error" ? (
-                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[10.5px] font-medium text-destructive">
-                              <Trans>Unavailable</Trans>
-                            </span>
-                          ) : server.health?.status === "installing" ? (
-                            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
-                              <Trans>Installing</Trans>
-                            </span>
-                          ) : null}
-                          {server.oauthStatus === "connected" ? (
-                            <span className="rounded-full bg-success/12 px-2 py-0.5 text-[10.5px] font-medium text-success">
-                              <Trans>OAuth connected</Trans>
-                            </span>
-                          ) : server.oauthStatus === "reconnect" ? (
-                            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
-                              <Trans>OAuth expired</Trans>
-                            </span>
-                          ) : null}
+                          <McpServerStatus server={server} />
                           {server.guidanceChanged ? (
                             <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
                               <Trans>Guidance changed · Review</Trans>
@@ -347,7 +319,9 @@ export function AppBundleDetail({
                           (server.endpoint ?? server.command ?? server.slug)
                         )}
                       </p>
-                      {server.health?.status === "error" && server.health.message ? (
+                      {server.enabled &&
+                      server.health?.status === "error" &&
+                      server.health.message ? (
                         <p className="text-xs text-destructive">{server.health.message}</p>
                       ) : null}
                       <McpTelemetryBar telemetry={server.telemetry} />

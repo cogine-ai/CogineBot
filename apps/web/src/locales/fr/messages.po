@@ -11074,3 +11074,31 @@ msgstr ""
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "{count} outils"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 outil"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "Identifiant enregistré"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "Dernière vérification"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "Aucune vérification enregistrée"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "État OAuth indisponible"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "Accessible"

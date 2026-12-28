@@ -11130,3 +11130,31 @@ msgstr ""
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "Инструментов: {count}"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 инструмент"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "Учётные данные сохранены"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "Последняя проверка"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "Нет данных о проверках"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "Статус OAuth недоступен"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "Доступен"

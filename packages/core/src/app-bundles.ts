@@ -319,7 +319,7 @@ export function matchSkillsForBundle<TSkill extends BundleSkillInput>(
 function isServerOperational(server: BundleMcpServerInput): boolean {
   if (!server.enabled) return false;
   if (server.health?.status === "error") return false;
-  if (server.oauthStatus === "reconnect") return false;
+  if (server.oauthStatus === "reconnect" || server.oauthStatus === "unknown") return false;
   return true;
 }
 

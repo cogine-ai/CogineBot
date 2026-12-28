@@ -11529,3 +11529,31 @@ msgstr "Your history, memory, connections and computer stay private."
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr "Your private memory"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "{count} tools"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 tool"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "Credential saved"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "Last check"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "No check recorded"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "OAuth status unavailable"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "Reachable"
