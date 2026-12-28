@@ -70,9 +70,12 @@ function webGroups() {
     if (!/^[a-z0-9-]+\.spec\.ts$/.test(file)) throw new Error(`Unexpected spec name: ${file}`);
     const spec = file.slice(0, -".spec.ts".length);
     const extra = spec === "board" || spec === "onboarding-model-skip";
-    // Preview serves built assets, not fixture HTML, raw viewer aliases, or TSX module routes.
+    // The default build omits fixture HTML, the separate live entry and Vite source routes.
     const source = new URL(file, directory);
-    if (!extra && /\/e2e\/fixtures\/|\/@fs|\\\.tsx/.test(readFileSync(source, "utf8"))) {
+    if (
+      !extra &&
+      /\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(source, "utf8"))
+    ) {
       devSpecs.push(spec);
       continue;
     }

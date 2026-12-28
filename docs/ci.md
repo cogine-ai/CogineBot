@@ -59,7 +59,7 @@ main SHA before publishing. PRs keep their own per-PR cancellation policy.
   display, including the packaged protocol checks. Keep real Electron
   windows off the developer desktop during routine local validation.
 - Six Web jobs discover the specs in `apps/web/e2e`. One uses Vite dev for
-  fixture HTML, raw file aliases and TSX route interception. Five serve a
+  fixture HTML, the separate live page, raw file aliases and TSX routes. Five serve a
   prebuilt client via Vite preview. The router assigns whole files to the
   lightest preview group first, using approximate worker seconds
   for long specs and file sizes for the rest. To rebalance, sum the test

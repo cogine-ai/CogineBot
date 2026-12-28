@@ -251,6 +251,7 @@ test("web groups keep Vite fixtures and module routes on the dev server", () => 
     "chart-links",
     "chat-progress-messages",
     "conversation-cards",
+    "live",
     "load-failure",
     "pages",
     "response-streaming",
