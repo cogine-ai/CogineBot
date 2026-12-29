@@ -632,6 +632,8 @@ export interface AgentRunRequest {
   volatileContext?: string;
   /** Product thread activity is opt-in for runtimes consumed by the executor. */
   reportActivity?: true;
+  /** Show coarse draft size only for direct foreground conversations. */
+  reportFileProgress?: true;
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */
   onUsage?: (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => void | Promise<void>;
   /** Consume one Run-wide model output recovery before dispatching it. */

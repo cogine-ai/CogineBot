@@ -253,6 +253,7 @@ type PendingOutputRecovery = {
 };
 
 export interface FallbackStreamState {
+  fileGeneration?: () => { observe(event: AssistantMessageEvent): void; clear(): void };
   requiresImageInput?(): boolean;
   request: AgentRunRequest;
   getActive(): RuntimeModelTarget;
@@ -996,9 +997,12 @@ export function fallbackAwareModelStream(
         finishWithThrownError(target, error);
         return;
       }
+      const generation = state.fileGeneration?.();
       try {
         for await (const event of stream) {
           if (authorizationError) throw authorizationError;
+          if (event.type === "error" || event.type === "done") generation?.clear();
+          else generation?.observe(event);
           if (event.type === "error") {
             if (state.isRequestDeadlineExceeded(event.error)) {
               if (failIfAborted(target)) return;
@@ -1399,6 +1403,7 @@ export function fallbackAwareModelStream(
         finishWithThrownError(target, authorizationError ?? error);
         return;
       } finally {
+        generation?.clear();
         closeAuthorization();
       }
       if (restart) continue;

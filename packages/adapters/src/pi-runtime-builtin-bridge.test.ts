@@ -21,6 +21,7 @@ import { approvalPausedToolResult, takeoverPausedToolResult } from "./approval-e
 import { FIND_TOOL, USE_TOOL } from "./builtin-tool-bridge.js";
 import { prepareBuiltinToolInput } from "./builtin-tool-inputs.js";
 import { builtinAgentTools } from "./builtin-tools.js";
+import { fileGenerationReporter } from "./pi-file-generation.js";
 import { modelsForRequest, PiAgentRuntime } from "./pi-runtime.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import { advanceToolCallLoopGuard, toolResultFingerprint } from "./tool-loop.js";
@@ -737,6 +738,144 @@ describe("real Pi built-in discovery and execution", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(new Set(definitions).size).toBe(1);
   });
+
+  it("ignores ambiguous writers, external namesakes and unavailable tool routes", async () => {
+    const writer = builtin("write_file");
+    const queue = { push: vi.fn() };
+    const both = { direct: true, hasBridge: true };
+    expect(fileGenerationReporter([writer, writer], both, queue)).toBeUndefined();
+    expect(
+      fileGenerationReporter(
+        [{ ...writer, route: { connectorId: "other", toolName: "write_file" } }],
+        both,
+        queue,
+      ),
+    ).toBeUndefined();
+    const reporter = fileGenerationReporter(
+      [writer],
+      { direct: false, hasBridge: false },
+      queue,
+    )!();
+    const args = { content: "a".repeat(4096) };
+    const partial = await response([
+      call("direct", "write_file", args),
+      call("wrapped", USE_TOOL, { name: "write_file", arguments: args }),
+    ]).result();
+    const now = vi.spyOn(Date, "now");
+    try {
+      for (const contentIndex of [0, 1]) {
+        now.mockReturnValue(0);
+        reporter.observe({ type: "toolcall_start", contentIndex, partial });
+        now.mockReturnValue(5000);
+        reporter.observe({ type: "toolcall_delta", contentIndex, partial, delta: "" });
+      }
+      expect(queue.push).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("bounds draft updates per stream, clears once and starts a retry from zero", async () => {
+    const events: AgentRuntimeEvent[] = [];
+    const create = fileGenerationReporter(
+      [builtin("write_file")],
+      { direct: true, hasBridge: false },
+      { push: (event) => events.push(event) },
+    )!;
+    const writer = call("write", "write_file");
+    const partial = await response([writer]).result();
+    const reporter = create();
+    const delta = { type: "toolcall_delta", contentIndex: 0, partial, delta: "" } as const;
+    const now = vi.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(0);
+      reporter.observe({ type: "toolcall_start", contentIndex: 0, partial });
+      writer.arguments.content = "a".repeat(1024);
+      now.mockReturnValue(999);
+      reporter.observe(delta);
+      expect(events).toEqual([]);
+      for (let i = 1; i <= 20; i++) {
+        now.mockReturnValue(i * 4000);
+        writer.arguments.content = "a".repeat(1024 * i);
+        reporter.observe(delta);
+        reporter.observe(delta);
+      }
+      expect(events).toHaveLength(24);
+      reporter.clear();
+      expect(events).toHaveLength(24);
+      const retry = create();
+      retry.observe({ type: "toolcall_start", contentIndex: 0, partial });
+      writer.arguments.content = "a".repeat(1024);
+      now.mockReturnValue(82000);
+      retry.observe(delta);
+      retry.clear();
+      retry.clear();
+      expect(events.slice(24)).toEqual([
+        {
+          type: "tool_activity",
+          executionId: "file-generation-13",
+          activity: { kind: "file", object: "draft-1" },
+        },
+        { type: "tool_activity", executionId: "file-generation-13" },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "reports only file size before execution (deferred %s)",
+    async (deferred) => {
+      const stream = createAssistantMessageEventStream();
+      const content = "私".repeat(4096);
+      const args = { path: "internal.txt", content };
+      const write = deferred
+        ? call("write", USE_TOOL, { name: "write_file", arguments: args })
+        : call("write", "write_file", args);
+      const message = await response([write]).result();
+      const executeTool = vi.fn(async () => ({ ok: true }));
+      provider.stream.mockImplementationOnce(() => stream).mockImplementationOnce(() => response());
+      const now = vi.spyOn(Date, "now").mockReturnValue(100000);
+      const events: AgentRuntimeEvent[] = [];
+      try {
+        const run = (async () => {
+          for await (const event of new PiAgentRuntime().run(
+            request([builtin("write_file")], {
+              executeTool,
+              reportActivity: true,
+              reportFileProgress: true,
+              deferComputerTools: deferred || undefined,
+            }),
+          ))
+            events.push(event);
+        })();
+        await vi.waitFor(() => expect(provider.stream).toHaveBeenCalledOnce());
+        stream.push({ type: "start", partial: { ...message, content: [] } });
+        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+        await nextMacrotask();
+        now.mockReturnValue(102000);
+        stream.push({ type: "toolcall_delta", contentIndex: 0, delta: "test", partial: message });
+        await nextMacrotask();
+        const before = events.filter((e) => e.type === "tool_activity");
+        const executed = executeTool.mock.calls.length;
+        stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: write, partial: message });
+        stream.push({ type: "done", reason: "toolUse", message });
+        stream.end(message);
+        await run;
+        expect(executed).toBe(0);
+        expect(before).toMatchObject([{ activity: { kind: "file", object: "draft-12" } }]);
+        expect(JSON.stringify(before)).not.toMatch(/internal|私/);
+        expect(events.filter((e) => e.type === "tool_activity")[1]).toEqual({
+          type: "tool_activity",
+          executionId: before[0]?.executionId,
+        });
+        expect(executeTool).toHaveBeenCalledOnce();
+      } finally {
+        now.mockRestore();
+        stream.end(message);
+      }
+    },
+  );
 
   it("finishes each deferred wrapper before its following read or write in the real SDK batch", async () => {
     provider.stream

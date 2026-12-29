@@ -48,6 +48,7 @@ import {
   toAgentTools,
   toolCallBudgetExceededMessage,
 } from "./pi-agent-tools.js";
+import { fileGenerationReporter } from "./pi-file-generation.js";
 import { createPiImageTokenEstimator } from "./pi-image-context.js";
 import type { ActiveReplyJoin, CutReplyReason, FallbackStreamState } from "./pi-model-stream.js";
 import {
@@ -501,6 +502,17 @@ export class PiAgentRuntime implements AgentRuntime {
         let agent: Agent;
         let activeStreamTarget = host.activeModel;
         const fallbackState: FallbackStreamState = {
+          fileGeneration:
+            request.reportActivity && request.reportFileProgress
+              ? fileGenerationReporter(
+                  toolDefs,
+                  {
+                    direct: tools.some((tool) => tool.name === "write_file"),
+                    hasBridge: hasToolBridge,
+                  },
+                  queue,
+                )
+              : undefined,
           request: contextRequest,
           requiresImageInput: () => requiresImageInput,
           getActive: () => activeStreamTarget,

@@ -13097,6 +13097,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               reportActivity: true,
+              reportFileProgress:
+                !thread.groupId &&
+                thread.botId === bot.id &&
+                !messagingChannelRun &&
+                (run.trigger === "user" || run.trigger === "follow_up")
+                  ? true
+                  : undefined,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
                 ? undefined
