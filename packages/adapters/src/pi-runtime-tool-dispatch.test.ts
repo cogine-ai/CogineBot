@@ -391,6 +391,7 @@ import {
   providerFailureText,
 } from "./pi-runtime.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
+import { toolResultFingerprint } from "./tool-loop.js";
 
 const destinationTool: ConnectorTool = {
   name: "destination.write",
@@ -768,6 +769,52 @@ describe("Pi connector tool dispatch", () => {
       { beforeInputPause: expect.any(Function), onShellStillRunning: expect.any(Function) },
     );
   });
+
+  it.each([false, true])(
+    "counts repeated stored results by their full content, independent of the read ID (multipart=%s)",
+    async (multipart) => {
+      async function read(id: string, middle: string) {
+        const data = { body: "x".repeat(10_000) + middle + "y".repeat(10_000) };
+        const completed = vi.fn<(completion: AgentToolCompletion) => void>();
+        for await (const _event of new PiAgentRuntime().run(
+          {
+            botId: "b",
+            threadId: "t",
+            runId: id,
+            prompt: "read data",
+            instructions: "Use tools.",
+            history: [],
+            tools: [destinationTool],
+            model: { provider: "test", id: "dispatch-test-model" },
+            executeTool: async () =>
+              multipart
+                ? {
+                    kind: "agent_tool_result",
+                    content: [{ type: "text", text: JSON.stringify(data) }],
+                    details: { timing: id },
+                  }
+                : data,
+            storeToolResult: async () => ({
+              tool: "read_history",
+              arguments: { toolResultId: id },
+            }),
+            onToolCompleted: completed,
+          },
+          { signal: new AbortController().signal },
+        )) {
+          // Exhaust the offline stream.
+        }
+        const [completion] = completed.mock.calls[0]!;
+        const view = JSON.stringify((fakeAgentState.toolResult as { content: unknown[] }).content);
+        expect(view).toContain(id);
+        expect(view).not.toContain(middle);
+        return toolResultFingerprint(completion.result, completion.error);
+      }
+      const original = await read("history-a", "first-middle");
+      expect(await read("history-b", "first-middle")).toBe(original);
+      expect(await read("history-c", "other-middle")).not.toBe(original);
+    },
+  );
 
   it.each([false, true])(
     "stores raw connector results before final clipping (multipart=%s)",

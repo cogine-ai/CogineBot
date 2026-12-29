@@ -170,6 +170,15 @@ function stripEchoedSearchQuery(value: unknown): unknown {
   return value;
 }
 
+// Keep the digest local to the completion. Each history read ID is unique even when
+// the answer is unchanged, and the only change may be inside the omitted text.
+const storedFingerprints = new WeakMap<object, string>();
+
+export function withStoredResultFingerprint<T extends object>(view: T, original: unknown): T {
+  storedFingerprints.set(view, toolResultFingerprint(original));
+  return view;
+}
+
 /**
  * What the model saw: content rather than details, which can carry timings. Failures are marked
  * so a repeat of one stops sooner. Search responses strip echoed `query`/`queries` metadata so
@@ -177,6 +186,10 @@ function stripEchoedSearchQuery(value: unknown): unknown {
  */
 export function toolResultFingerprint(result: unknown, error?: unknown): string {
   const record = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+  if (error === undefined) {
+    const original = storedFingerprints.get(record);
+    if (original !== undefined) return original;
+  }
   // Screen results compare by frame: their text carries the capture time.
   const frameId = (record.details as { frameId?: unknown } | undefined)?.frameId;
   const rawSeen =
