@@ -787,6 +787,39 @@ describe("background action confirmation", () => {
 
   beforeEach(() => reviewMock.mockReset().mockResolvedValue({ decision: "pass", model: "mock" }));
 
+  it.each(["reject", "late pass"])(
+    "stops only the helper during automatic review (%s)",
+    async (outcome) => {
+      const f = fixture({ name, readOnly: false, autoReview: true });
+      const helper = new AbortController();
+      let cancelled: unknown;
+      reviewMock.mockImplementationOnce(async (_request, context) => {
+        helper.abort();
+        if (outcome === "reject") context.signal.throwIfAborted();
+        return { decision: "pass", model: "mock" };
+      });
+      f.runtimeRun.mockImplementationOnce(async function* (request) {
+        try {
+          await request.executeTool!(name, { id: "stopped" }, "first", undefined, {
+            subagentSignal: helper.signal,
+          });
+        } catch (error) {
+          cancelled = error;
+        }
+        await request.executeTool!(name, { id: "remaining" }, "second");
+        yield { type: "done", text: "Remaining work complete." };
+      });
+
+      await f.run();
+      expect(f.finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ outcome: "completed" }));
+      expect(cancelled).toBe(helper.signal.reason);
+      expect(f.effects[0]?.reviewDecision).toBeUndefined();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.execute.mock.calls[0]![0].args).toEqual({ id: "remaining" });
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["user", "follow_up"])(
     "keeps a verified %s under the existing policy",
     async (trigger) => {

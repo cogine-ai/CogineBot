@@ -7611,7 +7611,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             gateDecision = "ask";
           }
           if (context.signal.aborted) {
-            if (toolLoopStopText !== undefined) context.signal.throwIfAborted();
+            // A helper can stop while its action is being reviewed. Only a
+            // run-wide abort may mark the parent as paused for approval.
+            if (!parentContext.signal.aborted || toolLoopStopText !== undefined)
+              context.signal.throwIfAborted();
             return pauseForApproval();
           }
 
