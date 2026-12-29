@@ -140,7 +140,7 @@ it("loads the initial child as srcdoc so WebKit cannot mistake it for a second s
   expect(NATIVE_PAGE_SHELL).toMatch(/<iframe [^>]*srcdoc=""/);
 });
 
-it("waits for a stable print layout at the original viewport and restores both reading offsets", () => {
+it("waits for a stable print layout and restores page and nested table offsets", () => {
   const mount = vi.fn();
   new Function("window", nativePageMountScript("", "current", "key", true))({
     coginePage: { mount },
@@ -159,7 +159,15 @@ it("waits for a stable print layout at the original viewport and restores both r
     scrollWidth: 780,
     style: { setProperty: vi.fn(), removeProperty: vi.fn() },
   };
-  const document = { currentScript: { remove: vi.fn() }, documentElement: root, body: root };
+  const table = { scrollLeft: 110, scrollTop: 1330, isConnected: true };
+  const second = { scrollLeft: 0, scrollTop: 75, isConnected: true };
+  const document = {
+    currentScript: { remove: vi.fn() },
+    documentElement: root,
+    body: root,
+    querySelectorAll: (selector: string) =>
+      selector === ".rk-table-scroll" ? [table, second] : [],
+  };
   const parent = { postMessage: vi.fn() };
   const events = new Map<string, (event?: object) => void>();
   const add = (name: string, listen: (event?: object) => void) => events.set(name, listen);
@@ -195,6 +203,9 @@ it("waits for a stable print layout at the original viewport and restores both r
   expect(capturePort.postMessage).toHaveBeenCalledExactlyOnceWith(true);
   // The shorter print layout clamps both offsets before the first measurement.
   root.scrollHeight = 3800;
+  // Expanded tables stop overflowing and lose their own scroll position in print.
+  Object.assign(table, { scrollLeft: 0, scrollTop: 0 });
+  second.scrollTop = 0;
   Object.assign(viewport, { scrollX: 20, scrollY: 3100 });
   events.get("scroll")?.();
   paper.matches = true;
@@ -213,6 +224,9 @@ it("waits for a stable print layout at the original viewport and restores both r
     "scale(0.5,0.16666666666666666)",
   );
   expect(html).toContain("transition:none!important");
+  // Print must expose the entire table to the outer document's width measurement.
+  expect(html).toContain(".rk-table-box{min-width:min-content}");
+  expect(html).toContain(".rk-table-scroll{overflow:visible!important}");
   Object.assign(viewport, { scrollX: 0, scrollY: 0 });
   events.get("scroll")?.();
   root.scrollHeight = 4000;
@@ -220,17 +234,24 @@ it("waits for a stable print layout at the original viewport and restores both r
   events.get("scroll")?.();
   events.get("change")!();
   expect(viewport.scrollTo).toHaveBeenLastCalledWith(74, 3300);
+  expect(table).toMatchObject({ scrollLeft: 110, scrollTop: 1330 });
+  expect(second.scrollTop).toBe(75);
   // Cancelling the next export before measurement still restores the latest screen position.
   Object.assign(viewport, { scrollX: 5, scrollY: 975 });
+  Object.assign(table, { scrollLeft: -24, scrollTop: 150 });
   events.get("message")?.(capture);
   expect(capturePort.postMessage).toHaveBeenLastCalledWith(true);
   paper.matches = true;
   events.get("change")!();
   viewport.scrollY = 400;
+  Object.assign(table, { scrollLeft: 0, scrollTop: 0 });
+  Object.assign(second, { isConnected: false, scrollTop: 0 });
   events.get("scroll")?.();
   paper.matches = false;
   events.get("change")!();
   expect(viewport.scrollTo).toHaveBeenLastCalledWith(5, 975);
+  expect(table).toMatchObject({ scrollLeft: -24, scrollTop: 150 });
+  expect(second.scrollTop).toBe(0);
   expect(root.style.removeProperty).toHaveBeenCalledWith("--page-scale");
 });
 
