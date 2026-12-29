@@ -71,19 +71,21 @@ export function SubagentCard({
   block,
   message,
   details,
+  readOnly,
   onReply,
   className,
 }: {
   block: SubagentBlock;
   message: ThreadMessage;
   details?: SubagentDetails;
+  readOnly?: boolean;
   onReply?: (message: ThreadMessage) => void;
   className?: string;
 }) {
   const { t } = useLingui();
   const [localOpen, setLocalOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const stopTarget = onReply && details && subagentStopTarget(message);
+  const stopTarget = !readOnly && details && subagentStopTarget(message);
   const open = details ? details.active === block : localOpen;
   const inline = !details || details.inline;
   const preview = open && inline ? "" : subagentPreview(block);

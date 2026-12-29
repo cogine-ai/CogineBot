@@ -3193,17 +3193,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const callEndRun = run.trigger === "call_end";
         const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
         const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const directOwnedChat =
+        const ownerMessage =
           !voiceCall &&
           !messagingChannelRun &&
-          !thread.groupId &&
           !thread.externalConversationId &&
           !channelId &&
           thread.userId === run.userId &&
-          thread.botId === bot.id &&
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
+        const directOwnedChat = ownerMessage && !thread.groupId && thread.botId === bot.id;
         const directOwnedRoutine = isOwnerDedicatedCloudRoutine({
           voiceCall,
           messagingChannelRun,
@@ -3214,8 +3213,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           task,
         });
         const directOwnedCloudT3 = directOwnedChat || directOwnedRoutine;
-        const privateOwnerChat =
-          directOwnedChat &&
+        const ownerRun =
+          ownerMessage &&
           bot.userId === run.userId &&
           !(bot.teamAccessKey && bot.sharedChat) &&
           !run.parentRunId &&
@@ -3223,8 +3222,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           !run.memberGrant &&
           !thread.memberBotId &&
           !thread.teamBotId;
+        const privateOwnerChat = directOwnedChat && ownerRun;
         const usageCheckEnabled = privateOwnerChat && !scopedTask;
-        const allowSubagentReplies = privateOwnerChat && !scopedTask && !scripted;
+        const allowSubagentControl =
+          ownerRun && (directOwnedChat || Boolean(thread.groupId)) && !scopedTask && !scripted;
         const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
           const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
           const currentRules = await loadApprovalRules(tx);
@@ -13090,7 +13091,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       runSecrets,
                     )
                   : Promise.resolve(listResults.store(result)),
-              readSubagentReplies: allowSubagentReplies
+              readSubagentReplies: allowSubagentControl
                 ? (agentId, afterSeq, closeIfEmpty) =>
                     readSubagentReplies(
                       deps.prisma,
@@ -13098,6 +13099,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         spaceId: run.spaceId,
                         userId: run.userId,
                         threadId: thread.id,
+                        groupId: thread.groupId,
                         botId: bot.id,
                         runId,
                         lease: { owner: workerId, fence },
@@ -13107,7 +13109,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       closeIfEmpty,
                     )
                 : undefined,
-              watchSubagentStop: allowSubagentReplies
+              watchSubagentStop: allowSubagentControl
                 ? createSubagentStopWatcher(deps.prisma, runId, fence, context.signal)
                 : undefined,
               claimSteering: async (seenIds, options) => {
@@ -13539,8 +13541,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 lease: { owner: workerId, fence },
                 payload: {
                   agentId: event.agentId,
-                  ...(allowSubagentReplies &&
-                    event.status === "running" && { replyAttempt: fence }),
+                  ...(allowSubagentControl &&
+                    event.status === "running" &&
+                    (thread.groupId
+                      ? { stopGroupId: thread.groupId, stopAttempt: fence }
+                      : { replyAttempt: fence })),
                   name: event.name,
                   task: safeTask,
                   status: event.status,

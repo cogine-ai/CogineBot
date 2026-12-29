@@ -251,6 +251,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     kind: z.literal("subagent"),
     agentId: z.string(),
     acceptsReplies: z.literal(true).optional(),
+    /** A live group helper can be stopped without accepting directed replies. */
+    stopGroupId: z.string().min(1).optional(),
     /** The subagent ran during a turn carrying confidential peer context. */
     confidential: z.literal(true).optional(),
     name: z.string(),

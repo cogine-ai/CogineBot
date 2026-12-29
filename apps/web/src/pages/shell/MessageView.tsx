@@ -876,6 +876,7 @@ export const MessageView = memo(function MessageView({
                 block={block}
                 className={cn(!singleChat && "max-w-[90%]", cardClass)}
                 details={subagentDetails}
+                readOnly={readOnly}
                 onReply={!readOnly && replyableSubagent(message) === block ? onReply : undefined}
               />
             );

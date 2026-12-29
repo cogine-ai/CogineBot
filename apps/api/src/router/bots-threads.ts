@@ -1802,12 +1802,16 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       stopSubagent: authed.threads.stopSubagent.handler(async ({ context, input }) => {
-        const target = await resolveChatAction(deps.prisma, context.actor, input);
+        const target = await resolveChatAction(
+          deps.prisma,
+          context.actor,
+          input.groupId ? { groupId: input.groupId } : { botId: input.botId },
+        );
         if (
-          target.kind !== "bot" ||
           target.threadId !== input.threadId ||
-          target.memberGrant ||
-          target.sharedChat
+          (target.kind === "group"
+            ? !target.memberBotIds.includes(input.botId)
+            : target.memberGrant || target.sharedChat)
         )
           throw new ORPCError("FORBIDDEN");
         const seq = await requestSubagentStop(
@@ -1815,7 +1819,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           {
             spaceId: context.actor.spaceId,
             userId: context.actor.userId,
-            botId: target.botId,
+            botId: input.botId,
             threadId: target.threadId,
           },
           input,

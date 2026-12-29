@@ -1,6 +1,7 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import type { Prisma, PrismaClient } from "./client.js";
 import { appendEventInTransaction } from "./events/stream.js";
+import { lockOwnedGroup } from "./groups.js";
 import type { RunLease } from "./messages.js";
 import { createThreadMessageInTransaction } from "./messages.js";
 import { withTransactionRetry } from "./transaction-retry.js";
@@ -19,11 +20,14 @@ function latestCard(tx: Prisma.TransactionClient, runIds: string[], agentId: str
   });
 }
 
-async function lockOwnerChat(tx: Prisma.TransactionClient, scope: Scope) {
+async function lockOwnerChat(tx: Prisma.TransactionClient, scope: Scope, groupId?: string) {
   const { threadId, botId, spaceId, userId } = scope;
+  // Group edits take this lock first. Recheck membership before accepting a stop.
+  if (groupId) await lockOwnedGroup(tx, scope, groupId);
   const [thread] = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${spaceId}
-        AND "userId" = ${userId} AND "botId" = ${botId} AND "groupId" IS NULL
+        AND "userId" = ${userId} AND "botId" IS NOT DISTINCT FROM ${groupId ? null : botId}
+        AND "groupId" IS NOT DISTINCT FROM ${groupId ?? null}
         AND "memberGrant" IS NULL AND "memberBotId" IS NULL AND "teamBotId" IS NULL
         AND "externalConversationId" IS NULL FOR UPDATE`;
   if (!thread) return;
@@ -34,6 +38,7 @@ async function lockOwnerChat(tx: Prisma.TransactionClient, scope: Scope) {
       userId,
       archivedAt: null,
       deletionPending: false,
+      ...(groupId && { groupMembers: { some: { groupId, group: { archivedAt: null } } } }),
       OR: [{ teamAccessKey: null }, { sharedChat: false }],
     },
     select: { id: true },
@@ -46,7 +51,12 @@ export function subagentStopId(runId: string, fence: number, agentId: string) {
   return `subagent-stop:${runId}:${fence}:${agentId}`;
 }
 
-async function activeCard(tx: Prisma.TransactionClient, scope: Scope, agentId: string) {
+async function activeCard(
+  tx: Prisma.TransactionClient,
+  scope: Scope,
+  agentId: string,
+  groupId?: string,
+) {
   const { threadId, botId, spaceId, userId } = scope;
   const runs = await tx.$queryRaw<{ id: string; taskId: string; leaseFence: number }[]>`
       SELECT id, "taskId", "leaseFence" FROM runs
@@ -66,7 +76,9 @@ async function activeCard(tx: Prisma.TransactionClient, scope: Scope, agentId: s
   if (!run || payload?.status !== "running" || typeof payload.name !== "string") return;
   const stopId = subagentStopId(run.id, run.leaseFence, agentId);
   const stop = await tx.event.findUnique({ where: { id: stopId }, select: { seq: true } });
-  if (!stop && payload.replyAttempt !== run.leaseFence) return;
+  if (groupId && payload.stopGroupId !== groupId) return;
+  const attempt = groupId ? payload.stopAttempt : payload.replyAttempt;
+  if (!stop && attempt !== run.leaseFence) return;
   return { run, payload, name: payload.name, stopId, stop };
 }
 
@@ -74,12 +86,12 @@ async function activeCard(tx: Prisma.TransactionClient, scope: Scope, agentId: s
 export function requestSubagentStop(
   prisma: PrismaClient,
   scope: Scope,
-  input: { runId: string; agentId: string },
+  input: { runId: string; agentId: string; groupId?: string },
 ) {
   return withTransactionRetry(() =>
     prisma.$transaction(async (tx) => {
-      if (!(await lockOwnerChat(tx, scope))) return;
-      const card = await activeCard(tx, scope, input.agentId);
+      if (!(await lockOwnerChat(tx, scope, input.groupId))) return;
+      const card = await activeCard(tx, scope, input.agentId, input.groupId);
       if (!card || card.run.id !== input.runId) return;
       if (card.stop) return card.stop.seq;
       const event = await appendEventInTransaction(
@@ -90,7 +102,7 @@ export function requestSubagentStop(
           botId: scope.botId,
           runId: card.run.id,
           type: "thread.subagent",
-          payload: { ...card.payload, replyAttempt: null },
+          payload: { ...card.payload, replyAttempt: null, stopAttempt: null },
         },
         card.stopId,
       );
@@ -169,7 +181,7 @@ export function sendSubagentReply(
 
 export function readSubagentReplies(
   prisma: PrismaClient,
-  scope: Scope & { runId: string; lease: RunLease },
+  scope: Scope & { runId: string; lease: RunLease; groupId?: string | null },
   agentId: string,
   afterSeq: number,
   closeIfEmpty: boolean,
@@ -200,22 +212,26 @@ export function readSubagentReplies(
         select: { id: true },
       });
       if (stop) return null;
-      const replies = await tx.message.findMany({
-        where: {
-          threadId,
-          runId,
-          authorUserId: userId,
-          role: "user",
-          seq: { gt: Math.max(afterSeq, run.sourceMessage?.seq ?? -1) },
-          blocks: { path: ["0", "subagentReply", "agentId"], equals: agentId },
-        },
-        select: { seq: true, blocks: true },
-        orderBy: { seq: "asc" },
-      });
+      // Group helpers only participate in the stop/close handshake. Never read a group inbox.
+      const replies = scope.groupId
+        ? []
+        : await tx.message.findMany({
+            where: {
+              threadId,
+              runId,
+              authorUserId: userId,
+              role: "user",
+              seq: { gt: Math.max(afterSeq, run.sourceMessage?.seq ?? -1) },
+              blocks: { path: ["0", "subagentReply", "agentId"], equals: agentId },
+            },
+            select: { seq: true, blocks: true },
+            orderBy: { seq: "asc" },
+          });
       if (!replies.length && closeIfEmpty) {
         const card = await latestCard(tx, [runId], agentId);
         const payload = card?.payload as Prisma.JsonObject | undefined;
-        if (payload?.status === "running" && payload.replyAttempt === lease.fence) {
+        const attempt = scope.groupId ? payload?.stopAttempt : payload?.replyAttempt;
+        if (payload?.status === "running" && attempt === lease.fence) {
           // Seal admission before returning control to the model loop. The terminal result
           // follows on the normal event stream after the parent consumes the tool result.
           await appendEventInTransaction(tx, {
@@ -225,7 +241,7 @@ export function readSubagentReplies(
             runId,
             lease,
             type: "thread.subagent",
-            payload: { ...payload, replyAttempt: null },
+            payload: { ...payload, replyAttempt: null, stopAttempt: null },
           });
         }
       }

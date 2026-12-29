@@ -3378,7 +3378,7 @@ function Thread({
     stopSubagent: async (target) => {
       const current = () =>
         !readOnly &&
-        isCurrentTarget(target.botId, undefined) &&
+        isCurrentTarget(target.groupId ? undefined : target.botId, target.groupId) &&
         snapRef.current?.threadId === target.threadId &&
         !snapRef.current.memberGrant;
       if (!current()) return;
