@@ -10,6 +10,7 @@ import SlackWorkspaces from "../app/(settings)/slack-workspaces";
 
 const state = vi.hoisted(() => ({
   space: "space-b",
+  installationId: undefined as string | undefined,
   generation: 0,
   focused: true,
   active: true,
@@ -37,7 +38,7 @@ vi.mock("./mobile-scope", () => ({
   },
 }));
 vi.mock("expo-router", () => ({
-  useLocalSearchParams: () => ({ spaceId: state.space }),
+  useLocalSearchParams: () => ({ spaceId: state.space, installationId: state.installationId }),
   useIsFocused: () => state.focused,
 }));
 vi.mock("./app-active", () => ({ useAppActive: () => state.active }));
@@ -157,6 +158,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   Object.assign(state, { generation: 0, space: "space-b", focused: true, active: true });
+  state.installationId = undefined;
   state.open.mockResolvedValue(undefined);
   container = document.createElement("div");
   root = createRoot(container);
@@ -166,6 +168,27 @@ afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("puts the searched Slack installation first and manages it with its fresh revision", async () => {
+  state.installationId = "match";
+  const match = { ...workspace, id: "match", workspaceName: "Harbor", revision: 18 };
+  const workspaces = [workspace, match];
+  serve({ list: () => ({ available: true, workspaces }) });
+  await render();
+  expect(container.textContent).toMatch(/Harbor.*Studio/);
+  expect(workspaces[0]).toBe(workspace);
+  expect(calls("pause")).toHaveLength(0);
+  await press("Pause");
+  expect(calls("pause")[0]?.[1]).toEqual({ id: "match", expectedRevision: 18, paused: true });
+});
+
+it("ignores a stale Slack installation hint and never tries to reconnect it", async () => {
+  state.installationId = "removed";
+  await render();
+  expect(container.textContent).toContain("Studio");
+  expect(calls("start")).toHaveLength(0);
+  expect(state.open).not.toHaveBeenCalled();
 });
 
 it("opens a first-party browser launch for an owned bot and reads the result in the original Space on return", async () => {
