@@ -4161,7 +4161,9 @@ export function ShellPage() {
       inline: !panelVisible,
       stop: async (target) => {
         const current = () =>
-          activeBotId.current === target.botId &&
+          (target.groupId
+            ? activeGroupId.current === target.groupId
+            : !activeGroupId.current && activeBotId.current === target.botId) &&
           snapshotRef.current?.threadId === target.threadId &&
           !snapshotRef.current.memberGrant;
         if (!current()) return;

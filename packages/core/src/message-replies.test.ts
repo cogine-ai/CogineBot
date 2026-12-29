@@ -13,6 +13,24 @@ import {
 } from "./message-replies.js";
 
 describe("shared reply presentation", () => {
+  it("targets the exact live group helper for stop without enabling replies", () => {
+    const payload = {
+      agentId: "east",
+      status: "running",
+      stopGroupId: "group",
+      stopAttempt: 2,
+    };
+    const target = { botId: "bot", threadId: "thread", runId: "run" };
+    const card = { ...target, id: "subagent:east", blocks: [subagentBlockFromPayload(payload)] };
+    expect(subagentStopTarget(card)).toEqual({ ...target, groupId: "group", agentId: "east" });
+    expect(replyableSubagent(card)).toBeUndefined();
+    expect(subagentStopTarget({ ...card, id: "persisted" })).toBeUndefined();
+    for (const state of [{ stopAttempt: null }, { status: "stopped" }, { stopGroupId: "" }]) {
+      const block = subagentBlockFromPayload({ ...payload, ...state });
+      expect(subagentStopTarget({ ...card, blocks: [block] })).toBeUndefined();
+    }
+  });
+
   it("only targets a matching live card and blocks mixed sends before routing", () => {
     const payload = {
       agentId: "east",
