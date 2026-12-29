@@ -145,6 +145,7 @@ describe("built-in tool bridge", () => {
       (await search.execute("calendar", { query: "schedule meetings" })).details,
     ).toMatchObject({
       connectable_apps: [{ app: "google-calendar", name: "Google Calendar" }],
+      hint: expect.stringMatching(/connect_app.*authorization/),
     });
     expect(catalog).toHaveBeenCalledTimes(1);
     expect(catalog).toHaveBeenCalledWith(

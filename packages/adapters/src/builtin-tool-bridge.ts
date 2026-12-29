@@ -182,12 +182,12 @@ function registryEntries(deferred: readonly ConnectorTool[]) {
 function bridgeTools(deferred: readonly ConnectorTool[]): ConnectorTool[] {
   const capabilityMap = buildCapabilityMap(registryEntries(deferred));
   const apps = deferred.some((tool) => tool.name === "connect_app")
-    ? " For app tasks, query by app or capability before browsing. Prefer connected tools. Offer connectable_apps only as options. Use connect_app only on request and wait for authorization."
+    ? " Before browsing, query by app or capability for connectable_apps."
     : "";
   return [
     {
       name: FIND_TOOL,
-      description: `Get the parameters of tools not in your tool list, including built-in and connected tools. Call this before use_tool. Pass names for exact tools, group to browse a domain, or query to search.${apps}\n${capabilityMap.text}`,
+      description: `Find built-in or connected tool parameters before use_tool. Pass exact names, group or query.${apps}\n${capabilityMap.text}`,
       inputSchema: {
         type: "object",
         properties: {

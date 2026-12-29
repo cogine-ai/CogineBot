@@ -830,9 +830,7 @@ function toAgentTool(
               ? {
                   ...result,
                   connectable_apps: apps,
-                  ...(!result.tools.length && {
-                    hint: "Offer a matching app. Only on a connection request, look up connect_app by name and pass its app value.",
-                  }),
+                  hint: "Prefer connected tools. Offer matching apps as options. Only if the user asks to connect, look up connect_app by name, pass the app value and wait for authorization.",
                 }
               : result;
             return { content: [{ type: "text", text: JSON.stringify(found) }], details: found };
