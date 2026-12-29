@@ -148,7 +148,8 @@ describe("bot tool permissions", () => {
     expect(names(["list_files"])).toContain("read_history");
     expect(names(["holding_list"])).toContain("read_history");
     expect(names(["read_history"])).not.toContain("read_history");
-    expect(names(["list_files", "holding_list"])).not.toContain("read_history");
+    expect(names(["list_files", "holding_list"])).toContain("read_history");
+    expect(names(["list_files", "holding_list", "schedule_list"])).not.toContain("read_history");
   });
 });
 

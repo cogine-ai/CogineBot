@@ -602,17 +602,19 @@ describe("Page tool execution boundary", () => {
 });
 
 describe("history context capabilities", () => {
-  it.each(["holding_list", "list_files"])(
+  it.each([
+    ["holding_list", "items", "notes"],
+    ["list_files", "entries", "path"],
+    ["schedule_list", "routines", "prompt"],
+  ] as const)(
     "pages %s without a connector or message history",
-    async (name) => {
+    async (name, collection, field) => {
       const f = fixture("list", { contextStrategy: "current", secrets: ["private-value"] });
       const pages: string[] = [];
-      const row = {
-        path: "very-long-path/".repeat(900),
-        notes: "private-value",
-        title: "last item",
-      };
-      const result = name === "list_files" ? { entries: [row] } : { items: [row] };
+      const rows = Array.from({ length: 25 }, (_, index) => ({
+        [field]: index === 0 ? "private-value" : `Item ${index}: ${"details ".repeat(100)}`,
+      }));
+      const result = { [collection]: rows };
       const offered: string[] = [];
       f.runtimeRun.mockImplementationOnce(async function* (request) {
         offered.push(...request.tools.map((tool) => tool.name));
@@ -638,12 +640,7 @@ describe("history context capabilities", () => {
       expect(offered).not.toContain("search_history");
       expect(pages.length).toBeGreaterThan(1);
       expect(pages.join("")).not.toContain("private-value");
-      expect(
-        JSON.parse(pages.join(""))[name === "list_files" ? "entries" : "items"][0],
-      ).toMatchObject({
-        path: row.path,
-        title: row.title,
-      });
+      expect(JSON.parse(pages.join(""))[collection].slice(1)).toEqual(rows.slice(1));
       expect(f.prisma.$queryRaw).not.toHaveBeenCalled();
     },
   );
