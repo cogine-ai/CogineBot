@@ -15,11 +15,22 @@ test("opening a bot reply link asks before leaving the app", async ({ page }, te
 
   const composer = page.getByRole("combobox", { name: /^Message/ });
   await expect(composer).toBeVisible();
-  await composer.fill(`Read the [guide](${destination})`);
+  const bare = "https://docs.example.test/notes";
+  await composer.fill(`Read the [guide](${destination})\n\n更新（${bare}）。**下周**继续。`);
   await composer.press("Enter");
 
-  const link = page.getByTestId("message-bot-bubble").last().getByRole("link", { name: "guide" });
+  const reply = page.getByTestId("message-bot-bubble").last();
+  const user = page.getByTestId("message-user-bubble").last();
+  const link = reply.getByRole("link", { name: "guide" });
   await expect(link).toBeVisible({ timeout: 20_000 });
+  for (const bubble of [user, reply]) {
+    await expect(
+      bubble.getByRole("link", { name: "docs.example.test/notes", exact: true }),
+    ).toHaveAttribute("href", bare);
+  }
+  await expect(reply.locator("strong", { hasText: "下周" })).toBeVisible();
+  await expect(reply).toContainText("）。下周继续。");
+  await captureScreenshot(page, testInfo, "cjk-link-boundaries");
   await link.click();
 
   const dialog = page.getByRole("alertdialog", { name: "Open external link?" });

@@ -1,14 +1,24 @@
-const URL_PATTERN = /https?:\/\/[^\s<>"'\]]+/gi;
+// Bare links often touch the surrounding prose. Letters stay valid in paths and queries.
+export const CJK_LINK_PUNCTUATION = "，。！？；、（）【】《》〈〉「」『』“”‘’…";
 
-const URL_START = /https?:\/\/[^\s<>"'\]]/gi;
+const URL_START = new RegExp(String.raw`https?://[^\s<>"'\]${CJK_LINK_PUNCTUATION}]`, "gi");
+const URL_PATTERN = new RegExp(String.raw`${URL_START.source}[^\s<>"'\]]*`, "gi");
 
 function linkEnd(text: string, start: number, limit: number): number {
+  // Explicit destinations can deliberately contain the same marks as the prose.
+  if (text[start - 1] === "<" && text[limit] === ">") return limit;
+  const destination = text[start - 2] === "]" && text[start - 1] === "(";
+  let boundary = limit;
   let depth = 0;
   for (let i = start; i < limit; i++) {
     if (text[i] === "(") depth += 1;
     else if (text[i] === ")" && --depth < 0) return i;
+    else if (boundary === limit && CJK_LINK_PUNCTUATION.includes(text[i]!)) {
+      if (!destination) return i;
+      boundary = i;
+    }
   }
-  return limit;
+  return boundary;
 }
 
 function findLinks(text: string): string[] {

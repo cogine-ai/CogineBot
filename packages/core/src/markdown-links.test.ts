@@ -4,6 +4,22 @@ import { markdownLinks } from "./markdown-links.js";
 const pullRequest = "https://github.com/fixture/repo/pull/21";
 
 describe("markdown link destinations", () => {
+  it("ends bare links at CJK punctuation and keeps subsequent links", () => {
+    const source = `已合并（${pullRequest}）。见https://example.test/文档？下周再看。`;
+    expect([...markdownLinks(source)]).toEqual([
+      pullRequest,
+      encodeURI("https://example.test/文档"),
+    ]);
+  });
+
+  it("preserves intentional punctuation inside explicit links and skips code", () => {
+    const url = "https://example.test/甲，乙";
+    expect([...markdownLinks(`[文档](${url}) <${url}> \`${url}\``)]).toEqual([
+      encodeURI(url),
+      encodeURI(url),
+    ]);
+  });
+
   it.each([
     `[Changes](${pullRequest})`,
     `<${pullRequest}>`,

@@ -31,6 +31,24 @@ describe("search helpers", () => {
     ).toEqual(["https://example.com/docs", "https://x.test/y"]);
   });
 
+  it("finds adjacent URLs in CJK prose without changing paths or encoded punctuation", () => {
+    const first = "https://example.test/文档?q=中文";
+    const second = "https://example.test/a%EF%BC%8Cb";
+    expect(extractLinksFromText(`已更新（${first}），见「${second}」。稍后再看。`)).toEqual([
+      first,
+      second,
+    ]);
+    expect(extractLinksFromText("链接 https://。")).toEqual([]);
+  });
+
+  it("keeps punctuation in explicit destinations when indexing Markdown", () => {
+    expect(
+      extractLinksFromText(
+        "[文档](https://example.test/甲，乙)。再看<https://example.test/丙、丁>。",
+      ),
+    ).toEqual(["https://example.test/甲，乙", "https://example.test/丙、丁"]);
+  });
+
   it("keeps adjacent wrapped links", () => {
     expect(extractLinksFromText("(https://example.com/a),(https://example.com/b)")).toEqual([
       "https://example.com/a",

@@ -1,4 +1,5 @@
 /// <reference path="./linkify-it.d.ts" />
+import { CJK_LINK_PUNCTUATION } from "@rakazo/core/search";
 import LinkifyIt from "linkify-it";
 import type { ReactNode } from "react";
 import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
@@ -254,7 +255,7 @@ export function markdownPageId(href: string | undefined): string | undefined {
 
 type LinkifyRules = {
   set(options: { fuzzyLink: boolean }): unknown;
-  add(schema: string, definition: null): unknown;
+  add(schema: string, definition: null | { validate(text: string, pos: number): number }): unknown;
 };
 
 type LinkifyParser = {
@@ -262,20 +263,23 @@ type LinkifyParser = {
   linkify: LinkifyRules;
 };
 
-type ExplicitLinkMatch = {
-  index: number;
-  lastIndex: number;
-  url: string;
-};
-
-type ExplicitLinkify = LinkifyRules & {
-  match(text: string): ExplicitLinkMatch[] | null;
-};
+const standardUrls = new LinkifyIt();
+const urlBoundary = new RegExp(`[\\s<>${CJK_LINK_PUNCTUATION}]`);
 
 function applyExplicitLinkRules(linkify: LinkifyRules) {
   linkify.set({ fuzzyLink: false });
   linkify.add("ftp:", null);
   linkify.add("//", null);
+  // https: aliases http:. Validate the bounded text so balanced parentheses
+  // and trailing ASCII punctuation still follow linkify-it's rules.
+  linkify.add("http:", {
+    validate(text, pos) {
+      if (!text.startsWith("//", pos)) return 0;
+      const tail = text.slice(pos);
+      const end = tail.search(urlBoundary);
+      return standardUrls.testSchemaAt(end < 0 ? tail : tail.slice(0, end), "http:", 0);
+    },
+  });
 }
 
 /**
@@ -290,7 +294,12 @@ export function linkifyExplicitUrls<T extends LinkifyParser>(parser: T): T {
   return parser;
 }
 
-const plainTextLinkify: ExplicitLinkify = new LinkifyIt();
+const plainTextLinkify = new LinkifyIt();
+// Markdown-it already recognizes a scheme after CJK text in its inline rule.
+// Teach the plain-text scanner the same prefix without editing user text.
+plainTextLinkify.onCompile = function () {
+  this.re.src_ZPCc += "|[ぁ-ヿ㐀-鿿가-힣](?=https?://)";
+};
 applyExplicitLinkRules(plainTextLinkify);
 
 const protocolPattern = /^([a-z][a-z\d+.-]*):/i;
