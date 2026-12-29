@@ -94,8 +94,41 @@ test.describe("golden full-stack user contracts (zero mocks)", () => {
     const groupComposer = page.getByRole("combobox", { name: /Message/ });
     await expect(groupComposer).toBeEditable({ timeout: 15_000 });
 
-    // H12 contract: an idle, loaded group chat must not render a false Reconnecting warning.
+    // H12 contract: switching back to a cached loaded group chat transitions connection status
+    // through "loading" while activeSnapshot is already present; it must NEVER flash Reconnecting.
     await expect(page.getByText("Reconnecting")).toHaveCount(0);
+    await page.getByRole("button", { name: /Chief/ }).first().click();
+    await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeEditable({
+      timeout: 15_000,
+    });
+    await page.evaluate(() => {
+      const w = window as unknown as { __reconnectingSeen?: string[] };
+      w.__reconnectingSeen = [];
+      const check = () => {
+        const banner = document.querySelector('[data-testid="connection-status"]');
+        if (banner?.textContent?.includes("Reconnecting")) {
+          w.__reconnectingSeen!.push(banner.textContent);
+        }
+      };
+      const obs = new MutationObserver(check);
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+      (window as unknown as { __reconnectingObs?: MutationObserver }).__reconnectingObs = obs;
+      check();
+    });
+    await page
+      .getByRole("button", { name: /Core Team/ })
+      .first()
+      .click();
+    await expect(groupComposer).toBeEditable({ timeout: 15_000 });
+    const reconnectingFlashes = await page.evaluate(() => {
+      const w = window as unknown as {
+        __reconnectingSeen?: string[];
+        __reconnectingObs?: MutationObserver;
+      };
+      w.__reconnectingObs?.disconnect();
+      return w.__reconnectingSeen ?? [];
+    });
+    expect(reconnectingFlashes).toEqual([]);
 
     // 320px mobile viewport contract: no horizontal overflow and composer stays reachable.
     await page.setViewportSize({ width: 320, height: 700 });

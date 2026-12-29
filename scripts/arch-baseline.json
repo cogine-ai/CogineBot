@@ -362,9 +362,6 @@
     },
     "test-wait-for-timeout": {
       "apps/desktop/e2e/setup.spec.ts": 1,
-      "apps/web/e2e/avatar-editor.spec.ts": 3,
-      "apps/web/e2e/avatar-motion.spec.ts": 2,
-      "apps/web/e2e/bot-crud.spec.ts": 1,
       "apps/web/e2e/pages.spec.ts": 3
     }
   }

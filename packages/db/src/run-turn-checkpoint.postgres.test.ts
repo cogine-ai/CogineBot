@@ -438,6 +438,38 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
       await expect(claimRunQuotaResume(prisma, { ...lease, state }, deadline)).resolves.toBe(true);
     });
 
+    it("enforces the cumulative max wait window from beganAt rather than resetting from the current clock on later parks", async () => {
+      const f = await quotaRun();
+      const firstUntil = new Date(f.beganAt.getTime() + 12 * HOUR);
+      await expect(
+        parkRunQuotaWait(prisma, { ...f.park, until: firstUntil }, f.beganAt),
+      ).resolves.toMatchObject({ revision: 1, until: firstUntil });
+
+      const waiting = await prisma.run.findUniqueOrThrow({ where: { id: f.run.id } });
+      const state = runQuotaWaitStateSchema.parse(waiting.quotaWait);
+      const lease = await installLease(f.run.id, f.park.leaseFence + 1, firstUntil);
+      await expect(claimRunQuotaResume(prisma, { ...lease, state }, firstUntil)).resolves.toBe(
+        true,
+      );
+
+      // 12h after beganAt, proposing beganAt + MAX + 1ms is within clock + MAX,
+      // but exceeds beganAt + MAX so cumulative cap must reject it.
+      const beyondCumulativeDeadline = new Date(f.beganAt.getTime() + RUN_QUOTA_WAIT_MAX_MS + 1);
+      await expect(
+        parkRunQuotaWait(
+          prisma,
+          { ...f.park, ...lease, until: beyondCumulativeDeadline },
+          firstUntil,
+        ),
+      ).resolves.toBeNull();
+
+      // Exactly beganAt + MAX is still permitted as revision 2.
+      const atCumulativeDeadline = new Date(f.beganAt.getTime() + RUN_QUOTA_WAIT_MAX_MS);
+      await expect(
+        parkRunQuotaWait(prisma, { ...f.park, ...lease, until: atCumulativeDeadline }, firstUntil),
+      ).resolves.toMatchObject({ revision: 2, until: atCumulativeDeadline });
+    });
+
     it("keeps a cancelled wait terminal for a late resume or park", async () => {
       const f = await quotaRun();
       await expect(parkRunQuotaWait(prisma, f.park, f.beganAt)).resolves.toMatchObject({
