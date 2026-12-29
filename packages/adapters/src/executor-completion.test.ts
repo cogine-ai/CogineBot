@@ -416,7 +416,19 @@ describe("runReplyGuidance", () => {
     expect(runReplyGuidance("routine")).not.toContain("progress updates with message_user");
     expect(runReplyGuidance("routine")).toContain(NO_RESPONSE);
     expect(runReplyGuidance("routine")).toContain(`exactly ${NO_RESPONSE}`);
+    expect(runReplyGuidance("routine")).toContain("Never stay silent if a required data source");
     expect(runReplyGuidance("routine")).not.toContain("Leave the final reply empty");
+  });
+
+  it("preserves Simplified Chinese for non-human triggers while leaving user chat untouched", () => {
+    const routineZh = runReplyGuidance("routine", { replyLocale: "zh" });
+    expect(routineZh).toContain(ROUTINE_SILENT_REPLY_GUIDANCE);
+    expect(routineZh).toContain("Simplified Chinese");
+    expect(runReplyGuidance("holding", { replyLocale: "zh" })).toContain("Simplified Chinese");
+    expect(runReplyGuidance("bot_message", { replyLocale: "zh" })).toContain("Simplified Chinese");
+    expect(runReplyGuidance("holding", { replyLocale: "en" })).toBeUndefined();
+    expect(runReplyGuidance("user", { replyLocale: "zh" })).toBeUndefined();
+    expect(runReplyGuidance("messaging", { replyLocale: "zh" })).toBeUndefined();
   });
 
   it("gives the creation intro the profile fields its prompt asks about", () => {

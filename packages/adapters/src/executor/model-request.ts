@@ -657,7 +657,13 @@ export function runIdentityInstruction(
   ].join("\n");
 }
 
-export const ROUTINE_SILENT_REPLY_GUIDANCE = `If this routine's prompt says to stay silent when there is nothing to report, the entire final assistant reply must be exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Do not call message_user unless you have something to report.`;
+export const ROUTINE_SILENT_REPLY_GUIDANCE = `Unless this routine's prompt explicitly asks for a scheduled report/digest on every run, stay silent when there is no new change, decision, or deliverable: reply with exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Never stay silent if a required data source, integration, or tool fails or loses access — report that failure briefly. Do not call message_user unless you have something to report.`;
+
+export const NON_HUMAN_ZH_REPLY_GUIDANCE =
+  "Write any user-facing reply in Simplified Chinese (unless the task explicitly asks for another language).";
+
+const ROUTINE_MESSAGE_USER_CLAUSE =
+  " Do not call message_user unless you have something to report.";
 
 export function runAllowsSilentEmpty(trigger: string): boolean {
   return (
@@ -679,17 +685,30 @@ export function runPromotesMidTurnNarration(trigger: string): boolean {
   );
 }
 
-export function runReplyGuidance(trigger: string): string | undefined {
-  if (trigger === WORK_POOL_TRIGGER) return WORK_POOL_GUIDANCE;
-  return trigger === "routine" ? ROUTINE_SILENT_REPLY_GUIDANCE : undefined;
+export function runReplyGuidance(
+  trigger: string,
+  options?: { replyLocale?: "zh" | "en" },
+): string | undefined {
+  const base =
+    trigger === WORK_POOL_TRIGGER
+      ? WORK_POOL_GUIDANCE
+      : trigger === "routine"
+        ? ROUTINE_SILENT_REPLY_GUIDANCE
+        : undefined;
+  const zhAnchor =
+    options?.replyLocale === "zh" && runAllowsSilentEmpty(trigger)
+      ? NON_HUMAN_ZH_REPLY_GUIDANCE
+      : undefined;
+  if (base && zhAnchor) return `${base} ${zhAnchor}`;
+  return base ?? zhAnchor;
 }
 
 function replyGuidanceForOfferedTools(
   guidance: string | undefined,
   disabled?: ReadonlySet<string>,
 ): string | undefined {
-  if (guidance === ROUTINE_SILENT_REPLY_GUIDANCE && disabled?.has("message_user")) {
-    return guidance.replace(" Do not call message_user unless you have something to report.", "");
+  if (guidance?.includes(ROUTINE_MESSAGE_USER_CLAUSE) && disabled?.has("message_user")) {
+    return guidance.replace(ROUTINE_MESSAGE_USER_CLAUSE, "");
   }
   return guidance;
 }
