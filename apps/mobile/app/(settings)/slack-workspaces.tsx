@@ -13,7 +13,10 @@ import { useSpaceSettingsKey } from "../../lib/space-settings";
 import { useSlackWorkspaces } from "../../lib/use-slack-workspaces";
 
 export default function SlackWorkspaces() {
-  const { spaceId } = useLocalSearchParams<{ spaceId?: string }>();
+  const { spaceId, installationId } = useLocalSearchParams<{
+    spaceId?: string;
+    installationId?: string;
+  }>();
   const target = typeof spaceId === "string" ? spaceId : undefined;
   const key = useSpaceSettingsKey(target);
   const [origin] = useState(key);
@@ -25,14 +28,17 @@ export default function SlackWorkspaces() {
         {t("This page isn't available")}
       </Text>
     );
-  return focused ? <Workspaces spaceId={target} /> : null;
+  return focused ? <Workspaces spaceId={target} installationId={installationId} /> : null;
 }
 
-function Workspaces({ spaceId }: { spaceId: string }) {
+function Workspaces({ spaceId, installationId }: { spaceId: string; installationId?: string }) {
   const { t } = useI18n();
   const state = useSlackWorkspaces(spaceId);
   const { page, busy, notice, reload } = state;
   const [botId, select] = useState("");
+  const workspaces = page?.kind === "workspaces" ? page.list.workspaces : [];
+  const match = workspaces.find((row) => row.id === installationId);
+  const ordered = match ? [match, ...workspaces.filter((row) => row !== match)] : workspaces;
   const selected =
     page?.kind === "workspaces" ? page.bots.find((bot) => bot.id === botId) : undefined;
   return (
@@ -93,7 +99,7 @@ function Workspaces({ spaceId }: { spaceId: string }) {
           ) : (
             <>
               <SettingsGroup>
-                {page.list.workspaces.map((row) => (
+                {ordered.map((row) => (
                   <WorkspaceRow
                     key={row.id}
                     row={row}
