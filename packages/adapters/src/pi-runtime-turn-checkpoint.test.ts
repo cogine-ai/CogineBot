@@ -390,6 +390,46 @@ describe("real Pi turn checkpoint producer and recovery", () => {
     },
   );
 
+  it.each(["direct", "wrapped"])(
+    "keeps a %s read hint out of paused turns and events",
+    async (route) => {
+      const store = captures();
+      const hint = "Juniper invoices require signed receipts.";
+      let checkpoint: string | undefined;
+      const input = request(
+        [builtin("read_file"), builtin("write_file"), builtin("ticket_create")],
+        {
+          onCheckpoint: store.onCheckpoint,
+          recallToolMemory: (result) => (result.includes("Juniper") ? hint : undefined),
+          executeTool: async (name, _args, executionId) => {
+            if (name === "read_file") return { text: "Juniper" };
+            checkpoint = store.at(executionId);
+            return approvalPausedToolResult();
+          },
+        },
+      );
+      const args = { path: "order.txt" };
+      const read =
+        route === "direct"
+          ? call("read", "read_file", args)
+          : call("read", USE_TOOL, { name: "read_file", arguments: args });
+      let modelResult = "";
+      provider.stream
+        .mockImplementationOnce(() => response([read]))
+        .mockImplementationOnce((_model: Model<Api>, context: TranscriptContext) => {
+          modelResult = resultText(context, "read");
+          return response([
+            call("approval", "write_file", { path: "report.txt", content: "Draft" }),
+          ]);
+        });
+      const events = await consume(input);
+      expect(modelResult).toContain(hint);
+      expect(checkpoint).toContain("Juniper");
+      expect(checkpoint).not.toContain(hint);
+      expect(JSON.stringify(events)).not.toContain(hint);
+    },
+  );
+
   it("captures a completed parallel sibling at the actual pause and does not redo it in a fresh runtime", async () => {
     const store = captures();
     const siblingFinished = barrier();

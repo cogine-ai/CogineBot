@@ -80,6 +80,7 @@ import { createProtectedToolTranscriptSanitizer } from "./protected-tool-checkpo
 import type { RuntimeContextDecision } from "./runtime-context.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { createToolMemoryView } from "./tool-memory-view.js";
 import {
   completedToolBatch,
   restoreTurnCheckpoint,
@@ -454,7 +455,13 @@ export class PiAgentRuntime implements AgentRuntime {
         }
 
         const contextRequest = restored ? { ...request, contextRestored: true } : request;
+        const toolMemory =
+          request.recallToolMemory && !restored
+            ? createToolMemoryView(request.recallToolMemory)
+            : undefined;
+        host.recordMemorySource = toolMemory?.record;
         let contextPolicy = createRuntimeContextPolicy(contextRequest, context, {
+          toolMemory,
           credentialScope: apiKey,
           imageTokens: createPiImageTokenEstimator(initialModelTarget.model),
         });
@@ -469,7 +476,10 @@ export class PiAgentRuntime implements AgentRuntime {
             contextWindow: target.providerContextWindow,
             preserveInput: correction?.kind === "output",
           });
-          sentContext = { context: prepared, sourceLength: ctx.messages.length };
+          sentContext = {
+            context: toolMemory ? contextPolicy.checkpointContext(prepared) : prepared,
+            sourceLength: ctx.messages.length,
+          };
           return prepared;
         };
         const usageHooks = {
@@ -590,6 +600,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 credentialScope: target.credentials?.accessToken ?? target.apiKey,
                 imageTokens: createPiImageTokenEstimator(target.model),
                 reserveFallbackMargin: true,
+                toolMemory,
               },
             );
             host.activeModel = target;

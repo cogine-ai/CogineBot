@@ -556,7 +556,7 @@ import {
   needsOAuthProbe,
   parseMcpServerToolArgs,
 } from "./mcp-server-tool.js";
-import { loadAgentMemoryDocuments, renderAgentMemoryContext } from "./memory-context.js";
+import { loadAgentMemoryDocuments, prepareAgentMemoryContext } from "./memory-context.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import {
   appendMemoryFact,
@@ -12719,6 +12719,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   redact: (value) => redactSecrets(value, runSecrets),
                 }).catch(() => undefined)
               : undefined;
+          const memory = prepareAgentMemoryContext(
+            memoryDocuments,
+            runSecrets,
+            undefined,
+            undefined,
+            {
+              groupChat: Boolean(thread.groupId),
+              recallFor:
+                privateOwnerChat && !scopedTask && !scripted && !turnState.blob
+                  ? ownerTaskPrompt
+                  : undefined,
+            },
+          );
           const compiledContext = compileRunContext({
             stable: {
               role: botRoleOf(bot.role),
@@ -12731,9 +12744,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               messagingContext,
               redactedMemoryContext:
                 [
-                  renderAgentMemoryContext(memoryDocuments, runSecrets, undefined, undefined, {
-                    groupChat: Boolean(thread.groupId),
-                  }),
+                  memory.text,
                   thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
                     ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
                     : "",
@@ -13005,6 +13016,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     },
                     pageToolSecrets: () => runSecrets,
                     ...(memoryDocuments.length > 0 ? { memoryDocuments } : {}),
+                    recallToolMemory: memory.recallToolMemory,
                     ...(activeSubagentProjectSlugs.length > 0
                       ? { memoryProjectSlugs: activeSubagentProjectSlugs }
                       : {}),
