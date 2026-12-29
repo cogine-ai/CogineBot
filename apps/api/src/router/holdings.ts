@@ -10,7 +10,7 @@ import {
 import type { BotT3Session, HoldingActivity } from "@rakazo/contracts";
 import { T3SessionRefSchema } from "@rakazo/contracts";
 import { THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
-import { ChangeLatch, Prisma, threadTopic } from "@rakazo/db";
+import { ChangeLatch, IsolationError, Prisma, threadTopic } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { RouterBindings } from "./context.js";
 import { SESSION_RECHECK_MS } from "./shared.js";
@@ -218,7 +218,13 @@ export function createHoldingRoutes({
       },
     ),
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
-      const bot = await repos.getBot(actor, input.botId);
+      let bot: Awaited<ReturnType<typeof repos.getBot>>;
+      try {
+        bot = await repos.getBot(actor, input.botId);
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
       if (!input.itemId && input.conversation) {
         const threadId = bot.thread?.id;

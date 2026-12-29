@@ -393,9 +393,14 @@ export function createComputerRoutes({
     cancelCleanup: authed.computer.cancelCleanup.handler(({ context, input }) =>
       cancelComputerCleanup(input, context, computerStorageDeps),
     ),
-    status: authed.computer.status.handler(async ({ context, input }) =>
-      computerStatus(deps, context.actor, input.botId),
-    ),
+    status: authed.computer.status.handler(async ({ context, input }) => {
+      try {
+        return await computerStatus(deps, context.actor, input.botId);
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
+    }),
     boot: newWork.computer.boot.handler(async ({ context, input }) => {
       const bot = await repos.getBot(context.actor, input.botId);
       if (!bot.computer) throw new IsolationError();
