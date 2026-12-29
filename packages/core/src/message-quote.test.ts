@@ -28,6 +28,12 @@ describe("deriveMessageQuote", () => {
   it.each([
     ["formatted text", "we saw **42%** growth", "42% growth", "42% growth"],
     [
+      "formatted text after a bare link",
+      "进展（https://example.test/任务）。**下周**继续。",
+      "下周继续。",
+      "下周继续。",
+    ],
+    [
       "ordered lists",
       "1. Review the diff\n2. Run the tests",
       "Review the diff\nRun the tests",

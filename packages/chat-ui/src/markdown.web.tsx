@@ -18,6 +18,7 @@ import type { HastNode } from "./table-utils";
 import "./markdown.web.css";
 import "./markdown-table.css";
 import { droppedTableHtmlText } from "@rakazo/contracts";
+import { remarkCjkLinks } from "@rakazo/core/markdown";
 import { cssVariableName, pageIconBars } from "@rakazo/ui-tokens";
 import {
   AlertDialog,
@@ -105,7 +106,7 @@ function localPathLinksAsCode() {
 }
 
 const markdownOptions = {
-  remarkPlugins: [remarkGfm, remarkCjkEmphasis],
+  remarkPlugins: [remarkGfm, remarkCjkLinks, remarkCjkEmphasis],
   rehypePlugins: [preserveSkippedTableText, normalizeInlineCodeSpacing],
   skipHtml: true,
   // Images own their source policy; links receive the same safe destination as the UI.

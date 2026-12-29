@@ -1,10 +1,46 @@
+import type { SearchHit } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  dedupeSearchHits,
   extractLinksFromText,
   matchesSearchQuery,
+  searchHitListKey,
   searchHitThreadTarget,
   snippetAroundMatch,
 } from "./search.js";
+
+function link(url: string, messageId = "message-1"): SearchHit {
+  return {
+    kind: "link",
+    botId: "bot-1",
+    botName: "Scout",
+    title: url,
+    snippet: "match",
+    messageId,
+    seq: 4,
+    url,
+  };
+}
+
+describe("searchHitListKey", () => {
+  it("keeps two links from the same message distinct", () => {
+    const first = link("https://example.com/a");
+    const second = link("https://example.com/b");
+    expect(searchHitListKey(first)).not.toBe(searchHitListKey(second));
+    expect(dedupeSearchHits([first, second, first])).toEqual([first, second]);
+  });
+
+  it("keeps the same destination from different messages", () => {
+    const first = link("https://example.test/甲，乙");
+    const second = link(first.url!, "message-2");
+    expect(dedupeSearchHits([first, second])).toEqual([first, second]);
+  });
+
+  it("drops a repeated hit", () => {
+    const hit = link("https://example.com/a");
+    expect(dedupeSearchHits([hit, { ...hit }])).toEqual([hit]);
+  });
+});
 
 describe("search helpers", () => {
   it("extracts http and https links from text", () => {
@@ -29,6 +65,36 @@ describe("search helpers", () => {
     expect(
       extractLinksFromText("**[docs](https://example.com/docs)** and ((https://x.test/y)))"),
     ).toEqual(["https://example.com/docs", "https://x.test/y"]);
+  });
+
+  it("finds adjacent URLs in CJK prose without changing paths or encoded punctuation", () => {
+    const first = "https://example.test/文档?q=中文";
+    const second = "https://example.test/a%EF%BC%8Cb";
+    expect(extractLinksFromText(`已更新（${first}），见「${second}」。稍后再看。`)).toEqual([
+      first,
+      second,
+    ]);
+    expect(extractLinksFromText("链接 https://。")).toEqual([]);
+  });
+
+  it("keeps punctuation in explicit destinations when indexing Markdown", () => {
+    expect(
+      extractLinksFromText(
+        "[文档](https://example.test/甲，乙)。再看<https://example.test/丙、丁>。",
+      ),
+    ).toEqual(["https://example.test/甲，乙", "https://example.test/丙、丁"]);
+  });
+
+  it.each([
+    '[文档](https://example.test/甲，乙 "Guide")',
+    "[文档](  https://example.test/甲，乙  )",
+    "[guide]: https://example.test/甲，乙",
+    '[guide]:\n  https://example.test/甲，乙 "Guide"',
+  ])("keeps titled and reference destinations intact in %s", (text) => {
+    expect(extractLinksFromText(`${text}\n\n再看（https://example.test/说明）。`)).toEqual([
+      "https://example.test/甲，乙",
+      "https://example.test/说明",
+    ]);
   });
 
   it("keeps adjacent wrapped links", () => {

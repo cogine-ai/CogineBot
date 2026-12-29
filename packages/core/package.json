@@ -21,6 +21,10 @@
       "types": "./src/agent-backup/index.ts",
       "default": "./src/agent-backup/index.ts"
     },
+    "./search": {
+      "types": "./src/search.ts",
+      "default": "./src/search.ts"
+    },
     "./markdown": {
       "types": "./src/markdown.ts",
       "default": "./src/markdown.ts"

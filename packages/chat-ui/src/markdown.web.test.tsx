@@ -220,6 +220,21 @@ describe("web markdown website links", () => {
     await view.cleanup();
   });
 
+  it("parses emphasis and a second link after a CJK-delimited bare URL", async () => {
+    const view = await renderLinks(
+      "已合并（https://example.test/pull/679）。**下周**再看https://example.test/文档，结束。",
+      { load: async () => ({ icon: null }) },
+    );
+    expect([...view.container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "https://example.test/pull/679",
+      encodeURI("https://example.test/文档"),
+    ]);
+    expect(view.container.querySelector("strong")?.textContent).toBe("下周");
+    expect(view.container.textContent).toContain("）。下周再看");
+    expect(view.container.textContent).toContain("，结束。");
+    await view.cleanup();
+  });
+
   it("shortens a bare URL to host and path", async () => {
     const view = await renderLinks(
       "See https://www.icon-b.example.test/status/123?s=20 and <https://icon-b.example.test/>",

@@ -1,5 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { SearchHit } from "@rakazo/contracts";
+import { dedupeSearchHits, searchHitListKey } from "@rakazo/core/search";
 
 export function SpaceSearchResults({
   floating,
@@ -17,10 +18,11 @@ export function SpaceSearchResults({
   onSelect: (hit: SearchHit) => void;
 }) {
   const { t } = useLingui();
+  const unique = dedupeSearchHits(hits);
   const sections = [
-    { label: t`Bots`, hits: hits.filter((hit) => hit.kind === "conversation" && hit.botId) },
-    { label: t`Groups`, hits: hits.filter((hit) => hit.kind === "conversation" && hit.groupId) },
-    { label: t`Messages`, hits: hits.filter((hit) => hit.kind !== "conversation") },
+    { label: t`Bots`, hits: unique.filter((hit) => hit.kind === "conversation" && hit.botId) },
+    { label: t`Groups`, hits: unique.filter((hit) => hit.kind === "conversation" && hit.groupId) },
+    { label: t`Messages`, hits: unique.filter((hit) => hit.kind !== "conversation") },
   ];
   const pattern = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi");
   return (
@@ -42,11 +44,10 @@ export function SpaceSearchResults({
             <div key={label} className="flex flex-col">
               <div className="px-2.5 py-1.5 text-xs text-fg2">{label}</div>
               {hits.map((hit) => {
-                const key = `${hit.kind}-${hit.botId ?? hit.groupId}-${hit.messageId ?? hit.artifactId ?? hit.routineId ?? hit.url}`;
                 const text = hit.kind === "message" ? hit.snippet || hit.title : hit.title;
                 return (
                   <button
-                    key={key}
+                    key={searchHitListKey(hit)}
                     data-space-search-hit=""
                     type="button"
                     onClick={() => onSelect(hit)}
