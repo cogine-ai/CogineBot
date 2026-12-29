@@ -6,6 +6,7 @@ import { useI18n } from "../lib/i18n";
 import type { BotVisibility } from "../lib/mcp-bot-scope";
 import { sameBotVisibility } from "../lib/mcp-bot-scope";
 import { native } from "../lib/native";
+import { useToolAccessExit } from "../lib/use-tool-access-exit";
 import { BotAvatar } from "./bot-avatar";
 import { McpGuidanceReview } from "./mcp-guidance-review";
 import { MenuPicker } from "./menu-picker";
@@ -22,6 +23,20 @@ export type ToolSelection = Pick<
   approvedGuidanceHash?: string | null;
 };
 
+export function sameToolSettings(server: McpServer, selection: ToolSelection) {
+  if (
+    server.allowAllTools !== selection.allowAllTools ||
+    server.verbatimResults !== selection.verbatimResults
+  )
+    return false;
+  if (server.allowAllTools) return true;
+  const saved = new Set(server.allowedTools);
+  return (
+    saved.size === selection.allowedTools.length &&
+    selection.allowedTools.every((name) => saved.has(name))
+  );
+}
+
 export function McpToolAccess({
   server,
   loadBots,
@@ -31,6 +46,7 @@ export function McpToolAccess({
   busy,
   stale,
   discover,
+  canLeave,
   save,
 }: {
   server: McpServer;
@@ -41,7 +57,8 @@ export function McpToolAccess({
   busy: boolean;
   stale: boolean;
   discover: () => void;
-  save: (selection: ToolSelection) => void;
+  canLeave: () => boolean;
+  save: (selection: ToolSelection, exit?: () => void) => void;
 }) {
   const { t } = useI18n();
   const [all, setAll] = useState(server.allowAllTools);
@@ -113,6 +130,25 @@ export function McpToolAccess({
   );
   const tools = showTools && currentCatalog ? currentCatalog.tools : [];
   const disabled = busy || stale;
+  const selection: ToolSelection = {
+    ...(changed ? { visibility } : {}),
+    allowAllTools: all,
+    allowedTools: all ? [] : [...selected],
+    verbatimResults: whole,
+    ...(approved
+      ? { allowServerGuidance: true, approvedGuidanceHash: approved }
+      : server.allowServerGuidance && !guidance
+        ? { allowServerGuidance: false, approvedGuidanceHash: null }
+        : {}),
+  };
+  const dirty =
+    changed || selection.allowServerGuidance !== undefined || !sameToolSettings(server, selection);
+  useToolAccessExit(
+    dirty,
+    canLeave,
+    blocked || stale ? undefined : (exit) => save(selection, exit),
+  );
+
   const discovered = new Set(tools.map((tool) => tool.name));
   const showNames = !all && (manual || [...selected].some((name) => !discovered.has(name)));
   function toggle(label: string, value: boolean, change: (v: boolean) => void, detail?: string) {
@@ -328,19 +364,7 @@ export function McpToolAccess({
       <NativeActionButton
         label={t("Save tool access")}
         disabled={disabled || blocked}
-        onPress={() =>
-          save({
-            ...(changed ? { visibility } : {}),
-            allowAllTools: all,
-            allowedTools: all ? [] : [...selected],
-            verbatimResults: whole,
-            ...(approved
-              ? { allowServerGuidance: true, approvedGuidanceHash: approved }
-              : server.allowServerGuidance && !guidance
-                ? { allowServerGuidance: false, approvedGuidanceHash: null }
-                : {}),
-          })
-        }
+        onPress={() => save(selection)}
       />
     </>
   );

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
 import { McpServerForm } from "../../components/mcp-server-form";
 import type { ToolSelection } from "../../components/mcp-tool-access";
-import { McpToolAccess } from "../../components/mcp-tool-access";
+import { McpToolAccess, sameToolSettings } from "../../components/mcp-tool-access";
 import { SettingsGroup, SettingsRow } from "../../components/settings-group";
 import { selectedSpaceId } from "../../lib/api";
 import { dateLocaleForUi, t, useI18n } from "../../lib/i18n";
@@ -127,6 +127,7 @@ function McpPage({
   const [rows, setRows] = useState<MobileMcpServer[]>();
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
+  const exitAfterWrite = useRef<(() => void) | undefined>(undefined);
   const [notice, setNotice] = useState<string>();
   const [catalog, setCatalog] = useState<McpServerToolCatalog>();
   const [stale, setStale] = useState(false);
@@ -156,7 +157,21 @@ function McpPage({
     return () => controller.abort();
   }, [adding, load, isCurrent, t]);
 
-  async function run(action: () => Promise<void>, fallback: string) {
+  // Let the old editor release its dismissal guard after a verified save or removal.
+  useEffect(() => {
+    const exit = exitAfterWrite.current;
+    if (!exit || !rows || busy) return;
+    exitAfterWrite.current = undefined;
+    if (isCurrent()) exit();
+  }, [rows, busy, isCurrent]);
+
+  const conflictMessage = t("Server changed. Reload settings to review it.");
+  function markStale(alertOnFailure: boolean) {
+    setStale(true);
+    if (alertOnFailure) Alert.alert(conflictMessage);
+  }
+
+  async function run(action: () => Promise<void>, fallback: string, alertOnFailure = false) {
     if (active.current || !isCurrent()) return;
     active.current = true;
     setBusy(true);
@@ -165,12 +180,14 @@ function McpPage({
       await action();
     } catch (error) {
       if (!isCurrent()) return;
-      if (error instanceof Error && "status" in error && error.status === 409) setStale(true);
+      if (error instanceof Error && "status" in error && error.status === 409)
+        markStale(alertOnFailure);
       else if (
         error instanceof Error &&
         error.message === "Uninstall the plugin to remove its servers."
       )
         setNotice(t("Uninstall the plugin to remove its servers."));
+      else if (alertOnFailure) Alert.alert(fallback);
       else setNotice(fallback);
     } finally {
       active.current = false;
@@ -219,8 +236,11 @@ function McpPage({
             const result = await rpc<{ ok: true }>("mcp/servers/remove", { id: row.id });
             if (result?.ok !== true) throw new Error();
             if (!isCurrent()) return;
-            if (router.canGoBack()) router.back();
-            else router.replace("/(settings)/mcp");
+            exitAfterWrite.current = () => {
+              if (router.canGoBack()) router.back();
+              else router.replace("/(settings)/mcp");
+            };
+            setRows([]);
           }, t("Could not remove MCP server"));
         },
       },
@@ -248,35 +268,41 @@ function McpPage({
         );
     }, t("Could not load tools"));
   }
-  function save(row: McpServer, selection: ToolSelection) {
-    void run(async () => {
-      const { visibility, ...tools } = selection;
-      const next = readMcpServer(
-        await rpc("mcp/servers/setTools", {
-          id: row.id,
-          revision: row.revision,
-          ...tools,
-          ...visibility,
-        }),
-      );
-      if (next.id !== row.id || next.spaceId !== spaceId) throw new Error();
-      if (visibility && (!next.supportsBotScope || !sameBotVisibility(next, visibility))) {
-        setStale(true);
-        return;
-      }
-      if (
-        selection.allowServerGuidance !== undefined &&
-        (next.allowServerGuidance !== selection.allowServerGuidance ||
-          (selection.allowServerGuidance && next.guidanceChanged))
-      ) {
-        setStale(true);
-        return;
-      }
-      setCatalog(undefined);
-      // setTools does not re-read the STDIO OAuth client or the tool catalog.
-      setRows([{ ...row, ...next }]);
-      setNotice(t("Tool access saved."));
-    }, t("Could not save tool access"));
+  function save(row: McpServer, selection: ToolSelection, exit?: () => void) {
+    // An exit save can fail while the inline notice is scrolled behind the header.
+    const alertOnFailure = !!exit;
+    void run(
+      async () => {
+        const { visibility, ...tools } = selection;
+        const next = readMcpServer(
+          await rpc("mcp/servers/setTools", {
+            id: row.id,
+            revision: row.revision,
+            ...tools,
+            ...visibility,
+          }),
+        );
+        if (next.id !== row.id || next.spaceId !== spaceId) throw new Error();
+        if (
+          next.revision <= row.revision ||
+          !sameToolSettings(next, selection) ||
+          (visibility && (!next.supportsBotScope || !sameBotVisibility(next, visibility))) ||
+          (selection.allowServerGuidance !== undefined &&
+            (next.allowServerGuidance !== selection.allowServerGuidance ||
+              (selection.allowServerGuidance && next.guidanceChanged)))
+        ) {
+          markStale(alertOnFailure);
+          return;
+        }
+        setCatalog(undefined);
+        exitAfterWrite.current = exit;
+        // setTools does not re-read the STDIO OAuth client or the tool catalog.
+        setRows([{ ...row, ...next }]);
+        setNotice(t("Tool access saved."));
+      },
+      t("Could not save tool access"),
+      alertOnFailure,
+    );
   }
   function button(label: string, onPress: () => void, destructive = false) {
     return (
@@ -397,7 +423,7 @@ function McpPage({
                 : null}
             </SettingsGroup>
             {stale ? (
-              <SettingsGroup label={t("Server changed. Reload settings to review it.")}>
+              <SettingsGroup label={conflictMessage}>
                 {button(t("Reload settings"), refresh)}
               </SettingsGroup>
             ) : null}
@@ -416,7 +442,8 @@ function McpPage({
               busy={busy}
               stale={stale}
               discover={() => discover(server)}
-              save={(selection) => save(server, selection)}
+              canLeave={() => isCurrent() && !active.current}
+              save={(selection, exit) => save(server, selection, exit)}
             />
             <SettingsGroup>
               {button(t("Remove server"), () => confirm(server, "remove"), true)}

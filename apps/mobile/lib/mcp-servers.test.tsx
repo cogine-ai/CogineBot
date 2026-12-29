@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
 
+type ExitHandler = (event: { data: { action: typeof exitAction } }) => void;
+
 const state = vi.hoisted(() => ({
   params: {} as { serverId?: string; mode?: string; provider?: string },
   generation: 0,
@@ -15,13 +17,21 @@ const state = vi.hoisted(() => ({
   scope: vi.fn(),
   rpc: vi.fn(),
   alert: vi.fn(),
+  prevent: undefined as ExitHandler | undefined,
+  dispatch: vi.fn(),
   link: vi.fn(),
   open: vi.fn(),
   listeners: new Set<() => void>(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => true },
 }));
 
+vi.mock("expo-router/react-navigation", () => ({
+  usePreventRemove: (dirty: boolean, handler: ExitHandler) => {
+    state.prevent = dirty ? handler : undefined;
+  },
+}));
 vi.mock("expo-router", () => ({
+  useNavigation: () => ({ dispatch: state.dispatch }),
   Stack: { Screen: () => null },
   useIsFocused: () => true,
   useLocalSearchParams: () => state.params,
@@ -182,21 +192,30 @@ vi.mock("react-native", () => {
       onChangeText,
       secureTextEntry,
       keyboardType,
+      multiline,
     }: {
       accessibilityLabel: string;
       value: string;
       onChangeText: (s: string) => void;
       secureTextEntry?: boolean;
       keyboardType?: string;
-    }) => (
-      <input
-        aria-label={accessibilityLabel}
-        data-keyboard={keyboardType}
-        type={secureTextEntry ? "password" : "text"}
-        value={value}
-        onChange={(e) => onChangeText(e.target.value)}
-      />
-    ),
+      multiline?: boolean;
+    }) =>
+      multiline ? (
+        <textarea
+          aria-label={accessibilityLabel}
+          value={value}
+          onChange={(e) => onChangeText(e.target.value)}
+        />
+      ) : (
+        <input
+          aria-label={accessibilityLabel}
+          data-keyboard={keyboardType}
+          type={secureTextEntry ? "password" : "text"}
+          value={value}
+          onChange={(e) => onChangeText(e.target.value)}
+        />
+      ),
   };
 });
 
@@ -234,6 +253,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetAllMocks();
   state.params = {};
+  state.prevent = undefined;
   state.generation = 0;
   state.recovering = false;
   state.selection = "space";
@@ -266,14 +286,16 @@ async function press(label: string) {
   await act(async () => button?.click());
 }
 function field(label: string) {
-  const input = node.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  const input = node.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    `input[aria-label="${label}"], textarea[aria-label="${label}"]`,
+  );
   if (!input) throw new Error(`Missing ${label}`);
   return input;
 }
 async function type(label: string, value: string) {
   const input = field(label);
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -848,13 +870,17 @@ function confirmation() {
     .at(-1)?.[2]
     .find((item: { style: string }) => item.style === "destructive").onPress;
 }
-it("only removes a server after confirmation", async () => {
+it("only removes a server after confirmation, without saving its pending draft", async () => {
   await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  expect(state.prevent).toBeDefined();
   await press("Remove server");
   expect(calls("mcp/servers/remove")).toHaveLength(0);
   await act(async () => confirmation()());
   expect(calls("mcp/servers/remove")[0]?.[1]).toEqual({ id: "one" });
   expect(state.router.back).toHaveBeenCalledOnce();
+  expect(state.alert).toHaveBeenCalledOnce();
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
 });
 async function switchAccount() {
   await act(async () => {
@@ -1193,6 +1219,197 @@ function listScopeBots(list: () => unknown) {
     path === "bots/list" ? list() : previous(path, input, options),
   );
 }
+
+const exitAction = { type: "GO_BACK", target: "settings" };
+
+function attemptExit() {
+  return act(async () => {
+    expect(state.prevent, "should protect the draft").toBeDefined();
+    state.prevent?.({ data: { action: exitAction } });
+  });
+}
+
+function exitChoice(label: string) {
+  const buttons = state.alert.mock.lastCall?.[2] as { text: string; onPress: () => void }[];
+  return buttons.find((button) => button.text === label)?.onPress;
+}
+
+it("protects a draft that would revoke access from every bot without writing on discard", async () => {
+  server = { ...server, allowAllTools: true };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  expect(state.prevent).toBeUndefined();
+  await press("Selected bots");
+  await attemptExit();
+  await attemptExit();
+  expect(state.alert).toHaveBeenCalledOnce();
+  expect(state.alert.mock.lastCall?.[0]).toBe("Save changes to tool access?");
+  await act(async () => exitChoice("Keep editing")!());
+  expect(node.textContent).toContain("No bots can use this server.");
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await attemptExit();
+  await act(async () => exitChoice("Discard")!());
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(exitAction);
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("resumes the original dismissal only after the exact policy is confirmed", async () => {
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await press("Reviewer");
+  await press("Enter tool names");
+  await type("Tool names, one per line", " search\nlookup\nsearch ");
+  await press("Keep tool results whole");
+  await attemptExit();
+  let finish!: (value: McpServer) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise<McpServer>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await act(async () => exitChoice("Save")!());
+  const update = {
+    id: "one",
+    allowAllTools: false,
+    allowedTools: ["search", "lookup"],
+    botScope: "selected" as const,
+    botIds: ["two"],
+    verbatimResults: true,
+  };
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toEqual({ ...update, revision: 4 });
+  await attemptExit();
+  expect(state.alert).toHaveBeenCalledOnce();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await act(async () => finish({ ...server, ...update, revision: 5 }));
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(exitAction);
+  expect(state.prevent).toBeUndefined();
+  expect(state.router.back).not.toHaveBeenCalled();
+  await press("Reviewer");
+  expect(state.prevent).toBeDefined();
+});
+
+it("protects an offline draft for retry and does not leave on a mismatched policy", async () => {
+  await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  state.rpc.mockRejectedValueOnce(new Error("Offline"));
+  await attemptExit();
+  await act(async () => exitChoice("Save")!());
+  expect(state.alert).toHaveBeenLastCalledWith("Could not save tool access");
+  expect(checked("Keep tool results whole")).toBe("true");
+  expect(state.dispatch).not.toHaveBeenCalled();
+  state.rpc.mockResolvedValueOnce({ ...server, revision: 5 });
+  await attemptExit();
+  await act(async () => exitChoice("Save")!());
+  expect(node.textContent).toContain("Server changed.");
+  expect(state.alert).toHaveBeenLastCalledWith("Server changed. Reload settings to review it.");
+  expect(node.textContent).not.toContain("Tool access saved.");
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await attemptExit();
+  expect(state.alert.mock.lastCall?.[0]).toBe("Discard changes?");
+  expect(exitChoice("Save")).toBeUndefined();
+  expect(exitChoice("Keep editing")).toBeUndefined();
+  await act(async () => exitChoice("Cancel")!());
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await attemptExit();
+  await act(async () => exitChoice("Discard")!());
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(exitAction);
+  expect(calls("mcp/servers/setTools")).toHaveLength(2);
+});
+
+it.each([
+  { revision: 4, allowedTools: ["lookup"] },
+  { revision: 5, allowedTools: ["other"] },
+  { revision: 5, allowAllTools: true, allowedTools: ["lookup"] },
+])(
+  "keeps the editor when the server does not confirm the updated tool list (%j)",
+  async (result) => {
+    await render({ serverId: "one" });
+    await press("Enter tool names");
+    await type("Tool names, one per line", "lookup");
+    await attemptExit();
+    state.rpc.mockResolvedValueOnce({ ...server, ...result });
+    await act(async () => exitChoice("Save")!());
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(node.textContent).toContain("Server changed.");
+  },
+);
+
+it("reports a revision conflict from an exit save even when the page notice is off-screen", async () => {
+  await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  await attemptExit();
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("Conflict"), { status: 409 }));
+  await act(async () => exitChoice("Save")!());
+  expect(state.alert).toHaveBeenLastCalledWith("Server changed. Reload settings to review it.");
+  expect(state.dispatch).not.toHaveBeenCalled();
+  expect(checked("Keep tool results whole")).toBe("true");
+  await attemptExit();
+  expect(exitChoice("Save")).toBeUndefined();
+  expect(exitChoice("Cancel")).toBeDefined();
+});
+
+it("never offers to save an unverified selection on exit", async () => {
+  listScopeBots(() => Promise.reject(new Error("Offline")));
+  await render({ serverId: "one" });
+  await press("Selected bots");
+  await attemptExit();
+  expect(exitChoice("Save")).toBeUndefined();
+  await act(async () => exitChoice("Cancel")!());
+  expect(node.textContent).toContain("Could not load bots");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("excludes reverted changes and equivalent tool sets from the dismissal guard", async () => {
+  server = { ...server, allowedTools: ["first", "second"] };
+  listScopeBots(() => availableBots);
+  await render({ serverId: "one" });
+  await type("Tool names, one per line", " second\nfirst\nfirst ");
+  expect(state.prevent).toBeUndefined();
+  await type("Tool names, one per line", "second");
+  expect(state.prevent).toBeDefined();
+  await type("Tool names, one per line", "first\nsecond");
+  await press("Selected bots");
+  await press("All bots");
+  expect(state.prevent).toBeUndefined();
+  await press("Share all tools with this space");
+  expect(state.prevent).toBeDefined();
+  await press("Share all tools with this space");
+  expect(state.prevent).toBeUndefined();
+  await press("Keep tool results whole");
+  await press("Keep tool results whole");
+  expect(state.prevent).toBeUndefined();
+});
+
+it("only saves reviewed guidance from an explicit exit choice", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  expect(state.prevent).toBeUndefined();
+  await press("Allow this version");
+  await attemptExit();
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await act(async () => exitChoice("Save")!());
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    allowServerGuidance: true,
+    approvedGuidanceHash: "version-a",
+  });
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(exitAction);
+});
+
+it.each(["Save", "Discard"])(
+  "ignores an exit choice from a previous space (%s)",
+  async (answer) => {
+    await render({ serverId: "one" });
+    await press("Keep tool results whole");
+    await attemptExit();
+    const respond = exitChoice(answer)!;
+    await switchAccount();
+    await act(async () => respond());
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  },
+);
 
 it("edits MCP visibility on demand, offering only owned active bots from this space", async () => {
   server = { ...server, allowedTools: ["search"], verbatimResults: true };

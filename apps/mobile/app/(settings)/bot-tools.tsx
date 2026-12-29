@@ -1,7 +1,6 @@
 import type { Bot, BuiltinToolName } from "@rakazo/contracts";
 import { BUILTIN_TOOL_NAMES, disabledBuiltinToolSet } from "@rakazo/contracts";
-import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
-import { usePreventRemove } from "expo-router/react-navigation";
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from "react-native";
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "../../components/settings-group";
@@ -10,6 +9,7 @@ import { useI18n } from "../../lib/i18n";
 import { native } from "../../lib/native";
 import { closeSettingsSheet } from "../../lib/settings-sheet";
 import { useSpaceSettings, useSpaceSettingsKey } from "../../lib/space-settings";
+import { useToolAccessExit } from "../../lib/use-tool-access-exit";
 
 export default function BotTools() {
   const { spaceId, botId } = useLocalSearchParams<{ spaceId?: string; botId?: string }>();
@@ -43,7 +43,6 @@ function mergeChanges(latest: string[], changes: Map<BuiltinToolName, boolean>) 
 function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   const { t } = useI18n();
   const router = useRouter();
-  const navigation = useNavigation();
   const { rpc, isCurrent } = useSpaceSettings(spaceId);
   const [query, setQuery] = useState("");
   const [initial, setInitial] = useState<Set<string> | null>();
@@ -51,7 +50,6 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
-  const prompting = useRef(false);
   const exitAfterSave = useRef<(() => void) | null>(null);
 
   const read = useCallback(
@@ -84,36 +82,7 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
     };
   }, [attempt, botId, read, rpc, isCurrent]);
 
-  // The close button, swipe and system back can all remove the parent settings sheet.
-  usePreventRemove(changes.size > 0, ({ data }) => {
-    if (saving.current || prompting.current || !isCurrent()) return;
-    prompting.current = true;
-    const leave = () => navigation.dispatch(data.action);
-    Alert.alert(t("Save changes to tool access?"), undefined, [
-      {
-        text: t("Keep editing"),
-        style: "cancel",
-        onPress: () => {
-          prompting.current = false;
-        },
-      },
-      {
-        text: t("Discard"),
-        style: "destructive",
-        onPress: () => {
-          prompting.current = false;
-          if (isCurrent() && !saving.current) leave();
-        },
-      },
-      {
-        text: t("Save"),
-        onPress: () => {
-          prompting.current = false;
-          void save(leave);
-        },
-      },
-    ]);
-  });
+  useToolAccessExit(changes.size > 0, () => isCurrent() && !saving.current, save);
 
   // Release the native dismissal guard before navigating after a verified write.
   useEffect(() => {
