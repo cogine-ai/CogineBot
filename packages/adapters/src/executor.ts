@@ -868,6 +868,7 @@ import {
 import type { LoopGuardStreak } from "./tool-loop.js";
 import {
   advanceToolCallLoopGuard,
+  hasNonEnglishPromptLanguage,
   inferStopMessageLocale,
   loopGuardStopText,
   toolResultFingerprint,
@@ -12697,6 +12698,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot.description,
             bot.instructions,
           );
+          const preserveLanguage = hasNonEnglishPromptLanguage(
+            assembledPrompt,
+            bot.name,
+            bot.title,
+            bot.description,
+            bot.instructions,
+          );
           const hasWebFetch = tools.some(({ name }) => name === "web_fetch");
           const compiledContext = compileRunContext({
             stable: {
@@ -12751,7 +12759,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     )}.`,
                   ].join("\n")
                 : undefined,
-              replyGuidance: runReplyGuidance(run.trigger, { replyLocale: stopLocale }),
+              replyGuidance: runReplyGuidance(run.trigger, { preserveLanguage }),
               disabledBuiltinTools,
             },
             volatile: {

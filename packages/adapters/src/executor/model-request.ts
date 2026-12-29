@@ -659,8 +659,8 @@ export function runIdentityInstruction(
 
 export const ROUTINE_SILENT_REPLY_GUIDANCE = `Unless this routine's prompt explicitly asks for a scheduled report/digest on every run, stay silent when there is no new change, decision, or deliverable: reply with exactly ${NO_RESPONSE} — no surrounding prose, no variants, no progress updates, no all-clear, and no meta note that you are staying silent. Never stay silent if a required data source, integration, or tool fails or loses access — report that failure briefly. Do not call message_user unless you have something to report.`;
 
-export const NON_HUMAN_ZH_REPLY_GUIDANCE =
-  "Write any user-facing reply in Simplified Chinese (unless the task explicitly asks for another language).";
+export const NON_HUMAN_LANGUAGE_GUIDANCE =
+  "Match the language of the task prompt, bot instructions, or recent conversation (do not switch to English just because internal system or tool framing is in English), unless the task explicitly asks for another language.";
 
 const ROUTINE_MESSAGE_USER_CLAUSE =
   " Do not call message_user unless you have something to report.";
@@ -687,7 +687,7 @@ export function runPromotesMidTurnNarration(trigger: string): boolean {
 
 export function runReplyGuidance(
   trigger: string,
-  options?: { replyLocale?: "zh" | "en" },
+  options?: { preserveLanguage?: boolean },
 ): string | undefined {
   const base =
     trigger === WORK_POOL_TRIGGER
@@ -695,12 +695,12 @@ export function runReplyGuidance(
       : trigger === "routine"
         ? ROUTINE_SILENT_REPLY_GUIDANCE
         : undefined;
-  const zhAnchor =
-    options?.replyLocale === "zh" && runAllowsSilentEmpty(trigger)
-      ? NON_HUMAN_ZH_REPLY_GUIDANCE
+  const languageAnchor =
+    options?.preserveLanguage && runAllowsSilentEmpty(trigger)
+      ? NON_HUMAN_LANGUAGE_GUIDANCE
       : undefined;
-  if (base && zhAnchor) return `${base} ${zhAnchor}`;
-  return base ?? zhAnchor;
+  if (base && languageAnchor) return `${base} ${languageAnchor}`;
+  return base ?? languageAnchor;
 }
 
 function replyGuidanceForOfferedTools(

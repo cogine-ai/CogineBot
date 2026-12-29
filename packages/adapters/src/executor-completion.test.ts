@@ -420,15 +420,20 @@ describe("runReplyGuidance", () => {
     expect(runReplyGuidance("routine")).not.toContain("Leave the final reply empty");
   });
 
-  it("preserves Simplified Chinese for non-human triggers while leaving user chat untouched", () => {
-    const routineZh = runReplyGuidance("routine", { replyLocale: "zh" });
-    expect(routineZh).toContain(ROUTINE_SILENT_REPLY_GUIDANCE);
-    expect(routineZh).toContain("Simplified Chinese");
-    expect(runReplyGuidance("holding", { replyLocale: "zh" })).toContain("Simplified Chinese");
-    expect(runReplyGuidance("bot_message", { replyLocale: "zh" })).toContain("Simplified Chinese");
-    expect(runReplyGuidance("holding", { replyLocale: "en" })).toBeUndefined();
-    expect(runReplyGuidance("user", { replyLocale: "zh" })).toBeUndefined();
-    expect(runReplyGuidance("messaging", { replyLocale: "zh" })).toBeUndefined();
+  it("preserves non-English prompt language for non-human triggers without forcing a single language", () => {
+    const routineLocalized = runReplyGuidance("routine", { preserveLanguage: true });
+    expect(routineLocalized).toContain(ROUTINE_SILENT_REPLY_GUIDANCE);
+    expect(routineLocalized).toContain("Match the language of the task prompt");
+    expect(routineLocalized).not.toContain("Simplified Chinese");
+    expect(runReplyGuidance("holding", { preserveLanguage: true })).toContain(
+      "Match the language of the task prompt",
+    );
+    expect(runReplyGuidance("bot_message", { preserveLanguage: true })).toContain(
+      "Match the language of the task prompt",
+    );
+    expect(runReplyGuidance("holding", { preserveLanguage: false })).toBeUndefined();
+    expect(runReplyGuidance("user", { preserveLanguage: true })).toBeUndefined();
+    expect(runReplyGuidance("messaging", { preserveLanguage: true })).toBeUndefined();
   });
 
   it("gives the creation intro the profile fields its prompt asks about", () => {
