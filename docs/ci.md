@@ -82,8 +82,10 @@ per-PR cancellation. Manual runs outside main skip admission.
   instead of encoding a separate video for every test.
 - Successful PR screenshots are collected across Web shards, then all existing
   acceptance screenshot groups are required and published under their existing
-  names. Missing required screenshots still fail validation. Intermediate shard
-  artifacts can be replaced on retry of the same workflow run.
+  names. Successful PR shards omit Playwright attachment PNGs only when every
+  copy matches an original in the same test. Failure diagnostics keep the full
+  results directory. Missing required screenshots still fail validation.
+  Intermediate shard artifacts can be replaced on retry of the same workflow run.
 - `CI result` always runs. It requires the router to succeed and every selected
   matrix job and screenshot validation to succeed. A failed or cancelled selected
   job cannot produce a passing result; intentionally unselected jobs are skipped.
@@ -93,7 +95,7 @@ per-PR cancellation. Manual runs outside main skip admission.
 To check routing and run individual partitions locally
 
 ```sh
-node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
+node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs scripts/ci-screenshots.test.mjs
 GITHUB_EVENT_NAME=pull_request CI_ROUTER_BASE=origin/main CI_ROUTER_HEAD=HEAD node scripts/ci-router.mjs
 node scripts/check-ci-coverage.mjs
 CI_TEST_LANE=shell-deploy pnpm test
