@@ -141,10 +141,21 @@ const printLayout = `
   const paper = matchMedia("print");
   const root = document.documentElement;
   let position = null;
+  function capturePosition() {
+    // Page Kit expands scrollable tables for print, clamping their own offsets to zero.
+    const tables = Array.from(document.querySelectorAll(".rk-table-scroll"), (table) =>
+      [table, table.scrollLeft, table.scrollTop]);
+    return { x: window.scrollX, y: window.scrollY, tables };
+  }
   paper.addEventListener?.("change", () => {
     if (paper.matches || !position) return;
     root.style.removeProperty("--page-scale");
-    window.scrollTo(position[0], position[1]);
+    window.scrollTo(position.x, position.y);
+    for (const [table, left, top] of position.tables) {
+      if (!table.isConnected) continue;
+      table.scrollLeft = left;
+      table.scrollTop = top;
+    }
     position = null;
   });
   addEventListener("message", ({ source, data, ports }) => {
@@ -152,7 +163,7 @@ const printLayout = `
     const port = ports[0];
     if (data === "rakazo-page:capture") {
       if (paper.matches) return port.postMessage(false);
-      position = [window.scrollX, window.scrollY];
+      position = capturePosition();
       return port.postMessage(true);
     }
     if (data !== "rakazo-page:print") return;
@@ -161,7 +172,7 @@ const printLayout = `
       if (!paper.matches) return port.postMessage(null);
       if (!previousWidth && !previousHeight) {
         // Older native renderers go straight to measurement.
-        position ??= [window.scrollX, window.scrollY];
+        position ??= capturePosition();
         window.scrollTo(0, 0);
       }
       const width = Math.max(root.scrollWidth, document.body.scrollWidth);
@@ -181,6 +192,9 @@ const printLayout = `
 
 const printStyle = `<style media="print">
   *,*::before,*::after{transition:none!important;animation:none!important}
+  /* Include every column in the measured print width, even when a long table was scrolled. */
+  .rk-table-box{min-width:min-content}
+  .rk-table-scroll{overflow:visible!important}
   html{transform-origin:0 0!important;transform:var(--page-scale,none)!important;scroll-behavior:auto!important}
 </style>`;
 
