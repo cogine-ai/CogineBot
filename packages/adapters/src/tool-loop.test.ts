@@ -818,4 +818,24 @@ describe("desktop GUI and cross-tool computer failure circuit breakers", () => {
     );
     expect(result.response).toBeUndefined();
   });
+
+  it("localizes loop-guard stop text for Chinese threads while keeping English default", async () => {
+    const { inferStopMessageLocale } = await import("./tool-loop.js");
+    const { toolCallBudgetExceededMessage } = await import("./pi-agent-tools.js");
+    expect(inferStopMessageLocale("Please check PR #1", "Chief", "Global Ops")).toBe("en");
+    expect(inferStopMessageLocale("请帮我查一下", "Chief")).toBe("zh");
+    expect(inferStopMessageLocale("Check status", "毒舌主编")).toBe("zh");
+
+    const zhStop = loopGuardStopText("Read history", { kind: "same_result", count: 3 }, "zh");
+    expect(zhStop).toContain("连续 3 次");
+    expect(zhStop).toContain("Read history");
+    expect(isLoopGuardStopText(zhStop)).toBe(true);
+
+    const enStop = loopGuardStopText("Read history", { kind: "same_result", count: 3 });
+    expect(enStop).toContain("I got stuck calling Read history");
+    expect(isLoopGuardStopText(enStop)).toBe(true);
+
+    expect(toolCallBudgetExceededMessage(80, "zh")).toContain("80 次");
+    expect(toolCallBudgetExceededMessage(80)).toContain("limit of 80 tool calls");
+  });
 });

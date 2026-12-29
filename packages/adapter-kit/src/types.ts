@@ -739,6 +739,8 @@ export interface AgentRunRequest {
    * When set, skip synthetic empty-turn fallbacks (including after tools).
    */
   allowSilentEmpty?: boolean;
+  /** Locale for runtime-emitted stop/guardrail messages (defaults to "en"). */
+  stopLocale?: "zh" | "en";
   /** Contextual fallback when a non-silent run produces no written response. */
   emptyResponseText?: string;
   executeTool?: (

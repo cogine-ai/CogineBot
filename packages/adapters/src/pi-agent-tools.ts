@@ -1455,7 +1455,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       return partial ? `${failure}\n\n${partial}` : failure;
     }
     const budgetMessage = budgetExceeded
-      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit)
+      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit, host.request.stopLocale)
       : undefined;
     const result =
       budgetMessage && streamed.trim()
@@ -1939,7 +1939,10 @@ export interface ToolHost {
   captureCheckpoint?: (toolCallId: string, executionId: string) => Promise<void>;
 }
 
-export function toolCallBudgetExceededMessage(limit: number) {
+export function toolCallBudgetExceededMessage(limit: number, locale: "zh" | "en" = "en") {
+  if (locale === "zh") {
+    return `本轮工具调用次数已达到上限（${limit} 次），已提前停止。如需继续，请再发一条消息。`;
+  }
   return `I stopped after reaching the limit of ${limit} tool calls in this turn. Send another message to continue.`;
 }
 

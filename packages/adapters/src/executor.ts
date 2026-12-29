@@ -866,7 +866,12 @@ import {
   updateTicket,
 } from "./ticket-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
-import { advanceToolCallLoopGuard, loopGuardStopText, toolResultFingerprint } from "./tool-loop.js";
+import {
+  advanceToolCallLoopGuard,
+  inferStopMessageLocale,
+  loopGuardStopText,
+  toolResultFingerprint,
+} from "./tool-loop.js";
 import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 import { textContentArg } from "./tool-text.js";
 import {
@@ -12788,6 +12793,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             return matched;
           })();
+          const stopLocale = inferStopMessageLocale(
+            assembledPrompt,
+            bot.name,
+            bot.title,
+            bot.description,
+            bot.instructions,
+          );
           const runtimeEvents = deps.runtime.run(
             {
               botId: bot.id,
@@ -13037,6 +13049,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
+              stopLocale,
               reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
@@ -13475,7 +13488,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   count: stop.count,
                   failures: stoppedStreak.failures ?? 0,
                 };
-                toolLoopStopText = loopGuardStopText(humanizeToolName(event.name), stop);
+                toolLoopStopText = loopGuardStopText(
+                  humanizeToolName(event.name),
+                  stop,
+                  stopLocale,
+                );
                 break;
               }
               if (scripted) {
