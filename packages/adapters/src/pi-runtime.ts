@@ -43,10 +43,11 @@ import {
   describeToolActivity,
   legacyDirectDeferredMap,
   maxToolCallsPerTurn,
+  missingToolGuard,
   partitionRuntimeTools,
   serializeToolResult,
   toAgentTools,
-  toolCallBudgetExceededMessage,
+  toolStopMessage,
 } from "./pi-agent-tools.js";
 import { createPiImageTokenEstimator } from "./pi-image-context.js";
 import type { ActiveReplyJoin, CutReplyReason, FallbackStreamState } from "./pi-model-stream.js";
@@ -612,7 +613,9 @@ export class PiAgentRuntime implements AgentRuntime {
           else modelActivities.delete(kind);
           queue.push({ type: "model_activity", kind, phase: active ? "start" : "end" });
         };
+        const missing = missingToolGuard(host, tools);
         agent = new Agent({
+          missingToolError: missing.missingToolError,
           sessionId: conversationSessionId(request.threadId, request.botId),
           steeringMode: "all",
           streamFn: (_m, ctx, options) => {
@@ -842,9 +845,9 @@ export class PiAgentRuntime implements AgentRuntime {
             finishedCalls.delete(event.toolCallId);
             if (host.toolCallBudget.exceeded) return;
             toolCalls += 1;
-            tools
-              .find(({ name }) => name === event.toolName)
-              ?.reportInvalidInput?.(event.toolCallId, event.args);
+            const tool = tools.find(({ name }) => name === event.toolName);
+            if (!tool) return;
+            tool.reportInvalidInput?.(event.toolCallId, event.args);
             // Live activity feedback: without this the thread shows a bare
             // "working…" for the whole tool call with nothing actionable.
             toolActivityShowing = true;
@@ -877,6 +880,7 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           }
           if (event.type === "turn_end") {
+            missing.finishRound(event.toolResults.length);
             const messageText =
               event.message.role === "assistant" ? assistantText(event.message) : "";
             const hasToolCalls = messageHasToolCall(event.message);
@@ -1245,10 +1249,7 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         }
         if (budgetExceeded) {
-          const budgetMessage = toolCallBudgetExceededMessage(
-            host.toolCallBudget.limit,
-            request.stopLocale,
-          );
+          const budgetMessage = toolStopMessage(host);
           if (streamed.trim()) {
             const suffix = `\n\n${budgetMessage}`;
             queue.push({ type: "text", text: suffix });
