@@ -10,6 +10,7 @@ import {
   copyText,
   Input,
   LinkButton,
+  pageLinkHandlers,
   ReplyButton,
   RunRoutineButton,
   replyText,
@@ -47,6 +48,65 @@ function render(element: ReactElement) {
 }
 const q = <T extends Element>(selector: string) => host.querySelector<T>(selector);
 const click = (element: Element | null) => act(() => (element as HTMLElement).click());
+
+describe("authored Page links", () => {
+  const address = "https://example.test/report?tab=2#sales";
+  function gesture(href = address, trusted = true) {
+    const anchor = host.appendChild(document.createElement("a"));
+    anchor.setAttribute("href", href);
+    const target = anchor.appendChild(document.createElement("em"));
+    const prevent = vi.fn();
+    return { click: { target, isTrusted: trusted, button: 0, preventDefault: prevent }, prevent };
+  }
+
+  it.each([address, "http://example.test/", "mailto:reader@example.test"])(
+    "asks once for %s",
+    (url) => {
+      const { capture, open } = pageLinkHandlers();
+      const { click, prevent } = gesture(url);
+      capture(click);
+      expect(prevent).toHaveBeenCalled();
+      open(click);
+      open(click);
+      expect(posted).toEqual([{ type: "rakazo-page:open-link", url }]);
+    },
+  );
+
+  it("honors the Page's own cancellation even if the viewer already blocked navigation", () => {
+    const { capture, open } = pageLinkHandlers();
+    const { click } = gesture();
+    click.preventDefault();
+    capture(click);
+    click.preventDefault();
+    open(click);
+    expect(posted).toEqual([]);
+  });
+
+  it("leaves fragments alone and rejects scripts, unsupported URLs and nested controls", () => {
+    const { capture, open } = pageLinkHandlers();
+    const fragment = gesture("#sales");
+    capture(fragment.click);
+    expect(fragment.prevent).not.toHaveBeenCalled();
+    open(fragment.click);
+    const nested = gesture().click;
+    const button = nested.target.appendChild(document.createElement("button"));
+    for (const click of [
+      gesture(address, false).click,
+      { ...nested, target: button },
+      ...[
+        "./relative",
+        "data:text/plain,hello",
+        "file:///report",
+        "custom:route",
+        address + "a".repeat(4096),
+      ].map((href) => gesture(href).click),
+    ]) {
+      capture(click);
+      open(click);
+    }
+    expect(posted).toEqual([]);
+  });
+});
 
 describe("controls", () => {
   it("runs a button's action, draws nothing without a label and ignores a disabled press", () => {

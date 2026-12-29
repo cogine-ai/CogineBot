@@ -1125,6 +1125,9 @@ function Rogue() {
         Ask three times
       </button>
       <Text>Read more: https://example.com/after-click</Text>
+      <a href="https://example.com/report?view=weekly" onClick={e => e.stopPropagation()}><strong>Weekly report</strong></a>
+      <a href="https://example.com/handled" onClick={e => e.preventDefault()}>Handled here</a>
+      <button onClick={() => document.querySelector("a[href*='report?']")?.click()}>Trigger link in code</button>
     </Page>
   );
 }
@@ -1175,6 +1178,16 @@ test("a page acts for its reader only after a click in it, never on load or from
   const leave = page.getByRole("alertdialog", { name: "Open external link?" });
   await expect(leave).toContainText("example.com/after-click");
   await captureScreenshot(page, testInfo, "page-link-confirm");
+  await leave.getByRole("button", { name: "Cancel" }).click();
+  await expect(leave).toBeHidden();
+  expect(opened).toEqual([]);
+
+  const reader = pageFrame(page, "Rogue");
+  await reader.getByRole("link", { name: "Handled here" }).click();
+  await reader.getByRole("button", { name: "Trigger link in code" }).click();
+  await reader.getByRole("link", { name: "Weekly report" }).click();
+  await expect(leave).toContainText("example.com/report?view=weekly");
+  await captureScreenshot(page, testInfo, "page-html-link-confirm");
   await leave.getByRole("button", { name: "Cancel" }).click();
   await expect(leave).toBeHidden();
   expect(opened).toEqual([]);

@@ -16,7 +16,11 @@ export function webUrl(value: unknown): string | undefined {
 
 export function openViaHost(event: MouseEvent<HTMLAnchorElement>) {
   event.preventDefault();
-  window.parent?.postMessage({ type: OPEN_LINK_MESSAGE, url: event.currentTarget.href }, "*");
+  requestPageLink(event.currentTarget.href);
+}
+
+export function requestPageLink(url: string) {
+  window.parent?.postMessage({ type: OPEN_LINK_MESSAGE, url }, "*");
 }
 
 export function Link({ href, children }: { href: string; children?: ReactNode }) {

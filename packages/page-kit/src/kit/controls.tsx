@@ -1,7 +1,7 @@
 import { pageKitPalette } from "@rakazo/ui-tokens";
 import type { ReactNode } from "react";
 import { useEffect, useId, useState } from "react";
-import { openViaHost } from "./inline.js";
+import { openViaHost, requestPageLink } from "./inline.js";
 import { useWords } from "./labels.js";
 
 /** The page asks the host to put text in the chat's composer; the reader still presses Send. */
@@ -65,6 +65,44 @@ export function linkUrl(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+type LinkClick = Pick<MouseEvent, "target" | "isTrusted" | "button" | "preventDefault">;
+
+/** Capture before React runs, then forward only a link the Page did not handle itself. */
+export function pageLinkHandlers() {
+  const pending = new WeakMap<LinkClick, string>();
+  return {
+    capture(event: LinkClick) {
+      if (!(event.target instanceof Element)) return;
+      const anchor = event.target.closest("a[href]");
+      const href = anchor?.getAttribute("href");
+      if (!anchor || href?.startsWith("#")) return;
+
+      // Neither an unsupported URL nor a synthetic click should navigate the frame.
+      event.preventDefault();
+      if (!event.isTrusted || event.button !== 0) return;
+      const control = event.target.closest(
+        'button, input, select, textarea, label, summary, [role="button"], [contenteditable="true"]',
+      );
+      if (control && control !== anchor && anchor.contains(control)) return;
+      const url = linkUrl(href);
+      if (!url || url.length > 4096) return;
+      pending.set(event, url);
+
+      // The web guard has already cancelled native navigation. Observe further
+      // cancellations on this event only, including the kit's own link handler.
+      const prevent = event.preventDefault.bind(event);
+      event.preventDefault = () => {
+        pending.delete(event);
+        prevent();
+      };
+    },
+    open(event: LinkClick) {
+      const url = pending.get(event);
+      if (url && pending.delete(event)) requestPageLink(url);
+    },
+  };
 }
 
 const text = (value: unknown) =>
