@@ -9,6 +9,7 @@ import {
   replyLineText,
   replyMetadata,
   subagentReplyIssue,
+  subagentStopTarget,
 } from "./message-replies.js";
 
 describe("shared reply presentation", () => {
@@ -23,6 +24,18 @@ describe("shared reply presentation", () => {
     const card = { id: "subagent:east", blocks: [subagentBlockFromPayload(payload)] };
     const text = { attachments: 0, mentions: 0, skill: false };
     expect(replyableSubagent(card)?.name).toBe("East");
+    const target = { ...card, botId: "bot", threadId: "chat", runId: "run" };
+    expect(subagentStopTarget(target)).toEqual({
+      botId: "bot",
+      threadId: "chat",
+      runId: "run",
+      agentId: "east",
+    });
+    expect(subagentStopTarget({ ...target, runId: undefined })).toBeUndefined();
+    expect(subagentStopTarget({ ...target, id: "persisted" })).toBeUndefined();
+    const stopped = subagentBlockFromPayload({ ...payload, status: "stopped" });
+    expect(stopped.status).toBe("stopped");
+    expect(subagentStopTarget({ ...target, blocks: [stopped] })).toBeUndefined();
     expect(subagentReplyIssue(card, text)).toBeUndefined();
     for (const extra of [{ attachments: 1 }, { mentions: 1 }, { skill: true }]) {
       expect(subagentReplyIssue(card, { ...text, ...extra })).toBe("subagent_text_only");

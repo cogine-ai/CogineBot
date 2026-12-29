@@ -83,6 +83,7 @@ type MessageBubbleProps = {
   helperExpanded: boolean;
   onSelectHelper: (helper: SubagentSelection | null) => void;
   onReplySubagent?: () => void;
+  onStopSubagent?: () => Promise<void>;
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
@@ -285,6 +286,7 @@ function MessagePart({
   helperExpanded,
   onSelectHelper,
   onReplySubagent,
+  onStopSubagent,
   artifactDescriptions,
   botId,
   botName,
@@ -308,6 +310,7 @@ function MessagePart({
   const router = useRouter();
   const readOnly = useThreadReadOnly();
   const [peerExpanded, setPeerExpanded] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
@@ -478,6 +481,7 @@ function MessagePart({
   if (special?.kind === "subagent") {
     const running = special.status === "running";
     const failed = special.status === "failed";
+    const stopped = special.status === "stopped";
     const name = special.name || t("subagent");
     const output = special.result || special.progress;
     const preview = subagentPreview(special);
@@ -523,11 +527,23 @@ function MessagePart({
                 </Text>
                 <Text
                   style={{
-                    color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
+                    color: failed
+                      ? tokens.destructive
+                      : running
+                        ? tokens.warning
+                        : stopped
+                          ? tokens.mutedForeground
+                          : tokens.success,
                     fontSize: 13,
                   }}
                 >
-                  {running ? t("Running") : failed ? t("Failed") : t("Completed")}
+                  {running
+                    ? t("Running")
+                    : failed
+                      ? t("Failed")
+                      : stopped
+                        ? t("Stopped")
+                        : t("Completed")}
                 </Text>
               </View>
               {!helperExpanded && preview ? (
@@ -538,6 +554,34 @@ function MessagePart({
             </View>
             <Chevron expanded={helperExpanded} />
           </Pressable>
+          {onStopSubagent && running ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t("Stop")} · ${name}`}
+              disabled={stopping}
+              onPress={async () => {
+                setStopping(true);
+                try {
+                  await onStopSubagent();
+                } finally {
+                  setStopping(false);
+                }
+              }}
+              style={{
+                minHeight: 44,
+                minWidth: 44,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <NativeSymbol
+                ios="stop.fill"
+                android="stop"
+                color={tokens.mutedForeground}
+                size={14}
+              />
+            </Pressable>
+          ) : null}
           {onReplySubagent ? (
             <Pressable
               accessibilityRole="button"

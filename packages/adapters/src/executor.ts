@@ -488,6 +488,7 @@ import {
   threadContextForRun,
   withRecentTurnImages,
 } from "./executor/model-request.js";
+import { createSubagentStopWatcher } from "./executor/subagent-stops.js";
 import { ownerTeamNotes } from "./executor/team-memory.js";
 import type { LoopGuardStop } from "./executor/tool-dispatch.js";
 import {
@@ -5474,6 +5475,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let markerOnlyConnectionExecutionId: string | undefined;
         let markerOnlyPageExecutionId: string | undefined;
         let invalidConnectionReplay = false;
+        const parentContext = context;
         const dispatchTool = async (
           name: string,
           args: Record<string, unknown>,
@@ -5484,6 +5486,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             finish: (result: { error: string }, outcome: "error") => Promise<unknown>,
           ) => void,
         ) => {
+          const context = observer?.subagentSignal
+            ? {
+                ...parentContext,
+                signal: AbortSignal.any([parentContext.signal, observer.subagentSignal]),
+              }
+            : parentContext;
           context.signal.throwIfAborted();
           // Reserve the suggestion before tool lookup because a model can issue calls in parallel.
           if (name === "suggest_routine" && routineOfferEnabled) suggestionAttempted = true;
@@ -7603,7 +7611,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
             gateDecision = "ask";
           }
           if (context.signal.aborted) {
-            if (toolLoopStopText !== undefined) context.signal.throwIfAborted();
+            // A helper can stop while its action is being reviewed. Only a
+            // run-wide abort may mark the parent as paused for approval.
+            if (!parentContext.signal.aborted || toolLoopStopText !== undefined)
+              context.signal.throwIfAborted();
             return pauseForApproval();
           }
 
@@ -13083,6 +13094,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       closeIfEmpty,
                     )
                 : undefined,
+              watchSubagentStop: allowSubagentReplies
+                ? createSubagentStopWatcher(deps.prisma, runId, fence, context.signal)
+                : undefined,
               claimSteering: async (seenIds, options) => {
                 const steering = await deps.events.claimSteering({
                   threadId: thread.id,
@@ -13517,7 +13531,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   result: safeResult,
                 },
               });
-              if (event.status === "completed" || event.status === "failed") {
+              if (event.status !== "running") {
                 publishedTerminalSubagent ||= !subagentMarksUnread(run.trigger, event.status);
                 const confidentialSubagent = await hasConfidentialPeerContext();
                 const blocks: MessageBlock[] = [
@@ -14425,8 +14439,11 @@ export function completionMarksUnread(trigger: string, text: string): boolean {
   );
 }
 
-export function subagentMarksUnread(trigger: string, status: "running" | "completed" | "failed") {
-  if (isBackgroundRunTrigger(trigger)) return false;
+export function subagentMarksUnread(
+  trigger: string,
+  status: "running" | "completed" | "failed" | "stopped",
+) {
+  if (status === "stopped" || isBackgroundRunTrigger(trigger)) return false;
   return status === "failed" || trigger !== "routine";
 }
 

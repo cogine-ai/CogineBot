@@ -5,12 +5,13 @@ import type {
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
-import type { SubagentSelection } from "@rakazo/core";
+import type { SubagentSelection, SubagentStopTarget } from "@rakazo/core";
 import {
   isPeerReceiptBlocks,
   isToolActivityBlock,
   replyableSubagent,
   replyPageBlocks,
+  subagentStopTarget,
 } from "@rakazo/core";
 import * as Clipboard from "expo-clipboard";
 import { router, useFocusEffect } from "expo-router";
@@ -49,6 +50,7 @@ export type MessageActionProps = Pick<
 
 export type MessageRowActions = {
   reply: (message: MobileMessage) => void;
+  stopSubagent: (target: SubagentStopTarget) => Promise<void>;
   quote: (message: MobileMessage) => void;
   select: (text: string) => void;
   speak: (message: MobileMessage) => void;
@@ -143,6 +145,7 @@ export const MessageRow = memo(function MessageRow({
   index,
 }: MessageRowProps) {
   const tokens = useMobileTokens();
+  const stopTarget = !readOnly && subagentStopTarget(message);
   const colorScheme = useResolvedAppearance();
   const { t, locale } = useI18n();
   const menuVersion = useMemo(
@@ -576,6 +579,7 @@ export const MessageRow = memo(function MessageRow({
                     helperExpanded={helperExpanded}
                     onSelectHelper={onSelectHelper}
                     artifactDescriptions={artifactDescriptions}
+                    onStopSubagent={stopTarget ? () => actions.stopSubagent(stopTarget) : undefined}
                     onReplySubagent={
                       !readOnly && replyableSubagent(message)
                         ? () => actions.reply(message)

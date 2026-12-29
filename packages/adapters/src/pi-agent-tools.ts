@@ -1116,9 +1116,20 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         runSecrets: host.request.pageToolSecrets?.() ?? [],
       })
     : "";
+  const stopped = new AbortController();
+  const signal = AbortSignal.any([host.signal, stopped.signal]);
+  const execute = host.request.executeTool;
   let nested!: Agent;
   const nestedHost: ToolHost = {
     ...host,
+    signal,
+    request: {
+      ...host.request,
+      executeTool: execute
+        ? (toolName, input, id, route, observer) =>
+            execute(toolName, input, id, route, { ...observer, subagentSignal: signal })
+        : undefined,
+    },
     abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
@@ -1164,7 +1175,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   const retryState: FallbackStreamState = {
     request: { ...host.request, model: requestModel, fallbackModels: [] },
     getActive: () => nestedHost.activeModel,
-    signal: host.signal,
+    signal,
     reserveSelfRecovery: host.reserveSelfRecovery,
     canRecover: () =>
       !host.pausePending && !nestedHost.pausePending && !("error" in host.controlFailure),
@@ -1262,7 +1273,11 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         replySeq,
         !followingUp && !turn.toolResults.length,
       );
-      if (!replies.length) return;
+      if (replies === null) {
+        stopped.abort();
+        return;
+      }
+      if (!replies.length || signal.aborted) return;
       replySeq = replies[replies.length - 1]!.seq;
       streamed = "";
       nested.steer({
@@ -1319,6 +1334,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     });
   };
   nested.subscribe(async (event) => {
+    if (stopped.signal.aborted) return;
     if (event.type === "message_start" && event.message.role === "assistant") {
       currentMessageStreamed = "";
       truncatedToolBatch = false;
@@ -1374,6 +1390,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     }
   });
 
+  const finishStopped = () => {
+    host.queue.push({ type: "subagent", agentId, name, task, status: "stopped" });
+    return "Subagent stopped by the user. Do not restart it unless requested.";
+  };
   try {
     if (host.signal.aborted) {
       host.queue.push({
@@ -1387,8 +1407,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       return "stopped";
     }
     const onAbort = () => nested.abort();
-    host.signal.addEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort);
+    const unwatch = host.request.watchSubagentStop?.(agentId, () => stopped.abort());
     try {
+      signal.throwIfAborted();
       await nested.prompt(
         `${automated(`Task from the parent bot (not from the user):\n${task || "Complete the delegated task."}`)}\n\n${formatCurrentTimeInstruction(new Date(), host.request.userTimezone)}`,
       );
@@ -1396,12 +1418,14 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       try {
         await nested.waitForIdle();
       } finally {
-        host.signal.removeEventListener("abort", onAbort);
+        unwatch?.();
+        signal.removeEventListener("abort", onAbort);
         // nestedHost is a shallow copy; ask_user / request_takeover set pause
         // only on the child. Copy it up before the parent releases the budget.
         if (nestedHost.pausePending) host.pausePending = true;
       }
     }
+    if (stopped.signal.aborted) return finishStopped();
     // Shared-budget abort leaves errorMessage on the nested agent; surface it as a
     // completed stop rather than a failed subagent chip.
     const budgetExceeded = host.toolCallBudget.exceeded;
@@ -1448,6 +1472,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     });
     return clipped;
   } catch (error) {
+    if (stopped.signal.aborted) return finishStopped();
     const message = sanitizeError(error instanceof Error ? error.message : String(error));
     host.queue.push({
       type: "subagent",

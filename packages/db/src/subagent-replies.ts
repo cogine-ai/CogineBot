@@ -19,6 +19,86 @@ function latestCard(tx: Prisma.TransactionClient, runIds: string[], agentId: str
   });
 }
 
+async function lockOwnerChat(tx: Prisma.TransactionClient, scope: Scope) {
+  const { threadId, botId, spaceId, userId } = scope;
+  const [thread] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${spaceId}
+        AND "userId" = ${userId} AND "botId" = ${botId} AND "groupId" IS NULL
+        AND "memberGrant" IS NULL AND "memberBotId" IS NULL AND "teamBotId" IS NULL
+        AND "externalConversationId" IS NULL FOR UPDATE`;
+  if (!thread) return;
+  const owned = await tx.bot.findFirst({
+    where: {
+      id: botId,
+      spaceId,
+      userId,
+      archivedAt: null,
+      deletionPending: false,
+      OR: [{ teamAccessKey: null }, { sharedChat: false }],
+    },
+    select: { id: true },
+  });
+  return owned;
+}
+
+/** The primary key also makes the worker check independent of the number of progress events. */
+export function subagentStopId(runId: string, fence: number, agentId: string) {
+  return `subagent-stop:${runId}:${fence}:${agentId}`;
+}
+
+async function activeCard(tx: Prisma.TransactionClient, scope: Scope, agentId: string) {
+  const { threadId, botId, spaceId, userId } = scope;
+  const runs = await tx.$queryRaw<{ id: string; taskId: string; leaseFence: number }[]>`
+      SELECT id, "taskId", "leaseFence" FROM runs
+      WHERE "threadId" = ${threadId} AND "botId" = ${botId} AND "spaceId" = ${spaceId}
+        AND "userId" = ${userId} AND "memberGrant" IS NULL AND "parentRunId" IS NULL
+        AND status = 'running' AND origin = 'human' AND trigger IN ('user', 'follow_up')
+        AND "leaseOwner" IS NOT NULL AND "leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') FOR SHARE`;
+  if (!runs.length) return;
+  const card = await latestCard(
+    tx,
+    runs.map((run) => run.id),
+    agentId,
+  );
+  const run = runs.find((candidate) => candidate.id === card?.runId);
+  const payload = card?.payload as Prisma.JsonObject | undefined;
+
+  if (!run || payload?.status !== "running" || typeof payload.name !== "string") return;
+  const stopId = subagentStopId(run.id, run.leaseFence, agentId);
+  const stop = await tx.event.findUnique({ where: { id: stopId }, select: { seq: true } });
+  if (!stop && payload.replyAttempt !== run.leaseFence) return;
+  return { run, payload, name: payload.name, stopId, stop };
+}
+
+/** A stop is control data, never a user message or a cancellation of the parent run. */
+export function requestSubagentStop(
+  prisma: PrismaClient,
+  scope: Scope,
+  input: { runId: string; agentId: string },
+) {
+  return withTransactionRetry(() =>
+    prisma.$transaction(async (tx) => {
+      if (!(await lockOwnerChat(tx, scope))) return;
+      const card = await activeCard(tx, scope, input.agentId);
+      if (!card || card.run.id !== input.runId) return;
+      if (card.stop) return card.stop.seq;
+      const event = await appendEventInTransaction(
+        tx,
+        {
+          threadId: scope.threadId,
+          spaceId: scope.spaceId,
+          botId: scope.botId,
+          runId: card.run.id,
+          type: "thread.subagent",
+          payload: { ...card.payload, replyAttempt: null },
+        },
+        card.stopId,
+      );
+      return event.seq;
+    }),
+  );
+}
+
 // A running card is a projection of events. Serialize replies with the helper's final read
 // on the same thread lock used for ordinary sends, cancellation and sharing changes.
 export function sendSubagentReply(
@@ -29,24 +109,7 @@ export function sendSubagentReply(
   const { threadId, botId, spaceId, userId } = scope;
   return withTransactionRetry(() =>
     prisma.$transaction(async (tx) => {
-      const [thread] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM threads WHERE id = ${threadId} AND "spaceId" = ${spaceId}
-        AND "userId" = ${userId} AND "botId" = ${botId} AND "groupId" IS NULL
-        AND "memberGrant" IS NULL AND "memberBotId" IS NULL AND "teamBotId" IS NULL
-        AND "externalConversationId" IS NULL FOR UPDATE`;
-      if (!thread) return;
-      const owned = await tx.bot.findFirst({
-        where: {
-          id: botId,
-          spaceId,
-          userId,
-          archivedAt: null,
-          deletionPending: false,
-          OR: [{ teamAccessKey: null }, { sharedChat: false }],
-        },
-        select: { id: true },
-      });
-      if (!owned) return;
+      if (!(await lockOwnerChat(tx, scope))) return;
       if (input.clientNonce) {
         const previous = await tx.message.findUnique({
           where: { threadId_clientNonce: { threadId, clientNonce: input.clientNonce } },
@@ -72,33 +135,15 @@ export function sendSubagentReply(
         }
       }
 
-      const runs = await tx.$queryRaw<{ id: string; taskId: string; leaseFence: number }[]>`
-      SELECT id, "taskId", "leaseFence" FROM runs
-      WHERE "threadId" = ${threadId} AND "botId" = ${botId} AND "spaceId" = ${spaceId}
-        AND "userId" = ${userId} AND "memberGrant" IS NULL AND "parentRunId" IS NULL
-        AND status = 'running' AND origin = 'human' AND trigger IN ('user', 'follow_up')
-        AND "leaseOwner" IS NOT NULL AND "leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') FOR SHARE`;
-      if (!runs.length) return;
-      const card = await latestCard(
-        tx,
-        runs.map((run) => run.id),
-        input.agentId,
-      );
-      const run = runs.find((candidate) => candidate.id === card?.runId);
-      const payload = card?.payload as Prisma.JsonObject | undefined;
-      if (
-        !run ||
-        payload?.status !== "running" ||
-        payload.replyAttempt !== run.leaseFence ||
-        typeof payload.name !== "string"
-      )
-        return;
+      const card = await activeCard(tx, scope, input.agentId);
+      if (!card || card.stop) return;
+      const { run, name } = card;
 
       const blocks: MessageBlock[] = [
         {
           kind: "text",
           text: input.text,
-          subagentReply: { agentId: input.agentId, name: payload.name },
+          subagentReply: { agentId: input.agentId, name },
         },
       ];
       const message = await createThreadMessageInTransaction(tx, {
@@ -149,6 +194,12 @@ export function readSubagentReplies(
         select: { sourceMessage: { select: { seq: true } } },
       });
       if (!run) return [];
+      // The same thread lock arbitrates a last stop and a clean inbox close.
+      const stop = await tx.event.findUnique({
+        where: { id: subagentStopId(runId, lease.fence, agentId) },
+        select: { id: true },
+      });
+      if (stop) return null;
       const replies = await tx.message.findMany({
         where: {
           threadId,

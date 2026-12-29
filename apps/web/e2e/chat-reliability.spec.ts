@@ -141,6 +141,7 @@ async function mockChat(page: Page) {
       account("mail-secondary", "Mail Secondary"),
     ],
     sends: [] as Array<Record<string, unknown>>,
+    helperStops: [] as Array<Record<string, unknown>>,
     sendSpaces: [] as string[],
     uploads: [] as Array<Record<string, unknown>>,
     orders: [] as string[][],
@@ -320,6 +321,10 @@ async function mockChat(page: Page) {
     }
     if (path === "threads/subscribe")
       return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path === "threads/stopSubagent") {
+      state.helperStops.push(request.postDataJSON().json);
+      return json(route, { ok: true });
+    }
     if (path === "threads/send") {
       const payload = request.postDataJSON().json as Record<string, unknown>;
       state.sends.push(payload);
@@ -510,6 +515,53 @@ test("subtask details follow the live result and switch to inline on narrow scre
   await expect(details).toHaveAccessibleDescription(
     "Count orders in the East region 142 paid orders",
   );
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("stopping a live subtask keeps the sibling available on a narrow screen", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const start = await startComparison(stream);
+  const stop = page.getByRole("button", { name: "Stop · East", exact: true });
+  await stop.click();
+  await expect
+    .poll(() => state.helperStops)
+    .toEqual([{ botId: "chief", threadId: "thread-chief", runId: "compare", agentId: "east" }]);
+  await stream.emit([
+    {
+      ...start,
+      id: "east-stopped",
+      seq: 3,
+      type: "thread.message.created",
+      payload: {
+        messageId: "east-result",
+        messageSeq: 3,
+        role: "bot",
+        blocks: [
+          {
+            kind: "subagent",
+            agentId: "east",
+            name: "East",
+            task: "Count orders in the East region",
+            status: "stopped",
+          },
+        ],
+      },
+    },
+  ]);
+  await expect(stop).toHaveCount(0);
+  await expect(page.getByTestId("subagent-card").filter({ hasText: "East" })).toContainText(
+    "Stopped",
+  );
+  await expect(page.getByRole("button", { name: "Stop · West" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reply · West" })).toBeEnabled();
+  await captureScreenshot(page, testInfo, "subagent-stop");
   expect(state.sends).toEqual([]);
   expect(errors).toEqual([]);
 });
