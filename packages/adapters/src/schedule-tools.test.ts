@@ -1,13 +1,16 @@
 import { ONCE_ROUTINE_CRON } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
+import { compileRunContext } from "./executor/context-compiler.js";
 import {
   cancelScheduleFromTool,
   compactScheduleInput,
   createScheduleFromTool,
   filterBuiltinToolsForRun,
   filterBuiltinToolsForThread,
+  formatActiveSchedulesContext,
   isOneShotRoutineCron,
   listSchedulesFromTool,
+  loadActiveSchedulesContext,
   resolveScheduleTiming,
   SCHEDULE_TOOL_NAMES,
 } from "./schedule-tools.js";
@@ -388,4 +391,102 @@ it("lists many AI schedules with one Native batch read", async () => {
   expect(query).toHaveBeenCalledOnce();
   expect(result.routines).toHaveLength(20);
   expect(result.routines.every((routine) => routine.nativeTriggers.length === 0)).toBe(true);
+});
+
+describe("active schedules volatile context", () => {
+  it("formats active schedules compactly, sanitizes names, and caps output at 8 entries", () => {
+    expect(formatActiveSchedulesContext([])).toBeUndefined();
+    const rows = Array.from({ length: 9 }, (_, index) => ({
+      id: `r-${index + 1}`,
+      name: index === 0 ? "15m <crypto>\ncheck" : `Schedule ${index + 1}`,
+      crons: index === 0 ? ["5,20,35,50 * * * *"] : ["0 * * * *"],
+      timezone: "Asia/Shanghai",
+      nextRunAt: new Date("2026-12-29T09:35:00.000Z"),
+      webhookEnabled: index === 1,
+      watchUrl: index === 2 ? "https://example.test/status" : null,
+    }));
+    const rendered = formatActiveSchedulesContext(rows)!;
+    expect(rendered).toContain("Active schedules for this bot");
+    expect(rendered).toContain('"15m &lt;crypto&gt; check"');
+    expect(rendered).toContain("cron: 5,20,35,50 * * * *");
+    expect(rendered).toContain("webhook");
+    expect(rendered).toContain("webpage watch");
+    expect(rendered).not.toContain("r-9");
+    expect(rendered).toContain("...more active schedules exist");
+
+    // Secrets containing angle brackets must be redacted before XML escaping.
+    const secret = "tok<secret>123";
+    const redacted = formatActiveSchedulesContext(
+      [
+        {
+          id: "r-sec",
+          name: `Check ${secret}`,
+          crons: ["0 * * * *"],
+          timezone: "UTC",
+          nextRunAt: null,
+        },
+      ],
+      { redact: (v) => v.replaceAll(secret, "[REDACTED]") },
+    )!;
+    expect(redacted).not.toContain("secret");
+    expect(redacted).toContain("[REDACTED]");
+  });
+
+  it("scopes loadActiveSchedulesContext to active routines in the current space/bot/user/group and keeps instructions cache-stable", async () => {
+    const findMany = vi.fn(async () => [
+      {
+        id: "r-live",
+        name: "15分钟高频加密模拟盘策略执行与看板刷新",
+        crons: ["5,20,35,50 * * * *"],
+        timezone: "Asia/Shanghai",
+        nextRunAt: new Date("2026-12-29T09:35:00.000Z"),
+        webhookEnabled: false,
+        watchUrl: null,
+      },
+    ]);
+    const loaded = await loadActiveSchedulesContext(
+      { prisma: { routine: { findMany } } } as unknown as Parameters<
+        typeof loadActiveSchedulesContext
+      >[0],
+      { spaceId: "space-1", botId: "bot-1", userId: "user-1", threadId: "group-thread-1" },
+    );
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          spaceId: "space-1",
+          botId: "bot-1",
+          userId: "user-1",
+          active: true,
+          threadId: "group-thread-1",
+        },
+        take: 9,
+      }),
+    );
+    expect(loaded).toContain("15分钟高频加密模拟盘策略执行与看板刷新");
+
+    // Verify compileRunContext keeps active schedules strictly inside volatileContext.
+    const stable = {
+      role: "general" as const,
+      botInstructions: "Run the strategy.",
+      groupContext: undefined,
+      messagingContext: undefined,
+      redactedMemoryContext: undefined,
+      hasHistoricalContext: false,
+      historyRetrievalEnabled: false,
+      crossChatHistory: false,
+      computerInstruction: "",
+      workspaceInstruction: "",
+      agentEnvironmentInstruction: undefined,
+      pluginLine: undefined,
+      agentSkillsLine: undefined,
+      taughtSkillsLine: undefined,
+    };
+    const withoutSchedules = compileRunContext({ stable, volatile: {} });
+    const withSchedules = compileRunContext({
+      stable,
+      volatile: { redactedActiveSchedulesContext: loaded },
+    });
+    expect(withSchedules.instructions).toBe(withoutSchedules.instructions);
+    expect(withSchedules.volatileContext).toContain("15分钟高频加密模拟盘策略执行与看板刷新");
+  });
 });

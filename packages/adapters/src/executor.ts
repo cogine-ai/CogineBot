@@ -753,6 +753,7 @@ import {
   isRoutinePromptTool,
   isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
+  loadActiveSchedulesContext,
   ownsRecurringScheduleUpdateTarget,
   routinePromptSites,
   routineSiteApprovalDetails,
@@ -12706,6 +12707,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
             bot.instructions,
           );
           const hasWebFetch = tools.some(({ name }) => name === "web_fetch");
+          const activeSchedulesContext =
+            !messagingChannelRun &&
+            !scopedTask &&
+            tools.some(({ name }) => name === "schedule_list")
+              ? await loadActiveSchedulesContext(deps, {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  userId: run.userId,
+                  ...(thread.groupId ? { threadId: thread.id } : {}),
+                  redact: (value) => redactSecrets(value, runSecrets),
+                }).catch(() => undefined)
+              : undefined;
           const compiledContext = compileRunContext({
             stable: {
               role: botRoleOf(bot.role),
@@ -12767,6 +12780,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 [botDirectory, botGroupDirectory].filter(Boolean).join("\n\n") || undefined,
               redactedScratchpadContext: scratchpadContext
                 ? redactSecrets(scratchpadContext, runSecrets)
+                : undefined,
+              redactedActiveSchedulesContext: activeSchedulesContext
+                ? redactSecrets(activeSchedulesContext, runSecrets)
                 : undefined,
               redactedTicketContext: ticketContext
                 ? redactSecrets(ticketContext, runSecrets)
