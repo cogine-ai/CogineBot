@@ -4050,10 +4050,11 @@ for (const width of [1280, 390]) {
       const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
       await composer.fill("Keep this next step");
       const failure = page.getByTestId("composer-error");
-      await expect(failure).toContainText(message);
+      const guidance = failure.getByTestId("run-error-details");
+      await expect(guidance).toBeVisible();
+      await expect(guidance).toHaveText(message);
       await expect(failure).not.toContainText("The model provider returned an error.");
-      await failure.getByText("Details", { exact: true }).click();
-      await expect(failure.locator("pre")).toContainText(message);
+      await expect(guidance.locator("details")).toHaveCount(0);
       await expect(composer).toHaveValue("Keep this next step");
       await captureScreenshot(page, testInfo, `context-capacity-${kind}-${width}`);
       await page.getByTestId("composer-error-dismiss").click();
