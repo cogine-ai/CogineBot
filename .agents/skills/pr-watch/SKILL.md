@@ -52,7 +52,7 @@ PRD="$(git rev-parse --show-toplevel)/.agents/skills/pr-watch/pr-digest"
 ## Required CI
 
 Require the latest matching pull_request workflow and GitHub Actions jobs in
-its check suite on the PR head. Repository CI always requires Repository
+its check suite on the PR head. Require explicit association with this PR. Repository CI always requires Repository
 documentation and workflow checks and **CI result**. Also require every shard
 selected by `scripts/ci-router.mjs` and Verify UI acceptance screenshots when
 web is selected. The path-filtered image workflow requires the installer smoke
@@ -78,7 +78,8 @@ risk. Path detection sets a floor. Raise risk manually for semantic changes.
 
 Wait for CodeRabbit success on the same SHA. The sole exception is a provider
 limit or outage evidenced by its own exact-head check title, or its generated
-quota notice naming this head. The helper prints `SUBSTITUTE` with the SHA,
+quota notice naming this head. For a pending check, the notice must be
+at least as recent as the current attempt. The helper prints `SUBSTITUTE` with the SHA,
 reason and URL. Verify the original source. Require two independent agents,
 one explicitly covering the missing provider review. Record their actual
 findings and disposition. Never infer an exception from silence, elapsed time,

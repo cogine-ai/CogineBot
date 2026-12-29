@@ -66,6 +66,10 @@ reply() {
   api "repos/$repo/pulls/$pr/comments/$id/replies" -f body="$body" --jq '"replied \(.id)"'
 }
 
+feedback() {
+  api --paginate "repos/$1/$2/$3/$4?per_page=100" | jq -cs 'add // []'
+}
+
 digest() {
   local pr=$1 repo=$2 viewer=$3
 
@@ -152,7 +156,7 @@ digest() {
   # Inline review threads. One stays open until *you* have replied to it; a bot
   # follow-up confirming your fix must not mark it handled.
   local inline open
-  inline=$(api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" | jq -s 'add // []') \
+  inline=$(feedback "$repo" pulls "$pr" comments) \
     || die "could not read review comments"
   open=$(jq --arg me "$viewer" --argjson n "$BODY_CHARS" "
     $clean_def
@@ -169,7 +173,7 @@ digest() {
   # yours is not enough, and a bot confirming a fix must not close it. Compare
   # against updated_at so an edit after your reply reopens the finding.
   local convo noise_n convo_open
-  convo=$(api --paginate "repos/$repo/issues/$pr/comments?per_page=100" | jq -s 'add // []') \
+  convo=$(feedback "$repo" issues "$pr" comments) \
     || die "could not read conversation comments"
   noise_n=$(jq --arg head "$head" --argjson n "$BODY_CHARS" "
     $clean_def
@@ -196,7 +200,7 @@ digest() {
   # A human can request changes in a review summary with no line comment and no
   # conversation comment attached, so that surface has to be read too.
   local reviews review_open
-  reviews=$(api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" | jq -s 'add // []') \
+  reviews=$(feedback "$repo" pulls "$pr" reviews) \
     || die "could not read reviews"
   review_open=$(jq --argjson n "$BODY_CHARS" "
     $clean_def
@@ -259,6 +263,19 @@ digest() {
       echo "FAIL $name [$conclusion]$step_info"
       echo "     job=$job $url"
     done < <(jq -r '.[] | [.name,.conclusion,.html_url] | @tsv' <<<"$runs")
+  fi
+
+  # A provider can finish after the first feedback read without changing
+  # reviewDecision. Never reuse the old receipt across that transition.
+  if [ "$open_n" -eq 0 ] && jq -e '.valid and ([.pending[], .failed[], .blocked[]] | length == 0)' <<<"$gate" >/dev/null; then
+    local latest_inline latest_convo latest_reviews
+    latest_inline=$(feedback "$repo" pulls "$pr" comments) || die "could not re-read inline comments"
+    latest_convo=$(feedback "$repo" issues "$pr" comments) || die "could not re-read conversation"
+    latest_reviews=$(feedback "$repo" pulls "$pr" reviews) || die "could not re-read reviews"
+    if [ "$inline" != "$latest_inline" ] || [ "$convo" != "$latest_convo" ] || [ "$reviews" != "$latest_reviews" ]; then
+      echo "VERDICT open-comments (feedback changed during this observation)"
+      return 11
+    fi
   fi
 
   # A verdict describes one commit. If the head moved while we were reading,

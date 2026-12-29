@@ -30,10 +30,10 @@ else if (args[0] === "pr" && args[1] === "view") {
   else if (endpoint.includes("/check-runs?")) {
     const jobs = (fixture.jobs ?? ["Repository documentation and workflow checks","CI result"]).map(name=>({name, ...fixture.job?.[name]}));
     if(fixture.check) jobs.push(fixture.check);
-    if(fixture.rabbit !== null) jobs.push({name:"CodeRabbit",app:{slug:"coderabbitai"},...fixture.rabbit});
+    if(fixture.rabbit !== null) jobs.push({name:"CodeRabbit",app:{slug:"coderabbitai"},started_at:"2025-12-31T23:59:00Z",...fixture.rabbit});
     print([{check_runs:jobs.map(j=>({status:"completed",conclusion:"success",head_sha:"abc",html_url:"https://example.org/run/1",app:{slug:"github-actions"}, check_suite:{id:1},...j}))}]);
   }
-  else if(endpoint.includes("/actions/runs?")) print([{workflow_runs:[{id:1, event:"pull_request",path:".github/workflows/repository-ci.yml",head_sha:"abc",check_suite_id:1,status:"completed",conclusion:"success",...fixture.workflow}]}]);
+  else if(endpoint.includes("/actions/runs?")) print([{workflow_runs:[{id:1, event:"pull_request",path:".github/workflows/repository-ci.yml",head_sha:"abc",check_suite_id:1,pull_requests:[{number:1}],status:"completed",conclusion:"success",...fixture.workflow}]}]);
   else if(endpoint.includes("/files?")) print([[{filename:fixture.file ?? "README.md"}]]);
   else if (endpoint.includes("/actions/jobs/")) {
     const result = require("node:child_process").spawnSync("jq", ["-r", args[args.indexOf("--jq") + 1]], {
@@ -45,7 +45,12 @@ else if (args[0] === "pr" && args[1] === "view") {
   }
   else if (endpoint.includes("/status?")) print([{statuses:fixture.statuses ?? []}]);
   else if (endpoint.includes("/issues/")) print(fixture.conversation ?? []);
-  else if (endpoint.includes("/reviews?")) print(fixture.reviews ?? []);
+  else if (endpoint.includes("/reviews?")) {
+    const seen = process.env.FIXTURE + ".reviews";
+    const later = require("node:fs").existsSync(seen);
+    appendFileSync(seen,"1");
+    print((later && fixture.lateReviews) || fixture.reviews || []);
+  }
   else if (endpoint.includes("/comments?")) print(fixture.inline ?? []);
   else process.exit(2);
 } else process.exit(2);
@@ -73,6 +78,7 @@ function runDigest(
     conversation?: object[];
     inline?: object[];
     reviews?: object[];
+    lateReviews?: object[];
     check?: object;
     steps?: object[];
     meta?: object;
@@ -258,6 +264,12 @@ describe("pr-digest", () => {
       body: `${limit}\n<!-- {"headCommitId":"abc"} -->`,
     });
     const receipt = { ...evidence, substitute: { ...substitute, url: notice.html_url } };
+    for (const started_at of ["2026-01-02T00:00:00Z", null]) {
+      expect(
+        runDigest({ rabbit: { ...pending, started_at }, conversation: [notice], evidence: receipt })
+          .status,
+      ).toBe(12);
+    }
     expect(runDigest({ rabbit: pending, conversation: [notice], evidence: receipt }).status).toBe(
       0,
     );
@@ -315,6 +327,12 @@ describe("pr-digest", () => {
         reviews: [{ ...original, state: "COMMENTED" }],
       }).status,
     ).toBe(13);
+  });
+  it("rechecks feedback after provider completion before green", () => {
+    expect(runDigest({ lateReviews: [{ ...original, state: "COMMENTED" }] }).status).toBe(11);
+  });
+  it("rejects an unassociated run even with a matching head", () => {
+    expect(runDigest({ workflow: { pull_requests: [] } }).status).toBe(12);
   });
   it("requires distinct clear reviewers on high risk changes", () => {
     expect(runDigest({ evidence: { risk: "high" } }).status).toBe(13);

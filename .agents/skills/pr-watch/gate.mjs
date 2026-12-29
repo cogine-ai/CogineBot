@@ -35,7 +35,7 @@ const workflows = pages(`${root}/actions/runs?event=pull_request&head_sha=${head
     (run) =>
       run.head_sha === head &&
       run.event === "pull_request" &&
-      (!run.pull_requests?.length || run.pull_requests.some((pr) => pr.number === Number(number))),
+      run.pull_requests?.some((pr) => pr.number === Number(number)),
   );
 const checks = pages(`${root}/commits/${head}/check-runs?per_page=100`).flatMap(
   (page) => page.check_runs,
@@ -140,16 +140,22 @@ const reasons = new Map([
 ]);
 let fallback;
 let reviewed = false;
+let hasRabbitCheck = false;
 for (const check of checks) {
   if (check.head_sha !== head) throw new Error("Mismatched check head");
   if (check.app.slug === "coderabbitai" && check.name === "CodeRabbit") {
+    hasRabbitCheck = true;
     const reason = reasons.get(check.output?.title);
     if (check.status === "completed" && check.conclusion === "success" && !reason) reviewed = true;
     else if (check.status === "completed" && check.conclusion === "success" && reason)
       blocked.push("contradictory CodeRabbit result");
     else if ((check.status !== "completed" || check.conclusion === "neutral") && reason) {
       fallback = { reason, url: check.html_url };
-    } else if (check.status !== "completed" && notice) {
+    } else if (
+      check.status !== "completed" &&
+      notice &&
+      Date.parse(notice.updated_at) >= Date.parse(check.started_at)
+    ) {
       fallback = { reason: "rate-limited", url: notice.html_url };
     } else classify(check, check.name);
   } else if (
@@ -166,11 +172,10 @@ for (const status of statuses) {
   else if (status.state !== "success")
     failed.push({ name: status.context, conclusion: status.state, html_url: status.target_url });
 }
-if (!reviewed && !fallback && notice) fallback = { reason: "rate-limited", url: notice.html_url };
+if (!hasRabbitCheck && notice) fallback = { reason: "rate-limited", url: notice.html_url };
 if (fallback) lines.push(`SUBSTITUTE CodeRabbit ${head} ${fallback.reason} ${fallback.url}`);
 else if (reviewed) lines.push(`REVIEW CodeRabbit success ${head}`);
-else if (!checks.some((c) => c.app.slug === "coderabbitai" && c.name === "CodeRabbit"))
-  pending.push("missing CodeRabbit signal");
+else if (!hasRabbitCheck) pending.push("missing CodeRabbit signal");
 
 const [owner, name] = repo.split("/");
 const threads = pages(
