@@ -334,17 +334,20 @@ def resolve_rel_dir(base_fd, rel_path):
     parts = [p for p in rel_path.split("/") if p]
     cur = base_fd
     owned = False
-    for part in parts:
-        if is_forbidden_segment(part):
+    try:
+        for part in parts:
+            if is_forbidden_segment(part):
+                raise ValueError("Path cannot be inspected")
+            nxt = os.open(part, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=cur)
             if owned:
                 os.close(cur)
-            raise ValueError("Path cannot be inspected")
-        nxt = os.open(part, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=cur)
+            cur = nxt
+            owned = True
+        return cur, owned
+    except BaseException:
         if owned:
             os.close(cur)
-        cur = nxt
-        owned = True
-    return cur, owned
+        raise
 
 def open_rel_file(base_fd, rel_path):
     parts = [p for p in rel_path.split("/") if p]
@@ -400,96 +403,125 @@ def walk_files(dir_fd, prefix, out, limit):
         elif stat.S_ISREG(st.st_mode):
             out.append(full)
 
-root_fd = open_project_root(root)
+def append_grep_matches(fpath, raw, pattern, matches, used):
+    truncated = False
+    for idx, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+        if pattern.search(line):
+            entry = f"{fpath}:{idx}: {line[:240]}"
+            if used + len(entry) + 1 > MAX_BYTES or len(matches) >= 80:
+                truncated = True
+                break
+            matches.append(entry)
+            used += len(entry) + 1
+    return used, truncated
+
 try:
-    if action == "list":
-        target_fd, owned = resolve_rel_dir(root_fd, rel)
-        try:
-            files = []
-            walk_files(target_fd, rel, files, 201)
-            truncated = len(files) > 200
-            print(json.dumps({"ok": True, "files": files[:200], "truncated": truncated}, ensure_ascii=False))
-        finally:
-            if owned:
-                os.close(target_fd)
-    elif action == "read":
-        fd, size = open_rel_file(root_fd, rel)
-        try:
-            raw = os.read(fd, 512 * 1024)
-        finally:
-            os.close(fd)
-        if b"\0" in raw:
-            raise ValueError("Binary file cannot be read as text")
-        lines = raw.decode("utf-8", errors="replace").splitlines()
-        total = len(lines)
-        s = max(1, int(start_line))
-        e = total if not end_line else min(total, int(end_line))
-        out_lines = []
-        used = 0
-        truncated = size > 512 * 1024
-        for idx in range(s - 1, e):
-            line = f"{idx + 1}: {lines[idx]}"
-            if used + len(line) + 1 > MAX_BYTES:
-                truncated = True
-                break
-            out_lines.append(line)
-            used += len(line) + 1
-        print(json.dumps({
-            "ok": True,
-            "path": rel,
-            "totalLines": total,
-            "startLine": s,
-            "endLine": s + len(out_lines) - 1 if out_lines else s,
-            "truncated": truncated,
-            "content": "\n".join(out_lines),
-        }, ensure_ascii=False))
-    elif action == "grep":
-        if not query:
-            raise ValueError("query is required for grep")
-        target_fd, owned = resolve_rel_dir(root_fd, rel)
-        try:
-            files = []
-            walk_files(target_fd, rel, files, 301)
-        finally:
-            if owned:
-                os.close(target_fd)
-        walk_truncated = len(files) > 300
-        files = files[:300]
-        try:
-            pattern = re.compile(query, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
-        matches = []
-        used = 0
-        truncated = walk_truncated
-        for fpath in files:
-            if len(matches) >= 80 or used >= MAX_BYTES:
-                truncated = True
-                break
+    root_fd = open_project_root(root)
+    try:
+        if action == "list":
+            target_fd, owned = resolve_rel_dir(root_fd, rel)
             try:
-                fd, size = open_rel_file(root_fd, fpath)
-                if size > 256 * 1024:
-                    os.close(fd)
-                    continue
+                files = []
+                walk_files(target_fd, rel, files, 201)
+                truncated = len(files) > 200
+                print(json.dumps({"ok": True, "files": files[:200], "truncated": truncated}, ensure_ascii=False))
+            finally:
+                if owned:
+                    os.close(target_fd)
+        elif action == "read":
+            fd, size = open_rel_file(root_fd, rel)
+            try:
+                raw = os.read(fd, 512 * 1024)
+            finally:
+                os.close(fd)
+            if b"\0" in raw:
+                raise ValueError("Binary file cannot be read as text")
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+            total = len(lines)
+            s = max(1, int(start_line))
+            e = total if not end_line else min(total, int(end_line))
+            out_lines = []
+            used = 0
+            truncated = size > 512 * 1024
+            for idx in range(s - 1, e):
+                line = f"{idx + 1}: {lines[idx]}"
+                if used + len(line) + 1 > MAX_BYTES:
+                    truncated = True
+                    break
+                out_lines.append(line)
+                used += len(line) + 1
+            print(json.dumps({
+                "ok": True,
+                "path": rel,
+                "totalLines": total,
+                "startLine": s,
+                "endLine": s + len(out_lines) - 1 if out_lines else s,
+                "truncated": truncated,
+                "content": "\n".join(out_lines),
+            }, ensure_ascii=False))
+        elif action == "grep":
+            if not query:
+                raise ValueError("query is required for grep")
+            try:
+                pattern = re.compile(query, re.IGNORECASE)
+            except re.error:
+                pattern = re.compile(re.escape(query), re.IGNORECASE)
+            matches = []
+            used = 0
+            truncated = False
+            try:
+                target_fd, owned = resolve_rel_dir(root_fd, rel)
+            except NotADirectoryError:
+                if not rel:
+                    raise
+                single_path = "/".join(p for p in rel.split("/") if p)
+                fd, size = open_rel_file(root_fd, single_path)
                 try:
                     raw = os.read(fd, 256 * 1024)
                 finally:
                     os.close(fd)
-            except (OSError, ValueError):
-                continue
-            if b"\0" in raw:
-                continue
-            for idx, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-                if pattern.search(line):
-                    entry = f"{fpath}:{idx}: {line[:240]}"
-                    if used + len(entry) + 1 > MAX_BYTES or len(matches) >= 80:
+                if b"\0" in raw:
+                    raise ValueError("Binary file cannot be searched as text")
+                used, hit_limit = append_grep_matches(single_path, raw, pattern, matches, used)
+                truncated = hit_limit or size > 256 * 1024
+            else:
+                try:
+                    files = []
+                    walk_files(target_fd, rel, files, 301)
+                finally:
+                    if owned:
+                        os.close(target_fd)
+                truncated = len(files) > 300
+                for fpath in files[:300]:
+                    if len(matches) >= 80 or used >= MAX_BYTES:
                         truncated = True
                         break
-                    matches.append(entry)
-                    used += len(entry) + 1
-        print(json.dumps({"ok": True, "matches": matches, "truncated": truncated}, ensure_ascii=False))
-finally:
-    os.close(root_fd)
+                    try:
+                        fd, size = open_rel_file(root_fd, fpath)
+                        if size > 256 * 1024:
+                            os.close(fd)
+                            continue
+                        try:
+                            raw = os.read(fd, 256 * 1024)
+                        finally:
+                            os.close(fd)
+                    except (OSError, ValueError):
+                        continue
+                    if b"\0" in raw:
+                        continue
+                    used, hit_limit = append_grep_matches(fpath, raw, pattern, matches, used)
+                    if hit_limit:
+                        truncated = True
+            print(json.dumps({"ok": True, "matches": matches, "truncated": truncated}, ensure_ascii=False))
+    finally:
+        os.close(root_fd)
+except ValueError as exc:
+    sys.stderr.write(f"{exc}\n")
+    sys.exit(1)
+except OSError as exc:
+    detail = exc.strerror or str(exc)
+    sys.stderr.write(f"{detail}: {rel}\n" if rel else f"{detail}\n")
+    sys.exit(1)
 `;
 
 function stripMcpProjectIdPrefix(value: string): string {
