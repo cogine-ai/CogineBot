@@ -98,6 +98,8 @@ export interface ToolCallBudget {
   exceeded: boolean;
   limit: number;
   inFlight: number;
+  warnAt?: number;
+  warnedThreshold?: number;
 }
 
 // Pi forwards these names to OpenAI Responses, whose function-name contract is
@@ -108,6 +110,8 @@ const MAX_AGENT_TOOL_NAME_LENGTH = 64;
 
 const FALLBACK_AGENT_TOOL_NAME = "connector_tool";
 
+export const DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN = 160;
+
 /** Optional self-host fuse. Unset, empty, or 0 means unlimited (default). */
 export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.MAX_TOOL_CALLS_PER_TURN?.trim();
@@ -115,6 +119,54 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
   return Math.floor(parsed);
+}
+
+/**
+ * Default safety ceiling for autonomous background runs (routines, holdings, bot messages).
+ * Unset/empty uses DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN (160); "0" or "off" disables it.
+ */
+export function backgroundMaxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BACKGROUND_MAX_TOOL_CALLS_PER_TURN?.trim();
+  if (!raw) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
+  if (raw === "0" || raw.toLowerCase() === "off") return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
+  return Math.floor(parsed);
+}
+
+/**
+ * Emits a visible remaining-budget signal at ~70% (`warnAt`) and ~90% of a turn's tool-call
+ * ceiling so the model can pace and wrap up cleanly instead of hitting an invisible hard abort.
+ */
+export function consumeToolCallBudgetNotice(
+  budget: ToolCallBudget,
+  locale: "zh" | "en" = "en",
+): string | undefined {
+  if (budget.limit <= 0 || budget.exceeded) return undefined;
+  const warnAt = budget.warnAt ?? 0;
+  if (warnAt <= 0 || warnAt >= budget.limit || budget.count < warnAt) return undefined;
+  const finalWarnAt = Math.min(
+    budget.limit - 1,
+    Math.max(warnAt + 1, Math.floor(budget.limit * 0.9)),
+  );
+  let triggerThreshold = 0;
+  if (budget.count >= finalWarnAt && finalWarnAt > warnAt) {
+    triggerThreshold = finalWarnAt;
+  } else {
+    triggerThreshold = warnAt;
+  }
+  if ((budget.warnedThreshold ?? 0) >= triggerThreshold) return undefined;
+  budget.warnedThreshold = triggerThreshold;
+  const remaining = Math.max(0, budget.limit - budget.count);
+  const urgent = triggerThreshold === finalWarnAt && finalWarnAt > warnAt;
+  if (locale === "zh") {
+    return urgent
+      ? `[预算提醒：本轮已使用 ${budget.count}/${budget.limit} 次工具调用（仅剩 ${remaining} 次）。请立即收尾并给出最终结论或 NO_RESPONSE，避免触及上限被强制中止。]`
+      : `[预算提示：本轮已使用 ${budget.count}/${budget.limit} 次工具调用（剩余 ${remaining} 次）。请开始收敛验证，准备交付最终结果或 NO_RESPONSE。]`;
+  }
+  return urgent
+    ? `[Budget warning: ${budget.count}/${budget.limit} tool calls used (${remaining} remaining). Wrap up immediately and deliver your final response or NO_RESPONSE before hitting the hard limit.]`
+    : `[Budget notice: ${budget.count}/${budget.limit} tool calls used (${remaining} remaining). Start converging and prepare to deliver your final response or NO_RESPONSE.]`;
 }
 
 /**
@@ -947,13 +999,29 @@ function toAgentTool(
           isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
             ? (result as AgentToolResult<unknown>)
             : boundAgentToolResult(result as AgentToolResult<unknown>);
-        if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(prepared.content))
-          return prepared;
+        const budgetNotice =
+          !host.pausePending &&
+          !VERBATIM_TOOL_RESULTS.has(tool.name) &&
+          !isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
+            ? consumeToolCallBudgetNotice(host.toolCallBudget, host.request.stopLocale)
+            : undefined;
+        const withNotice =
+          budgetNotice && Array.isArray(prepared.content)
+            ? {
+                ...prepared,
+                content: copyToolResultProvenance(prepared.content, [
+                  ...prepared.content,
+                  { type: "text" as const, text: budgetNotice },
+                ]),
+              }
+            : prepared;
+        if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(withNotice.content))
+          return withNotice;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.
         return {
-          ...prepared,
+          ...withNotice,
           content: markMcpToolResultRoute(
-            copyToolResultProvenance(prepared.content, [...prepared.content]),
+            copyToolResultProvenance(withNotice.content, [...withNotice.content]),
             resolvedRoute,
           ),
         };

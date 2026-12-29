@@ -90,6 +90,8 @@ import { midTaskMessagePrompt } from "./user-progress.js";
 import { isVerbatimMcpResult, markMcpToolResultRoute } from "./verbatim-mcp-result.js";
 
 export {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   describeToolActivity,
   jsonField,
   jsonSchemaParameters,
@@ -267,7 +269,7 @@ export class PiAgentRuntime implements AgentRuntime {
           });
         const nestedAgents = new Set<Agent>();
         const completionModel = modelForCompletion(model, request.model.maxTokens);
-        trackedBudget = toolCallBudgetFor(request.runId);
+        trackedBudget = toolCallBudgetFor(request.runId, request.toolCallBudget);
         const initialModelTarget: RuntimeModelTarget = {
           config: request.model,
           models,
@@ -1373,18 +1375,50 @@ function withoutSteeringMessages(
   return result;
 }
 
-function toolCallBudgetFor(runId: string): ToolCallBudget {
+function resolveEffectiveToolCallBudget(requestBudget?: { limit: number; warnAt?: number }): {
+  limit: number;
+  warnAt: number;
+} {
+  const envLimit = maxToolCallsPerTurn();
+  const reqLimit =
+    requestBudget && Number.isFinite(requestBudget.limit) && requestBudget.limit > 0
+      ? Math.floor(requestBudget.limit)
+      : 0;
+  const limit =
+    envLimit > 0 && reqLimit > 0
+      ? Math.min(envLimit, reqLimit)
+      : envLimit > 0
+        ? envLimit
+        : reqLimit;
+  if (limit <= 0) return { limit: 0, warnAt: 0 };
+  const requestedWarn =
+    requestBudget?.warnAt && Number.isFinite(requestBudget.warnAt) && requestBudget.warnAt > 0
+      ? Math.floor(requestBudget.warnAt)
+      : limit >= 10
+        ? Math.floor(limit * 0.7)
+        : 0;
+  const warnAt = requestedWarn > 0 && requestedWarn < limit ? requestedWarn : 0;
+  return { limit, warnAt };
+}
+
+function toolCallBudgetFor(
+  runId: string,
+  requestBudget?: { limit: number; warnAt?: number },
+): ToolCallBudget {
+  const resolved = resolveEffectiveToolCallBudget(requestBudget);
   const existing = toolCallBudgetsByRun.get(runId);
   if (existing) {
     existing.inFlight = 0;
-    existing.limit = maxToolCallsPerTurn();
+    existing.limit = resolved.limit;
+    existing.warnAt = resolved.warnAt;
     return existing;
   }
   const budget: ToolCallBudget = {
     count: 0,
     exceeded: false,
-    limit: maxToolCallsPerTurn(),
+    limit: resolved.limit,
     inFlight: 0,
+    warnAt: resolved.warnAt,
   };
   if (budget.limit > 0) toolCallBudgetsByRun.set(runId, budget);
   return budget;

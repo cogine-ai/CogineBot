@@ -385,6 +385,8 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
 
 import { toolCompletionAuditPayload } from "./executor.js";
 import {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   maxToolCallsPerTurn,
   PiAgentRuntime,
@@ -1893,6 +1895,33 @@ describe("Pi connector tool dispatch", () => {
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: "abc" })).toBe(0);
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: "80" })).toBe(80);
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: " 12.9 " })).toBe(12);
+  });
+
+  it("defaults BACKGROUND_MAX_TOOL_CALLS_PER_TURN to 160 and allows explicit disable", () => {
+    expect(backgroundMaxToolCallsPerTurn({})).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "OFF" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "120" })).toBe(120);
+  });
+
+  it("emits visible soft-convergence notices at warnAt (70%) and final tier (90%) once each", () => {
+    const budget = { count: 111, exceeded: false, limit: 160, inFlight: 1, warnAt: 112 };
+    expect(consumeToolCallBudgetNotice(budget, "en")).toBeUndefined();
+
+    budget.count = 112;
+    const first = consumeToolCallBudgetNotice(budget, "en");
+    expect(first).toContain("112/160 tool calls used (48 remaining)");
+    // Repeated calls before 90% do not spam the same notice.
+    budget.count = 120;
+    expect(consumeToolCallBudgetNotice(budget, "en")).toBeUndefined();
+
+    budget.count = 144;
+    const urgent = consumeToolCallBudgetNotice(budget, "zh");
+    expect(urgent).toContain("144/160");
+    expect(urgent).toContain("仅剩 16 次");
+    budget.count = 150;
+    expect(consumeToolCallBudgetNotice(budget, "zh")).toBeUndefined();
   });
 
   it("lets a parallel tool batch finish before the optional fuse aborts", async () => {

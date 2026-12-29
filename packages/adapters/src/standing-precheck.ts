@@ -12,11 +12,17 @@ import type { HoldingReconcilerDeps } from "./holding-reconciler.js";
 import { DEFAULT_STANDING_CADENCE_MINUTES } from "./holding-tools.js";
 
 export const DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR = 6;
+export const DEFAULT_HOLDING_BURST_THRESHOLD = 3;
+export const DEFAULT_HOLDING_BURST_WINDOW_MINUTES = 15;
+export const DEFAULT_HOLDING_BURST_MIN_SPACING_MINUTES = 10;
 export const SAME_BOT_COMPUTER_LEASE_DEFER_MS = 60_000;
 const MIN_COMPUTER_LEASE_DEFER_MS = 5_000;
 
 export type HoldingBudgetConfig = {
   maxWakesPerBotHour: number;
+  burstThreshold: number;
+  burstWindowMinutes: number;
+  burstMinSpacingMinutes: number;
 };
 
 export function readHoldingBudgetConfig(
@@ -31,6 +37,15 @@ export function readHoldingBudgetConfig(
     maxWakesPerBotHour: parsePositiveInt(
       env.HOLDING_MAX_WAKES_PER_BOT_HOUR,
       DEFAULT_MAX_HOLDING_WAKES_PER_BOT_HOUR,
+    ),
+    burstThreshold: parsePositiveInt(env.HOLDING_BURST_THRESHOLD, DEFAULT_HOLDING_BURST_THRESHOLD),
+    burstWindowMinutes: parsePositiveInt(
+      env.HOLDING_BURST_WINDOW_MINUTES,
+      DEFAULT_HOLDING_BURST_WINDOW_MINUTES,
+    ),
+    burstMinSpacingMinutes: parsePositiveInt(
+      env.HOLDING_BURST_MIN_SPACING_MINUTES,
+      DEFAULT_HOLDING_BURST_MIN_SPACING_MINUTES,
     ),
   };
 }
@@ -113,6 +128,11 @@ export function createHoldingTimerPrecheck(
     1,
     deps.config?.maxWakesPerBotHour ?? defaults.maxWakesPerBotHour,
   );
+  const burstThreshold = Math.max(1, deps.config?.burstThreshold ?? defaults.burstThreshold);
+  const burstWindowMs =
+    Math.max(1, deps.config?.burstWindowMinutes ?? defaults.burstWindowMinutes) * 60_000;
+  const burstMinSpacingMs =
+    Math.max(1, deps.config?.burstMinSpacingMinutes ?? defaults.burstMinSpacingMinutes) * 60_000;
   const deferredByBot = new Map<string, number>();
 
   return async ({ tx, holding, now }) => {
@@ -231,14 +251,41 @@ export function createHoldingTimerPrecheck(
       };
     }
 
+    const burstCutoff = now.getTime() - burstWindowMs;
+    const burstRuns = recentHoldingRuns.filter((run) => run.createdAt.getTime() > burstCutoff);
+    const latestBurstRun = burstRuns.at(-1);
+    if (burstRuns.length >= burstThreshold && latestBurstRun) {
+      const nextAllowedMs = latestBurstRun.createdAt.getTime() + burstMinSpacingMs;
+      if (nextAllowedMs > now.getTime()) {
+        deferredByBot.set(holding.botId, (deferredByBot.get(holding.botId) ?? 0) + 1);
+        getLogger().info("holding.deferred_burst", {
+          holdingId: holding.id,
+          botId: holding.botId,
+          spaceId: holding.spaceId,
+          burstCount: burstRuns.length,
+          retryAt: new Date(nextAllowedMs).toISOString(),
+        });
+        return {
+          decision: "defer",
+          retryAt: new Date(nextAllowedMs),
+        };
+      }
+    }
+
+    const notes: string[] = [];
     const deferred = deferredByBot.get(holding.botId) ?? 0;
     if (deferred > 0) {
       deferredByBot.delete(holding.botId);
-      return {
-        decision: "wake",
-        deferredNote: `wake budget reached; deferred ${deferred}`,
-      };
+      notes.push(`wake budget reached; deferred ${deferred}`);
     }
-    return { decision: "wake" };
+    const wakeNumber = recentHoldingRuns.length + 1;
+    if (maxWakesPerBotHour >= 4 && wakeNumber >= Math.max(3, maxWakesPerBotHour - 1)) {
+      notes.push(
+        `Holding wake ${wakeNumber} of ${maxWakesPerBotHour} this hour — converge, deliver a concise update, or park/close this item instead of scheduling another short retry.`,
+      );
+    }
+    return notes.length > 0
+      ? { decision: "wake", deferredNote: notes.join(" ") }
+      : { decision: "wake" };
   };
 }
