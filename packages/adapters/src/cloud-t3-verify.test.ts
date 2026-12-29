@@ -1137,4 +1137,171 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     );
     expect(oversizedCommitSpy).not.toHaveBeenCalled();
   });
+
+  it("runs Cold Review against owner-authored scheduled routine prompts when ownerMessageIds is empty", async () => {
+    const serverId = cloudIdentity("bot-1", "comp-1").id;
+    const updatedAt = new Date("2026-12-30T00:00:00Z");
+    const passPayload = {
+      thread: {
+        threadId: "mcp:t-routine",
+        status: "completed",
+        latestRunId: "run-r-1",
+        activeRunId: null,
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/example-app",
+      },
+      items: [
+        {
+          position: 1,
+          runId: "run-r-1",
+          type: "command_execution",
+          status: "completed",
+          title: "npm test",
+        },
+      ],
+      hasMore: false,
+    };
+    const sandbox = {
+      execute: vi.fn(async function* () {
+        yield {
+          type: "stdout" as const,
+          data: JSON.stringify({
+            root: "/home/rakazo/.rakazo-t3/scratch/example-app",
+            isGit: true,
+            statusShort: "",
+            diffStat: "1 file changed, 10 insertions(+)",
+          }),
+        };
+        yield { type: "exit" as const, code: 0 };
+      }),
+    } as unknown as SandboxProvider;
+
+    const makePrisma = (
+      routine: {
+        prompt: string;
+        userId: string;
+        spaceId: string;
+        botId: string;
+        webhookEnabled: boolean;
+        watchUrl: string | null;
+      } | null,
+    ) =>
+      ({
+        bot: {
+          findFirst: vi
+            .fn()
+            .mockResolvedValue({ computer: { providerRef: "ctr-1", homeKey: "bot-1" } }),
+        },
+        message: {
+          findMany: vi.fn().mockResolvedValue([]),
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
+        event: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          count: vi.fn().mockResolvedValue(0),
+        },
+        run: {
+          findFirst: vi.fn().mockResolvedValue(routine ? { routine } : null),
+        },
+      }) as unknown as PrismaClient;
+
+    // 1. Trusted owner-authored scheduled routine triggers Cold Review.
+    const coldReviewJudge = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Routine requirements verified against diff and npm test.",
+      blockingIssues: [],
+    });
+    const verifier = createCloudT3Verifier({
+      prisma: makePrisma({
+        prompt: "Keep CLI backwards compatibility and ensure npm test passes.",
+        userId: "user-1",
+        spaceId: "space-1",
+        botId: "bot-1",
+        webhookEnabled: false,
+        watchUrl: null,
+      }),
+      sandbox,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge,
+    });
+    const verified = await verifier(
+      {
+        id: "bind-routine-1",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t-routine",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: [],
+        sourceRunId: "run-routine-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-r-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done." },
+      },
+      passPayload,
+    );
+    expect(coldReviewJudge).toHaveBeenCalledTimes(1);
+    expect(coldReviewJudge.mock.calls[0]?.[0]?.prompt).toContain(
+      "Keep CLI backwards compatibility and ensure npm test passes.",
+    );
+    expect(verified?.evidenceSummary).toContain("Routine requirements verified");
+
+    // 2. Webhook-enabled or webpage-watch routines must NOT feed untrusted routine triggers into Cold Review.
+    const webhookJudge = vi.fn();
+    const webhookVerifier = createCloudT3Verifier({
+      prisma: makePrisma({
+        prompt: "Handle webhook event.",
+        userId: "user-1",
+        spaceId: "space-1",
+        botId: "bot-1",
+        webhookEnabled: true,
+        watchUrl: null,
+      }),
+      sandbox,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: webhookJudge,
+    });
+    await webhookVerifier(
+      {
+        id: "bind-routine-2",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t-routine",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: [],
+        sourceRunId: "run-routine-webhook",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-r-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done." },
+      },
+      passPayload,
+    );
+    expect(webhookJudge).not.toHaveBeenCalled();
+  });
 });

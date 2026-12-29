@@ -263,6 +263,7 @@ export type CloudT3Verifier = (
     holdingId: string | null;
     messagePosition: number | null;
     ownerMessageIds: string[];
+    sourceRunId?: string | null;
     updatedAt: Date;
   },
   observation: T3Observation,
@@ -416,13 +417,17 @@ export function createCloudT3Verifier(deps: {
       ...(containerDiff ? { containerDiff } : {}),
     };
 
-    // 2. Load verified owner requirements (trusted).
+    // 2. Load verified owner requirements (trusted owner messages, or owner-authored scheduled routine prompt).
     const ownerMessages = await loadTaskOwnerMessages(
       deps.prisma,
       { spaceId: binding.spaceId, userId: binding.userId },
       binding.ownerMessageIds,
     );
     const ownerRequirements = ownerMessages.map((m) => m.text).filter((t) => t.trim().length > 0);
+    if (ownerRequirements.length === 0) {
+      const routineRequirement = await loadTrustedRoutineRequirement(deps.prisma, binding);
+      if (routineRequirement) ownerRequirements.push(routineRequirement);
+    }
 
     // 3. Deterministic lying-executor / unrecovered-failure short-circuit + isolated Cold Review.
     let verdict: ColdReviewVerdict | undefined;
@@ -674,6 +679,57 @@ async function resolveCloudProjectRootFallback(
   }
   const candidate = out.trim();
   return ok && candidate === "/home/rakazo/T3-Starter" ? candidate : undefined;
+}
+
+async function loadTrustedRoutineRequirement(
+  prisma: PrismaClient,
+  binding: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    sourceRunId?: string | null;
+  },
+): Promise<string | undefined> {
+  if (!binding.sourceRunId || typeof prisma.run?.findFirst !== "function") return undefined;
+  const run = await prisma.run
+    .findFirst({
+      where: {
+        id: binding.sourceRunId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        botId: binding.botId,
+        trigger: "routine",
+        routineId: { not: null },
+        origin: { not: "bot_peer" },
+        receivedOutsideMessage: false,
+      },
+      select: {
+        routine: {
+          select: {
+            prompt: true,
+            userId: true,
+            spaceId: true,
+            botId: true,
+            webhookEnabled: true,
+            watchUrl: true,
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  const routine = run?.routine;
+  if (
+    !routine ||
+    routine.userId !== binding.userId ||
+    routine.spaceId !== binding.spaceId ||
+    routine.botId !== binding.botId ||
+    routine.webhookEnabled ||
+    routine.watchUrl
+  ) {
+    return undefined;
+  }
+  const prompt = routine.prompt.trim();
+  return prompt.length > 0 ? prompt : undefined;
 }
 
 async function latestHumanBoundaryAt(
