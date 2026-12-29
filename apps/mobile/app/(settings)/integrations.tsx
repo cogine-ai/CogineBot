@@ -37,6 +37,7 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   BackHandler,
   Linking,
   Pressable,
@@ -134,6 +135,7 @@ export default function Integrations() {
     list?: MessagingInstallations | null;
   }>();
   const messagingRequest = useRef<AbortController | null>(null);
+  const slackBackgrounded = useRef(false);
   const [unconfirmedRemovalId, setUnconfirmedRemovalId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(CONNECTION_CATALOG_PAGE_SIZE);
   const [sources, setSources] = useState<CapabilityInstall[]>([]);
@@ -351,6 +353,7 @@ export default function Integrations() {
   function openSlack(installationId?: string) {
     if (
       !slack?.list ||
+      slackBackgrounded.current ||
       !mounted.current ||
       !isSpaceSelectionSettled() ||
       cacheScope.current !== slack.owner ||
@@ -414,7 +417,13 @@ export default function Integrations() {
   }
 
   async function refreshSlack(owner: IntegrationsCacheScope) {
-    if (accountOnly === "1" || !mounted.current || !isIntegrationsScopeCurrent(owner)) return;
+    if (
+      accountOnly === "1" ||
+      slackBackgrounded.current ||
+      !mounted.current ||
+      !isIntegrationsScopeCurrent(owner)
+    )
+      return;
     messagingRequest.current?.abort();
     const controller = new AbortController();
     messagingRequest.current = controller;
@@ -556,6 +565,18 @@ export default function Integrations() {
     useCallback(() => {
       mounted.current = true;
       focusGeneration.current += 1;
+      // Returning from another app does not refocus this route. Ignore transient system overlays.
+      slackBackgrounded.current = AppState.currentState === "background";
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "background") {
+          slackBackgrounded.current = true;
+          messagingRequest.current?.abort();
+          setSlackTarget((target) => target && { owner: target.owner, scope: target.scope });
+        } else if (state === "active" && slackBackgrounded.current) {
+          slackBackgrounded.current = false;
+          if (cacheScope.current) void refreshSlack(cacheScope.current);
+        }
+      });
       let cancelled = false;
       clearStaleScope();
       void (async () => {
@@ -573,6 +594,7 @@ export default function Integrations() {
       });
       return () => {
         cancelled = true;
+        subscription.remove();
         invalidateSourceReview();
         mounted.current = false;
         sourceCard.current = null;
