@@ -4,7 +4,7 @@ import { escapeLiteral } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "./client.js";
 import { createDb } from "./client.js";
-import { eventsAfter } from "./events.js";
+import { appendEventInTransaction, eventsAfter } from "./events.js";
 import type { HistoryScope } from "./history-retrieval.js";
 import { readHistory } from "./history-retrieval.js";
 import { storeToolResultHistory, TOOL_RESULT_HISTORY_MAX_BYTES } from "./tool-result-history.js";
@@ -177,6 +177,34 @@ describe.skipIf(!enabled).sequential("tool result history (PostgreSQL)", () => {
       name: "connector.read",
       executionId: "call",
     });
+  });
+  it("persists event payloads containing NUL bytes and unpaired surrogates without Postgres 22P05", async () => {
+    const commandEvent = await prisma.$transaction((tx) =>
+      appendEventInTransaction(tx, {
+        spaceId: scope.spaceId,
+        threadId: scope.threadId,
+        botId: scope.botId,
+        runId: scope.activeRunId,
+        type: "computer.command",
+        payload: {
+          command: "cat\u0000/proc/1/cmdline",
+          stdout: "bin\u0000data\uD83D",
+          stderr: "\uDE00err\u0000",
+          // biome-ignore lint/complexity/useLiteralKeys: intentional NUL-byte key fixture
+          ["k\u0000"]: "v\u0000",
+        },
+      }),
+    );
+    expect(commandEvent.payload).toEqual({
+      command: "cat\uFFFD/proc/1/cmdline",
+      stdout: "bin\uFFFDdata\uFFFD",
+      stderr: "\uFFFDerr\uFFFD",
+      "k\uFFFD": "v\uFFFD",
+    });
+    const stored = (await eventsAfter(prisma, scope.threadId, commandEvent.seq - 1)).find(
+      (event) => event.id === commandEvent.id,
+    );
+    expect(stored?.payload).toEqual(commandEvent.payload);
   });
   it("does not issue a reference for over-cap results or mismatched run ownership", async () => {
     expect(await store(JSON.stringify("x".repeat(TOOL_RESULT_HISTORY_MAX_BYTES)))).toBeUndefined();

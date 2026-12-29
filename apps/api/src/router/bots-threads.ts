@@ -2061,7 +2061,13 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       delegatedApprovals: authed.threads.delegatedApprovals.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        let target: Awaited<ReturnType<typeof resolveThreadTarget>>;
+        try {
+          target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
         return deps.prisma.$transaction(
           (tx) =>
             loadDelegatedApprovals(

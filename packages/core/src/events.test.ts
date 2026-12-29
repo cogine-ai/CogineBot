@@ -988,14 +988,38 @@ describe("sanitizeUtf16ForJson", () => {
     });
   });
 
-  it("keeps complete surrogate pairs and replaces unpaired surrogates", () => {
+  it("keeps complete surrogate pairs and replaces NUL bytes and unpaired surrogates", () => {
     expect(sanitizeUtf16ForJson("😀")).toBe("😀");
+    expect(sanitizeUtf16ForJson("a\u0000b")).toBe("a\uFFFDb");
     expect(sanitizeUtf16ForJson("a\uD83D")).toBe("a\uFFFD");
     expect(sanitizeUtf16ForJson("\uDE00b")).toBe("\uFFFDb");
-    expect(sanitizeJsonValue({ delta: "x\uD83D", nested: ["\uDE00"] })).toEqual({
+    expect(
+      sanitizeJsonValue({
+        delta: "x\uD83D",
+        stdout: "bin\u0000data",
+        nested: ["\uDE00", "\u0000"],
+      }),
+    ).toEqual({
       delta: "x\uFFFD",
-      nested: ["\uFFFD"],
+      stdout: "bin\uFFFDdata",
+      nested: ["\uFFFD", "\uFFFD"],
     });
+  });
+
+  it("replaces NUL bytes and unpaired surrogates when String.prototype.toWellFormed is absent", () => {
+    const original = Object.getOwnPropertyDescriptor(String.prototype, "toWellFormed");
+    Object.defineProperty(String.prototype, "toWellFormed", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(sanitizeUtf16ForJson("a\u0000😀\uD83D\uDE00\uD83D\u0000")).toBe(
+        "a\uFFFD😀😀\uFFFD\uFFFD",
+      );
+    } finally {
+      if (original) Object.defineProperty(String.prototype, "toWellFormed", original);
+    }
   });
 
   it("sanitizes nested object keys and disambiguates collisions after replacement", () => {
