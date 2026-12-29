@@ -4044,6 +4044,19 @@ msgstr "日程改期"
 msgid "Notifications"
 msgstr "通知"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "隐藏此浏览器的通知详情"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "隐藏桌面应用的通知详情"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "有新通知"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr "Notion 评论变更"

@@ -3996,6 +3996,19 @@ msgstr "Program değişiklikleri"
 msgid "Notifications"
 msgstr "Bildirimler"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Bu tarayıcıda bildirim ayrıntılarını gizle"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Masaüstü uygulamasında bildirim ayrıntılarını gizle"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Yeni bildirim"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""

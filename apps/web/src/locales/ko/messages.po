@@ -3996,6 +3996,19 @@ msgstr "일정 변경"
 msgid "Notifications"
 msgstr "알림"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "이 브라우저에서 알림 내용 숨기기"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "데스크톱 앱에서 알림 내용 숨기기"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "새 알림"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
