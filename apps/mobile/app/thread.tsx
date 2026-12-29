@@ -3375,6 +3375,19 @@ function Thread({
 
   // Event actions read the latest committed screen state without invalidating settled rows.
   const currentRowActions: MessageRowActions = {
+    stopSubagent: async (target) => {
+      const current = () =>
+        !readOnly &&
+        isCurrentTarget(target.botId, undefined) &&
+        snapRef.current?.threadId === target.threadId &&
+        !snapRef.current.memberGrant;
+      if (!current()) return;
+      try {
+        await rpc("threads/stopSubagent", target);
+      } catch (err) {
+        if (current()) Alert.alert(t("Failed to stop work"), errorText(err, t("Try again.")));
+      }
+    },
     reply: (message) => {
       setReplyTarget(message);
       setReplyQuote(null);
@@ -3442,6 +3455,7 @@ function Thread({
   const rowActions = useMemo<MessageRowActions>(
     () => ({
       reply: (message) => rowActionsRef.current.reply(message),
+      stopSubagent: (target) => rowActionsRef.current.stopSubagent(target),
       quote: (message) => rowActionsRef.current.quote(message),
       select: (text) => rowActionsRef.current.select(text),
       speak: (message) => rowActionsRef.current.speak(message),

@@ -172,6 +172,50 @@ describe("automated source in the real Agent loop", () => {
     expect(replies).toHaveBeenCalledWith(target, 7, true);
   });
 
+  it("cancels a helper's tool signal and lets the parent finish", async () => {
+    let stop: (() => void) | undefined;
+    const unwatch = vi.fn();
+    let parentTurns = 0;
+    captured.stream.mockImplementation((_model: unknown, context: Context) => {
+      if (system(context).includes("subagent named"))
+        return response([call("scan", "list_files", { path: "drafts" })]);
+      if (parentTurns++ === 0)
+        return response([call("child", "run_subagent", { name: "Audit", task: "List files" })]);
+      return response([{ type: "text", text: "Parent finished" }]);
+    });
+    const events: AgentRuntimeEvent[] = [];
+    let childSignal: AbortSignal | undefined;
+    for await (const event of new PiAgentRuntime().run({
+      botId: "bot",
+      threadId: "thread",
+      runId: "parent",
+      prompt: "Check the drafts.",
+      instructions: "Delegate the check.",
+      history: [],
+      tools: builtinAgentTools.filter((tool) => ["run_subagent", "list_files"].includes(tool.name)),
+      model: { provider: model.provider, id: model.id },
+      readSubagentReplies: async () => [],
+      watchSubagentStop: (_id, cancel) => {
+        stop = cancel;
+        return unwatch;
+      },
+      executeTool: async (name, args, _id, _route, observer) => {
+        if (name === "run_subagent") return observer!.runSubagent!(args);
+        childSignal = observer?.subagentSignal;
+        stop!();
+        childSignal?.throwIfAborted();
+        return { entries: [] };
+      },
+    }))
+      events.push(event);
+    expect(childSignal?.aborted).toBe(true);
+    expect(unwatch).toHaveBeenCalledOnce();
+    expect(events).toContainEqual(expect.objectContaining({ type: "subagent", status: "stopped" }));
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "done", text: "Parent finished" }),
+    );
+  });
+
   it("labels parent and child model views, delegates with owner time and preserves raw tool history and events", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-23T15:00:00Z"));

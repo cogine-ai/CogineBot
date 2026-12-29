@@ -14,6 +14,7 @@ import {
 import { describe, expect, it, onTestFinished } from "vitest";
 import { compactHistory } from "../../../packages/adapters/src/history-compaction.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
+import type { ModelEmulatorStep } from "../../../packages/testkit/src/model-emulator.js";
 import { startModelEmulator } from "../../../packages/testkit/src/model-emulator.js";
 import { createApp } from "./app.js";
 
@@ -116,20 +117,19 @@ async function fixture() {
   return { prisma, signup, call, scope, run, announce, input, send, read };
 }
 
-describe.skipIf(!enabled)("live subagent replies", () => {
-  it("delivers a live card reply through the worker to just its selected Pi helper", async () => {
-    const { handles, prisma, call, scope, identity } = await ownerChat();
-    const computer = await prisma.computer.create({
-      data: {
-        ...identity,
-        scopeKey: scope.botId,
-        homeKey: scope.botId,
-        kind: "fake",
-        state: "running",
-      },
-    });
-    await prisma.bot.update({ where: { id: scope.botId }, data: { computerId: computer.id } });
-    const instruction = "Only count orders placed after noon.";
+async function prepareHelperChat() {
+  const { handles, prisma, call, scope, identity } = await ownerChat();
+  const computer = await prisma.computer.create({
+    data: {
+      ...identity,
+      scopeKey: scope.botId,
+      homeKey: scope.botId,
+      kind: "fake",
+      state: "running",
+    },
+  });
+  await prisma.bot.update({ where: { id: scope.botId }, data: { computerId: computer.id } });
+  async function start(rest: ModelEmulatorStep[]) {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -155,34 +155,13 @@ describe.skipIf(!enabled)("live subagent replies", () => {
         },
         pending,
         pending,
-        {
-          expect(request) {
-            expect(String(request.messages[0]?.content)).toContain('named "East"');
-            expect(request.messages.at(-1)?.content).toContain(instruction);
-          },
-          response: { type: "text", text: "Revised count" },
-        },
-        {
-          expect(request) {
-            const history = JSON.stringify(request.messages);
-            expect(history).toContain("Revised count");
-            expect(history).toContain("Initial count");
-            expect(history).not.toContain(instruction);
-          },
-          response: { type: "text", text: "Both counts ready" },
-        },
-        {
-          expect(request) {
-            const transcript = JSON.stringify(request.messages);
-            expect(transcript).toContain("Compare both regions.");
-            expect(transcript).toContain("Both counts ready");
-            expect(transcript).not.toContain(instruction);
-          },
-          response: { type: "text", text: "The bot compared both regions." },
-        },
+        ...rest,
       ],
     });
-    onTestFinished(() => model.close());
+    onTestFinished(() => {
+      release();
+      return model.close();
+    });
     const linked = await call("models/connect", {
       provider: model.model.provider,
       modelId: model.model.id,
@@ -206,6 +185,42 @@ describe.skipIf(!enabled)("live subagent replies", () => {
     const {
       json: { runId },
     } = (await sent.json()) as { json: { runId: string } };
+    return { botId, runId, release, model };
+  }
+  return { handles, prisma, call, scope, start };
+}
+
+describe.skipIf(!enabled)("live subagent replies", () => {
+  it("delivers a live card reply through the worker to just its selected Pi helper", async () => {
+    const { handles, prisma, call, scope, start } = await prepareHelperChat();
+    const instruction = "Only count orders placed after noon.";
+    const { botId, runId, release, model } = await start([
+      {
+        expect(request) {
+          expect(String(request.messages[0]?.content)).toContain('named "East"');
+          expect(request.messages.at(-1)?.content).toContain(instruction);
+        },
+        response: { type: "text", text: "Revised count" },
+      },
+      {
+        expect(request) {
+          const history = JSON.stringify(request.messages);
+          expect(history).toContain("Revised count");
+          expect(history).toContain("Initial count");
+          expect(history).not.toContain(instruction);
+        },
+        response: { type: "text", text: "Both counts ready" },
+      },
+      {
+        expect(request) {
+          const transcript = JSON.stringify(request.messages);
+          expect(transcript).toContain("Compare both regions.");
+          expect(transcript).toContain("Both counts ready");
+          expect(transcript).not.toContain(instruction);
+        },
+        response: { type: "text", text: "The bot compared both regions." },
+      },
+    ]);
     const cards = async () => {
       model.assertNoFailures();
       const { json } = (await (await call("threads/get", { botId })).json()) as {
@@ -258,6 +273,91 @@ describe.skipIf(!enabled)("live subagent replies", () => {
     expect(await cards()).toEqual([]);
     expect(await prisma.run.count({ where: scope })).toBe(1);
   }, 25000);
+
+  it("interrupts only the selected Pi helper while its sibling is waiting on the model", async () => {
+    const { prisma, call, scope, start } = await prepareHelperChat();
+    const { botId, runId, release, model } = await start([
+      {
+        expect(request) {
+          const history = JSON.stringify(request.messages);
+          expect(history).toContain("stopped by the user");
+          expect(history).toContain("Initial count");
+        },
+        response: { type: "text", text: "Only West completed." },
+      },
+    ]);
+    const cards = async () => {
+      model.assertNoFailures();
+      const { json } = (await (await call("threads/get", { botId })).json()) as {
+        json: { messages: ThreadMessage[] };
+      };
+      return json.messages.flatMap(({ blocks }) =>
+        blocks.filter((block) => block.kind === "subagent"),
+      );
+    };
+    try {
+      await expect.poll(cards, { timeout: 10000 }).toHaveLength(2);
+      const east = (await cards()).find((block) => block.name === "East")!;
+      const stop = await call("threads/stopSubagent", {
+        botId,
+        threadId: scope.threadId,
+        runId,
+        agentId: east.agentId,
+      });
+      expect(stop.status).toBe(200);
+      await expect
+        .poll(async () => (await cards()).find((c) => c.name === "East")?.status, { timeout: 6000 })
+        .toBe("stopped");
+      expect((await cards()).find((c) => c.name === "West")?.status).toBe("running");
+      expect((await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("running");
+    } finally {
+      release();
+    }
+    await expect
+      .poll(
+        async () => {
+          model.assertNoFailures();
+          return (await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status;
+        },
+        { timeout: 10000 },
+      )
+      .toBe("completed");
+    expect((await cards()).map((block) => [block.name, block.status])).toEqual(
+      expect.arrayContaining([
+        ["East", "stopped"],
+        ["West", "completed"],
+      ]),
+    );
+    model.assertComplete();
+    expect(await prisma.run.count({ where: scope })).toBe(1);
+  }, 30000);
+
+  it("authorizes an exact live card once and fences stale, foreign and sealed stops", async () => {
+    const { call, announce, signup, send, prisma, scope, run, read } = await fixture();
+    const input = { botId: scope.botId, threadId: scope.threadId, runId: run.id, agentId: "east" };
+    const stop = (changes = {}) => call("threads/stopSubagent", { ...input, ...changes });
+    await announce("east", "running", 1);
+    expect((await stop()).status).toBe(409);
+    await announce("east");
+    await announce("west");
+    expect((await (await signup())("threads/stopSubagent", input)).status).toBe(403);
+    expect((await stop({ threadId: randomUUID() })).status).toBe(403);
+    expect((await stop({ runId: randomUUID() })).status).toBe(409);
+    expect((await stop({ agentId: "unknown" })).status).toBe(409);
+    const receipts = await Promise.all([stop(), stop()]);
+    expect(receipts.map((r) => r.status)).toEqual([200, 200]);
+    expect((await send()).status).toBe(409);
+    expect(await read("east", -1, true)).toBeNull();
+    await announce("east");
+    expect((await send()).status).toBe(409);
+    expect((await send({ replyToMessageId: "subagent:west" })).status).toBe(200);
+    expect(await read("west", 1000, true)).toEqual([]);
+    expect((await stop({ agentId: "west" })).status).toBe(409);
+    await announce("finished", "completed");
+    expect((await stop({ agentId: "finished" })).status).toBe(409);
+    expect(await prisma.message.count({ where: { threadId: scope.threadId } })).toBe(1);
+    expect(await prisma.run.count({ where: { ...scope, status: "running" } })).toBe(1);
+  });
 
   it("never falls through to an ordinary message when a live target is missing", async () => {
     const { send, prisma, scope } = await fixture();
@@ -323,13 +423,29 @@ describe.skipIf(!enabled)("live subagent replies", () => {
     expect(await prisma.message.count({ where: { threadId: scope.threadId } })).toBe(0);
   });
 
+  it("serializes a stop against the last empty inbox read", async () => {
+    const { call, announce, read, scope, run } = await fixture();
+    await announce("east");
+    const [result, last] = await Promise.all([
+      call("threads/stopSubagent", {
+        botId: scope.botId,
+        threadId: scope.threadId,
+        runId: run.id,
+        agentId: "east",
+      }),
+      read("east", -1, true),
+    ]);
+    expect([200, 409]).toContain(result.status);
+    expect(last).toEqual(result.status === 200 ? null : []);
+  });
+
   it("serializes a last reply with closing the helper", async () => {
     const { send, announce, read } = await fixture();
     await announce("east");
     const [result, last] = await Promise.all([send(), read("east", -1, true)]);
     expect([200, 409]).toContain(result.status);
-    expect(last.length).toBe(result.status === 200 ? 1 : 0);
-    expect(await read("east", last[0]?.seq ?? -1, true)).toEqual([]);
+    expect(last?.length).toBe(result.status === 200 ? 1 : 0);
+    expect(await read("east", last?.[0]?.seq ?? -1, true)).toEqual([]);
     expect((await send({ clientNonce: randomUUID() })).status).toBe(409);
   });
 });

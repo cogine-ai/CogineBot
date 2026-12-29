@@ -82,6 +82,7 @@ import {
   readAloudForBot,
   readThinkingPreferences,
   recordCredentialAudit,
+  requestSubagentStop,
   requireMemberGrant,
   restoreBotUnderComputerQuota,
   runAsSystem,
@@ -1798,6 +1799,32 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             getLogger().error("thread reaction realtime notification", error);
           });
         }
+        return { ok: true as const };
+      }),
+      stopSubagent: authed.threads.stopSubagent.handler(async ({ context, input }) => {
+        const target = await resolveChatAction(deps.prisma, context.actor, input);
+        if (
+          target.kind !== "bot" ||
+          target.threadId !== input.threadId ||
+          target.memberGrant ||
+          target.sharedChat
+        )
+          throw new ORPCError("FORBIDDEN");
+        const seq = await requestSubagentStop(
+          deps.prisma,
+          {
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            botId: target.botId,
+            threadId: target.threadId,
+          },
+          input,
+        );
+        if (seq === undefined)
+          throw new ORPCError("CONFLICT", { data: { reason: "subagent_unavailable" } });
+        await deps.events
+          .notify(target.threadId, seq)
+          .catch((error) => getLogger().error("subagent stop notification", error));
         return { ok: true as const };
       }),
       stop: authed.threads.stop.handler(async ({ context, input }) => {

@@ -4159,6 +4159,18 @@ export function ShellPage() {
     () => ({
       active: activeHelper,
       inline: !panelVisible,
+      stop: async (target) => {
+        const current = () =>
+          activeBotId.current === target.botId &&
+          snapshotRef.current?.threadId === target.threadId &&
+          !snapshotRef.current.memberGrant;
+        if (!current()) return;
+        try {
+          await rpc.threads.stopSubagent(target);
+        } catch (error) {
+          if (current()) setSendError(errorText(error, t`Failed to stop`));
+        }
+      },
       // The final message replaces the transient card and its DOM node.
       trackTrigger: (button) => {
         if (button) peerTrigger.current = button;
@@ -4175,6 +4187,7 @@ export function ShellPage() {
     [
       activeHelper,
       panelVisible,
+      t,
       closeConversationPanel,
       prepareConversationPanel,
       isDesktop,

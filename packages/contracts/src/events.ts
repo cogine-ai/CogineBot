@@ -255,7 +255,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     confidential: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
-    status: z.enum(["running", "completed", "failed"]),
+    status: z.enum(["running", "completed", "failed", "stopped"]),
     progress: z.string().optional(),
     result: z.string().optional(),
   }),

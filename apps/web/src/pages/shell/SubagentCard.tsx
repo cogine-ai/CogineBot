@@ -1,14 +1,15 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { ThreadMessage } from "@rakazo/contracts";
-import type { SubagentBlock, SubagentSelection } from "@rakazo/core";
-import { selectSubagent, subagentPreview } from "@rakazo/core";
+import type { SubagentBlock, SubagentSelection, SubagentStopTarget } from "@rakazo/core";
+import { selectSubagent, subagentPreview, subagentStopTarget } from "@rakazo/core";
 import { Button, cn } from "@rakazo/ui-web";
-import { ChevronRight, GitBranch, Reply, X } from "lucide-react";
+import { ChevronRight, GitBranch, Reply, Square, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useOpenPage } from "../../lib/pages";
 export type SubagentDetails = {
   active?: SubagentBlock;
+  stop: (target: SubagentStopTarget) => Promise<void>;
   inline: boolean;
   trackTrigger: (button: HTMLButtonElement | null) => void;
   toggle: (target: SubagentSelection | null) => void;
@@ -26,10 +27,18 @@ function Status({ status }: Pick<SubagentBlock, "status">) {
             ? "bg-warning motion-safe:animate-pulse"
             : status === "failed"
               ? "bg-destructive"
-              : "bg-success",
+              : status === "stopped"
+                ? "bg-muted-foreground"
+                : "bg-success",
         )}
       />
-      {status === "running" ? t`Running` : status === "failed" ? t`Failed` : t`Completed`}
+      {status === "running"
+        ? t`Running`
+        : status === "failed"
+          ? t`Failed`
+          : status === "stopped"
+            ? t`Stopped`
+            : t`Completed`}
     </span>
   );
 }
@@ -73,6 +82,8 @@ export function SubagentCard({
 }) {
   const { t } = useLingui();
   const [localOpen, setLocalOpen] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const stopTarget = onReply && details && subagentStopTarget(message);
   const open = details ? details.active === block : localOpen;
   const inline = !details || details.inline;
   const preview = open && inline ? "" : subagentPreview(block);
@@ -82,7 +93,7 @@ export function SubagentCard({
     <div
       data-testid="subagent-card"
       className={cn(
-        "w-[380px] max-w-full overflow-hidden rounded-2xl border border-border bg-card transition-colors",
+        "@container w-[380px] max-w-full overflow-hidden rounded-2xl border border-border bg-card transition-colors",
         className,
         open && "border-foreground/25",
       )}
@@ -94,16 +105,18 @@ export function SubagentCard({
           aria-describedby={preview ? descriptionId : undefined}
           aria-expanded={open}
           ref={open ? details?.trackTrigger : undefined}
-          className="group flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-3.5 py-3 text-start transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="group flex min-w-0 flex-1 items-center gap-2 rounded-2xl px-3.5 py-3 text-start transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           onClick={() =>
             details
               ? details.toggle(open ? null : selectSubagent(message, block))
               : setLocalOpen(!open)
           }
         >
-          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-            <GitBranch aria-hidden className="size-4" />
-          </span>
+          {!onReply && (
+            <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+              <GitBranch aria-hidden className="size-4" />
+            </span>
+          )}
           <span className="grid min-w-0 flex-1 gap-1">
             <span className="flex items-center gap-2.5">
               <span dir="auto" className="min-w-0 truncate text-sm font-medium">
@@ -132,6 +145,30 @@ export function SubagentCard({
             )}
           />
         </button>
+        {stopTarget && details && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="me-1.5 shrink-0 rounded-full shadow-none [@media(hover:none)]:h-11"
+            aria-label={`${t`Stop`} · ${block.name}`}
+            title={t`Stop`}
+            disabled={stopping}
+            onClick={async () => {
+              setStopping(true);
+              try {
+                await details.stop(stopTarget);
+              } finally {
+                setStopping(false);
+              }
+            }}
+          >
+            <Square aria-hidden className="size-3 fill-current" />
+            <span className="hidden @min-[350px]:inline">
+              <Trans>Stop</Trans>
+            </span>
+          </Button>
+        )}
         {onReply && (
           <Button
             type="button"
@@ -142,7 +179,9 @@ export function SubagentCard({
             onClick={() => onReply(message)}
           >
             <Reply aria-hidden />
-            <Trans>Reply</Trans>
+            <span className="hidden @min-[290px]:inline">
+              <Trans>Reply</Trans>
+            </span>
           </Button>
         )}
       </div>

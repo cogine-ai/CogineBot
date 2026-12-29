@@ -217,6 +217,8 @@ export interface AgentToolExecutionResult {
 
 /** Trusted runtime execution capabilities and notifications for one tool call. */
 export interface AgentToolExecutionObserver {
+  /** A nested call can be cancelled without interrupting its parent or siblings. */
+  subagentSignal?: AbortSignal;
   /** Report an admitted foreground tool invocation into the runtime's ordered stream. */
   onActivity?: (activity: Pick<RunActivityStart, "kind" | "object">) => void;
   /** Wait for earlier runtime output before committing an input pause. */
@@ -757,12 +759,14 @@ export interface AgentRunRequest {
     seenIds: string[],
     options?: { liveProgressReset?: true },
   ) => Promise<AgentSteeringMessage[]>;
-  /** At a helper turn boundary, read only its replies and optionally close an empty inbox. */
+  /** Observe a helper stop even while its model is silent. Unsubscribe on completion. */
+  watchSubagentStop?: (agentId: string, stop: () => void) => () => void;
+  /** At a turn boundary, close an empty inbox if requested. Null means the owner stopped it. */
   readSubagentReplies?: (
     agentId: string,
     afterSeq: number,
     closeIfEmpty: boolean,
-  ) => Promise<{ seq: number; text: string }[]>;
+  ) => Promise<{ seq: number; text: string }[] | null>;
 }
 
 type AgentQuestion = {
@@ -881,7 +885,7 @@ export type AgentRuntimeEvent =
       agentId: string;
       name: string;
       task: string;
-      status: "running" | "completed" | "failed";
+      status: "running" | "completed" | "failed" | "stopped";
       progress?: string;
       result?: string;
     }

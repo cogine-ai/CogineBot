@@ -13,6 +13,22 @@ export function replyableSubagent(message?: ReplyTarget | null) {
     : undefined;
 }
 
+/** Capture the exact invocation on the live card. Never infer a target from the active chat. */
+export function subagentStopTarget(
+  message: ReplyTarget & {
+    botId?: string;
+    threadId?: string;
+    runId?: string;
+  },
+) {
+  const block = replyableSubagent(message);
+  const { botId, threadId, runId } = message;
+  if (!block || !botId || !threadId || !runId) return;
+  return { botId, threadId, runId, agentId: block.agentId };
+}
+
+export type SubagentStopTarget = NonNullable<ReturnType<typeof subagentStopTarget>>;
+
 /** Check before mention routing, attachment uploads or starting a routine. */
 export function subagentReplyIssue(
   target: ReplyTarget | null | undefined,
