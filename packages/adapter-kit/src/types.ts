@@ -673,6 +673,8 @@ export interface AgentRunRequest {
   resumeUnreleasedTakeoverExecutionId?: string;
   /** Current offered subset; discovery does not change the stable model tool list. */
   availableToolNames?: () => Promise<readonly string[]>;
+  /** Read-only suggestions for an owner chat. These are never executable tools. */
+  discoverApps?: (query: string) => Promise<readonly { app: string; name: string }[]>;
   /** Revalidate private saved ownership against the current authorized service. */
   restoreMcpResultRoute?: (route: ConnectorRoute) => Promise<ConnectorRoute | undefined>;
   /** Exclusive workflow cost bucket; retrieval tool turns are detected for answer calls. */

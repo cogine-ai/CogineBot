@@ -814,11 +814,25 @@ function toAgentTool(
             const names = host.request.availableToolNames
               ? new Set(await host.request.availableToolNames())
               : undefined;
-            const found = findTools(
-              names ? deferred.filter((entry) => names.has(entry.name)) : deferred,
-              args,
-              host.request.availableSkills,
-            );
+            const available = names ? deferred.filter((entry) => names.has(entry.name)) : deferred;
+            const result = findTools(available, args, host.request.availableSkills);
+            const apps =
+              host.depth === 0 &&
+              host.request.discoverApps &&
+              typeof args.query === "string" &&
+              args.query.trim() &&
+              !args.group &&
+              !(Array.isArray(args.names) && args.names.length) &&
+              available.some((entry) => entry.name === "connect_app")
+                ? await host.request.discoverApps(args.query)
+                : [];
+            const found = apps.length
+              ? {
+                  ...result,
+                  connectable_apps: apps,
+                  hint: "Prefer connected tools. Offer matching apps as options. Only if the user asks to connect, look up connect_app by name, pass the app value and wait for authorization.",
+                }
+              : result;
             return { content: [{ type: "text", text: JSON.stringify(found) }], details: found };
           }
           if (tool.name === "run_subagent") {

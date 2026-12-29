@@ -420,7 +420,7 @@ import {
   unchangedVisualStreakAfterPageBrowser,
 } from "./computer-tools.js";
 import { checkpointRunComputerWorkspace } from "./computer-workspace.js";
-import { ConnectAppInput, connectApp } from "./connect-app.js";
+import { ConnectAppInput, connectApp, createAppDiscovery } from "./connect-app.js";
 import {
   assertBoundConnectorAccount,
   connectionAuthorizationRevision,
@@ -4216,6 +4216,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
           Boolean(thread.externalConversationId || messagingChannelRun || channelId),
         );
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
+        const discoverApps =
+          appConnectionsEnabled &&
+          privateOwnerChat &&
+          !scopedTask &&
+          !scripted &&
+          !task.connectionIds?.length
+            ? createAppDiscovery(
+                () => deps.connectors?.managedProviders?.() ?? [],
+                context,
+                storedConnections,
+              )
+            : undefined;
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
           graphical && browser.describe().capabilities.page && !heldForTakeover;
@@ -13012,6 +13024,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
                     availableToolNames,
+                    discoverApps,
                     ...(deferConnectors
                       ? { deferredConnectors: lazyDiscovery ? { load: loadConnectorTools } : {} }
                       : {}),
