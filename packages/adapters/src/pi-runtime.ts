@@ -748,6 +748,9 @@ export class PiAgentRuntime implements AgentRuntime {
             historyMessageIds: [...representedHistoryIds],
           };
           await request.onCheckpoint(() => {
+            // Sequential results are already in the snapshot. PI later emits abort
+            // results for unstarted calls, which must remain pending on resume.
+            if (sequential) return serializeTurnCheckpoint(checkpoint);
             const unresolved = new Set(unresolvedTurnCheckpointCalls(messages as Message[]));
             const siblings = messages.flatMap((message) =>
               message.role === "assistant"
