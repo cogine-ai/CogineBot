@@ -1,6 +1,12 @@
 import type { AdapterContext, ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import { MessageBlock } from "@rakazo/contracts";
-import { appConnectCard, matchAppCatalog, matchesAppConnection } from "@rakazo/core";
+import {
+  appConnectCard,
+  canonicalConnectionAppId,
+  groupConnectionCatalog,
+  matchAppCatalog,
+  matchesAppConnection,
+} from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { withTransactionRetry } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -9,6 +15,8 @@ import { completeExternalEffect } from "./approval-effect.js";
 import type { ExecutorDeps } from "./executor.js";
 import { renewRunLease } from "./run-lifecycle.js";
 import { persistMessageInTransaction, runLeaseFor } from "./run-messages.js";
+import { normalizeToken, queryTerms, REGISTRY_MAX_QUERY_LENGTH } from "./tool-registry.js";
+import { withAbort } from "./web-ssrf.js";
 
 export const ConnectAppInput = z.strictObject({
   app: z
@@ -67,6 +75,101 @@ async function readAppCatalog(
   return {
     catalog: catalogs.flatMap((items) => items ?? []),
     failed: catalogs.includes(undefined),
+  };
+}
+
+// Only resource terms imply an application. Generic verbs like "search" or "send" do not.
+const APP_CAPABILITIES = [
+  [
+    ["email", "mail", "inbox", "邮件", "邮箱", "收件"],
+    ["gmail", "outlookmail"],
+  ],
+  [
+    ["calendar", "meeting", "日历", "日程", "会议"],
+    ["google-calendar", "outlookcalendar"],
+  ],
+  [
+    ["drive", "网盘", "云盘"],
+    ["google-drive", "onedrive", "dropbox"],
+  ],
+  [
+    ["spreadsheet", "表格"],
+    ["googlesheets", "excel"],
+  ],
+  [
+    ["document", "文档"],
+    ["googledocs", "notion"],
+  ],
+  [
+    ["channel", "频道"],
+    ["slack", "teams"],
+  ],
+  [
+    ["repository", "repo", "仓库"],
+    ["github", "gitlab"],
+  ],
+] as const;
+
+function appMatches(query: string) {
+  const text = query.trim().slice(0, REGISTRY_MAX_QUERY_LENGTH).toLowerCase();
+  const terms = queryTerms(text);
+  // Prefer a specific app (including two-word names) over competing products.
+  const names = [text, ...terms, ...terms.slice(1).map((term, i) => `${terms[i]} ${term}`)];
+  const ids = new Set(names.map(canonicalConnectionAppId).filter((id) => id !== null));
+  if (ids.size) return [...ids].map((id) => [id]);
+  const keywords = new Set(terms.map(normalizeToken));
+  return APP_CAPABILITIES.filter(([words]) => words.some((word) => keywords.has(word))).map(
+    ([, apps]) => apps,
+  );
+}
+
+/** Look up suggestions once per attempt. Never forward the task text to a provider. */
+export function createAppDiscovery(
+  providers: () => readonly ManagedConnectorProvider[],
+  context: AdapterContext,
+  connections: readonly { provider: string; status: string }[],
+) {
+  const load = async () => {
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(2_000)]);
+    try {
+      const { catalog } = await withAbort(
+        readAppCatalog(providers(), { ...context, signal }),
+        signal,
+      );
+      return new Map(groupConnectionCatalog(catalog).map((app) => [app.id, app]));
+    } catch {
+      context.signal.throwIfAborted();
+      return undefined;
+    }
+  };
+  let pending: ReturnType<typeof load> | undefined;
+  return async (query: string) => {
+    const matches = appMatches(query);
+    if (!matches.length) return [];
+    const connected = new Set(
+      connections
+        .filter((row) => row.status === "connected" || row.status === "pending")
+        .map((row) => canonicalConnectionAppId(row.provider)),
+    );
+    const missing = matches.filter((apps) => !apps.some((id) => connected.has(id)));
+    if (!missing.length) return [];
+    context.signal.throwIfAborted();
+    pending ??= load();
+    const groups = await pending;
+    context.signal.throwIfAborted();
+    if (!groups) return [];
+    const suggestions: { app: string; name: string }[] = [];
+    for (const apps of missing) {
+      if (apps.some((id) => groups.get(id)?.sources.some((source) => source.connected))) continue;
+      for (const id of apps) {
+        const group = groups.get(id);
+        if (!group?.sources.some((item) => item.connectable !== false)) continue;
+        // Use the curated identity understood by matchAppCatalog, never provider-supplied text.
+        suggestions.push({ app: group.id, name: group.name });
+        if (suggestions.length === 3) return suggestions;
+      }
+    }
+    return suggestions;
   };
 }
 
