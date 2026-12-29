@@ -373,6 +373,8 @@ import {
   cloudProjectFile,
   eligibleCloudComputer,
   ensureCloudServer,
+  inspectTools,
+  isOwnerDedicatedCloudRoutine,
   resolveCloudWakeAutoSendBudget,
 } from "./cloud-t3-mcp.js";
 import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
@@ -3194,6 +3196,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
+        const directOwnedRoutine = isOwnerDedicatedCloudRoutine({
+          voiceCall,
+          messagingChannelRun,
+          channelId,
+          thread,
+          bot,
+          run,
+          task,
+        });
+        const directOwnedCloudT3 = directOwnedChat || directOwnedRoutine;
         const privateOwnerChat =
           directOwnedChat &&
           bot.userId === run.userId &&
@@ -3274,7 +3286,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           !heldForTakeover &&
           bot.userId === run.userId &&
           desktop &&
-          (directOwnedChat ||
+          (directOwnedCloudT3 ||
             (run.trigger === "cloud_agent" &&
               continuation?.serverId === cloudIdentity(bot.id, desktop.id).id) ||
             signalPoolT3Bindings.length > 0)
@@ -3353,9 +3365,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 limit: CLOUD_WAKE_MAX_AUTO_SENDS,
               };
         const cloudSignalRead = Boolean(
-          dedicatedT3 && !directOwnedChat && !cloudWake && signalPoolT3Bindings.length > 0,
+          dedicatedT3 && !directOwnedCloudT3 && !cloudWake && signalPoolT3Bindings.length > 0,
         );
-        if (dedicatedT3 && directOwnedChat) Object.assign(context, { [cloudAccess]: "owner" });
+        if (dedicatedT3 && directOwnedCloudT3) Object.assign(context, { [cloudAccess]: "owner" });
         else if (cloudWake) {
           const wakeAccess: CloudWakeAccess = {
             threadId: cloudWake,
@@ -3386,7 +3398,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const cloudDelivery =
           dedicatedT3 &&
           modeSetting === "full-access" &&
-          (directOwnedChat ||
+          (directOwnedCloudT3 ||
             (cloudWake &&
               thread.userId === run.userId &&
               thread.botId === bot.id &&
@@ -3660,7 +3672,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         ]);
         stopContextParallelTimer();
         let cloudT3Env =
-          dedicatedT3 && directOwnedChat && !cloudWake && desktop && deps.connector
+          dedicatedT3 && directOwnedCloudT3 && !cloudWake && desktop && deps.connector
             ? await readCloudT3EnvSnapshot({
                 connector: deps.connector,
                 discoveredTools: discovered,
@@ -4202,7 +4214,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         // Shared external messages can run with the linked user's Bot identity.
         if (messagingChannelRun || thread.externalConversationId)
           disabledBuiltinTools.add("generate_secret");
-        if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop)
+        if (!dedicatedT3 || !directOwnedCloudT3 || cloudWake || !desktop)
           disabledBuiltinTools.add("t3_project_inspect");
         // Dedicated Cloud T3 wakes are strictly read-only on the bound T3 thread (+ optional GitHub
         // PR delivery). Never expose desktop GUI, browser, file, or shell tools on a Cloud T3 wake
@@ -4314,7 +4326,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             routineOfferEnabled,
             usageCheckEnabled,
             t3ProjectInspectEnabled: Boolean(
-              dedicatedT3 && directOwnedChat && !cloudWake && desktop,
+              dedicatedT3 && directOwnedCloudT3 && !cloudWake && desktop,
             ),
             imageGenerationEnabled: Boolean(imageTarget),
             disabledBuiltinTools: [...disabledBuiltinTools],
@@ -4565,7 +4577,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           kind: computerKind,
           mode: computerMode,
           owner: bot.userId === run.userId,
-          direct: directOwnedChat,
+          direct: directOwnedCloudT3,
           held: heldForTakeover,
         });
         const signalPoolT3BindingSummary = cloudSignalRead
@@ -6251,16 +6263,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
               : typeof args.prompt === "string"
                 ? "prompt"
                 : undefined;
+          const envelopeOwnerVerbatim = directOwnedRoutine
+            ? (task.routineInstructions ?? "")
+            : ownerTaskPrompt;
           if (
             !isApprovedReplay &&
             viaConnector &&
             connectorTool?.route?.connectorId === "mcp" &&
             connectorTool.route.toolName === T3_LAUNCH_TOOL &&
             dedicatedT3 &&
-            directOwnedChat &&
+            directOwnedCloudT3 &&
             !cloudWake &&
             launchMessageKey &&
-            ownerTaskPrompt.trim()
+            envelopeOwnerVerbatim.trim()
           ) {
             const rawAgentMessage = String(args[launchMessageKey] ?? "");
             const matchedProject =
@@ -6280,7 +6295,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               Boolean(value),
             );
             const priorOwnerMessages =
-              ownerTaskPrompt.trim().length < 160
+              directOwnedChat && envelopeOwnerVerbatim.trim().length < 160
                 ? [...messages]
                     .reverse()
                     .filter(
@@ -6300,7 +6315,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : undefined;
             const enrichedMessage = buildT3LosslessEnvelopePrompt({
               agentPrompt: rawAgentMessage,
-              ownerVerbatim: ownerTaskPrompt,
+              ownerVerbatim: envelopeOwnerVerbatim,
               priorOwnerMessages,
               memoryDocs: memoryDocuments,
               projectSlugs: projectHints,
@@ -6495,10 +6510,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           const dedicatedCloudT3Read = Boolean(
             dedicatedT3 &&
-              (cloudWake || cloudSignalRead) &&
               liveRoute?.connectorId === "mcp" &&
               liveRoute.resourceId === dedicatedT3 &&
-              liveRoute.toolName === "t3_thread_read",
+              (((cloudWake || cloudSignalRead) && liveRoute.toolName === "t3_thread_read") ||
+                (directOwnedRoutine && inspectTools.has(liveRoute.toolName))),
           );
           const connectorReadGated =
             !dedicatedCloudT3Read &&
@@ -8469,7 +8484,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }, finish);
           }
           if (name === "t3_project_inspect") {
-            if (!dedicatedT3 || !directOwnedChat || cloudWake || !desktop || !modeSetting) {
+            if (!dedicatedT3 || !directOwnedCloudT3 || cloudWake || !desktop || !modeSetting) {
               return finish({
                 error: "Read-only Cloud T3 project inspection is unavailable in this run.",
               });
