@@ -12114,7 +12114,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }
               const changed = await deps.prisma.externalEffect.updateMany({
                 where: { id: applied.effect.id, status: claimedEffect ? "executing" : "intended" },
-                data: { status: "uncertain", result: result as never },
+                data: { status: "uncertain", result: sanitizeJsonValue(result) as never },
               });
               return changed.count === 1 ? result : uncertainEffectResult(name);
             }
