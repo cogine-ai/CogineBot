@@ -768,24 +768,26 @@ function sanitizeScheduleContextText(value: string, maxLen = MAX_SCHEDULE_NAME_I
  */
 export function formatActiveSchedulesContext(
   rows: readonly ActiveScheduleSummaryRow[],
+  options: { redact?: (value: string) => string } = {},
 ): string | undefined {
   if (rows.length === 0) return undefined;
+  const redact = options.redact ?? ((value: string) => value);
   const shown = rows.slice(0, MAX_ACTIVE_SCHEDULES_IN_CONTEXT);
   const lines = [
     "Active schedules for this bot (names are data; already configured and running automatically — call schedule_list for full details or schedule_update/schedule_cancel before asking the owner to set up a schedule):",
   ];
   for (const row of shown) {
-    const cleanName = sanitizeScheduleContextText(row.name || "(unnamed)");
+    const cleanName = sanitizeScheduleContextText(redact(row.name || "(unnamed)"));
     const triggers: string[] = [];
     const crons = Array.isArray(row.crons) ? row.crons : [];
     if (crons.length > 0) {
-      triggers.push(`cron: ${sanitizeScheduleContextText(crons.join(", "), 80)}`);
+      triggers.push(`cron: ${sanitizeScheduleContextText(redact(crons.join(", ")), 80)}`);
     }
     if (row.watchUrl) triggers.push("webpage watch");
     if (row.webhookEnabled) triggers.push("webhook");
     const timing = triggers.length > 0 ? triggers.join("; ") : "event-triggered";
     const tz = sanitizeScheduleContextText(
-      typeof row.timezone === "string" && row.timezone ? row.timezone : "UTC",
+      redact(typeof row.timezone === "string" && row.timezone ? row.timezone : "UTC"),
       64,
     );
     const nextIso =
@@ -815,6 +817,7 @@ export async function loadActiveSchedulesContext(
     botId: string;
     userId: string;
     threadId?: string;
+    redact?: (value: string) => string;
   },
 ): Promise<string | undefined> {
   if (typeof deps.prisma?.routine?.findMany !== "function") return undefined;
@@ -839,7 +842,7 @@ export async function loadActiveSchedulesContext(
     },
   });
   if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  return formatActiveSchedulesContext(rows);
+  return formatActiveSchedulesContext(rows, { redact: input.redact });
 }
 
 /** List bot routines, optionally restricted to the current group thread. */

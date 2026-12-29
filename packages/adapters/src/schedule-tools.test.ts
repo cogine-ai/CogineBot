@@ -413,6 +413,23 @@ describe("active schedules volatile context", () => {
     expect(rendered).toContain("webpage watch");
     expect(rendered).not.toContain("r-9");
     expect(rendered).toContain("...more active schedules exist");
+
+    // Secrets containing angle brackets must be redacted before XML escaping.
+    const secret = "tok<secret>123";
+    const redacted = formatActiveSchedulesContext(
+      [
+        {
+          id: "r-sec",
+          name: `Check ${secret}`,
+          crons: ["0 * * * *"],
+          timezone: "UTC",
+          nextRunAt: null,
+        },
+      ],
+      { redact: (v) => v.replaceAll(secret, "[REDACTED]") },
+    )!;
+    expect(redacted).not.toContain("secret");
+    expect(redacted).toContain("[REDACTED]");
   });
 
   it("scopes loadActiveSchedulesContext to active routines in the current space/bot/user/group and keeps instructions cache-stable", async () => {

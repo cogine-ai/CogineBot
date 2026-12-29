@@ -12716,7 +12716,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   botId: bot.id,
                   userId: run.userId,
                   ...(thread.groupId ? { threadId: thread.id } : {}),
-                })
+                  redact: (value) => redactSecrets(value, runSecrets),
+                }).catch(() => undefined)
               : undefined;
           const compiledContext = compileRunContext({
             stable: {
