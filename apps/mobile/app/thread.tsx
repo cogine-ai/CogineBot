@@ -3064,8 +3064,12 @@ function Thread({
   ) {
     const targetKey = threadKey;
     if (!targetKey) return;
-    const result = await picker(activePendingAttachments.length);
+    const result = await picker(activePendingAttachments.length).catch(() => null);
     if (activeThreadKey.current !== targetKey) return;
+    if (!result) {
+      setAttachmentNotice(t("Could not load files"));
+      return;
+    }
     if (result.attachments.length) {
       setPendingAttachments((current) => [
         ...current,

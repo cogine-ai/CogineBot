@@ -19,6 +19,8 @@ import * as voice from "./voice-call-entry";
 const state = vi.hoisted(() => ({
   platform: "android",
   actionSheet: vi.fn(),
+  pickDocument: vi.fn(),
+  readFile: vi.fn(),
   rpc: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() },
   navigation: { isFocused: () => true, setOptions: vi.fn(), goBack: vi.fn() },
@@ -105,6 +107,8 @@ vi.mock("expo-file-system", () => {
     exists = false;
     uri = "cache://synthetic";
     size = 0;
+    info = () => ({ size: 3 });
+    base64 = state.readFile;
     create() {}
     write() {}
     delete() {}
@@ -133,7 +137,7 @@ vi.mock("expo-notifications", () => ({
 vi.mock("expo-audio", () => ({}));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => {} }));
-vi.mock("expo-document-picker", () => ({}));
+vi.mock("expo-document-picker", () => ({ getDocumentAsync: state.pickDocument }));
 vi.mock("expo-image-picker", () => ({}));
 vi.mock("expo-sharing", () => ({}));
 vi.mock("react-native-svg", () => ({ default: () => null, G: () => null, Path: () => null }));
@@ -149,7 +153,26 @@ vi.mock("./call-sounds", () => ({
 vi.mock("@react-native-vector-icons/ionicons", () => ({ default: () => null }));
 vi.mock("@expo/ui/community/menu", () => ({
   Menu: ({ children }: { children: ReactNode }) => <>{children}</>,
-  MenuView: ({ children }: { children: ReactNode }) => <>{children}</>,
+  MenuView: ({
+    children,
+    actions,
+    onPressAction,
+  }: {
+    children: ReactNode;
+    actions: { id: string }[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <>
+      {children}
+      {actions.some((action) => action.id === "file") ? (
+        <button
+          type="button"
+          aria-label="Pick file"
+          onClick={() => onPressAction({ nativeEvent: { event: "file" } })}
+        />
+      ) : null}
+    </>
+  ),
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -367,6 +390,8 @@ beforeEach(() => {
   state.params.readOnly = "1";
   state.platform = "android";
   state.actionSheet.mockClear();
+  state.pickDocument.mockReset();
+  state.readFile.mockReset().mockResolvedValue("YWJj");
   state.navigation.setOptions.mockClear();
   state.approvals = [];
   state.files = [];
@@ -664,6 +689,84 @@ it("keeps the second bot's rows in inverted list order when the first snapshot r
   expect(rows()).toEqual(["row bot-b 2", "row bot-b 1"]);
   await act(async () => release());
   expect(rows()).toEqual(["row bot-b 2", "row bot-b 1"]);
+});
+
+const pickedFiles = (...names: string[]) => ({
+  canceled: false,
+  assets: names.map((name) => ({ name, uri: `file:///${name}`, mimeType: "text/plain" })),
+});
+
+async function chooseAttachment() {
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Pick file"]');
+  expect(button).toBeTruthy();
+  await act(async () => button!.click());
+}
+
+it.each([
+  ["android", "read"],
+  ["ios", "picker"],
+])(
+  "keeps the draft and retries an attachment picker failure on %s (%s)",
+  async (platform, failure) => {
+    state.platform = platform;
+    state.params.readOnly = "0";
+    await act(async () => root.render(<ThreadRoute />));
+    const input = container.querySelector<HTMLTextAreaElement>("textarea[aria-label]")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        input,
+        "Draft",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    state.pickDocument.mockResolvedValueOnce(pickedFiles("keep.txt"));
+    await chooseAttachment();
+    expect(container.textContent).toContain("keep.txt");
+
+    const error = new Error("Private file path");
+    if (failure === "read") {
+      state.pickDocument.mockResolvedValueOnce(pickedFiles("other.txt", "retry.txt"));
+      state.readFile.mockResolvedValueOnce("YWJj").mockRejectedValueOnce(error);
+    } else {
+      state.pickDocument.mockRejectedValueOnce(error);
+    }
+    await chooseAttachment();
+    expect(container.textContent).toContain("Could not load files");
+    expect(container.textContent).not.toContain(error.message);
+    expect(container.textContent).not.toContain("other.txt");
+    expect(container.textContent).toContain("keep.txt");
+
+    state.pickDocument.mockResolvedValueOnce(pickedFiles("retry.txt"));
+    await chooseAttachment();
+    expect(container.textContent).not.toContain("Could not load files");
+    expect(container.textContent).toContain("retry.txt");
+    expect(input.value).toBe("Draft");
+    expect(state.rpc.mock.calls.some(([name]) => name === "threads/send")).toBe(false);
+  },
+);
+
+it("ignores attachment picker cancellation and a late failure from another thread", async () => {
+  state.params.readOnly = "0";
+  await act(async () => root.render(<ThreadRoute />));
+  state.pickDocument.mockResolvedValueOnce({ canceled: true });
+  await chooseAttachment();
+  expect(state.readFile).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("Could not load files");
+
+  let fail!: () => void;
+  state.pickDocument.mockResolvedValueOnce(pickedFiles("late.txt"));
+  state.readFile.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = () => reject(new Error("Unavailable"));
+    }),
+  );
+  await chooseAttachment();
+  expect(state.readFile).toHaveBeenCalledOnce();
+  state.params.botId = "bot-b";
+  await act(async () => root.render(<ThreadRoute />));
+  await act(async () => fail());
+  expect(container.textContent).not.toContain("Could not load files");
+  expect(container.textContent).not.toContain("late.txt");
 });
 
 it("sends the selected quote and latest edits once from the focused composer", async () => {
