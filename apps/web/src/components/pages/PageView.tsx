@@ -38,6 +38,7 @@ export function PageView({
   compact = false,
   notice = null,
   share,
+  comments,
   history,
   preview = false,
 }: {
@@ -61,6 +62,7 @@ export function PageView({
   /** Said in place of the page when it could not be opened. */
   notice?: ReactNode;
   share?: (drawn: boolean) => ReactNode;
+  comments?: ReactNode;
   history?: ReactNode;
   preview?: boolean;
 }) {
@@ -201,12 +203,13 @@ export function PageView({
               />
             </DialogClose>
             {history}
+            {comments}
           </div>
           <div
             className={`pointer-events-none z-10 flex min-w-0 justify-center print:hidden ${
               nativeMacChrome
                 ? "col-start-2 row-start-1 max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
-                : `absolute inset-x-0 ${preview ? "top-[2px] pl-16 pr-36 sm:px-[144px]" : compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
+                : `absolute inset-x-0 ${preview ? "top-[2px] pl-[106px] pr-36 sm:px-[144px]" : compact ? (history && comments ? "top-[6px] pl-[158px] pr-[106px]" : "top-[6px] px-[106px]") : "top-[2px] px-[148px]"}`
             }`}
           >
             <div className="flex min-w-0 flex-col items-center gap-1">

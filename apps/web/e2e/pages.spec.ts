@@ -413,6 +413,48 @@ test("a structured Markdown reply renders sections, tables, lists and callouts c
   await captureScreenshot(page, testInfo, "reply-page-structured-markdown");
 });
 
+test("a private Page annotation survives reload, resolution and reopening", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `review-${Date.now()}@example.test`, "password12", "Page Reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly report";
+  const passage = "Organic search brought in 240 readers.";
+  const source = `export default function Report() {
+    return <Page title="${title}"><Section heading="Traffic"><Text>${passage}</Text></Section></Page>;
+  }`;
+  await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const frame = pageFrame(page, title);
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const note = "Verify the dates before publishing.";
+  const sends: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/rpc/threads/send")) sends.push(request.url());
+  });
+  await frame
+    .getByText(passage, { exact: true })
+    .click({ clickCount: 3, position: { x: 10, y: 9 } });
+  await frame.getByRole("button", { name: "Annotate" }).click();
+  await page.getByRole("textbox", { name: "Add a comment" }).fill(note);
+  await action("Save annotation").click();
+  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  await expect(action("Remove annotation")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "page-saved-annotation");
+  await action("Resolve").click();
+  await expect(action("Reopen")).toBeVisible();
+  await page.reload();
+  await action("Saved annotations").click();
+  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  await action("Reopen").click();
+  await expect(action("Resolve")).toBeVisible();
+  expect(sends).toEqual([]);
+});
+
 test("a Page reader annotates two passages and sends a single reviewed draft", async ({
   page,
 }, testInfo) => {
