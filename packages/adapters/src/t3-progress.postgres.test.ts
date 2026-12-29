@@ -332,6 +332,7 @@ describePostgres(
           args: { title: "PulseOps M1-M4" },
           result: {
             threadId: "mcp:live-1",
+            environmentId: "env-live-1",
             runId: "run-live-1",
             status: "running",
           },
@@ -412,6 +413,7 @@ describePostgres(
       let offeredToolNames: string[] = [];
       let observedSystemPrompt = "";
       let allowedReadResult: unknown;
+      let blockedWrongEnvResult: unknown;
       let blockedReadResult: unknown;
 
       const runtime: AgentRuntime = {
@@ -433,16 +435,24 @@ describePostgres(
           observedSystemPrompt = request.instructions ?? "";
           const readTool = request.tools.find((t) => t.name.endsWith("__t3_thread_read"));
           expect(readTool).toBeDefined();
+          // Omitting optional environmentId auto-fills the bound thread's DB environmentId.
           allowedReadResult = await request.executeTool!(
             readTool!.name,
             { threadId: "mcp:live-1" },
             "exec-1",
             readTool!.route,
           );
+          // Explicitly passing a mismatched environmentId must never be overwritten.
+          blockedWrongEnvResult = await request.executeTool!(
+            readTool!.name,
+            { threadId: "mcp:live-1", environmentId: "env-wrong" },
+            "exec-2",
+            readTool!.route,
+          );
           blockedReadResult = await request.executeTool!(
             readTool!.name,
             { threadId: "mcp:injected-other" },
-            "exec-2",
+            "exec-3",
             readTool!.route,
           );
           yield {
@@ -483,10 +493,13 @@ describePostgres(
       expect(offeredToolNames.some((n) => n.endsWith("__t3_thread_launch"))).toBe(false);
       expect(observedSystemPrompt).toContain("mcp:live-1");
 
-      // Bound thread read succeeded cleanly without approval pause; injected thread was blocked.
+      // Bound thread read succeeded cleanly without approval pause; wrong env & injected thread were blocked.
       expect(JSON.stringify(allowedReadResult)).toContain("74/74 passed");
+      expect(JSON.stringify(blockedWrongEnvResult)).toContain("error");
       expect(JSON.stringify(blockedReadResult)).toContain("error");
-      expect(calledTools).toEqual([{ name: "t3_thread_read", args: { threadId: "mcp:live-1" } }]);
+      expect(calledTools).toEqual([
+        { name: "t3_thread_read", args: { threadId: "mcp:live-1", environmentId: "env-live-1" } },
+      ]);
       expect(provisionCalls).toHaveLength(0);
 
       // Final bot message was persisted cleanly.
