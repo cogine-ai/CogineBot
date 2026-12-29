@@ -267,7 +267,9 @@ describe("scratchpad tools store", () => {
         ...scope,
         appendNotes: "b".repeat(20),
       });
-      expect(result).toEqual({ error: expect.stringContaining("4000") });
+      expect(result).toEqual({
+        error: expect.stringMatching(/4011 chars vs 4000 limit; currently 3990 chars, over by 11/),
+      });
       expect(s.updateManyAndReturn).not.toHaveBeenCalled();
     });
 

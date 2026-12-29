@@ -409,7 +409,10 @@ export async function addHoldingFromTool(
   if (!title) return { error: "title is required." };
   if (title.length > TITLE_MAX) return { error: `title must be at most ${TITLE_MAX} characters.` };
   const notes = (input.notes ?? "").trim();
-  if (notes.length > NOTES_MAX) return { error: `notes must be at most ${NOTES_MAX} characters.` };
+  if (notes.length > NOTES_MAX)
+    return {
+      error: `notes must be at most ${NOTES_MAX} characters (received ${notes.length}, over by ${notes.length - NOTES_MAX}).`,
+    };
   const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
   if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
     return { error: `stageNote must be at most ${HOLDING_STAGE_NOTE_MAX} characters.` };
@@ -560,7 +563,10 @@ export async function updateHoldingFromTool(
   const invalidEdit = checkNotesEdit(input);
   if (invalidEdit) return invalidEdit;
   if (input.notes !== undefined && input.notes.trim().length > NOTES_MAX) {
-    return { error: `notes must be at most ${NOTES_MAX} characters.` };
+    const trimmedLen = input.notes.trim().length;
+    return {
+      error: `notes must be at most ${NOTES_MAX} characters (received ${trimmedLen}, over by ${trimmedLen - NOTES_MAX}). Rewrite a shorter summary or trim older entries.`,
+    };
   }
   const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
   if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
@@ -601,7 +607,10 @@ export async function updateHoldingFromTool(
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
       if (stageNote && existing.kind === "standing")
-        return { error: "Use a held item for an owner progress note." } as const;
+        return {
+          error:
+            'Use a held item for an owner progress note. The "standing" item tracks standing duties in notes/noteEdit and does not accept stageNote; omit stageNote when updating "standing", or call holding_add for a held item.',
+        } as const;
       const bindings = await ownT3Bindings(
         tx,
         { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
