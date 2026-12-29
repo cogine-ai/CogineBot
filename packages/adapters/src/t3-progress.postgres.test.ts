@@ -127,11 +127,20 @@ describePostgres(
                   },
                 },
                 {
+                  name: "t3_project_list",
+                  description: "List T3 projects",
+                  inputSchema: { type: "object", properties: {} },
+                },
+                {
                   name: "t3_thread_launch",
                   description: "Launch a new T3 thread",
                   inputSchema: {
                     type: "object",
-                    properties: { message: { type: "string" } },
+                    properties: {
+                      projectId: { type: "string" },
+                      title: { type: "string" },
+                      message: { type: "string" },
+                    },
                     required: ["message"],
                   },
                 },
@@ -142,28 +151,48 @@ describePostgres(
               name: String(params.name),
               args: (params.arguments ?? {}) as Record<string, unknown>,
             });
+            const payload =
+              params.name === "t3_project_list"
+                ? {
+                    projects: [
+                      {
+                        id: "proj-pulseops",
+                        title: "PulseOps",
+                        workspaceRoot: "/home/rakazo/t3-projects/pulseops",
+                        hasGit: true,
+                      },
+                    ],
+                  }
+                : params.name === "t3_thread_launch"
+                  ? {
+                      threadId: "mcp:routine-1",
+                      runId: "run-routine-1",
+                      status: "running",
+                      title: params.arguments?.title ?? "Routine coding task",
+                    }
+                  : {
+                      thread: {
+                        threadId: params.arguments.threadId,
+                        title: "PulseOps M1-M4",
+                        status: "running",
+                        activeRunId: "run-live-1",
+                        latestRunId: "run-live-1",
+                      },
+                      items: [
+                        {
+                          position: 3,
+                          type: "command_execution",
+                          title: "node --test",
+                          status: "completed",
+                          text: "74/74 passed",
+                        },
+                      ],
+                    };
             result = {
               content: [
                 {
                   type: "text",
-                  text: JSON.stringify({
-                    thread: {
-                      threadId: params.arguments.threadId,
-                      title: "PulseOps M1-M4",
-                      status: "running",
-                      activeRunId: "run-live-1",
-                      latestRunId: "run-live-1",
-                    },
-                    items: [
-                      {
-                        position: 3,
-                        type: "command_execution",
-                        title: "node --test",
-                        status: "completed",
-                        text: "74/74 passed",
-                      },
-                    ],
-                  }),
+                  text: JSON.stringify(payload),
                 },
               ],
             };
@@ -544,6 +573,255 @@ describePostgres(
       expect(stoppedRuntimeRan).toBe(true);
       expect(stoppedProvisionCalls).toHaveLength(0);
       expect(stoppedTools.some((n) => n.endsWith("__t3_thread_read"))).toBe(false);
+    });
+
+    it("mounts dedicated Cloud T3 for owner-authored private routines and denies bot-created or native-event routines", async () => {
+      const id = randomUUID();
+      owners.push(id);
+
+      await prisma.user.create({
+        data: {
+          id,
+          name: "Routine Owner",
+          email: `${id}@example.test`,
+          emailVerified: true,
+          timezone: "UTC",
+        },
+      });
+      await prisma.organization.create({
+        data: { id, name: "Routine Org", slug: id, createdAt: new Date() },
+      });
+      await prisma.space.create({
+        data: { id, organizationId: id, name: "Routine Space", isDefault: true },
+      });
+      await prisma.member.create({
+        data: { id, organizationId: id, userId: id, role: "owner", createdAt: new Date() },
+      });
+
+      const bot = await prisma.bot.create({
+        data: { spaceId: id, userId: id, name: "Chief", color: "amber" },
+      });
+      const computer = await prisma.computer.create({
+        data: {
+          spaceId: id,
+          userId: id,
+          scope: "dedicated",
+          scopeKey: bot.id,
+          homeKey: bot.id,
+          kind: "docker",
+          state: "running",
+          providerRef: "container-routine-1",
+          controlHolder: "none",
+        },
+      });
+      await prisma.bot.update({ where: { id: bot.id }, data: { computerId: computer.id } });
+      const thread = await prisma.thread.create({
+        data: { spaceId: id, userId: id, botId: bot.id },
+      });
+      const ownerRoutine = await prisma.routine.create({
+        data: {
+          spaceId: id,
+          userId: id,
+          botId: bot.id,
+          threadId: thread.id,
+          name: "Hourly PulseOps T3",
+          prompt: "Run hourly PulseOps coding milestone with Cloud T3.",
+          authorizedInstructions: "Run hourly PulseOps coding milestone with Cloud T3.",
+          crons: ["20 * * * *"],
+          timezone: "UTC",
+          active: true,
+        },
+      });
+
+      const jobs: JobPublisher = {
+        enqueue: vi.fn(async () => undefined),
+        cancel: async () => undefined,
+        close: async () => undefined,
+      };
+      const events = createThreadEvents(prisma);
+
+      const executeRoutineRun = async (input: {
+        routineInstructions: string | null;
+        connectionIds?: string[];
+        clientNonce?: string | null;
+        launchIfAvailable?: boolean;
+      }) => {
+        const task = await prisma.task.create({
+          data: {
+            spaceId: id,
+            userId: id,
+            botId: bot.id,
+            threadId: thread.id,
+            prompt: "Run hourly PulseOps coding milestone with Cloud T3.",
+            routineInstructions: input.routineInstructions,
+            connectionIds: input.connectionIds ?? [],
+            status: "queued",
+          },
+        });
+        const run = await prisma.run.create({
+          data: {
+            spaceId: id,
+            userId: id,
+            botId: bot.id,
+            threadId: thread.id,
+            taskId: task.id,
+            routineId: ownerRoutine.id,
+            trigger: "routine",
+            status: "queued",
+            clientNonce: input.clientNonce ?? null,
+          },
+        });
+        const { sandbox, calledTools } = makeCloudT3Sandbox();
+        const mcp = new McpConnector(prisma, noopSecrets, {
+          cloud: { sandbox, mode: "full-access" },
+        });
+        let offeredTools: string[] = [];
+        let listResult: unknown;
+        let launchResult: unknown;
+        const runtime: AgentRuntime = {
+          describe: () => ({
+            id: "scripted-routine-t3",
+            contractVersion: "1",
+            adapterVersion: "0.1.0",
+            capabilities: {
+              scripted: false,
+              streaming: false,
+              compaction: false,
+              tools: true,
+              unifiedToolCatalog: false,
+            },
+          }),
+          async *run(request: AgentRunRequest) {
+            offeredTools = request.tools.map((tool) => tool.name);
+            const listTool = offeredTools.find((name) => name.endsWith("__t3_project_list"));
+            const launchTool = offeredTools.find((name) => name.endsWith("__t3_thread_launch"));
+            if (listTool && request.executeTool) {
+              listResult = await request.executeTool(listTool, {}, `${run.id}:list`);
+            }
+            if (input.launchIfAvailable && launchTool && request.executeTool) {
+              launchResult = await request.executeTool(
+                launchTool,
+                {
+                  projectId: "proj-pulseops",
+                  title: "Hourly PulseOps milestone",
+                  message: "Add edge-case tests and run npm test.",
+                },
+                `${run.id}:launch`,
+              );
+            }
+            yield { type: "done", text: "Routine checked T3." };
+          },
+          abort: async () => undefined,
+        };
+        const executor = createRunExecutor({
+          prisma,
+          events,
+          jobs,
+          runtime,
+          sandbox,
+          browser: new FakeBrowserProvider(),
+          web: new KeylessHttpWebProvider(),
+          memory: noopMemory,
+          memoryProviders: { resolve: async () => null },
+          home: noopHome,
+          connector: mcp,
+          secretStore: noopSecrets,
+          secrets: [],
+          cloudT3: { mode: "full-access" },
+          processName: "test-worker",
+          deploymentModelConfigured: true,
+          deploymentModelKey: "test-key",
+        });
+        await executor.continueRun(run.id, "worker-test");
+        await mcp.close();
+        const settled = await prisma.run.findUniqueOrThrow({
+          where: { id: run.id },
+          select: { status: true },
+        });
+        return {
+          runId: run.id,
+          status: settled.status,
+          offeredTools,
+          calledTools,
+          listResult,
+          launchResult,
+        };
+      };
+
+      // 1. Owner-authored private routine mounts dedicated Cloud T3, reads projects, launches T3 with verbatim routineInstructions, and binds the thread.
+      const launched = await executeRoutineRun({
+        routineInstructions: ownerRoutine.authorizedInstructions,
+        clientNonce: `routine-timer:${ownerRoutine.id}:2026-12-29T02:20:00.000Z`,
+        launchIfAvailable: true,
+      });
+      expect(launched.status).toBe("completed");
+      expect(launched.offeredTools.some((n) => n.endsWith("__t3_project_list"))).toBe(true);
+      expect(launched.offeredTools.some((n) => n.endsWith("__t3_thread_launch"))).toBe(true);
+      expect(launched.offeredTools).toContain("t3_project_inspect");
+      expect(JSON.stringify(launched.listResult)).toContain("proj-pulseops");
+      const launchCall = launched.calledTools.find((call) => call.name === "t3_thread_launch");
+      expect(launchCall).toBeTruthy();
+      expect(String(launchCall?.args.message)).toContain(
+        "Run hourly PulseOps coding milestone with Cloud T3.",
+      );
+      const binding = await prisma.t3ThreadBinding.findFirst({
+        where: { botId: bot.id, t3ThreadId: "mcp:routine-1" },
+      });
+      expect(binding?.status).toBe("running");
+
+      // 2. An explicit owner deny rule on t3_thread_launch still blocks launches while keeping read-only inspection working.
+      await prisma.actionApprovalRule.create({
+        data: {
+          spaceId: id,
+          createdByUserId: id,
+          effect: "deny",
+          matchKind: "tool",
+          matchValue: "t3_thread_launch",
+        },
+      });
+      const blocked = await executeRoutineRun({
+        routineInstructions: ownerRoutine.authorizedInstructions,
+        clientNonce: `routine-test:${id}`,
+        launchIfAvailable: true,
+      });
+      expect(JSON.stringify(blocked.listResult)).toContain("proj-pulseops");
+      expect(blocked.calledTools.some((call) => call.name === "t3_thread_launch")).toBe(false);
+      expect(JSON.stringify(blocked.launchResult)).toContain("blocked by an action rule");
+
+      // 3. Bot-created routines (routineInstructions: null) and native-event routines MUST NOT mount Cloud T3.
+      const botCreated = await executeRoutineRun({
+        routineInstructions: null,
+        clientNonce: `routine-timer:${ownerRoutine.id}:2026-12-29T03:20:00.000Z`,
+        launchIfAvailable: true,
+      });
+      expect(botCreated.offeredTools.some((n) => n.includes("t3_"))).toBe(false);
+
+      const nativeConn = await prisma.connection.create({
+        data: {
+          spaceId: id,
+          userId: id,
+          connectorId: "native",
+          provider: "github",
+          displayName: "GitHub Trigger",
+          status: "connected",
+        },
+      });
+      const nativeEvent = await executeRoutineRun({
+        routineInstructions: ownerRoutine.authorizedInstructions,
+        connectionIds: [nativeConn.id],
+        clientNonce:
+          "native-event:trig-1:1:0000000000000000000000000000000000000000000000000000000000000000",
+        launchIfAvailable: true,
+      });
+      expect(nativeEvent.offeredTools.some((n) => n.includes("t3_"))).toBe(false);
+
+      const nativeEventRetry = await executeRoutineRun({
+        routineInstructions: ownerRoutine.authorizedInstructions,
+        connectionIds: [nativeConn.id],
+        clientNonce: null,
+        launchIfAvailable: true,
+      });
+      expect(nativeEventRetry.offeredTools.some((n) => n.includes("t3_"))).toBe(false);
     });
   },
 );
