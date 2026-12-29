@@ -1,4 +1,4 @@
-import { CHATGPT_USAGE_SETTINGS_URL, normalizeRunError } from "@rakazo/core";
+import { CHATGPT_USAGE_SETTINGS_URL, hasRunErrorDetails, normalizeRunError } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
@@ -33,15 +33,19 @@ export function RunErrorNotice({ error, style }: { error: string; style?: StyleP
           onPress={() => router.push("/(settings)/models")}
         />
       ) : null}
-      <NativeActionButton
-        label={t("Details")}
-        fill={false}
-        onPress={() => setSelectedError(error)}
-      />
-      <SelectTextSheet
-        text={selectedError === error ? normalized.details : null}
-        onClose={() => setSelectedError(null)}
-      />
+      {hasRunErrorDetails(normalized) ? (
+        <>
+          <NativeActionButton
+            label={t("Details")}
+            fill={false}
+            onPress={() => setSelectedError(error)}
+          />
+          <SelectTextSheet
+            text={selectedError === error ? normalized.details : null}
+            onClose={() => setSelectedError(null)}
+          />
+        </>
+      ) : null}
     </View>
   );
 }

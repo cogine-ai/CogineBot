@@ -6534,6 +6534,22 @@ msgstr "10 मिनट के अंदर अपनी चैट ऐप से
 msgid "Showing saved chats."
 msgstr "सहेजी गई चैट दिखाई जा रही हैं।"
 
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "यह इमेज बहुत बड़ी है। इसका छोटा संस्करण भेजें।"
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "इस मॉडल के लिए इमेज की संख्या ज़्यादा है। कम इमेज भेजें या मॉडल बदलें।"
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "यह मॉडल इमेज नहीं पढ़ सकता। ऐसा मॉडल चुनें जो इमेज का समर्थन करता हो।"
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "इस मॉडल के लिए इमेज इनपुट सेट नहीं किया गया है।"
+
 msgid "The model provider returned an error."
 msgstr "मॉडल प्रदाता ने एक त्रुटि लौटाई।"
 

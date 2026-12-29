@@ -697,6 +697,14 @@ export const DE_MESSAGES: Record<string, string> = {
   Refresh: "Aktualisieren",
   "Run history": "Ausführungsverlauf",
   "Showing saved chats.": "Gespeicherte Chats werden angezeigt.",
+  "This image is too large. Send a smaller version.":
+    "Das Bild ist zu groß. Sende eine kleinere Version.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Zu viele Bilder für dieses Modell. Sende weniger Bilder oder wechsle das Modell.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Dieses Modell kann keine Bilder lesen. Wähle ein Modell, das Bilder unterstützt.",
+  "Image input is not configured for this model.":
+    "Für dieses Modell ist keine Bildeingabe konfiguriert.",
   "The model provider returned an error.": "Der Modellanbieter hat einen Fehler zurückgegeben.",
   "The server could not complete the request": "Der Server konnte die Anfrage nicht abschließen",
   "This Space is unavailable": "Dieser Space ist nicht verfügbar",

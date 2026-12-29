@@ -741,6 +741,12 @@ export const ZH_MESSAGES: Record<string, string> = {
   Refresh: "刷新",
   "Run history": "运行记录",
   "Showing saved chats.": "正在显示已保存的聊天。",
+  "This image is too large. Send a smaller version.": "图片过大。请压缩后再发送。",
+  "Too many images for this model. Send fewer images or switch models.":
+    "图片数量超出模型限制。请减少图片或切换模型。",
+  "This model cannot read images. Choose a model that supports images.":
+    "这个模型无法读取图片。请选择支持图片的模型。",
+  "Image input is not configured for this model.": "这个模型尚未配置图片输入。",
   "The model provider returned an error.": "模型提供商返回了错误。",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "还在等你接管电脑。准备好后，点上面的接管卡即可继续。也可以停止这项任务。",

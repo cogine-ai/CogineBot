@@ -622,6 +622,12 @@ export const HI_MESSAGES: Record<string, string> = {
   Refresh: "रीफ़्रेश करें",
   "Run history": "रन इतिहास",
   "Showing saved chats.": "सहेजी गई चैट दिखाई जा रही हैं।",
+  "This image is too large. Send a smaller version.": "यह इमेज बहुत बड़ी है। इसका छोटा संस्करण भेजें।",
+  "Too many images for this model. Send fewer images or switch models.":
+    "इस मॉडल के लिए इमेज की संख्या ज़्यादा है। कम इमेज भेजें या मॉडल बदलें।",
+  "This model cannot read images. Choose a model that supports images.":
+    "यह मॉडल इमेज नहीं पढ़ सकता। ऐसा मॉडल चुनें जो इमेज का समर्थन करता हो।",
+  "Image input is not configured for this model.": "इस मॉडल के लिए इमेज इनपुट सेट नहीं किया गया है।",
   "The model provider returned an error.": "मॉडल प्रदाता ने एक त्रुटि लौटाई।",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "स्क्रीन का हैंडऑफ़ अभी खुला है। तैयार होने पर ऊपर दिए कार्ड से नियंत्रण लें या काम रोकें।",

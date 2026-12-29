@@ -142,9 +142,16 @@ describe("mobile i18n", () => {
       } = await import("@rakazo/core");
       const { resetI18nForTests, t } = await import("./i18n");
       resetI18nForTests(locale);
-      for (const details of [MODEL_CONTEXT_TOO_SMALL_ERROR, VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR]) {
+      for (const details of [
+        MODEL_CONTEXT_TOO_SMALL_ERROR,
+        VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR,
+        "400: Image too large",
+        "Too many images",
+        "This model does not support image inputs.",
+        "Image input is not configured for this model.",
+      ]) {
         const failure = normalizeRunError(details, t, locale);
-        expect(failure.summary).not.toBe(details);
+        expect(failure.summary).not.toBe(normalizeRunError(details).summary);
         expect(failure.details).toBe(details);
         expect(failure).not.toHaveProperty("action");
       }

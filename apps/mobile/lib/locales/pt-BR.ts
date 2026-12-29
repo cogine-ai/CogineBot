@@ -644,6 +644,14 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   Refresh: "Atualizar",
   "Run history": "Histórico de execuções",
   "Showing saved chats.": "Exibindo conversas salvas.",
+  "This image is too large. Send a smaller version.":
+    "A imagem é muito grande. Envie uma versão menor.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Imagens demais para este modelo. Envie menos imagens ou troque de modelo.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Este modelo não consegue ler imagens. Escolha um modelo compatível com imagens.",
+  "Image input is not configured for this model.":
+    "A entrada de imagens não está configurada para este modelo.",
   "The model provider returned an error.": "O provedor de modelos retornou um erro.",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "A transferência de tela continua aberta. Use o cartão acima para assumir o controle quando quiser ou interrompa a tarefa.",

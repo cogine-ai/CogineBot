@@ -6605,6 +6605,22 @@ msgstr "Send <0>{0}</0> to the line from your chat app within 10 minutes. You'll
 msgid "Showing saved chats."
 msgstr "Showing saved chats."
 
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "This image is too large. Send a smaller version."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Too many images for this model. Send fewer images or switch models."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "This model cannot read images. Choose a model that supports images."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "Image input is not configured for this model."
+
 msgid "The model provider returned an error."
 msgstr "The model provider returned an error."
 

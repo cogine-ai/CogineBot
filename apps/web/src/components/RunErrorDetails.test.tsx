@@ -35,6 +35,16 @@ it("shows computer retry advice without model connection actions", async () => {
     expect(container.textContent).toContain("Too many computer requests. Try again later.");
     expect(container.textContent).not.toContain("model provider");
     expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("details")).toBeNull();
+
+    await act(async () =>
+      root.render(<RunErrorDetails error="400: Image exceeds the 5 MB limit." />),
+    );
+    expect(container.querySelector("p")?.textContent).toBe(
+      "This image is too large. Send a smaller version.",
+    );
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(container.querySelector("pre")?.textContent).toBe("400: Image exceeds the 5 MB limit.");
   } finally {
     await act(async () => root.unmount());
   }
