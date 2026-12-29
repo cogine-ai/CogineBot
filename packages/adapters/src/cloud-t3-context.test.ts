@@ -50,6 +50,20 @@ describe("cloud-t3-context", () => {
           repositoryIdentity: null,
           deletedAt: null,
         },
+        {
+          id: "proj-6",
+          title: "Scratch Demo",
+          workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
+          repositoryIdentity: { remote: "example/scratch-demo" },
+          deletedAt: null,
+        },
+        {
+          id: "proj-7",
+          title: "DotTraversal",
+          workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/.",
+          repositoryIdentity: null,
+          deletedAt: null,
+        },
       ],
     });
     expect(projects).toEqual([
@@ -63,6 +77,12 @@ describe("cloud-t3-context", () => {
         id: "proj-2",
         title: "CogineBot",
         workspaceRoot: "/home/rakazo/t3-projects/CogineBot",
+        hasGit: true,
+      },
+      {
+        id: "proj-6",
+        title: "Scratch Demo",
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
         hasGit: true,
       },
     ]);
@@ -114,9 +134,26 @@ describe("cloud-t3-context", () => {
       },
     ];
     expect(resolveCloudT3Project(projects, "proj-1").project?.id).toBe("proj-1");
+    expect(resolveCloudT3Project(projects, "mcp:proj-1").project?.id).toBe("proj-1");
     expect(resolveCloudT3Project(projects, "t3-starter").project?.id).toBe("proj-1");
     expect(resolveCloudT3Project(projects, "demo-app").project?.id).toBe("proj-2");
     expect(resolveCloudT3Project(projects, "Demo App").project?.id).toBe("proj-2");
+
+    const prefixedProjects = [
+      {
+        id: "mcp:00000000-0000-4000-8000-000000000001",
+        title: "Scratch Demo",
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/example-demo",
+        hasGit: true,
+      },
+    ];
+    expect(
+      resolveCloudT3Project(prefixedProjects, "00000000-0000-4000-8000-000000000001").project?.id,
+    ).toBe("mcp:00000000-0000-4000-8000-000000000001");
+    expect(
+      resolveCloudT3Project(prefixedProjects, "mcp:00000000-0000-4000-8000-000000000001").project
+        ?.id,
+    ).toBe("mcp:00000000-0000-4000-8000-000000000001");
 
     const duplicateTitles = [
       { id: "p-a", title: "App", workspaceRoot: "/home/rakazo/t3-projects/app-a", hasGit: true },
