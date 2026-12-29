@@ -2315,4 +2315,16 @@ export const HI_MESSAGES: Record<string, string> = {
   "Choose photo": "फ़ोटो चुनें",
   "Manage website access": "वेबसाइट एक्सेस प्रबंधित करें",
   "Send replies to linked chat": "जुड़े चैट पर उत्तर भेजें",
+  "Access {site}": "{site} पर जाएँ",
+  "Actions via {connector}": "{connector} के ज़रिए कार्रवाइयाँ",
+  "Use tool {tool}": "{tool} टूल इस्तेमाल करें",
+  "Email actions": "ईमेल से जुड़ी कार्रवाइयाँ",
+  "Purchase actions": "खरीदारी और भुगतान",
+  "Block action": "कार्रवाई रोकें",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "यह नियम अब इस कार्रवाई की अपने आप अनुमति नहीं देगा। बाकी नियम लागू रहेंगे।",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "इस नियम के तहत अब पुष्टि नहीं माँगी जाएगी। बाकी नियम लागू रहेंगे।",
+  "This rule will no longer block the action. Other rules still apply.":
+    "यह नियम अब इस कार्रवाई को नहीं रोकेगा। बाकी नियम लागू रहेंगे।",
 };

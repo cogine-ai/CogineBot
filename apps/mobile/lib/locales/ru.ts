@@ -2370,4 +2370,16 @@ export const RU_MESSAGES: Record<string, string> = {
   "Could not save image model": "Не удалось сохранить модель изображений",
   "Manage website access": "Настроить доступ к сайтам",
   "Send replies to linked chat": "Отправлять ответы в подключённый чат",
+  "Access {site}": "Доступ к сайту {site}",
+  "Actions via {connector}": "Действия через {connector}",
+  "Use tool {tool}": "Использовать инструмент {tool}",
+  "Email actions": "Действия с почтой",
+  "Purchase actions": "Покупки и платежи",
+  "Block action": "Заблокировать действие",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "Это правило больше не будет автоматически разрешать действие. Остальные правила продолжат действовать.",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "Это правило больше не будет требовать подтверждения. Остальные правила продолжат действовать.",
+  "This rule will no longer block the action. Other rules still apply.":
+    "Это правило больше не будет блокировать действие. Остальные правила продолжат действовать.",
 };

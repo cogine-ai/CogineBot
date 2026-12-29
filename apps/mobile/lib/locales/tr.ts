@@ -2362,4 +2362,16 @@ export const TR_MESSAGES: Record<string, string> = {
   "Choose photo": "Fotoğraf seç",
   "Manage website access": "Web sitesi erişimini yönet",
   "Send replies to linked chat": "Yanıtları bağlı sohbete gönder",
+  "Access {site}": "{site} sitesine erişim",
+  "Actions via {connector}": "{connector} üzerinden yapılan işlemler",
+  "Use tool {tool}": "{tool} aracını kullan",
+  "Email actions": "E-posta işlemleri",
+  "Purchase actions": "Satın alma ve ödemeler",
+  "Block action": "İşlemi engelle",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "Bu kural artık işleme otomatik olarak izin vermeyecek. Diğer kurallar geçerli kalacak.",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "Bu kural artık onay gerektirmeyecek. Diğer kurallar geçerli kalacak.",
+  "This rule will no longer block the action. Other rules still apply.":
+    "Bu kural artık işlemi engellemeyecek. Diğer kurallar geçerli kalacak.",
 };
