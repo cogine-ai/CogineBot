@@ -2385,4 +2385,16 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Choose photo": "Escolher foto",
   "Manage website access": "Gerenciar acesso a sites",
   "Send replies to linked chat": "Enviar respostas para o chat conectado",
+  "Access {site}": "Acessar {site}",
+  "Actions via {connector}": "Ações via {connector}",
+  "Use tool {tool}": "Usar a ferramenta {tool}",
+  "Email actions": "Ações de e-mail",
+  "Purchase actions": "Compras e pagamentos",
+  "Block action": "Bloquear ação",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "Esta regra deixará de permitir a ação automaticamente. As outras regras continuarão em vigor.",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "Esta regra deixará de exigir confirmação. As outras regras continuarão em vigor.",
+  "This rule will no longer block the action. Other rules still apply.":
+    "Esta regra deixará de bloquear a ação. As outras regras continuarão em vigor.",
 };

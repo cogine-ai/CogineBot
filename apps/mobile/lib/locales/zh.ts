@@ -2291,4 +2291,16 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Could not save image model": "无法保存生图模型",
   "Manage website access": "管理网站访问权限",
   "Send replies to linked chat": "将回复推送到已连接的聊天",
+  "Access {site}": "访问 {site}",
+  "Actions via {connector}": "通过 {connector} 执行操作",
+  "Use tool {tool}": "使用工具 {tool}",
+  "Email actions": "邮件操作",
+  "Purchase actions": "购买和付款",
+  "Block action": "阻止操作",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "撤销后，这条规则将不再自动允许该操作。其他规则仍然有效。",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "移除后，这条规则将不再要求确认。其他规则仍然有效。",
+  "This rule will no longer block the action. Other rules still apply.":
+    "移除后，这条规则将不再阻止该操作。其他规则仍然有效。",
 };

@@ -2339,4 +2339,16 @@ export const KO_MESSAGES: Record<string, string> = {
   "Choose photo": "사진 선택",
   "Manage website access": "웹사이트 액세스 관리",
   "Send replies to linked chat": "연결된 채팅으로 답장 보내기",
+  "Access {site}": "{site} 접속",
+  "Actions via {connector}": "{connector}을(를) 통한 작업",
+  "Use tool {tool}": "{tool} 도구 사용",
+  "Email actions": "이메일 작업",
+  "Purchase actions": "구매 및 결제",
+  "Block action": "작업 차단",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "이 규칙은 더 이상 작업을 자동으로 허용하지 않습니다. 다른 규칙은 계속 적용됩니다.",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "이 규칙은 더 이상 확인을 요구하지 않습니다. 다른 규칙은 계속 적용됩니다.",
+  "This rule will no longer block the action. Other rules still apply.":
+    "이 규칙은 더 이상 작업을 차단하지 않습니다. 다른 규칙은 계속 적용됩니다.",
 };

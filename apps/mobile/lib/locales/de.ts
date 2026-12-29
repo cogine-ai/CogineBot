@@ -2398,4 +2398,16 @@ export const DE_MESSAGES: Record<string, string> = {
   "Could not save image model": "Bildmodell konnte nicht gespeichert werden",
   "Manage website access": "Website-Zugriff verwalten",
   "Send replies to linked chat": "Antworten an verknüpften Chat senden",
+  "Access {site}": "Auf {site} zugreifen",
+  "Actions via {connector}": "Aktionen über {connector}",
+  "Use tool {tool}": "Tool {tool} verwenden",
+  "Email actions": "E-Mail-Aktionen",
+  "Purchase actions": "Käufe und Zahlungen",
+  "Block action": "Aktion blockieren",
+  "This rule will no longer allow the action automatically. Other rules still apply.":
+    "Diese Regel erlaubt die Aktion nicht mehr automatisch. Andere Regeln gelten weiterhin.",
+  "This rule will no longer require confirmation. Other rules still apply.":
+    "Diese Regel verlangt keine Bestätigung mehr. Andere Regeln gelten weiterhin.",
+  "This rule will no longer block the action. Other rules still apply.":
+    "Diese Regel blockiert die Aktion nicht mehr. Andere Regeln gelten weiterhin.",
 };
