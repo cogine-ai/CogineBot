@@ -111,7 +111,7 @@ describe("production mobile OTA workflow", () => {
       "github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.result.result == 'success'",
     );
     expect(mobileJob).toContain("needs: result");
-    expect(workflow).toContain("needs: [repository, checks, screenshots]");
+    expect(workflow).toContain("needs: [repository, checks]");
     expect(mobileJob).toMatch(/EXPO_OWNER: \$\{\{ vars\.EXPO_OWNER \}\}/);
     expect(mobileJob).toMatch(/EAS_PROJECT_ID: \$\{\{ vars\.EAS_PROJECT_ID \}\}/);
     expect(mobileJob).toContain("EAS_BUILD_PROFILE: production");
@@ -239,8 +239,6 @@ describe("CI result gate", () => {
     REPOSITORY_RESULT: "success",
     CHECKS_SELECTED: "true",
     CHECKS_RESULT: "success",
-    SCREENSHOTS_SELECTED: "true",
-    SCREENSHOTS_RESULT: "success",
   };
   function gate(environment: Record<string, string> = {}) {
     return spawnSync("bash", ["-c", script], {
@@ -249,11 +247,10 @@ describe("CI result gate", () => {
     }).status;
   }
 
-  it("accepts a main push with passing checks and skipped PR screenshots", () => {
-    const main = { SCREENSHOTS_SELECTED: "false", SCREENSHOTS_RESULT: "skipped" };
-    expect(gate(main)).toBe(0);
+  it("accepts a main push with passing checks and rejects unsuccessful checks", () => {
+    expect(gate()).toBe(0);
     for (const status of ["failure", "cancelled", "skipped"]) {
-      expect(gate({ ...main, CHECKS_RESULT: status }), status).not.toBe(0);
+      expect(gate({ CHECKS_RESULT: status }), status).not.toBe(0);
     }
   });
 
@@ -264,13 +261,11 @@ describe("CI result gate", () => {
       gate({
         CHECKS_SELECTED: "false",
         CHECKS_RESULT: "skipped",
-        SCREENSHOTS_SELECTED: "false",
-        SCREENSHOTS_RESULT: "skipped",
       }),
     ).toBe(0);
   });
 
-  it.each(["REPOSITORY_RESULT", "CHECKS_RESULT", "SCREENSHOTS_RESULT"])(
+  it.each(["REPOSITORY_RESULT", "CHECKS_RESULT"])(
     "rejects unsuccessful selected dependency %s",
     (dependency) => {
       for (const status of ["failure", "cancelled", "skipped"]) {
