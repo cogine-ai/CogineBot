@@ -110,6 +110,14 @@ export function cronFromPreset(input: CronPresetInput): string {
 }
 
 export function presetFromCron(cron: string): CronPreset {
+  const preset = parseCronPreset(cron);
+  if (preset.freq === "Interval" && preset.n > CRON_INTERVAL_MAX[preset.unit]) {
+    return { ...defaultCronPreset(), freq: "Advanced", cron: cron.trim() };
+  }
+  return preset;
+}
+
+function parseCronPreset(cron: string): CronPreset {
   const base = defaultCronPreset();
   const trimmed = cron.trim();
   if (isOneShotRoutineCron(trimmed)) {
@@ -250,7 +258,8 @@ export function nextRoutineDateFrom(
 }
 
 function intervalPreset(cron: string): CronPreset | undefined {
-  const preset = presetFromCron(cron);
+  // Saved intervals can exceed the picker limits. Keep their scheduling semantics.
+  const preset = parseCronPreset(cron);
   return preset.freq === "Interval" && cronFromPreset(preset) === cron.trim() ? preset : undefined;
 }
 

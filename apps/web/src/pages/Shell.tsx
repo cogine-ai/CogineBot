@@ -8669,7 +8669,8 @@ export function ShellPage() {
                         );
                       const intervalChanged =
                         targetRoutine.intervalBased !== undefined &&
-                        targetRoutine.intervalBased !== intervalBased;
+                        (previousSchedules.length === 1 &&
+                          previousSchedules[0]?.freq === "Interval") !== intervalBased;
                       let runAt: string | undefined;
                       if (armOneShot) {
                         const runTime = routineDraft.runAt;
