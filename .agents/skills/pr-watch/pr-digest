@@ -15,7 +15,8 @@ POLL=${PR_DIGEST_POLL:-30}
 DEADLINE=${PR_DIGEST_DEADLINE:-28800}
 BODY_CHARS=${PR_DIGEST_BODY_CHARS:-600}
 SEEN_DIR=${PR_DIGEST_SEEN_DIR:-$HOME/.cache/pr-digest}
-GATE="$(dirname "$0")/gate.mjs"
+TOOLS=$(cd "$(dirname "$0")/../../.." && pwd -P) || exit 1
+GATE="$TOOLS/.agents/skills/pr-watch/gate.mjs"
 WATCH_HEAD=""
 SHOW_ALL=0
 
@@ -66,6 +67,20 @@ reply() {
   api "repos/$repo/pulls/$pr/comments/$id/replies" -f body="$body" --jq '"replied \(.id)"'
 }
 
+# Only the independently installed copy can execute. Compare committed bytes
+# without running filters or reading executable modules from the PR worktree.
+verify_install() {
+  local checkout file installed expected
+  checkout=$(git rev-parse --show-toplevel) || die "missing PR checkout"
+  checkout=$(cd "$checkout" && pwd -P) || die "invalid PR checkout"
+  case "$TOOLS/" in "$checkout/"*) die "use trusted tools outside the PR checkout" ;; esac
+  for file in .agents/skills/pr-watch/{pr-digest,gate.mjs} scripts/ci-router.mjs; do
+    installed=$(git hash-object --no-filters "$TOOLS/$file") || die "missing installed $file"
+    expected=$(git rev-parse --verify "$1:$file") || die "cannot verify $file on PR head"
+    [ -n "$expected" ] && [ "$installed" = "$expected" ] || die "trusted installation differs from $file on PR head"
+  done
+}
+
 feedback() {
   api --paginate "repos/$1/$2/$3/$4?per_page=100" | jq -cs 'add // []'
 }
@@ -91,6 +106,7 @@ digest() {
     return 20
   fi
   WATCH_HEAD=$head
+  verify_install "$head"
 
   # A remote-only inspection can report findings but cannot certify readiness.
   local sync=0 local_sha upstream_sha

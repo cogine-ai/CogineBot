@@ -84,6 +84,8 @@ function runDigest(
     meta?: object;
     threads?: object[];
     finalHead?: string;
+    checkoutTool?: boolean;
+    changedTool?: string;
     jobs?: string[];
     job?: Record<string, object>;
     workflow?: object;
@@ -98,7 +100,12 @@ function runDigest(
   try {
     writeFileSync(
       join(root, "git"),
-      '#!/bin/sh\nif [ "$1" = branch ]; then echo topic; else echo abc; fi\n',
+      `#!/bin/sh
+if [ "$1" = branch ]; then echo topic
+elif [ "$2" = --show-toplevel ]; then echo "${fixture.checkoutTool ? join(script, "../../../..") : root}"
+elif [ "$1" = rev-parse ] && [ "$3" = "abc:${fixture.changedTool}" ]; then echo changed
+else echo abc; fi
+`,
       { mode: 0o755 },
     );
     writeFileSync(join(root, "gh"), mockGh, { mode: 0o755 });
@@ -327,6 +334,21 @@ describe("pr-digest", () => {
         reviews: [{ ...original, state: "COMMENTED" }],
       }).status,
     ).toBe(13);
+  });
+  it.each([
+    "scripts/ci-router.mjs",
+    ".agents/skills/pr-watch/gate.mjs",
+    ".agents/skills/pr-watch/pr-digest",
+  ])("stops before loading a changed %s", (changedTool) => {
+    const result = runDigest({ changedTool });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("trusted installation differs");
+    expect(result.stdout).not.toContain("CI repository-ci");
+  });
+  it("requires a separate trusted installation", () => {
+    const result = runDigest({ checkoutTool: true });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("outside the PR checkout");
   });
   it("rechecks feedback after provider completion before green", () => {
     expect(runDigest({ lateReviews: [{ ...original, state: "COMMENTED" }] }).status).toBe(11);

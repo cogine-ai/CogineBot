@@ -6,13 +6,26 @@ description: Check exact-head CI, obtain independent Coding Agent review, triage
 # Watch a PR to green
 
 Use the checked-out PR branch with its upstream and the repository's Node version,
-`gh`, `jq` and `perl`. Run only trusted tooling. Inspect changes to this helper,
-the router and workflows before executing them. Never execute untrusted PR code
-with a privileged token.
+`gh`, `jq` and `perl`. Use these instructions from a trusted base. Install the
+helper **outside** the checkout from a verified base commit. Never run a
+contributor's helper, router or setup commands with authenticated access.
 
 ```bash
-PRD="$(git rev-parse --show-toplevel)/.agents/skills/pr-watch/pr-digest"
+set -eo pipefail
+trusted=$(git rev-parse --verify refs/remotes/origin/main)
+tools=$(mktemp -d)
+git archive "$trusted" .agents/skills/pr-watch scripts/ci-router.mjs \
+  .github/workflows apps/web/e2e | tar -x -C "$tools"
+PRD="$tools/.agents/skills/pr-watch/pr-digest"
 ```
+
+Keep that installation private for this session and remove it after use.
+The helper refuses the PR checkout and checks the installed digest, gate and
+router against the PR commit before loading any modules. A difference blocks
+automated clearance. For a tooling update, review the full changes offline
+with two independent reviewers first. Only install a separately verified
+revision after both have cleared its exact SHA. Never select the PR head
+automatically or import any modules from the PR working directory.
 
 ## Boundaries
 
@@ -52,7 +65,8 @@ PRD="$(git rev-parse --show-toplevel)/.agents/skills/pr-watch/pr-digest"
 ## Required CI
 
 Require the latest matching pull_request workflow and GitHub Actions jobs in
-its check suite on the PR head. Require explicit association with this PR. Repository CI always requires Repository
+its check suite on the PR head. Require explicit association with this PR.
+Repository CI always requires Repository
 documentation and workflow checks and **CI result**. Also require every shard
 selected by `scripts/ci-router.mjs` and Verify UI acceptance screenshots when
 web is selected. The path-filtered image workflow requires the installer smoke
