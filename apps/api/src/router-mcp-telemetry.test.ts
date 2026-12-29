@@ -40,7 +40,7 @@ describe("loadMcpServerTelemetry24h", () => {
         status: "completed",
         result: { ok: true },
         reviewDecision: null,
-        approvalReceipt: null,
+        approvalReceipt: { direct: true, state: "succeeded" },
         createdAt: new Date("2026-12-24T15:30:00.000Z"),
         updatedAt: new Date("2026-12-24T15:30:00.500Z"),
       },

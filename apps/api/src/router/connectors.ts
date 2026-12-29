@@ -357,12 +357,14 @@ export async function loadMcpServerTelemetry24h(
             )
         )::int AS failed,
         COUNT(*) FILTER (
-          WHERE e."approvalReceipt" IS NULL AND COALESCE(e."reviewDecision", '') <> 'ask'
+          WHERE (e."approvalReceipt" IS NULL OR e."approvalReceipt"->>'direct' = 'true')
+            AND COALESCE(e."reviewDecision", '') <> 'ask'
         )::int AS latency_samples,
         COALESCE(
           SUM(GREATEST(0, EXTRACT(EPOCH FROM (e."updatedAt" - e."createdAt")) * 1000))
             FILTER (
-              WHERE e."approvalReceipt" IS NULL AND COALESCE(e."reviewDecision", '') <> 'ask'
+              WHERE (e."approvalReceipt" IS NULL OR e."approvalReceipt"->>'direct' = 'true')
+                AND COALESCE(e."reviewDecision", '') <> 'ask'
             ),
           0
         )::double precision AS total_latency_ms,
@@ -426,7 +428,10 @@ export async function loadMcpServerTelemetry24h(
         acc.calls24h += 1;
         if (isFailedMcpEffectResult(row.status, row.result)) acc.failed24h += 1;
         else acc.succeeded24h += 1;
-        const waitedForApproval = row.approvalReceipt !== null || row.reviewDecision === "ask";
+        const receipt = row.approvalReceipt;
+        const direct =
+          receipt && typeof receipt === "object" && "direct" in receipt && receipt.direct === true;
+        const waitedForApproval = (receipt !== null && !direct) || row.reviewDecision === "ask";
         if (!waitedForApproval) {
           acc.latencySamples += 1;
           acc.totalLatencyMs += Math.max(0, row.updatedAt.getTime() - row.createdAt.getTime());

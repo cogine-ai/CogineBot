@@ -16,6 +16,7 @@ import type {
   RunStatus,
   Space,
   SpaceNavigation,
+  ThreadMessage,
 } from "@rakazo/contracts";
 import {
   accountSecuritySchema,
@@ -1360,6 +1361,7 @@ export type MobileMessage = {
   /** Last durable event applied, independent of the message's history position. */
   observedEventSeq?: number;
   messagingDelivery?: MessagingDelivery;
+  cancelledActions?: ThreadMessage["cancelledActions"];
   runId?: string;
   role: "user" | "bot" | "system";
   /** Set when the message was sent from a live voice call; groups one call's transcript. */
@@ -1401,6 +1403,7 @@ type MobileRun = {
 };
 
 export type MobileSnapshot = {
+  clearGeneration?: number;
   memberGrant?: string;
   sharedChat?: true;
   botId?: string;
@@ -2197,6 +2200,7 @@ export function applyMobileThreadEvent(
       seq: typeof event.payload?.messageSeq === "number" ? event.payload.messageSeq : known?.seq,
       observedEventSeq: event.seq ?? known?.observedEventSeq,
       messagingDelivery: known?.messagingDelivery,
+      cancelledActions: known?.cancelledActions,
       createdAt: known?.createdAt ?? event.createdAt,
       runId: event.runId ?? known?.runId,
       role: (event.payload?.role as MobileMessage["role"]) ?? "bot",

@@ -276,6 +276,7 @@ import {
   connectorApprovalFromEffect,
   createApprovedEffectReplayQueue,
   DENIED_ACTION_ERROR,
+  directActionReceipt,
   isToolPauseResult,
   replaceCompletedExternalEffectResult,
   resolveDuplicateEffectGate,
@@ -8241,6 +8242,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
+          let directDispatch = false;
           const persistEffectResult = (
             result: unknown,
             outcome?: "result" | "error",
@@ -8258,7 +8260,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   replay ? replay.value : result,
                   claimedApproval && run.origin === "bot_peer"
                     ? approvedActionReceipt(result, outcome)
-                    : undefined,
+                    : directDispatch
+                      ? directActionReceipt(result, outcome)
+                      : undefined,
                 )
               : Promise.resolve(true);
           const appliedReviewAdmission = () =>
@@ -11994,6 +11998,35 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 throw new ActionRuleDispatchError(policyBlock.error);
               }
               context.signal.throwIfAborted();
+              // A claim alone can precede a refusal. Mark the transport admission so a
+              // cancelled turn can still show an unconfirmed result after a worker exit.
+              if (
+                !tx &&
+                privateOwnerChat &&
+                consequentialAction &&
+                applied &&
+                claimedEffect &&
+                !directDispatch
+              ) {
+                const marked = await deps.prisma.externalEffect.updateMany({
+                  where: {
+                    id: applied.effect.id,
+                    runId,
+                    spaceId: run.spaceId,
+                    status: "executing",
+                    run: {
+                      status: "running",
+                      leaseOwner: workerId,
+                      leaseFence: fence,
+                      leaseExpiresAt: { gt: new Date() },
+                    },
+                  },
+                  data: { approvalReceipt: directActionReceipt() },
+                });
+                if (!marked.count) throw new Error("The action is no longer active.");
+                directDispatch = true;
+                context.signal.throwIfAborted();
+              }
               if (!tx) await reserveT3Control();
               if (viaConnector) autoReviewAdmittedAt ??= appliedReviewAdmission();
             };

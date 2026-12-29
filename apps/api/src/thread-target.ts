@@ -449,6 +449,7 @@ export async function resolveThreadTarget(
       kind: "bot",
       botId: bot.id,
       threadId: bot.thread.id,
+      viewerId: actor.userId,
       bot,
     };
   }
@@ -548,22 +549,20 @@ export async function threadSnapshot(
           } else if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
             throw new IsolationError();
           // Sender names require a scoped system read. Do it outside the parallel tenant queries.
-          const sharedPage = target.sharedChat
-            ? await loadMessagePage(
-                tx,
-                target.threadId,
-                undefined,
-                THREAD_MESSAGE_PAGE_SIZE,
-                undefined,
-                false,
-                false,
-                target.viewerId,
-              )
-            : null;
+          const page = loadMessagePage(
+            tx,
+            target.threadId,
+            undefined,
+            THREAD_MESSAGE_PAGE_SIZE,
+            undefined,
+            false,
+            false,
+            target,
+          );
+          if (target.sharedChat) await page;
           const [messagePage, last, waitingRuns, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
-              sharedPage ??
-                loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
+              page,
               tx.event.findFirst({
                 where: { threadId: target.threadId },
                 orderBy: { seq: "desc" },

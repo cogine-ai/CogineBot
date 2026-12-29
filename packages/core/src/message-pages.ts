@@ -1,4 +1,7 @@
+import type { ThreadMessage } from "@rakazo/contracts";
+
 interface MessageIdentity {
+  cancelledActions?: ThreadMessage["cancelledActions"];
   id: string;
   seq?: number;
 }
@@ -6,14 +9,57 @@ interface MessageIdentity {
 export interface ThreadHistory<TMessage extends MessageIdentity> {
   threadId: string;
   messages: readonly TMessage[];
+  clearGeneration?: number;
   olderCursor: number | null;
+}
+
+// An effect can settle without advancing the thread cursor. A slower read may
+// still carry "unknown". Never restore a message or an action omitted by the server.
+function keepConfirmedActions<T extends MessageIdentity>(
+  incoming: T,
+  previous?: MessageIdentity,
+): T {
+  const prior = previous?.cancelledActions;
+  if (!prior || !incoming.cancelledActions?.some((action) => action.state === "unknown"))
+    return incoming;
+  return {
+    ...incoming,
+    cancelledActions: incoming.cancelledActions.map((action) =>
+      action.state === "unknown"
+        ? (prior.find((item) => item.effectId === action.effectId) ?? action)
+        : action,
+    ),
+  };
 }
 
 export function mergeThreadHistory<
   TMessage extends MessageIdentity,
   TSnapshot extends ThreadHistory<TMessage>,
 >(previous: TSnapshot | null, recent: TSnapshot, preserveLoadedHistory = false): TSnapshot {
-  if (!previous || previous.threadId !== recent.threadId || !preserveLoadedHistory) return recent;
+  if (!previous || previous.threadId !== recent.threadId) return recent;
+  if (
+    previous.clearGeneration !== undefined &&
+    recent.clearGeneration !== undefined &&
+    previous.clearGeneration !== recent.clearGeneration &&
+    (previous.messages.some((message) => message.cancelledActions) ||
+      recent.messages.some((message) => message.cancelledActions))
+  ) {
+    return previous.clearGeneration > recent.clearGeneration ? previous : recent;
+  }
+  if (
+    recent.messages.some((message) =>
+      message.cancelledActions?.some((action) => action.state === "unknown"),
+    )
+  ) {
+    const known = new Map(previous.messages.map((message) => [message.id, message]));
+    recent = {
+      ...recent,
+      messages: recent.messages.map((message) =>
+        keepConfirmedActions(message, known.get(message.id)),
+      ),
+    };
+  }
+  if (!preserveLoadedHistory) return recent;
   return {
     ...recent,
     messages: mergeMessagePages(previous.messages, recent.messages),
@@ -40,7 +86,7 @@ export function protectObservedThreadPage<
       const observed = known.get(message.id);
       return observed && (observed.observedEventSeq ?? -1) > requestCursor
         ? observed
-        : { ...message, observedEventSeq: requestCursor };
+        : { ...keepConfirmedActions(message, observed), observedEventSeq: requestCursor };
     }),
   };
 }

@@ -1,5 +1,9 @@
 import type { MessageBlock, ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import {
+  ApprovalReceiptSchema,
+  MessageBlock as MessageBlockSchema,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 import {
   BACKGROUND_RUN_TRIGGERS,
   callIdFromClientNonce,
@@ -197,8 +201,9 @@ export async function loadMessagePage(
   around?: { messageId?: string; seq?: number } | { replyChainId: string },
   includePeerRuns = false,
   includePeerReceipts = false,
-  sharedViewer?: string,
+  viewer?: { botId: string; viewerId?: string; sharedChat?: boolean; memberGrant?: string },
 ): Promise<ThreadMessagePage> {
+  const sharedViewer = viewer?.sharedChat ? viewer.viewerId : undefined;
   const replySelection = {
     threadId: true,
     ...(sharedViewer && { authorUserId: true }),
@@ -238,6 +243,17 @@ export async function loadMessagePage(
             message.replyPreview.teammate = names.get(parentId) || "Teammate";
         }
       }
+    }
+    if (viewer?.viewerId && !viewer.sharedChat && !viewer.memberGrant && !includePeerRuns) {
+      const visible = new Map(
+        messages.flatMap((message, i) =>
+          message.role === "user" && rows[i]?.authorUserId === viewer.viewerId
+            ? [[message.id, message] as const]
+            : [],
+        ),
+      );
+      if (visible.size)
+        await projectCancelledActions(prisma, threadId, viewer.botId, viewer.viewerId, visible);
     }
     return projectMessagingDelivery(prisma, messages);
   }
@@ -332,6 +348,51 @@ export async function loadMessagePage(
     // TODO: only rescan when a raw page is entirely peer output. Consider a run relation if
     // long peer-only histories make this path hot.
     cursor = pageRows[0]?.seq;
+  }
+}
+
+// Only decorate visible source rows. Clear deletes the source and detaches its
+// runs, so even a later completion cannot re-create a message or move the cursor.
+async function projectCancelledActions(
+  prisma: MessageDb,
+  threadId: string,
+  botId: string,
+  userId: string,
+  visible: Map<string, ThreadMessage>,
+) {
+  const runs = await prisma.run.findMany({
+    where: {
+      threadId,
+      userId,
+      botId,
+      origin: "human",
+      trigger: { in: ["user", "follow_up"] },
+      parentRunId: null,
+      memberGrant: null,
+      status: "cancelled",
+      sourceMessageId: { in: [...visible.keys()] },
+    },
+    select: {
+      sourceMessageId: true,
+      effects: {
+        where: {
+          status: { in: ["executing", "uncertain", "completed"] },
+          approvalReceipt: { path: ["direct"], equals: true },
+        },
+        select: { id: true, status: true, approvalReceipt: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
+    },
+  });
+  for (const run of runs) {
+    const message = run.sourceMessageId && visible.get(run.sourceMessageId);
+    if (!message) continue;
+    for (const effect of run.effects) {
+      const receipt = ApprovalReceiptSchema.safeParse(effect.approvalReceipt).data;
+      const state = effect.status === "completed" ? (receipt?.state ?? "unknown") : "unknown";
+      message.cancelledActions ??= [];
+      message.cancelledActions.push({ effectId: effect.id, state });
+    }
   }
 }
 

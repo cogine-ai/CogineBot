@@ -441,7 +441,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       input.around,
       input.includePeerRuns,
       input.includePeerReceipts,
-      target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
+      target.kind === "bot" ? target : undefined,
     );
     if (target.kind === "bot" && target.memberGrant)
       await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);

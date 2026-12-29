@@ -653,6 +653,16 @@ export function approvedActionReceipt(
   return links.size === 1 ? { state: "succeeded", url: [...links][0] } : { state: "succeeded" };
 }
 
+// A transport error may follow a successful write. Only a provider result
+// can confirm success or report failure. Never retain a link for this view.
+export function directActionReceipt(result?: unknown, outcome?: "result" | "error") {
+  const state =
+    outcome === "result" && result != null
+      ? approvedActionReceipt(result, outcome).state
+      : "unknown";
+  return { direct: true, state } as const;
+}
+
 export async function replaceCompletedExternalEffectResult(
   store: {
     externalEffect: {

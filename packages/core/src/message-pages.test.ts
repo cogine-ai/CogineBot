@@ -3,8 +3,10 @@ import {
   appendNewerThreadPage,
   forwardProbeAfterPage,
   leaveThreadWindow,
+  mergeThreadHistory,
   openThreadWindow,
   prependThreadHistoryPage,
+  protectObservedThreadPage,
   threadWindowMessages,
   upsertMessageById,
 } from "./message-pages.js";
@@ -27,6 +29,34 @@ const latest = () => ({
   ...page(200, 299),
   cursor: 7,
   messages: [...range(200, 299), { id: "progress:run" }],
+});
+
+it("keeps a confirmed connector result when a slower snapshot or page has the same cursor", () => {
+  const snapshot = (state: "succeeded" | "unknown") => ({
+    threadId: "thread",
+    olderCursor: null,
+    messages: [{ id: "question", cancelledActions: [{ effectId: "write", state }] }],
+  });
+  const confirmed = snapshot("succeeded");
+  const pending = snapshot("unknown");
+  expect(mergeThreadHistory(pending, confirmed)).toEqual(confirmed);
+  expect(mergeThreadHistory(confirmed, pending)).toEqual(confirmed);
+  expect(protectObservedThreadPage(confirmed, pending, 5)?.messages[0]?.cancelledActions).toEqual(
+    confirmed.messages[0]?.cancelledActions,
+  );
+  expect(mergeThreadHistory(confirmed, { ...pending, messages: [] }).messages).toEqual([]);
+});
+
+it("drops loaded receipts across a clear even when the new history spans multiple pages", () => {
+  const old = {
+    ...page(0, 0),
+    clearGeneration: 1,
+    messages: [
+      { id: "old", seq: 0, cancelledActions: [{ effectId: "write", state: "succeeded" as const }] },
+    ],
+  };
+  const recent = { ...page(200, 299), clearGeneration: 2 };
+  expect(mergeThreadHistory(old, recent, true)).toEqual(recent);
 });
 
 describe("thread windows", () => {

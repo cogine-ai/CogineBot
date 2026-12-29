@@ -22,7 +22,10 @@ import {
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.ts";
-import { isApprovalPausedResult } from "../../adapters/src/approval-effect.js";
+import {
+  completeExternalEffect,
+  isApprovalPausedResult,
+} from "../../adapters/src/approval-effect.js";
 import { createRunExecutor } from "../../adapters/src/executor.js";
 import { LocalAgentHomeStore } from "../../adapters/src/home.js";
 import * as replyContext from "../../adapters/src/reply-context.js";
@@ -856,6 +859,144 @@ describeIntegration("run executor lifecycle", () => {
     );
     expect(handles.connector.records).toHaveLength(recordsBefore);
   });
+
+  it.each([
+    ["late success", "succeeded", 1],
+    ["early success", "succeeded", 1],
+    ["refusal", "failed", 0],
+    ["lost response", "unknown", 1],
+    ["before dispatch", null, 0],
+    ["clear", null, 1],
+    ["normal", null, 1],
+  ] as const)(
+    "reports a cancelled connector action only on its source turn (%s)",
+    async (scenario, state, writes) => {
+      const { bot, cookie } = await seedRun(scenario.replaceAll(" ", "-"), "Earlier task", {
+        status: "completed",
+      });
+      const target = { botId: bot.id };
+      const held = holdContinuationJobs(bot.id);
+      const records = handles.connector.records.length;
+      const snapshot = () => rpc<ThreadSnapshot>(cookie, "threads/get", target);
+      let stopped: ThreadSnapshot | undefined;
+      const stop = async () => {
+        await rpc(cookie, "threads/stop", target);
+        stopped = await snapshot();
+      };
+      const execute = handles.connector.execute.bind(handles.connector);
+      const dispatch = vi
+        .spyOn(handles.connector, "execute")
+        .mockImplementation(async function* (call, context) {
+          if (scenario === "before dispatch") {
+            await stop();
+            yield { type: "error", message: "No request sent", preDispatch: true };
+            return;
+          }
+          if (scenario === "refusal") {
+            await call.beforeDispatch?.();
+            await stop();
+            yield {
+              type: "result",
+              data: { isError: true, content: [{ type: "text", text: "private refusal" }] },
+            };
+            return;
+          }
+          for await (const event of execute(call, context)) {
+            if (scenario !== "normal" && scenario !== "early success") await stop();
+            if (scenario === "clear") await rpc(cookie, "threads/clear", target);
+            if (scenario === "lost response")
+              yield { type: "error", message: "private transport error" };
+            else if (scenario === "late success")
+              yield {
+                type: "result",
+                data: {
+                  content: [{ type: "text", text: "private payload" }],
+                  url: "https://example.test/private",
+                },
+              };
+            else yield event;
+          }
+        });
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          for await (const event of run(request, context)) {
+            if (scenario === "early success" && event.type === "done") await stop();
+            yield event;
+          }
+        });
+      try {
+        const { runId } = await rpc<{ runId: string }>(cookie, "threads/send", {
+          ...target,
+          text: "write this to the destination crm as a note",
+          clientNonce: "late-receipt",
+        });
+        await handles.executor.continueRun(runId, "write-worker");
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(handles.connector.records).toHaveLength(records + writes);
+        const view = await snapshot();
+        if (scenario === "clear") {
+          expect(stopped?.messages.some((message) => message.cancelledActions)).toBe(true);
+          expect(view.messages).toEqual([]);
+          return;
+        }
+        const effect = await handles.prisma.externalEffect.findFirstOrThrow({ where: { runId } });
+        const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+        expect(current.status).toBe(scenario === "normal" ? "completed" : "cancelled");
+        expect(effect.status).toBe("completed");
+        if (scenario === "normal") {
+          expect(view.messages.some((message) => message.role === "bot")).toBe(true);
+          expect(view.messages.some((message) => message.cancelledActions)).toBe(false);
+          return;
+        }
+        expect(stopped).toBeDefined();
+        const expected = state ? [{ effectId: effect.id, state }] : undefined;
+        const source = (page: Pick<ThreadSnapshot, "messages">) =>
+          page.messages.find((message) => message.id === current.sourceMessageId);
+        expect(source(stopped!)?.cancelledActions).toEqual(
+          state && scenario !== "early success"
+            ? [{ effectId: effect.id, state: "unknown" }]
+            : expected,
+        );
+        expect(source(view)?.cancelledActions).toEqual(expected);
+        expect(view.messages.filter((message) => message.cancelledActions)).toHaveLength(
+          state ? 1 : 0,
+        );
+        expect(JSON.stringify(view)).not.toContain("private");
+        if (scenario === "late success") {
+          const other = await signup(`other-${stamp}@rakazo.test`, "Other");
+          await expect(rpc(other, "threads/get", target)).rejects.toThrow("404");
+          const peerView = await rpc<Pick<ThreadSnapshot, "messages">>(cookie, "threads/messages", {
+            ...target,
+            includePeerRuns: true,
+          });
+          expect(source(peerView)?.cancelledActions).toBeUndefined();
+          await rpc(cookie, "threads/stop", target);
+        }
+        expect(
+          await completeExternalEffect(
+            handles.prisma,
+            effect.id,
+            "executing",
+            {},
+            { state: "failed" },
+          ),
+        ).toBe(false);
+        const page = await rpc<Pick<ThreadSnapshot, "messages">>(
+          cookie,
+          "threads/messages",
+          target,
+        );
+        expect(source(page)?.cancelledActions).toEqual(expected);
+        expect(await handles.prisma.message.count({ where: { runId, role: "bot" } })).toBe(0);
+      } finally {
+        runtime.mockRestore();
+        dispatch.mockRestore();
+        await cleanupHeldRuns(bot.id, held.restore);
+      }
+    },
+  );
 
   it("fences concurrent terminal commits so only one final message is durable", async () => {
     const seeded = await seedRun("terminal-fence", "finish once", {

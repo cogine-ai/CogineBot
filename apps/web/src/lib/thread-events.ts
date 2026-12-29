@@ -800,6 +800,7 @@ export function reduceThreadSnapshot(
       role,
       blocks,
       messagingDelivery: known?.messagingDelivery,
+      cancelledActions: known?.cancelledActions,
       botId: event.botId,
       runId: event.runId,
       callId: typeof event.payload.callId === "string" ? event.payload.callId : known?.callId,
