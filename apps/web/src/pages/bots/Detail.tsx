@@ -12,6 +12,7 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
+  AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
@@ -131,6 +132,14 @@ function Answer({
                   <AlertDialogTitle>
                     <Trans>Stop this run?</Trans>
                   </AlertDialogTitle>
+                  <AlertDialogDescription
+                    className="max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere"
+                    dir="auto"
+                  >
+                    {blocks
+                      .flatMap((block) => (block.kind === "ask" ? [block.text] : []))
+                      .join("\n")}
+                  </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>

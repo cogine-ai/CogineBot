@@ -63,7 +63,11 @@ export default function Workbench() {
                         text: t("Stop"),
                         style: "destructive",
                         onPress: () =>
-                          void state.mutate((call) => call("threads/stopQuestion", q.stopTarget)),
+                          void state.mutate(
+                            (call) => call("threads/stopQuestion", q.stopTarget),
+                            undefined,
+                            t("Failed to stop work"),
+                          ),
                       },
                     ])
                   }

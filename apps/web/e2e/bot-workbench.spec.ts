@@ -230,9 +230,10 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(panel.getByText("Which days work for you?")).toBeVisible();
   await panel.getByRole("button", { name: "Stop", exact: true }).click();
   const confirm = page.getByRole("alertdialog", { name: "Stop this run?" });
+  await expect(confirm).toContainText("Which days work for you?");
+  await captureScreenshot(page, testInfo, "bot-workbench-stop-question");
   await confirm.getByRole("button", { name: "Cancel" }).click();
   await expect(trip).toBeVisible();
-  await captureScreenshot(page, testInfo, "bot-workbench-stop-question");
   await panel.getByRole("button", { name: "Stop", exact: true }).click();
   await confirm.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(trip).toHaveCount(0);
