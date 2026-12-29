@@ -269,7 +269,13 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
           expect(body).not.toHaveProperty(field);
         }
         expect(body.include ?? []).not.toContain("message.output_text.logprobs");
-        expect(body.tools).toContainEqual(
+        // Current Responses models declare tools in a developer input item.
+        // Directory-only models still use top-level tools.
+        const toolDeclaration = discovered
+          ? body
+          : body.input.find((item: { type?: string }) => item.type === "additional_tools");
+        if (!discovered) expect(toolDeclaration).toMatchObject({ role: "developer" });
+        expect(toolDeclaration.tools).toContainEqual(
           expect.objectContaining({ type: "function", name: "use_tool" }),
         );
         expect(JSON.stringify(body.input)).toContain(prompt);
@@ -334,7 +340,17 @@ describe.skipIf(!databaseAvailable)("offline Pi product journey", () => {
         expect(body).toMatchObject({
           model: modelId,
           [gateway ? "max_tokens" : "max_output_tokens"]: 1024,
-          tools: [expect.objectContaining({ name: "noop" })],
+          ...(gateway
+            ? { tools: [expect.objectContaining({ name: "noop" })] }
+            : {
+                input: expect.arrayContaining([
+                  expect.objectContaining({
+                    type: "additional_tools",
+                    role: "developer",
+                    tools: [expect.objectContaining({ name: "noop", type: "function" })],
+                  }),
+                ]),
+              }),
         });
         if (gateway) {
           expect(request.headers.get("x-api-key")).toBe(apiKey);

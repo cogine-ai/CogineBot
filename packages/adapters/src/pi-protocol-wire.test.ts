@@ -207,6 +207,66 @@ const request = (apiProtocol: ModelApiProtocol) => ({
 });
 
 describe("actual Pi three-protocol requests", () => {
+  it("keeps full Anthropic tool history across connections without server-side threads", async () => {
+    const requests: Array<{ messages: unknown[]; thread?: unknown }> = [];
+    const runtime = new PiAgentRuntime({
+      modelFetch: async (url, init) => {
+        const wire = new Request(url, init);
+        requests.push(await wire.json());
+        return new Response(reply("anthropic-messages", requests.length % 2 === 1), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    vi.stubGlobal("fetch", () => {
+      throw new Error("Unexpected real fetch");
+    });
+    try {
+      for (const connection of ["first", "second"]) {
+        const input: AgentRunRequest = {
+          ...request("anthropic-messages"),
+          runId: connection,
+          model: {
+            provider: "anthropic",
+            id: "claude-sonnet-5-5",
+            modelCredentialId: connection,
+            apiKey: "fixture-" + connection,
+          },
+          executeTool: async () => ({ evidence: connection }),
+        };
+        const events: AgentRuntimeEvent[] = [];
+        for await (const event of runtime.run(input, { signal: AbortSignal.timeout(5000) }))
+          events.push(event);
+        expect(events.at(-1)).toMatchObject({ type: "done", text: "Done: evidence 1 en xy9" });
+      }
+      expect(requests).toHaveLength(4);
+      for (const body of requests) {
+        expect(body).not.toHaveProperty("thread");
+        expect(JSON.stringify(body.messages)).toContain("Read the evidence and finish.");
+      }
+      for (const index of [1, 3]) {
+        expect(requests[index]?.messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              role: "assistant",
+              content: expect.arrayContaining([
+                expect.objectContaining({ type: "tool_use", id: "call_evidence" }),
+              ]),
+            }),
+            expect.objectContaining({
+              role: "user",
+              content: expect.arrayContaining([
+                expect.objectContaining({ type: "tool_result", tool_use_id: "call_evidence" }),
+              ]),
+            }),
+          ]),
+        );
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([false, true])(
     "scopes the helper's effort to its own provider call (fallback configured: %s)",
     async (withFallback) => {

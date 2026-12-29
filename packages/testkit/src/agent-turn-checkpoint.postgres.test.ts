@@ -647,6 +647,11 @@ describe.skipIf(!enabled)("durable Pi turn checkpoint product execution", () => 
         executionMode: "sequential",
         ownInstructionsBaseline: instructions,
       });
+      expect(
+        saved.messages
+          .filter((message) => message.role === "toolResult")
+          .map((message) => message.toolCallId),
+      ).toEqual(["first-write", "schedule-barrier"]);
       expect(saved.systemPrompt).toContain(instructions);
       expect(saved.historyMessageIds).toContain(f.history.id);
       expect(saved.effectOccurrences).toEqual(
