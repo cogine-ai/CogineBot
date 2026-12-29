@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import BotTools from "../app/(settings)/bot-tools";
+import { activateUiLocale } from "./i18n";
 import { registerSettingsSheet } from "./settings-sheet";
 
 const leave = { type: "GO_BACK", target: "settings" };
@@ -103,22 +104,27 @@ vi.mock("../components/settings-group", () => ({
   ),
   SettingsSwitch: ({
     label,
+    detail,
     value,
     onChange,
     disabled,
   }: {
     label: string;
+    detail?: string;
     value: boolean;
     onChange: (value: boolean) => void;
     disabled: boolean;
   }) => (
-    <input
-      type="checkbox"
-      aria-label={label}
-      checked={value}
-      disabled={disabled}
-      onChange={(e) => onChange(e.currentTarget.checked)}
-    />
+    <>
+      {detail}
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.currentTarget.checked)}
+      />
+    </>
   ),
 }));
 
@@ -154,6 +160,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  activateUiLocale("en");
   container.remove();
   vi.unstubAllGlobals();
 });
@@ -362,3 +369,62 @@ it.each(["header", "alert"])(
     expect(state.rpc).toHaveBeenCalledTimes(3);
   },
 );
+
+it("lists distinct Chinese actions and saves only the original tool identifiers", async () => {
+  activateUiLocale("zh-CN");
+  await render();
+  const labels = Array.from(container.querySelectorAll('[type="checkbox"]'), (input) =>
+    input.getAttribute("aria-label"),
+  );
+  expect(new Set(labels).size).toBe(BUILTIN_TOOL_NAMES.length);
+  for (const label of labels) expect(label).toMatch(/\p{Script=Han}/u);
+  expect(find("归档 Bot")!.checked).toBe(true);
+  expect(find("搜索网页")!.checked).toBe(false);
+  expect(find("添加在手任务")!.checked).toBe(false);
+  expect(container.textContent).not.toContain("archive_bot");
+
+  await search(" 归档 ");
+  expect(container.querySelectorAll('[type="checkbox"]')).toHaveLength(1);
+  await toggle("归档 Bot");
+  await search(" ARCHIVE bOt ");
+  expect(find("归档 Bot")!.checked).toBe(false);
+  expect(container.textContent).toContain("archive_bot");
+  await search("归档bot");
+  expect(find("归档 Bot")!.checked).toBe(false);
+  await search("web_search");
+  await toggle("搜索网页");
+  await search("不存在的工具");
+  expect(container.querySelectorAll('[type="checkbox"]')).toHaveLength(0);
+  await search("");
+  expect(find("搜索网页")!.checked).toBe(true);
+  expect(find("归档 Bot")!.checked).toBe(false);
+  expect(state.rpc).toHaveBeenCalledTimes(1);
+
+  state.rpc.mockResolvedValueOnce(bot).mockResolvedValueOnce({
+    ...bot,
+    disabledBuiltinTools: ["scratchpad_add", "archive_bot"],
+  });
+  await act(async () => save().click());
+  expect(state.rpc).toHaveBeenLastCalledWith("bots/update", {
+    botId: bot.id,
+    disabledBuiltinTools: ["scratchpad_add", "archive_bot"],
+  });
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("keeps edits by identifier across language changes while filtering", async () => {
+  await render();
+  await search("web fetch");
+  await toggle("web_fetch");
+  await act(async () => {
+    activateUiLocale("zh-CN");
+  });
+  expect(find("读取网页内容")!.checked).toBe(false);
+  expect(container.textContent).toContain("web_fetch");
+  await act(async () => {
+    activateUiLocale("en");
+  });
+  expect(find("web_fetch")!.checked).toBe(false);
+  expect(container.textContent).not.toContain("web_fetch");
+  expect(state.rpc).toHaveBeenCalledOnce();
+});
