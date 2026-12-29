@@ -12708,7 +12708,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
           );
           const hasWebFetch = tools.some(({ name }) => name === "web_fetch");
           const activeSchedulesContext =
-            !messagingChannelRun && !scopedTask && tools.some(({ name }) => name === "schedule_list")
+            !messagingChannelRun &&
+            !scopedTask &&
+            tools.some(({ name }) => name === "schedule_list")
               ? await loadActiveSchedulesContext(deps, {
                   spaceId: run.spaceId,
                   botId: bot.id,
