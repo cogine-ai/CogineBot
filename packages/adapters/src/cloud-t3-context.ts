@@ -50,13 +50,13 @@ const projectListSchema = z
   .passthrough();
 
 const ALLOWED_CLOUD_T3_PROJECT_ROOT_RE =
-  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/;
+  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/(?:worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|scratch\/[A-Za-z0-9._-]+))$/;
 
 export function isAllowedCloudT3ProjectRoot(root: string): boolean {
   return (
     ALLOWED_CLOUD_T3_PROJECT_ROOT_RE.test(root) &&
     !root.includes("\0") &&
-    !root.split("/").includes("..")
+    !root.split("/").some((segment) => segment === "." || segment === "..")
   );
 }
 
@@ -302,7 +302,7 @@ def is_forbidden_segment(part):
     )
 
 ALLOWED_ROOT_RE = re.compile(
-    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$"
+    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/(?:worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|scratch/[A-Za-z0-9._-]+))$"
 )
 
 def open_project_root(path_str):
@@ -492,6 +492,10 @@ finally:
     os.close(root_fd)
 `;
 
+function stripMcpProjectIdPrefix(value: string): string {
+  return value.startsWith("mcp:") ? value.slice(4) : value;
+}
+
 export function resolveCloudT3Project(
   projects: readonly CloudT3ProjectInfo[],
   requested: string,
@@ -500,6 +504,12 @@ export function resolveCloudT3Project(
   if (!query) return {};
   const exactId = projects.find((item) => item.id === query);
   if (exactId) return { project: exactId };
+  const normalizedId = stripMcpProjectIdPrefix(query);
+  if (normalizedId) {
+    const idMatches = projects.filter((item) => stripMcpProjectIdPrefix(item.id) === normalizedId);
+    if (idMatches.length === 1) return { project: idMatches[0] };
+    if (idMatches.length > 1) return { ambiguous: idMatches };
+  }
   const lower = query.toLowerCase();
   const matches = projects.filter((item) => {
     const title = item.title.trim().toLowerCase();
