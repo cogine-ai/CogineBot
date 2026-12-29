@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { observationToolResult } from "./computer-tools.js";
+import { toolCallBudgetExceededMessage } from "./pi-agent-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import {
   advanceToolCallLoopGuard,
+  inferStopMessageLocale,
   isLoopGuardStopText,
   loopGuardStop,
   loopGuardStopText,
@@ -819,9 +821,7 @@ describe("desktop GUI and cross-tool computer failure circuit breakers", () => {
     expect(result.response).toBeUndefined();
   });
 
-  it("localizes loop-guard stop text for Chinese threads while keeping English default", async () => {
-    const { inferStopMessageLocale } = await import("./tool-loop.js");
-    const { toolCallBudgetExceededMessage } = await import("./pi-agent-tools.js");
+  it("localizes loop-guard stop text for Chinese threads while keeping English default", () => {
     expect(inferStopMessageLocale("Please check PR #1", "Chief", "Global Ops")).toBe("en");
     expect(inferStopMessageLocale("请帮我查一下", "Chief")).toBe("zh");
     expect(inferStopMessageLocale("Check status", "毒舌主编")).toBe("zh");
