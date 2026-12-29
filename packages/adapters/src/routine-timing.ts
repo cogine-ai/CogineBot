@@ -14,6 +14,7 @@ import {
   retimeRoutineTimezone,
 } from "@rakazo/core";
 import type { PrismaClient, Routine, ThreadEvents } from "@rakazo/db";
+import { withTransactionRetry } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
@@ -195,6 +196,12 @@ export function patchRoutineTiming(
 }
 
 const MAX_ACTIVE_ROUTINES = 50;
+
+// Concurrent creates read the same admission set before inserting. Give each retry
+// a fresh snapshot after jitter, with at most 360 ms of waiting outside transactions.
+export function withRoutineCreationRetry<T>(create: () => Promise<T>): Promise<T> {
+  return withTransactionRetry(create, [8, 16, 32, 64, 80, 80, 80]);
+}
 
 /** Call inside the same serializable transaction as the write that admits the routine. */
 export async function routineAdmissionError(
