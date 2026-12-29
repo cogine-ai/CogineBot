@@ -2859,6 +2859,10 @@ msgid "Enter a valid credential"
 msgstr "Enter a valid credential"
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "Enter a valid cron expression."
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "Enter a valid email"
 

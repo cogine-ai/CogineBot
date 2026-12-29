@@ -2859,6 +2859,10 @@ msgid "Enter a valid credential"
 msgstr "请输入有效凭据"
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "请输入有效的 Cron 表达式。"
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "请输入有效的电子邮件地址"
 

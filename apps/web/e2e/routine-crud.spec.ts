@@ -461,6 +461,45 @@ test("invalid advanced cron is rejected without creating a routine", async ({ pa
   await captureScreenshot(page, testInfo, "invalid-cron-rejected");
 });
 
+test("a Chinese cron error keeps the draft editable and the last saved schedule intact", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `cron-edit-${Date.now()}@example.test`, "password12", "Routine Fixture");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const routine = await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Nightly summary",
+    prompt: "Summarize daily orders",
+    crons: ["0 */24 * * *"],
+    timezone: "UTC",
+    active: false,
+  });
+  await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+  await page.reload();
+  await page.getByRole("button", { name: "电脑", exact: true }).click();
+  await page.getByRole("button", { name: /Nightly summary/ }).click();
+  const cron = page.getByLabel("Cron 表达式");
+  const save = page.getByRole("button", { name: "保存", exact: true });
+  await cron.fill("70 24 * * *");
+  await save.click();
+  await expect(page.getByRole("alert")).toHaveText("请输入有效的 Cron 表达式。");
+  await expect(cron).toHaveValue("70 24 * * *");
+  await expect(save).toBeEnabled();
+  const read = () => rpc<Routine[]>(page, "routines/list", { botId });
+  expect(await read()).toMatchObject([{ id: routine.id, crons: routine.crons }]);
+  await captureScreenshot(page, testInfo, "invalid-cron-zh-cn");
+
+  await cron.fill("3 */24 * * *");
+  const saved = page.waitForResponse(
+    (response) => response.url().includes("/rpc/routines/update") && response.ok(),
+  );
+  await save.click();
+  await saved;
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await read()).toMatchObject([{ id: routine.id, crons: ["3 */24 * * *"], active: false }]);
+});
+
 test("a successful routine create is not reported as failed when refresh fails", async ({
   page,
 }) => {

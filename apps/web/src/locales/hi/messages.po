@@ -2781,6 +2781,10 @@ msgid "Enter a valid credential"
 msgstr ""
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "मान्य क्रॉन एक्सप्रेशन दर्ज करें।"
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "मान्य ईमेल दर्ज करें"
 
