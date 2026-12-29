@@ -51,7 +51,7 @@ describe("standing-precheck burst spacing and convergence signal", () => {
 
   it("defers a 4th rapid-fire holding wake within 15 minutes until 10 minutes after the latest run", async () => {
     const now = new Date("2026-12-29T07:30:00.000Z");
-    const precheck = createHoldingTimerPrecheck();
+    const precheck = createHoldingTimerPrecheck({ config: readHoldingBudgetConfig({}) });
     // 3 wakes in the last 12 minutes; latest was 2 minutes ago -> defer by 8 minutes.
     const tx = fakeTx([12, 7, 2], now);
     const result = await precheck({ tx: tx as never, holding, now });
@@ -61,9 +61,29 @@ describe("standing-precheck burst spacing and convergence signal", () => {
     });
   });
 
+  it("evaluates burst windows longer than one hour independently of the hourly cap", async () => {
+    const now = new Date("2026-12-29T07:30:00.000Z");
+    const precheck = createHoldingTimerPrecheck({
+      config: { ...readHoldingBudgetConfig({}), burstWindowMinutes: 120 },
+    });
+    const tx = fakeTx([90, 70, 2], now);
+    const result = await precheck({ tx: tx as never, holding, now });
+    expect(result).toEqual({
+      decision: "defer",
+      retryAt: new Date(now.getTime() + 8 * 60_000),
+    });
+    expect(tx.run.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { gt: new Date(now.getTime() - 120 * 60_000) },
+        }),
+      }),
+    );
+  });
+
   it("allows normal spaced wakes and adds a visible convergence signal near the hourly limit", async () => {
     const now = new Date("2026-12-29T07:30:00.000Z");
-    const precheck = createHoldingTimerPrecheck();
+    const precheck = createHoldingTimerPrecheck({ config: readHoldingBudgetConfig({}) });
     // 4 prior wakes well-spaced across the past hour -> wake #5 of 6 includes convergence guidance.
     const tx = fakeTx([52, 40, 28, 16], now);
     const result = await precheck({ tx: tx as never, holding, now });

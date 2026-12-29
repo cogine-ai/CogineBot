@@ -100,6 +100,7 @@ export interface ToolCallBudget {
   inFlight: number;
   warnAt?: number;
   warnedThreshold?: number;
+  warnedThresholdsByAgent?: Map<string, number>;
 }
 
 // Pi forwards these names to OpenAI Responses, whose function-name contract is
@@ -130,17 +131,19 @@ export function backgroundMaxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.e
   if (!raw) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
   if (raw === "0" || raw.toLowerCase() === "off") return 0;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
   return Math.floor(parsed);
 }
 
 /**
  * Emits a visible remaining-budget signal at ~70% (`warnAt`) and ~90% of a turn's tool-call
  * ceiling so the model can pace and wrap up cleanly instead of hitting an invisible hard abort.
+ * Tracks emitted thresholds per agent namespace so helper calls cannot silence parent warnings.
  */
 export function consumeToolCallBudgetNotice(
   budget: ToolCallBudget,
   locale: "zh" | "en" = "en",
+  agentNamespace = "main",
 ): string | undefined {
   if (budget.limit <= 0 || budget.exceeded) return undefined;
   const warnAt = budget.warnAt ?? 0;
@@ -155,8 +158,13 @@ export function consumeToolCallBudgetNotice(
   } else {
     triggerThreshold = warnAt;
   }
-  if ((budget.warnedThreshold ?? 0) >= triggerThreshold) return undefined;
-  budget.warnedThreshold = triggerThreshold;
+  const previousThreshold =
+    budget.warnedThresholdsByAgent?.get(agentNamespace) ??
+    (agentNamespace === "main" ? (budget.warnedThreshold ?? 0) : 0);
+  if (previousThreshold >= triggerThreshold) return undefined;
+  budget.warnedThresholdsByAgent ??= new Map();
+  budget.warnedThresholdsByAgent.set(agentNamespace, triggerThreshold);
+  if (agentNamespace === "main") budget.warnedThreshold = triggerThreshold;
   const remaining = Math.max(0, budget.limit - budget.count);
   const urgent = triggerThreshold === finalWarnAt && finalWarnAt > warnAt;
   if (locale === "zh") {
@@ -1003,7 +1011,11 @@ function toAgentTool(
           !host.pausePending &&
           !VERBATIM_TOOL_RESULTS.has(tool.name) &&
           !isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
-            ? consumeToolCallBudgetNotice(host.toolCallBudget, host.request.stopLocale)
+            ? consumeToolCallBudgetNotice(
+                host.toolCallBudget,
+                host.request.stopLocale,
+                host.agentNamespace ?? "main",
+              )
             : undefined;
         const withNotice =
           budgetNotice && Array.isArray(prepared.content)

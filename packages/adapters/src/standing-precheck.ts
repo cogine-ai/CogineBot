@@ -230,20 +230,22 @@ export function createHoldingTimerPrecheck(
       return { decision: "defer", retryAt };
     }
 
-    const hourCutoff = new Date(now.getTime() - 60 * 60_000);
+    const hourCutoffMs = now.getTime() - 60 * 60_000;
+    const burstCutoffMs = now.getTime() - burstWindowMs;
+    const queryCutoff = new Date(Math.min(hourCutoffMs, burstCutoffMs));
     const recentHoldingRuns = await tx.run.findMany({
       where: {
         spaceId: holding.spaceId,
         botId: holding.botId,
         trigger: { in: [HOLDING_TRIGGER, SIGNAL_POOL_TRIGGER] },
-        createdAt: { gt: hourCutoff },
+        createdAt: { gt: queryCutoff },
       },
       orderBy: [{ createdAt: "asc" }],
       select: { createdAt: true },
-      take: maxWakesPerBotHour,
     });
-    if (recentHoldingRuns.length >= maxWakesPerBotHour) {
-      const oldest = recentHoldingRuns[0]!;
+    const hourlyRuns = recentHoldingRuns.filter((run) => run.createdAt.getTime() > hourCutoffMs);
+    if (hourlyRuns.length >= maxWakesPerBotHour) {
+      const oldest = hourlyRuns[0]!;
       deferredByBot.set(holding.botId, (deferredByBot.get(holding.botId) ?? 0) + 1);
       return {
         decision: "defer",
@@ -251,8 +253,7 @@ export function createHoldingTimerPrecheck(
       };
     }
 
-    const burstCutoff = now.getTime() - burstWindowMs;
-    const burstRuns = recentHoldingRuns.filter((run) => run.createdAt.getTime() > burstCutoff);
+    const burstRuns = recentHoldingRuns.filter((run) => run.createdAt.getTime() > burstCutoffMs);
     const latestBurstRun = burstRuns.at(-1);
     if (burstRuns.length >= burstThreshold && latestBurstRun) {
       const nextAllowedMs = latestBurstRun.createdAt.getTime() + burstMinSpacingMs;
@@ -278,7 +279,7 @@ export function createHoldingTimerPrecheck(
       deferredByBot.delete(holding.botId);
       notes.push(`wake budget reached; deferred ${deferred}`);
     }
-    const wakeNumber = recentHoldingRuns.length + 1;
+    const wakeNumber = hourlyRuns.length + 1;
     if (maxWakesPerBotHour >= 4 && wakeNumber >= Math.max(3, maxWakesPerBotHour - 1)) {
       notes.push(
         `Holding wake ${wakeNumber} of ${maxWakesPerBotHour} this hour — converge, deliver a concise update, or park/close this item instead of scheduling another short retry.`,
