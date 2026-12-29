@@ -11158,3 +11158,7 @@ msgstr "Статус OAuth недоступен"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Доступен"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Остановить этот запуск?"

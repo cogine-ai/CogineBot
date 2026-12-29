@@ -113,29 +113,33 @@ export function projectWorkbench(snapshot: BotWorkbench) {
   );
   const questions = uniqueQuestions(snapshot);
   const waiting = new Set<string>();
-  const pending = Array.from(questions, ([id, { botId, itemId, runId, messageId, blocks }]) => {
-    const task = itemId ? items.get(itemId) : undefined;
-    const linked = task?.botId === botId ? task : undefined;
-    if (linked) waiting.add(linked.id);
-    const plain = inlineQuestions(blocks);
-    const action = blocks
-      .flatMap((b) => (b.kind === "ask" ? [protectedAction(b)] : []))
-      .find(Boolean);
-    return {
-      id,
-      botId,
-      paused: linked?.status === "parked",
-      action,
-      preview: plain?.[0]?.text,
-      target:
-        linked && plain
-          ? ({
-              pathname: "/holding",
-              params: { botId, itemId: linked.id, runId, messageId },
-            } as const)
-          : ({ pathname: "/thread", params: { botId, messageId } } as const),
-    };
-  });
+  const pending = Array.from(
+    questions,
+    ([id, { botId, itemId, runId, messageId, blocks, canStop }]) => {
+      const task = itemId ? items.get(itemId) : undefined;
+      const linked = task?.botId === botId ? task : undefined;
+      if (linked) waiting.add(linked.id);
+      const plain = inlineQuestions(blocks);
+      const action = blocks
+        .flatMap((b) => (b.kind === "ask" ? [protectedAction(b)] : []))
+        .find(Boolean);
+      return {
+        id,
+        botId,
+        paused: linked?.status === "parked",
+        action,
+        preview: plain?.[0]?.text,
+        stopTarget: canStop && plain ? { botId, runId, messageId } : undefined,
+        target:
+          linked && plain
+            ? ({
+                pathname: "/holding",
+                params: { botId, itemId: linked.id, runId, messageId },
+              } as const)
+            : ({ pathname: "/thread", params: { botId, messageId } } as const),
+      };
+    },
+  );
   const tasks = Array.from(items.values()).filter((item) => !waiting.has(item.id));
   const start = Date.parse(snapshot.dayStart);
   const clock = new Intl.DateTimeFormat("en-GB", {

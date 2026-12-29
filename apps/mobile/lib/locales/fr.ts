@@ -1564,6 +1564,7 @@ export const FR_MESSAGES: Record<string, string> = {
   Starting: "Démarrage",
   "Starting…": "Démarrage en cours…",
   Stop: "Arrêter",
+  "Stop this run?": "Arrêter cette exécution ?",
   Submit: "Soumettre",
   "Switching…": "Basculement en cours…",
   "Take control": "Prendre le contrôle",

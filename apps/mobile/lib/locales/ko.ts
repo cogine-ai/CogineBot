@@ -1524,6 +1524,7 @@ export const KO_MESSAGES: Record<string, string> = {
   Starting: "시작 중",
   "Starting…": "시작하는 중…",
   Stop: "중지",
+  "Stop this run?": "이 실행을 중지할까요?",
   Submit: "확인",
   "Switching…": "전환 중…",
   "Take control": "제어권 가져오기",

@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
-import { Text } from "react-native";
+import { Alert, Text, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
+import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { WorkScreen } from "../components/work-screen";
@@ -30,22 +31,45 @@ export default function Workbench() {
       <SettingsGroup label={t("Waiting for you")}>
         {pending.length ? (
           pending.map((q) => (
-            <SettingsRow
-              key={q.id}
-              accessibilityRole="button"
-              numberOfLines={3}
-              leading={avatar(q.botId)}
-              title={q.action ? labels[q.action] : q.preview || t("Open chat")}
-              detail={[
-                bots?.get(q.botId)?.name,
-                q.paused && t("Paused"),
-                q.target.pathname === "/thread" && t("Open chat"),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              chevron="right"
-              onPress={() => router.push(q.target)}
-            />
+            <View key={q.id} style={{ flexDirection: "row", alignItems: "center" }}>
+              <View style={{ flex: 1 }}>
+                <SettingsRow
+                  accessibilityRole="button"
+                  numberOfLines={3}
+                  leading={avatar(q.botId)}
+                  title={q.action ? labels[q.action] : q.preview || t("Open chat")}
+                  detail={[
+                    bots?.get(q.botId)?.name,
+                    q.paused && t("Paused"),
+                    q.target.pathname === "/thread" && t("Open chat"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  chevron="right"
+                  onPress={() => router.push(q.target)}
+                />
+              </View>
+              {q.stopTarget && (
+                <NativeActionButton
+                  label={t("Stop")}
+                  prominence="quiet"
+                  size="compact"
+                  style={{ marginEnd: 12 }}
+                  disabled={state.busy}
+                  onPress={() =>
+                    Alert.alert(t("Stop this run?"), q.preview, [
+                      { text: t("Cancel"), style: "cancel" },
+                      {
+                        text: t("Stop"),
+                        style: "destructive",
+                        onPress: () =>
+                          void state.mutate((call) => call("threads/stopQuestion", q.stopTarget)),
+                      },
+                    ])
+                  }
+                />
+              )}
+            </View>
           ))
         ) : (
           <SettingsRow

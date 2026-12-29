@@ -1511,6 +1511,7 @@ export const HI_MESSAGES: Record<string, string> = {
   Starting: "शुरू हो रहा है",
   "Starting…": "शुरू हो रहा है…",
   Stop: "रोकें",
+  "Stop this run?": "यह रन रोकें?",
   Submit: "सबमिट करें",
   "Switching…": "बदला जा रहा है…",
   "Take control": "नियंत्रण लें",

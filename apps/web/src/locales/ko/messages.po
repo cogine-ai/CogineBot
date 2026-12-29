@@ -11102,3 +11102,7 @@ msgstr "OAuth 상태를 확인할 수 없음"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "접속 가능"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "이 실행을 중지할까요?"

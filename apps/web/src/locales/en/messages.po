@@ -11557,3 +11557,7 @@ msgstr "OAuth status unavailable"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Reachable"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Stop this run?"

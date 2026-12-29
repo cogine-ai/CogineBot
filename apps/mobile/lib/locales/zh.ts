@@ -1626,6 +1626,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   Starting: "正在启动",
   "Starting…": "正在启动…",
   Stop: "停止",
+  "Stop this run?": "停止本次运行？",
   Submit: "提交",
   "Switching…": "正在切换…",
   "Take control": "接管控制",
