@@ -362,6 +362,7 @@ import {
   formatCloudT3EnvInstruction,
   inspectCloudT3Project,
   readCloudT3EnvSnapshot,
+  resolveCloudT3Project,
 } from "./cloud-t3-context.js";
 import {
   CLOUD_WAKE_MAX_AUTO_SENDS,
@@ -11904,16 +11905,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (t3ServerId) {
               const launchProject =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL &&
-                typeof args.projectId === "string"
-                  ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                typeof args.projectId === "string" &&
+                cloudT3Env?.projects.length
+                  ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
                   : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
-                  ? t3LaunchArgs(
-                      args,
-                      connectorTool?.inputSchema,
-                      launchProject ? { hasGit: launchProject.hasGit } : undefined,
-                    )
+                  ? t3LaunchArgs(args, connectorTool?.inputSchema, {
+                      ...(launchProject ? { hasGit: launchProject.hasGit } : {}),
+                      ...(cloudT3Env?.runnableProviders?.length
+                        ? { runnableProviders: cloudT3Env.runnableProviders }
+                        : {}),
+                      preferredModel: { provider: runModelProvider, model: runModelId },
+                    })
                   : withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
             }
             if (

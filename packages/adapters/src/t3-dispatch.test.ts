@@ -99,6 +99,169 @@ it("uses a worktree for new projects and preserves an explicit workspace", () =>
   });
 });
 
+describe("t3LaunchArgs modelSelection autofill and normalization", () => {
+  const modelLaunchSchema = {
+    type: "object",
+    properties: {
+      projectId: { type: "string" },
+      modelSelection: {
+        type: "object",
+        properties: {
+          model: { type: "string" },
+          provider: { type: "string" },
+          instanceId: { type: "string" },
+        },
+        required: ["model"],
+      },
+      workspaceStrategy: { properties: { type: { enum: ["worktree", "root"] } } },
+    },
+  };
+  const runnableProviders = [
+    {
+      providerInstanceId: "opencode",
+      driverKind: "opencode",
+      models: ["opencode-go/fast-model", "opencode-go/deep-model"],
+    },
+  ];
+
+  it("autofills modelSelection matching the Bot's own configured model when omitted", () => {
+    expect(
+      t3LaunchArgs({ projectId: "proj-1" }, modelLaunchSchema, {
+        runnableProviders,
+        preferredModel: { provider: "opencode-go", model: "fast-model" },
+      }),
+    ).toMatchObject({
+      modelSelection: {
+        model: "opencode-go/fast-model",
+        instanceId: "opencode",
+        provider: "opencode",
+      },
+    });
+  });
+
+  it("repairs mistyped provider/instanceId when a single enabled T3 instance serves the requested model", () => {
+    expect(
+      t3LaunchArgs(
+        {
+          projectId: "proj-1",
+          modelSelection: {
+            model: "opencode-go/fast-model",
+            provider: "opencode-go",
+            instanceId: "opencode-go",
+          },
+        },
+        modelLaunchSchema,
+        { runnableProviders },
+      ),
+    ).toMatchObject({
+      modelSelection: {
+        model: "opencode-go/fast-model",
+        instanceId: "opencode",
+        provider: "opencode",
+      },
+    });
+  });
+
+  it("does not guess when multiple runnable models exist and none matches the Bot's model", () => {
+    const out = t3LaunchArgs({ projectId: "proj-1" }, modelLaunchSchema, {
+      runnableProviders,
+      preferredModel: { provider: "other", model: "unlisted-model" },
+    });
+    expect(out.modelSelection).toBeUndefined();
+  });
+
+  it("autofills the sole available model when the T3 catalog has exactly one runnable choice", () => {
+    expect(
+      t3LaunchArgs({ projectId: "proj-1" }, modelLaunchSchema, {
+        runnableProviders: [
+          { providerInstanceId: "runner-a", driverKind: "opencode", models: ["solo-model"] },
+        ],
+      }),
+    ).toMatchObject({
+      modelSelection: {
+        model: "solo-model",
+        instanceId: "runner-a",
+        provider: "opencode",
+      },
+    });
+  });
+
+  it("fills missing instanceId and normalizes unprefixed model when schema uses instanceId only or anyOf", () => {
+    const instanceOnlySchema = {
+      type: "object",
+      properties: {
+        modelSelection: {
+          anyOf: [
+            {
+              type: "object",
+              properties: {
+                model: { type: "string" },
+                instanceId: { type: "string" },
+              },
+              required: ["model", "instanceId"],
+            },
+            { type: "null" },
+          ],
+        },
+      },
+      required: ["modelSelection"],
+    };
+
+    expect(
+      t3LaunchArgs(
+        {
+          projectId: "proj-1",
+          modelSelection: { model: "fast-model", instanceId: "opencode-go" },
+        },
+        instanceOnlySchema,
+        { runnableProviders },
+      ),
+    ).toEqual({
+      projectId: "proj-1",
+      modelSelection: {
+        model: "opencode-go/fast-model",
+        instanceId: "opencode",
+      },
+    });
+
+    expect(
+      t3LaunchArgs({ projectId: "proj-1", modelSelection: {} }, instanceOnlySchema, {
+        runnableProviders,
+        preferredModel: { provider: "opencode-go", model: "fast-model" },
+      }),
+    ).toEqual({
+      projectId: "proj-1",
+      modelSelection: {
+        model: "opencode-go/fast-model",
+        instanceId: "opencode",
+      },
+    });
+  });
+
+  it("repairs mistyped provider even when instanceId and model already match", () => {
+    expect(
+      t3LaunchArgs(
+        {
+          projectId: "proj-1",
+          modelSelection: {
+            model: "opencode-go/fast-model",
+            instanceId: "opencode",
+            provider: "opencode-go",
+          },
+        },
+        modelLaunchSchema,
+        { runnableProviders },
+      ),
+    ).toMatchObject({
+      modelSelection: {
+        model: "opencode-go/fast-model",
+        instanceId: "opencode",
+        provider: "opencode",
+      },
+    });
+  });
+});
+
 describe("T3 lossless envelope prompt", () => {
   it("preserves verbatim owner request, redacts secrets, attaches relevant memory, and stays idempotent", () => {
     const memory = selectRelevantT3Memory(

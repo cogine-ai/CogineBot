@@ -10,6 +10,7 @@ import {
   extractProjectDocSlug,
   selectMemoryPacketDocuments,
 } from "./memory-packet.js";
+import type { T3RunnableProvider } from "./t3-model-catalog.js";
 import { T3_BINDING_TOOLS } from "./t3-thread-binding.js";
 import { byteLength, truncateUtf8 } from "./utf8.js";
 
@@ -64,14 +65,162 @@ export function withoutEmptyOptionalArgs(args: Json, schema: unknown): Json {
   return changed ? kept : args;
 }
 
-export function t3LaunchArgs(args: Json, schema: unknown, options?: { hasGit?: boolean }): Json {
-  const cleaned = withoutEmptyOptionalArgs(args, schema);
-  if (cleaned.workspaceStrategy || cleaned.scratch === true) return cleaned;
-  if (options?.hasGit === false && supportsRootWorkspace(schema)) {
-    return { ...cleaned, workspaceStrategy: { type: "root" } };
+export type T3LaunchArgsOptions = {
+  hasGit?: boolean;
+  runnableProviders?: readonly T3RunnableProvider[];
+  preferredModel?: { provider?: string; model?: string };
+};
+
+function modelSelectionSchemaProperties(schema: unknown): Json | undefined {
+  if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return undefined;
+  const selection = schema.properties.modelSelection;
+  if (!isPlainObject(selection)) return undefined;
+  if (isPlainObject(selection.properties)) return selection.properties;
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = selection[key];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (isPlainObject(branch) && isPlainObject(branch.properties)) {
+        return branch.properties;
+      }
+    }
   }
-  if (!supportsNewWorktree(schema)) return cleaned;
-  return { ...cleaned, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
+  return undefined;
+}
+
+function normalizeProviderField(
+  currentProvider: unknown,
+  matched: T3RunnableProvider,
+  hasProviderProp: boolean,
+): string | undefined {
+  if (!hasProviderProp) return undefined;
+  const requested = typeof currentProvider === "string" ? currentProvider.trim() : "";
+  if (requested && (requested === matched.driverKind || requested === matched.providerInstanceId)) {
+    return requested;
+  }
+  return matched.driverKind ?? matched.providerInstanceId;
+}
+
+function resolveT3ModelSelection(
+  current: unknown,
+  schema: unknown,
+  runnableProviders: readonly T3RunnableProvider[] | undefined,
+  preferredModel: { provider?: string; model?: string } | undefined,
+): Json | undefined {
+  if (!runnableProviders?.length) return undefined;
+  const props = modelSelectionSchemaProperties(schema);
+  if (!props) return undefined;
+  const hasProviderProp = "provider" in props;
+  const hasInstanceIdProp = "instanceId" in props;
+
+  // Case 1: Caller passed non-empty modelSelection with a model, but omitted or mistyped
+  // instanceId/provider (e.g. passing CogineBot's provider slug instead of T3's providerInstanceId).
+  if (isPlainObject(current) && Object.keys(current).length > 0) {
+    const requestedModel = typeof current.model === "string" ? current.model.trim() : "";
+    if (!requestedModel) return undefined;
+    const requestedInstance =
+      typeof current.instanceId === "string" ? current.instanceId.trim() : "";
+    const requestedProvider = typeof current.provider === "string" ? current.provider.trim() : "";
+    const exactEnabled = requestedInstance
+      ? runnableProviders.find(
+          (provider) =>
+            provider.providerInstanceId === requestedInstance &&
+            provider.models.includes(requestedModel),
+        )
+      : undefined;
+    if (exactEnabled) {
+      const normalizedProvider = normalizeProviderField(
+        current.provider,
+        exactEnabled,
+        hasProviderProp,
+      );
+      if (!normalizedProvider || normalizedProvider === current.provider) return undefined;
+      return { ...current, provider: normalizedProvider };
+    }
+
+    const matchCandidates = (
+      targets: Set<string>,
+    ): Array<{ provider: T3RunnableProvider; model: string }> => {
+      const out: Array<{ provider: T3RunnableProvider; model: string }> = [];
+      for (const provider of runnableProviders) {
+        for (const model of provider.models) {
+          if (targets.has(model)) out.push({ provider, model });
+        }
+      }
+      return out;
+    };
+
+    let matches = matchCandidates(new Set([requestedModel]));
+    if (matches.length === 0 && !requestedModel.includes("/")) {
+      const prefixed = new Set<string>();
+      if (requestedInstance) prefixed.add(`${requestedInstance}/${requestedModel}`);
+      if (requestedProvider) prefixed.add(`${requestedProvider}/${requestedModel}`);
+      if (prefixed.size > 0) matches = matchCandidates(prefixed);
+    }
+    if (matches.length !== 1) return undefined;
+    const { provider: matched, model: matchedModel } = matches[0]!;
+    const next: Json = { ...current, model: matchedModel };
+    if (hasInstanceIdProp) next.instanceId = matched.providerInstanceId;
+    const normalizedProvider = normalizeProviderField(current.provider, matched, hasProviderProp);
+    if (normalizedProvider) next.provider = normalizedProvider;
+    return next;
+  }
+
+  // Case 2: Caller omitted modelSelection (or passed an empty object when required); fill only
+  // when there is a single unambiguous match (preferring the Bot's own configured model, or the
+  // sole runnable model in the catalog).
+  if (current !== undefined && !(isPlainObject(current) && Object.keys(current).length === 0)) {
+    return undefined;
+  }
+  const candidates: Array<{ provider: T3RunnableProvider; model: string }> = [];
+  const prefModel = preferredModel?.model?.trim() ?? "";
+  const prefProvider = preferredModel?.provider?.trim() ?? "";
+  if (prefModel) {
+    const targets = new Set<string>([prefModel]);
+    if (prefProvider && !prefModel.includes("/")) {
+      targets.add(`${prefProvider}/${prefModel}`);
+    }
+    for (const provider of runnableProviders) {
+      for (const model of provider.models) {
+        if (targets.has(model)) candidates.push({ provider, model });
+      }
+    }
+  }
+  if (candidates.length === 0) {
+    for (const provider of runnableProviders) {
+      for (const model of provider.models) {
+        candidates.push({ provider, model });
+      }
+    }
+  }
+  if (candidates.length !== 1) return undefined;
+  const chosen = candidates[0]!;
+  return {
+    model: chosen.model,
+    ...(hasInstanceIdProp ? { instanceId: chosen.provider.providerInstanceId } : {}),
+    ...(hasProviderProp
+      ? { provider: chosen.provider.driverKind ?? chosen.provider.providerInstanceId }
+      : {}),
+  };
+}
+
+export function t3LaunchArgs(args: Json, schema: unknown, options?: T3LaunchArgsOptions): Json {
+  const cleaned = withoutEmptyOptionalArgs(args, schema);
+  const resolvedModelSelection = resolveT3ModelSelection(
+    cleaned.modelSelection,
+    schema,
+    options?.runnableProviders,
+    options?.preferredModel,
+  );
+  const withModel = resolvedModelSelection
+    ? { ...cleaned, modelSelection: resolvedModelSelection }
+    : cleaned;
+  if (withModel.workspaceStrategy || withModel.scratch === true) return withModel;
+  if (options?.hasGit === false && supportsRootWorkspace(schema)) {
+    return { ...withModel, workspaceStrategy: { type: "root" } };
+  }
+  if (!supportsNewWorktree(schema)) return withModel;
+  return { ...withModel, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
 }
 
 function supportsRootWorkspace(schema: unknown): boolean {

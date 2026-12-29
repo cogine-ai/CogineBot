@@ -9,7 +9,12 @@ import type {
 import type { PrismaClient } from "@rakazo/db";
 import { z } from "zod";
 import type { CloudRegistration } from "./cloud-t3-mcp.js";
-import { formatT3ModelContext, T3_CAPABILITIES_TOOL } from "./t3-model-catalog.js";
+import {
+  formatT3ModelContext,
+  parseT3RunnableProviders,
+  T3_CAPABILITIES_TOOL,
+  type T3RunnableProvider,
+} from "./t3-model-catalog.js";
 import { t3ToolPayload } from "./t3-thread-binding.js";
 import { truncateUtf8 } from "./utf8.js";
 
@@ -30,6 +35,7 @@ export type CloudT3ProjectInfo = {
 export type CloudT3EnvSnapshot = {
   projects: CloudT3ProjectInfo[];
   modelContext?: string;
+  runnableProviders?: T3RunnableProvider[];
   cachedAtMs: number;
 };
 
@@ -195,10 +201,13 @@ export async function readCloudT3EnvSnapshot(deps: {
       modelContext: capabilitiesPayload
         ? formatT3ModelContext(capabilitiesPayload, deps.defaultEffort)
         : undefined,
+      runnableProviders: capabilitiesPayload
+        ? parseT3RunnableProviders(capabilitiesPayload)
+        : undefined,
     };
   };
 
-  let { projects, modelContext } = await attemptRead(false);
+  let { projects, modelContext, runnableProviders } = await attemptRead(false);
   if (projects.length === 0 && deps.retryOnEmpty && !deps.context.signal.aborted) {
     try {
       await delay(deps.retryDelayMs ?? CLOUD_T3_ENV_RETRY_DELAY_MS, undefined, {
@@ -210,12 +219,14 @@ export async function readCloudT3EnvSnapshot(deps: {
     const retry = await attemptRead(true);
     if (retry.projects.length > 0) projects = retry.projects;
     if (retry.modelContext) modelContext = retry.modelContext;
+    if (retry.runnableProviders?.length) runnableProviders = retry.runnableProviders;
   }
   if (projects.length === 0 && !modelContext) return undefined;
 
   const snapshot: CloudT3EnvSnapshot = {
     projects,
     ...(modelContext ? { modelContext } : {}),
+    ...(runnableProviders?.length ? { runnableProviders } : {}),
     cachedAtMs: performance.now(),
   };
   if (projects.length > 0) {
