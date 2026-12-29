@@ -1186,6 +1186,54 @@ for (const [locale, reason, copy, denyLabel, runWebLabel] of [
   });
 }
 
+test("stopped connector results stay on their original messages", async ({ page }, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  const turns = [
+    ["Send the order", "succeeded", "Action completed"],
+    ["Update the address", "failed", "Action failed"],
+    ["Confirm the delivery", "unknown", "Result unconfirmed"],
+  ] as const;
+  const withTurns = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    messages: [
+      ...turns.map(
+        ([text, outcome], seq): ThreadMessage => ({
+          id: `turn-${seq}`,
+          seq,
+          threadId: thread.threadId,
+          role: "user",
+          blocks: [{ kind: "text", text }],
+          createdAt: stamp,
+          cancelledActions: [{ effectId: `action-${seq}`, state: outcome }],
+        }),
+      ),
+      {
+        id: "next-turn",
+        seq: turns.length,
+        threadId: thread.threadId,
+        role: "user",
+        blocks: [{ kind: "text", text: "What is the current status?" }],
+        createdAt: stamp,
+      },
+    ],
+  });
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withTurns(data.thread!) });
+  state.thread = (route, data) => json(route, withTurns(data));
+  await ready(page);
+
+  for (const [seq, [text, , label]] of turns.entries()) {
+    const row = page.locator(`[data-message-id="turn-${seq}"]`);
+    await expect(row).toContainText(text);
+    await expect(row).toContainText(`Stopped · ${label}`);
+  }
+  const next = page.locator('[data-message-id="next-turn"]');
+  await expect(next).toContainText("What is the current status?");
+  await expect(next).not.toContainText("Stopped");
+  await captureScreenshot(page, testInfo, "stopped-connector-results");
+  expect(errors).toEqual([]);
+});
+
 test("a suggested routine opens a private editable draft without saving on click", async ({
   page,
 }, testInfo) => {
