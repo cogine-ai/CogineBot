@@ -743,6 +743,8 @@ export interface AgentRunRequest {
   allowSilentEmpty?: boolean;
   /** Locale for runtime-emitted stop/guardrail messages (defaults to "en"). */
   stopLocale?: "zh" | "en";
+  /** Optional per-turn tool-call ceiling and visible soft-convergence threshold. */
+  toolCallBudget?: { limit: number; warnAt?: number };
   /** Contextual fallback when a non-silent run produces no written response. */
   emptyResponseText?: string;
   executeTool?: (

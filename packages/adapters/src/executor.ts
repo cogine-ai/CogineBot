@@ -640,7 +640,7 @@ import {
   isWaitSetBarrierSafeToSkip,
   loadPeerWaitSet,
 } from "./peer-waitset.js";
-import { partitionRuntimeTools } from "./pi-agent-tools.js";
+import { backgroundMaxToolCallsPerTurn, partitionRuntimeTools } from "./pi-agent-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
 import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
@@ -13064,6 +13064,14 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
               stopLocale,
+              ...(allowSilentEmptyRun && backgroundMaxToolCallsPerTurn() > 0
+                ? {
+                    toolCallBudget: {
+                      limit: backgroundMaxToolCallsPerTurn(),
+                      warnAt: Math.floor(backgroundMaxToolCallsPerTurn() * 0.7),
+                    },
+                  }
+                : {}),
               reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
