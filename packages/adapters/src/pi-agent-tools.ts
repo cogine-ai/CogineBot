@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, Models } from "@earendil-works/pi-ai";
-import { Type, validateToolArguments } from "@earendil-works/pi-ai";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import type {
   AdapterContext,
   AgentRunRequest,
@@ -23,6 +23,7 @@ import {
   toolActivityLabels,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
+import { Type } from "typebox";
 import { isToolPauseResult } from "./approval-effect.js";
 import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";

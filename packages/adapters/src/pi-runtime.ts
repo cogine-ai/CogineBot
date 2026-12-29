@@ -1186,7 +1186,17 @@ export class PiAgentRuntime implements AgentRuntime {
               ? MODEL_PARTIAL_FAILURE_ERROR
               : MODEL_OUTPUT_CUT_ERROR
             : undefined);
-        if (error && !budgetExceeded && (!host.pausePending || signal.aborted)) {
+        // PI can append an aborted terminal while skipping the remaining tools after a takeover stop.
+        const stoppedTakeover =
+          signal.aborted &&
+          host.controlFailure.nonResumableStop &&
+          error === "Model request was aborted";
+        if (
+          error &&
+          !budgetExceeded &&
+          !stoppedTakeover &&
+          (!host.pausePending || signal.aborted)
+        ) {
           const message = sanitizeProviderError(activeStreamTarget.model.provider, error);
           const ownCredential = activeStreamTarget.config.modelCredentialId != null;
           if (!signal.aborted && (lastRecoveryKind || fallbackState.outputRecoveryFailed))

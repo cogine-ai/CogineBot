@@ -136,7 +136,7 @@ describe("Pi corrective deadline through SDK setup and headers", () => {
     "clears %s's deadline at its real post-header start without injecting fetch",
     async (provider) => {
       const models = builtinModels();
-      const catalog = models.getModel(provider, "gemini-2.5-flash");
+      const catalog = models.getModel(provider, "gemini-3.5-flash");
       if (!catalog) throw new Error("Fixture Google model missing");
       let finishResponse!: () => void;
       let requestCount = 0;

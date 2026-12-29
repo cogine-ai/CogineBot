@@ -39,9 +39,9 @@ export function diagnosticResultData(value: unknown): Record<string, unknown> | 
   return value;
 }
 
-/** These SDK APIs reject injected transports before making a request. */
+/** Bedrock rejects injected transports before making a request. */
 export function supportsDiagnosticFetchInjection(api: string | undefined): boolean {
-  return api !== "google-generative-ai" && api !== "google-vertex";
+  return api !== "bedrock-converse-stream";
 }
 
 /** The fetch receives exact input/init; only whitelisted synthetic controls survive parsing. */

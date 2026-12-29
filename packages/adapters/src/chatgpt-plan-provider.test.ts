@@ -1,6 +1,7 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import { normalizeRunError } from "@rakazo/core";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildPiChatGPTPlanModel,
