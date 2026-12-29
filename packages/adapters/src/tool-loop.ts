@@ -7,14 +7,31 @@ import { toolResultError } from "./tool-result-error.js";
 export type StopMessageLocale = "zh" | "en";
 
 const HAN_CHAR_PATTERN = /[\u4e00-\u9fff]/u;
+const KANA_OR_HANGUL_PATTERN = /[\u3040-\u30ff\uac00-\ud7af]/u;
+const NON_ASCII_LETTER_PATTERN = /(?![A-Za-z])\p{L}/u;
 
 export function inferStopMessageLocale(
   ...samples: ReadonlyArray<string | null | undefined>
 ): StopMessageLocale {
+  let hasHan = false;
   for (const sample of samples) {
-    if (sample && HAN_CHAR_PATTERN.test(sample)) return "zh";
+    if (!sample) continue;
+    // Japanese (Hiragana/Katakana) and Korean (Hangul) can mix with Han/Kanji;
+    // do not force Chinese stop strings on those threads.
+    if (KANA_OR_HANGUL_PATTERN.test(sample)) return "en";
+    if (HAN_CHAR_PATTERN.test(sample)) hasHan = true;
   }
-  return "en";
+  return hasHan ? "zh" : "en";
+}
+
+/** True when any prompt/bot-profile text uses non-ASCII letters (e.g. CJK, Cyrillic, accented scripts). */
+export function hasNonEnglishPromptLanguage(
+  ...samples: ReadonlyArray<string | null | undefined>
+): boolean {
+  for (const sample of samples) {
+    if (sample && NON_ASCII_LETTER_PATTERN.test(sample)) return true;
+  }
+  return false;
 }
 
 const LOOP_GUARD_STOP_PREFIX = "I got stuck calling ";
