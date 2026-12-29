@@ -84,6 +84,7 @@ import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-con
 import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { withStoredResultFingerprint } from "./tool-loop.js";
 import { REGISTRY_MAX_SCHEMA_BYTES } from "./tool-registry.js";
 import { textContentArg } from "./tool-text.js";
 import {
@@ -907,7 +908,8 @@ function toAgentTool(
                   }),
                 };
               }
-              return boundAgentToolResult(result, historyReference, true);
+              const view = boundAgentToolResult(result, historyReference, true);
+              return historyReference ? withStoredResultFingerprint(view, result) : view;
             }
             const serialized = serializeToolResultView(
               result,
@@ -919,13 +921,16 @@ function toAgentTool(
               host.request.verbatimMcpServers,
               resolvedRoute,
             );
-            return {
-              content: markToolResultContent([{ type: "text", text: serialized.text }], {
+            const view = {
+              content: markToolResultContent([{ type: "text" as const, text: serialized.text }], {
                 historyReference,
                 wrapped: serialized.wrapped,
               }),
               details: result,
             };
+            return historyReference
+              ? withStoredResultFingerprint(view, { content: result, details: result })
+              : view;
           }
           return {
             content: [
