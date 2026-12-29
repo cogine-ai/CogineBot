@@ -787,6 +787,14 @@ export async function readHistory(
   });
 }
 
+export interface ToolResultPageSource {
+  id: string;
+  runId: string;
+  createdAt: Date;
+  payload: { name: string; executionId: string };
+  toolResult: { text: string; storedBytes: number };
+}
+
 /** Explicit references only. Ordinary message search never indexes connector bodies. */
 async function readToolResult(
   prisma: HistoryDatabase,
@@ -796,15 +804,7 @@ async function readToolResult(
   const textOffset = input.textOffset ?? 0;
   if (!Number.isInteger(textOffset) || textOffset < 0)
     throw new Error("Invalid history text offset");
-  const rows = await prisma.$queryRaw<
-    Array<{
-      id: string;
-      runId: string;
-      createdAt: Date;
-      payload: { name: string; executionId: string };
-      toolResult: { text: string; storedBytes: number };
-    }>
-  >(Prisma.sql`
+  const rows = await prisma.$queryRaw<ToolResultPageSource[]>(Prisma.sql`
     SELECT e.id, e."runId", e."createdAt", e.payload, e."toolResult"
     FROM events e JOIN runs r ON r.id = e."runId"
     JOIN threads t ON t.id = e."threadId"
@@ -829,8 +829,17 @@ async function readToolResult(
       )
     LIMIT 1
   `);
+  return pageToolResult(scope, input, rows[0]);
+}
+
+/** Apply the same full-view redaction, continuation checks and response budget to either source. */
+export function pageToolResult(
+  scope: Pick<HistoryScope, "signal" | "transformToolResult">,
+  input: HistoryReadInput,
+  row: ToolResultPageSource | undefined,
+) {
   scope.signal?.throwIfAborted();
-  const row = rows[0];
+  const textOffset = input.textOffset ?? 0;
   const text =
     row && scope.transformToolResult
       ? JSON.stringify(scope.transformToolResult(JSON.parse(row.toolResult.text)))

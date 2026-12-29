@@ -175,8 +175,10 @@ const historyTextOffset = {
   description: "Text cursor from nextRead.",
 };
 
+export const PAGEABLE_LIST_TOOLS: ReadonlySet<string> = new Set(["list_files", "holding_list"]);
+
 export const storedHistoryResultProperties = {
-  toolResultId: { type: "string", description: "Stored connector result reference." },
+  toolResultId: { type: "string", description: "Stored tool result reference." },
   textOffset: historyTextOffset,
   viewHash: { type: "string", description: "Keep the viewHash returned with nextRead." },
 };
