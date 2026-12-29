@@ -297,11 +297,11 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "browser_navigate",
     description:
-      'Open an http(s) URL in the page browser on this bot\'s computer and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. Local file:// URLs or filesystem paths are not supported (use save_page to publish HTML, attach_file to share a file, or inspect local HTML in a single shell command). If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
+      'Open an http(s) URL (not file:// or local paths) in the page browser and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
     inputSchema: {
       type: "object",
       properties: {
-        url: { type: "string", description: "http(s) URL to open (not file:// or local paths)." },
+        url: { type: "string", description: "http(s) URL to open." },
       },
       required: ["url"],
     },
@@ -1109,7 +1109,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           maxLength: HOLDING_STAGE_NOTE_MAX,
           description:
-            'Replace the owner\'s progress sentence when a held item changes stage (not valid on id "standing"; use notes/noteEdit on "standing" instead). An empty string clears it.',
+            'Held items only (not "standing"): replace the owner\'s progress sentence, or "" to clear.',
         },
         requestIds: {
           type: "array",
