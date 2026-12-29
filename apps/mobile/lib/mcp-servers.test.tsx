@@ -180,10 +180,39 @@ vi.mock("react-native", () => {
     Alert: { alert: state.alert },
     Linking: { openURL: state.link },
     ActivityIndicator: () => <span role="progressbar" />,
-    RefreshControl: () => null,
+    RefreshControl: ({
+      accessibilityLabel,
+      refreshing,
+      onRefresh,
+    }: {
+      accessibilityLabel?: string;
+      refreshing: boolean;
+      onRefresh?: () => void;
+    }) =>
+      accessibilityLabel ? (
+        <button
+          type="button"
+          aria-label={accessibilityLabel}
+          disabled={refreshing}
+          onClick={onRefresh}
+        >
+          Pull to refresh
+        </button>
+      ) : null,
     Text: view,
     View: view,
-    ScrollView: view,
+    ScrollView: ({
+      children,
+      refreshControl,
+    }: {
+      children?: ReactNode;
+      refreshControl?: ReactNode;
+    }) => (
+      <div>
+        {refreshControl}
+        {children}
+      </div>
+    ),
     Modal: view,
     StyleSheet: { create: (styles: unknown) => styles },
     TextInput: ({
@@ -1727,6 +1756,146 @@ it("previews MCP guidance as text without approving on open or close", async () 
   const input = calls("mcp/servers/setTools")[0]?.[1];
   expect(input).not.toHaveProperty("allowServerGuidance");
   expect(input).not.toHaveProperty("approvedGuidanceHash");
+});
+
+it("refreshes guidance inside the sheet and applies only the newly reviewed version on save", async () => {
+  await render({ serverId: "one" });
+  await press("Keep tool results whole");
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  await press("Review server guidance");
+  expect(calls("mcp/servers/listTools")).toHaveLength(1);
+
+  const next = guidanceCatalog("version-b", true);
+  next.capabilities.instructionsPreview = "Group by project.";
+  next.capabilities.promptNames = ["project_summary"];
+  next.capabilities.resourceUris = ["reports://projects/checklist"];
+  let finish!: (value: typeof next) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise<typeof next>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await press("Pull to refresh");
+  expect(calls("mcp/servers/listTools")).toHaveLength(2);
+  expect(node.textContent).toContain("Guidance preview");
+  expect(node.textContent).not.toContain("Ask before editing");
+  expect(node.textContent).not.toContain("Allow this version");
+  await act(async () => finish(next));
+  expect(node.textContent).toContain("Group by project.");
+  expect(node.textContent).toContain("project_summary");
+  expect(node.textContent).toContain("reports://projects/checklist");
+  expect(node.textContent).not.toContain("notes://guide");
+  await press("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Save tool access");
+  expect(calls("mcp/servers/setTools")[0]?.[1]).toMatchObject({
+    verbatimResults: true,
+    allowServerGuidance: true,
+    approvedGuidanceHash: "version-b",
+  });
+});
+
+it("retries a failed guidance read in place without saving or restoring an old approval", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog());
+  await press("Review server guidance");
+  await press("Allow this version");
+  await press("Review server guidance");
+  state.rpc.mockRejectedValueOnce(new Error("Unavailable"));
+  await press("Pull to refresh");
+  expect(node.textContent).toContain("Guidance preview");
+  expect(node.textContent).toContain("Temporarily unavailable");
+  expect(node.textContent).not.toContain("Allow this version");
+  expect(node.textContent).not.toContain("Ask before editing");
+  state.rpc.mockResolvedValueOnce(guidanceCatalog("version-b"));
+  await press("Retry");
+  expect(calls("mcp/servers/listTools")).toHaveLength(3);
+  expect(node.textContent).not.toContain("Temporarily unavailable");
+  expect(node.textContent).toContain("Ask before editing");
+  expect(node.textContent).toContain("Allow this version");
+  await press("Close");
+  expect(state.prevent).toBeUndefined();
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  await press("Save tool access");
+  const input = calls("mcp/servers/setTools")[0]?.[1];
+  expect(input).not.toHaveProperty("approvedGuidanceHash");
+  expect(input).not.toHaveProperty("allowServerGuidance");
+});
+
+it("distinguishes an empty preview from a failed read and rejects changed server revisions on retry", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(catalog());
+  await press("Review server guidance");
+  expect(node.textContent).toContain("No guidance to review.");
+  expect(node.textContent).not.toContain("Retry");
+  state.rpc.mockResolvedValueOnce({ ...catalog(), health: { ...unchecked, status: "error" } });
+  await press("Refresh");
+  expect(node.textContent).not.toContain("No guidance to review.");
+  state.rpc.mockResolvedValueOnce({ ...guidanceCatalog(), revision: 5 });
+  await press("Retry");
+  expect(node.textContent).toContain("Reload settings");
+  expect(node.textContent).not.toContain("Guidance preview");
+  expect(node.textContent).not.toContain("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it("clears a previously paused status when a fresh read matches the approved version", async () => {
+  server = { ...server, allowServerGuidance: true, guidanceChanged: true };
+  await render({ serverId: "one" });
+  state.rpc.mockResolvedValueOnce(guidanceCatalog("version-b", true));
+  await press("Review server guidance");
+  expect(node.textContent).toContain("Allow this version");
+  state.rpc.mockResolvedValueOnce(guidanceCatalog("version-a", false));
+  await press("Pull to refresh");
+  expect(node.textContent).not.toContain("Allow this version");
+  await press("Close");
+  expect(node.textContent).not.toContain("Reading is paused.");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
+});
+
+it.each(["offline", "missing", "unhealthy"])(
+  "preserves a confirmed guidance pause when the next read is %s",
+  async (mode) => {
+    server = { ...server, allowServerGuidance: true };
+    await render({ serverId: "one" });
+    state.rpc.mockResolvedValueOnce(guidanceCatalog("version-a"));
+    await press("Review server guidance");
+    state.rpc.mockResolvedValueOnce(guidanceCatalog("version-b", true));
+    await press("Pull to refresh");
+    expect(node.textContent).toContain("Allow this version");
+    if (mode === "offline") state.rpc.mockRejectedValueOnce(new Error("Offline"));
+    else if (mode === "missing") state.rpc.mockResolvedValueOnce(catalog());
+    else
+      state.rpc.mockResolvedValueOnce({
+        ...guidanceCatalog("version-a", false),
+        health: { ...unchecked, status: "error" },
+      });
+    await press("Pull to refresh");
+    expect(node.textContent).not.toContain("Allow this version");
+    await press("Close");
+    expect(node.textContent).toContain("Reading is paused.");
+    expect(calls("mcp/servers/setTools")).toHaveLength(0);
+  },
+);
+
+it("keeps a dismissed sheet closed when a guidance retry finishes", async () => {
+  await render({ serverId: "one" });
+  state.rpc.mockRejectedValueOnce(new Error("Offline"));
+  await press("Review server guidance");
+  let finish!: (value: ReturnType<typeof guidanceCatalog>) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await press("Retry");
+  await press("Close");
+  await act(async () => finish(guidanceCatalog()));
+  expect(node.textContent).not.toContain("Guidance preview");
+  expect(node.textContent).not.toContain("Allow this version");
+  expect(calls("mcp/servers/setTools")).toHaveLength(0);
 });
 
 it("saves an explicit bot selection and the approved guidance in one revision", async () => {

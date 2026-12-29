@@ -257,9 +257,18 @@ function McpPage({
         return;
       }
       setCatalog(next);
+      // Keep the last confirmed pause state when a discovery fails or omits guidance.
+      const guidanceChanged =
+        next.health.status === "ok" ? next.capabilities?.guidanceChanged : undefined;
       setRows((current) =>
         current?.map((item) =>
-          item.id === row.id && item.health ? { ...item, health: next.health } : item,
+          item.id === row.id
+            ? {
+                ...item,
+                health: item.health && next.health,
+                guidanceChanged: guidanceChanged ?? item.guidanceChanged,
+              }
+            : item,
         ),
       );
       if (next.health.status !== "ok")

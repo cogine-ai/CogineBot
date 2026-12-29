@@ -1,5 +1,5 @@
 import type { McpServerCapabilities } from "@rakazo/contracts";
-import { ActivityIndicator, Modal, ScrollView, Text, View } from "react-native";
+import { Modal, RefreshControl, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useI18n } from "../lib/i18n";
 import { native } from "../lib/native";
@@ -10,12 +10,14 @@ export function McpGuidanceReview({
   busy,
   failed,
   preview,
+  refresh,
   approve,
   close,
 }: {
   busy: boolean;
   failed: boolean;
   preview?: McpServerCapabilities;
+  refresh: () => void;
   approve?: () => void;
   close: () => void;
 }) {
@@ -50,13 +52,27 @@ export function McpGuidanceReview({
           </Text>
           <NativeActionButton label={t("Close")} prominence="secondary" onPress={close} />
         </View>
-        <ScrollView contentContainerStyle={{ gap: 18, paddingHorizontal: 16, paddingBottom: 32 }}>
-          {busy ? (
-            <ActivityIndicator />
-          ) : failed || !available ? (
+        <ScrollView
+          contentContainerStyle={{ gap: 18, paddingHorizontal: 16, paddingBottom: 32 }}
+          refreshControl={
+            <RefreshControl
+              accessibilityLabel={t("Refresh")}
+              refreshing={busy}
+              onRefresh={busy ? undefined : refresh}
+            />
+          }
+        >
+          {busy ? null : failed || !available ? (
             <SettingsGroup>
               <SettingsRow
-                title={failed ? t("Could not load tools") : t("No guidance to review.")}
+                title={failed ? t("Temporarily unavailable") : t("No guidance to review.")}
+                trailing={
+                  <NativeActionButton
+                    label={failed ? t("Retry") : t("Refresh")}
+                    prominence="secondary"
+                    onPress={refresh}
+                  />
+                }
               />
             </SettingsGroup>
           ) : (

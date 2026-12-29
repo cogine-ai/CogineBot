@@ -74,7 +74,6 @@ export function McpToolAccess({
     server.enabled && catalog?.revision === server.revision && catalog.health.status === "ok"
       ? catalog
       : undefined;
-  const changedGuidance = server.guidanceChanged || currentCatalog?.capabilities?.guidanceChanged;
   // A new discovery invalidates a draft even if the server revision did not change.
   const approved = reviewed === currentCatalog?.capabilities ? reviewed?.guidanceHash : undefined;
   const [showTools, setShowTools] = useState(false);
@@ -338,7 +337,7 @@ export function McpToolAccess({
               },
               approved
                 ? t("Save to apply.")
-                : changedGuidance && guidance
+                : server.guidanceChanged && guidance
                   ? t("Server instructions or workflows changed. Reading is paused.")
                   : undefined,
             )
@@ -349,9 +348,10 @@ export function McpToolAccess({
           busy={busy}
           failed={!currentCatalog}
           preview={currentCatalog?.capabilities}
+          refresh={discover}
           close={() => setReviewing(false)}
           approve={
-            currentCatalog && !approved && (!server.allowServerGuidance || changedGuidance)
+            currentCatalog && !approved && (!server.allowServerGuidance || server.guidanceChanged)
               ? () => {
                   onEdit();
                   setReviewed(currentCatalog.capabilities);
