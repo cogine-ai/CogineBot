@@ -49,6 +49,18 @@ describe("search helpers", () => {
     ).toEqual(["https://example.test/甲，乙", "https://example.test/丙、丁"]);
   });
 
+  it.each([
+    '[文档](https://example.test/甲，乙 "Guide")',
+    "[文档](  https://example.test/甲，乙  )",
+    "[guide]: https://example.test/甲，乙",
+    '[guide]:\n  https://example.test/甲，乙 "Guide"',
+  ])("keeps titled and reference destinations intact in %s", (text) => {
+    expect(extractLinksFromText(`${text}\n\n再看（https://example.test/说明）。`)).toEqual([
+      "https://example.test/甲，乙",
+      "https://example.test/说明",
+    ]);
+  });
+
   it("keeps adjacent wrapped links", () => {
     expect(extractLinksFromText("(https://example.com/a),(https://example.com/b)")).toEqual([
       "https://example.com/a",

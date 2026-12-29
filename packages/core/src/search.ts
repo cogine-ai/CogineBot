@@ -4,21 +4,29 @@ export const CJK_LINK_PUNCTUATION = "，。！？；、（）【】《》〈〉�
 const URL_START = new RegExp(String.raw`https?://[^\s<>"'\]${CJK_LINK_PUNCTUATION}]`, "gi");
 const URL_PATTERN = new RegExp(String.raw`${URL_START.source}[^\s<>"'\]]*`, "gi");
 
+// A title can follow the URL after a space, outside the regex match. Look
+// behind the URL for inline and reference markers instead of a closing ')'.
+function hasDestinationPrefix(text: string, start: number): boolean {
+  let i = start - 1;
+  while (text[i] === " " || text[i] === "\t") i--;
+  if (text[i] === "\n" || text[i] === "\r") {
+    if (text[i] === "\n" && text[i - 1] === "\r") i--;
+    i--;
+    while (text[i] === " " || text[i] === "\t") i--;
+  }
+  return text[i - 1] === "]" && (text[i] === "(" || text[i] === ":");
+}
+
 function linkEnd(text: string, start: number, limit: number): number {
-  // Explicit destinations can deliberately contain the same marks as the prose.
   if (text[start - 1] === "<" && text[limit] === ">") return limit;
-  const destination = text[start - 2] === "]" && text[start - 1] === "(";
-  let boundary = limit;
+  const explicit = hasDestinationPrefix(text, start);
   let depth = 0;
   for (let i = start; i < limit; i++) {
     if (text[i] === "(") depth += 1;
     else if (text[i] === ")" && --depth < 0) return i;
-    else if (boundary === limit && CJK_LINK_PUNCTUATION.includes(text[i]!)) {
-      if (!destination) return i;
-      boundary = i;
-    }
+    else if (!explicit && CJK_LINK_PUNCTUATION.includes(text[i]!)) return i;
   }
-  return boundary;
+  return limit;
 }
 
 function findLinks(text: string): string[] {
