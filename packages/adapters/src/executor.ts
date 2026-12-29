@@ -11902,6 +11902,25 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 dispatchCall.args = { ...cleaned, environmentId: continuation.environmentId };
               }
             }
+            if (
+              cloudSignalRead &&
+              connectorCall.route?.connectorId === "mcp" &&
+              connectorCall.route.resourceId === dedicatedT3 &&
+              connectorCall.route.toolName === "t3_thread_read"
+            ) {
+              const cleaned = withoutEmptyOptionalArgs(
+                dispatchCall.args,
+                connectorTool?.inputSchema,
+              );
+              if (typeof cleaned.threadId === "string" && cleaned.environmentId === undefined) {
+                const matched = signalPoolT3Bindings.find(
+                  (binding) => binding.t3ThreadId === cleaned.threadId,
+                );
+                if (matched?.environmentId) {
+                  dispatchCall.args = { ...cleaned, environmentId: matched.environmentId };
+                }
+              }
+            }
             let blockedAtDispatch: "policy" | "delegation" | undefined;
             let autoReviewAdmittedAt: Date | undefined;
             let t3Dispatch: T3ControlDispatch | undefined;
