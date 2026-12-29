@@ -210,6 +210,7 @@ import {
   MemoryWriteAuthorizationError,
   mergeHistorySourceReferences,
   Prisma,
+  pageToolResult,
   parkRunQuotaWait,
   parseComputerMode,
   RunHistoryWriteError,
@@ -456,6 +457,7 @@ import {
   protectedComputerLifecycleRefusal,
 } from "./executor/command-guard.js";
 import { compileRunContext } from "./executor/context-compiler.js";
+import { createListResults } from "./executor/list-results.js";
 import { executeMemberTurn } from "./executor/member-chat.js";
 import {
   botRoleOf,
@@ -4301,14 +4303,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         let routineOffer: RoutineOfferDraft | undefined;
         let suggestionAttempted = false;
         let scheduleTouched = false;
+        const historyRetrievalEnabled =
+          !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current";
         const builtins = [
           ...selectBuiltinToolsForRun({
             allowSchedulePrompts,
             workPoolEnabled: Boolean(workPoolAssignment),
             workPoolMessageReport,
             ticketBoardEnabled: deps.ticketBoardEnabled,
-            historyRetrievalEnabled:
-              !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
+            historyRetrievalEnabled,
+            allowListResultHistory: !scopedTask,
             toolResultHistoryEnabled: !scopedTask && toolResultHistoryEnabled,
             graphicalToolsAllowed,
             pageBrowserAllowed,
@@ -4449,6 +4453,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     }
                   : tool,
               );
+        const listResults = createListResults(runId, tools, runSecrets);
         const offeredWorkPoolTools = tools
           .map((tool) => tool.name)
           .filter((name) => isWorkPoolTool(name));
@@ -10547,13 +10552,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
               response = await lookup((db) => searchHistory(db, scope, input));
             } else {
               const input = HistoryReadInputSchema.parse(args);
-              if (contextStrategy === "current" && !input.toolResultId) {
+              if (!historyRetrievalEnabled && !input.toolResultId) {
                 return finish({
                   untrusted: true,
-                  error: "Use toolResultId to read a stored connector result.",
+                  error: "Use toolResultId to read a stored tool result.",
                 });
               }
-              response = await lookup((db) => readHistory(db, scope, input));
+              response =
+                input.toolResultId &&
+                (listResults.owns(input.toolResultId) ||
+                  (!historyRetrievalEnabled && !toolResultHistoryEnabled))
+                  ? pageToolResult(scope, input, listResults.get(input.toolResultId))
+                  : await lookup((db) => readHistory(db, scope, input));
             }
             if (crossChat && !(await canReadMyChats())) return finish(unavailable);
             // Result bodies and display metadata were redacted as a complete view before paging.
@@ -12668,8 +12678,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 ? redactSecrets(t3ModelContext, runSecrets)
                 : undefined,
               hasHistoricalContext: historicalContext.length > 0,
-              historyRetrievalEnabled:
-                !scopedTask && run.trigger !== WORK_POOL_TRIGGER && contextStrategy !== "current",
+              historyRetrievalEnabled,
               crossChatHistory: directHistorySource,
               computerInstruction,
               workspaceInstruction,
@@ -13037,7 +13046,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       result,
                       runSecrets,
                     )
-                  : Promise.resolve(undefined),
+                  : Promise.resolve(listResults.store(result)),
               readSubagentReplies: allowSubagentReplies
                 ? (agentId, afterSeq, closeIfEmpty) =>
                     readSubagentReplies(

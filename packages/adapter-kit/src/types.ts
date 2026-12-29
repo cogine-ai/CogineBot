@@ -246,7 +246,7 @@ export interface AgentToolCompletion {
   paused?: boolean;
 }
 
-/** A reference returned only after the executor has durably stored a redacted result. */
+/** A reference to a redacted result. Built-in list references expire with the current attempt. */
 export interface ToolResultHistoryReference {
   tool: "read_history";
   arguments: { toolResultId: string };

@@ -135,11 +135,20 @@ describe("bot tool permissions", () => {
         (tool) => tool.name,
       ),
     ).not.toContain("read_history");
-    expect(
-      selectBuiltinToolsForRun({ ...options, toolResultHistoryEnabled: false }).map(
-        (tool) => tool.name,
-      ),
-    ).not.toContain("read_history");
+    const listsOnly = { ...options, toolResultHistoryEnabled: false };
+    expect(selectBuiltinToolsForRun(listsOnly).map((tool) => tool.name)).not.toContain(
+      "read_history",
+    );
+    const names = (disabledBuiltinTools: string[]) =>
+      selectBuiltinToolsForRun({
+        ...listsOnly,
+        allowListResultHistory: true,
+        disabledBuiltinTools,
+      }).map((tool) => tool.name);
+    expect(names(["list_files"])).toContain("read_history");
+    expect(names(["holding_list"])).toContain("read_history");
+    expect(names(["read_history"])).not.toContain("read_history");
+    expect(names(["list_files", "holding_list"])).not.toContain("read_history");
   });
 });
 
