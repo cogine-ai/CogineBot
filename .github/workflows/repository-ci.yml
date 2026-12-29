@@ -75,7 +75,7 @@ jobs:
           node-version: 24.22.3
       - run: node scripts/check-repository.mjs
       - run: bash scripts/lint-workflows.sh
-      - run: node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
+      - run: node --test scripts/ci-router.test.mjs scripts/ci-slot.test.mjs scripts/ci-screenshots.test.mjs
       - name: Route checks from the PR diff
         id: route
         run: node scripts/ci-router.mjs
@@ -278,13 +278,19 @@ jobs:
         run: |
           set -euo pipefail
           xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=pi '--spec=(^|/)onboarding-model-skip\.spec\.ts$' 2>&1 | tee test-report/repository-ci/model-skip.log
+      - name: Identify duplicate screenshot attachments
+        if: github.event_name == 'pull_request' && matrix.lane == 'web' && success()
+        id: duplicates
+        run: node scripts/ci-screenshots.mjs >> "$GITHUB_OUTPUT"
       - name: Collect acceptance screenshots for this shard
         if: github.event_name == 'pull_request' && matrix.lane == 'web' && success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: acceptance-shard-${{ strategy.job-index }}
           overwrite: true
-          path: apps/web/test-results/
+          path: |
+            apps/web/test-results/
+            ${{ steps.duplicates.outputs.exclude }}
           if-no-files-found: error
           retention-days: 7
       - name: Retain successful synthetic UI screenshots
