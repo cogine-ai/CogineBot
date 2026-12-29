@@ -11380,3 +11380,19 @@ msgstr "OAuth 授权状态暂不可用"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "服务可达"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "电脑数量已达上限。"
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "私人电脑不可用。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "将删除 {0} 台私人电脑。仅保存在这些电脑上的文件将丢失。"
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "将删除 {0} 台私人电脑。仅保存在这些电脑上的文件将丢失。聊天附件会保留。"

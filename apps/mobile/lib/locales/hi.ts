@@ -167,6 +167,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Manage permissions": "अनुमतियाँ प्रबंधित करें",
   "Bot memory": "बॉट मेमोरी",
   "Can edit": "बदल सकते हैं",
+  "Computer limit reached.": "कंप्यूटरों की सीमा पूरी हो गई है।",
   Conversation: "बातचीत",
   "Couldn’t update memory.": "मेमोरी अपडेट नहीं हो सकी।",
   Decline: "अस्वीकार करें",
@@ -191,6 +192,11 @@ export const HI_MESSAGES: Record<string, string> = {
     "मेमोरी कहीं और बदली गई है। दोबारा लोड करने से पहले अपना ड्राफ़्ट कॉपी करें।",
   "No notes yet": "अभी कोई नोट नहीं है",
   "Private chats": "निजी चैट",
+  "Private computer unavailable.": "निजी कंप्यूटर उपलब्ध नहीं है।",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "हटाए जाने वाले निजी कंप्यूटर · {count}। सिर्फ़ इन पर सहेजी गई फ़ाइलें खो जाएँगी।",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "हटाए जाने वाले निजी कंप्यूटर · {count}। सिर्फ़ इन पर सहेजी गई फ़ाइलें खो जाएँगी। चैट के अटैचमेंट बने रहेंगे।",
   "Resume the shared chat?": "साझा चैट फिर शुरू करें?",
   "Shared chat": "साझा चैट",
   "Shared chat · Everyone can edit": "साझा चैट · सभी बदलाव कर सकते हैं",

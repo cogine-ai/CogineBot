@@ -11102,3 +11102,19 @@ msgstr "OAuth की स्थिति उपलब्ध नहीं है"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "संपर्क हो गया"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "कंप्यूटरों की सीमा पूरी हो गई है।"
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "निजी कंप्यूटर उपलब्ध नहीं है।"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "हटाए जाने वाले निजी कंप्यूटर · {0}। सिर्फ़ इन पर सहेजी गई फ़ाइलें खो जाएँगी।"
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "हटाए जाने वाले निजी कंप्यूटर · {0}। सिर्फ़ इन पर सहेजी गई फ़ाइलें खो जाएँगी। चैट के अटैचमेंट बने रहेंगे।"

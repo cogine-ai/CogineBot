@@ -171,6 +171,7 @@ export const ES_MESSAGES: Record<string, string> = {
   "Manage permissions": "Gestionar permisos",
   "Bot memory": "Memoria del bot",
   "Can edit": "Puede editar",
+  "Computer limit reached.": "Se alcanzó el límite de computadoras.",
   Conversation: "Conversación",
   "Couldn’t update memory.": "No se pudo actualizar la memoria.",
   Decline: "Rechazar",
@@ -195,6 +196,11 @@ export const ES_MESSAGES: Record<string, string> = {
     "La memoria cambió en otro lugar. Copia el borrador antes de volver a cargar.",
   "No notes yet": "Aún no hay notas",
   "Private chats": "Chats privados",
+  "Private computer unavailable.": "La computadora privada no está disponible.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "Computadoras privadas que se eliminarán · {count}. Se perderán los archivos guardados solo allí.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "Computadoras privadas que se eliminarán · {count}. Se perderán los archivos guardados solo allí. Se conservarán los archivos adjuntos del chat.",
   "Resume the shared chat?": "¿Reanudar el chat compartido?",
   "Shared chat": "Chat compartido",
   "Shared chat · Everyone can edit": "Chat compartido · Todos pueden editar",

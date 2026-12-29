@@ -11158,3 +11158,19 @@ msgstr "Статус OAuth недоступен"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Доступен"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "Достигнут лимит компьютеров."
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "Личный компьютер недоступен."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "Личных компьютеров к удалению · {0}. Файлы, сохранённые только на них, будут потеряны."
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "Личных компьютеров к удалению · {0}. Файлы, сохранённые только на них, будут потеряны. Вложения в чате сохранятся."

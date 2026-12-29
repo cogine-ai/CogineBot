@@ -167,6 +167,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Manage permissions": "İzinleri yönet",
   "Bot memory": "Bot belleği",
   "Can edit": "Düzenleyebilir",
+  "Computer limit reached.": "Bilgisayar sınırına ulaşıldı.",
   Conversation: "Konuşma",
   "Couldn’t update memory.": "Bellek güncellenemedi.",
   Decline: "Reddet",
@@ -191,6 +192,11 @@ export const TR_MESSAGES: Record<string, string> = {
     "Bellek başka bir yerde değişti. Yeniden yüklemeden önce taslağınızı kopyalayın.",
   "No notes yet": "Henüz not yok",
   "Private chats": "Özel sohbetler",
+  "Private computer unavailable.": "Özel bilgisayar kullanılamıyor.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "{count} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan dosyalar kaybolacak.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "{count} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan dosyalar kaybolacak. Sohbet ekleri korunacak.",
   "Resume the shared chat?": "Paylaşılan sohbet sürdürülsün mü?",
   "Shared chat": "Paylaşılan sohbet",
   "Shared chat · Everyone can edit": "Paylaşılan sohbet · Herkes düzenleyebilir",
