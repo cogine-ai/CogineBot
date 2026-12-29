@@ -1364,6 +1364,64 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("withholds a private skill if access ends during the expiry check", async () => {
+    const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
+    const { botId, memberGrant } = await openPrivate();
+    const { id: memberThreadId } = await handles.prisma.thread.findFirstOrThrow({
+      where: { userId, memberBotId: botId },
+    });
+    const { id: skillId } = await handles.prisma.taughtSkill.create({
+      data: { spaceId, userId, botId, memberThreadId, status: "saved", goal: "Private notes" },
+    });
+    const get = () => request("skills/get", { skillId, memberGrant }, cookie, spaceId);
+    expect((await get()).status).toBe(200);
+    const skills = handles.prisma.taughtSkill;
+    const find = skills.findUnique.bind(skills);
+    const expiry = vi.spyOn(skills, "findUnique").mockImplementationOnce((args) => {
+      const result = find(args);
+      return change({ kind: "pause" }).then(() => result) as typeof result;
+    });
+    try {
+      const response = await get();
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toContain("Private notes");
+    } finally {
+      expiry.mockRestore();
+    }
+  });
+
+  it("does not give a delayed takeover the control lease from a renewed grant", async () => {
+    const { spaceId, cookie, change, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const computers = handles.prisma.computer;
+    const update = computers.updateMany.bind(computers);
+    const renew = async () => {
+      await change({ kind: "pause" });
+      await reconcilePrivateComputers();
+      await change({ kind: "resume" });
+      const { botId } = target;
+      const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+      expect(memberGrant).not.toBe(target.memberGrant);
+      const next = { botId, memberGrant };
+      await call("computer/boot", next, cookie, spaceId);
+      const current = await call<{ leaseId: string }>("computer/takeover", next, cookie, spaceId);
+      expect(current.leaseId).toBeTruthy();
+      expect(await call("computer/takeover", next, cookie, spaceId)).toEqual(current);
+    };
+    const grant = vi.spyOn(computers, "updateMany").mockImplementationOnce((args) => {
+      const result = update(args);
+      return renew().then(() => result) as typeof result;
+    });
+    try {
+      const response = await request("computer/takeover", target, cookie, spaceId);
+      expect(response.status).toBe(404);
+      expect(await machine()).toMatchObject({ controlHolder: "user" });
+    } finally {
+      grant.mockRestore();
+    }
+  });
+
   it("withholds a private file if access ends during the read", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
     const target = await openPrivate();
@@ -1631,7 +1689,12 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const status = () => call("computer/status", input, cookie, spaceId);
     vi.stubEnv("SANDBOX_MAX_COMPUTERS_PER_USER", "1");
     try {
-      expect(await status()).toMatchObject({ privateUnavailable: "limit" });
+      expect(await status()).toMatchObject({
+        privateUnavailable: "limit",
+        kind: "none",
+        canUpdate: false,
+        terminalAvailable: false,
+      });
       await reconcilePrivateComputers();
       expect(await status()).toMatchObject({ kind: "fake", mode: "dedicated" });
     } finally {

@@ -666,7 +666,7 @@ async function parkedTakeoverLeases(
   if (leases.length === 0) return [];
   const waiting = await prisma.run.findMany({
     where: {
-      bot: { computerId },
+      ...runsOnComputer(computerId),
       id: { in: leases.map((lease) => lease.runId) },
       status: "waiting_takeover",
     },

@@ -3538,7 +3538,7 @@ describe("computer terminal and file transfer", () => {
   it("does not grant or reuse a takeover if a restore became pending after reading the computer", async () => {
     const { prisma, call } = setup({ restorePending: false });
     vi.mocked(prisma.computer.updateMany).mockResolvedValueOnce({ count: 0 });
-    prisma.computer.findUniqueOrThrow = vi.fn().mockResolvedValue({
+    prisma.computer.findUnique = vi.fn().mockResolvedValue({
       ...controlled,
       restorePending: true,
     });

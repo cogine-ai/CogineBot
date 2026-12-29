@@ -5706,21 +5706,33 @@ export function ShellPage() {
     explicitScreen = false,
   ) {
     if (isCurrent?.() === false) return;
-    if (activeBotId.current === targetBotId) {
+    const activeTarget = activeBotId.current === targetBotId;
+    // Member snapshots can advance past a control event without carrying computer state.
+    if (privateGrant || !activeTarget) {
+      if (computerBotIdRef.current !== targetBotId) return;
+      const client = isCurrent
+        ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
+        : rpc;
+      const before = computerRef.current;
+      const status = await client.computer.status({
+        ...(privateGrant && { memberGrant: privateGrant }),
+        botId: targetBotId,
+      });
+      if (
+        isCurrent?.() === false ||
+        computerBotIdRef.current !== targetBotId ||
+        (privateGrant && snapshotRef.current?.memberGrant !== privateGrant)
+      )
+        return;
+      if (!privateGrant || computerRef.current === before) {
+        commitComputer(status);
+        cacheComputerFor(targetBotId, { computer: status });
+      }
+    }
+    if (activeTarget) {
       await refreshThread(targetBotId, undefined, isCurrent, explicitScreen);
       return;
     }
-    if (computerBotIdRef.current !== targetBotId) return;
-    const client = isCurrent
-      ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
-      : rpc;
-    const status = await client.computer.status({
-      ...(privateGrant && { memberGrant: privateGrant }),
-      botId: targetBotId,
-    });
-    if (isCurrent?.() === false || computerBotIdRef.current !== targetBotId) return;
-    commitComputer(status);
-    cacheComputerFor(targetBotId, { computer: status });
     await refreshComputerScreen(targetBotId, isCurrent, explicitScreen);
   }
 

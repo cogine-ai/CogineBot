@@ -59,6 +59,7 @@ export function FilesApp({
   visible: boolean;
 }) {
   const memberGrant = useMemberToolGrant();
+  const showStorage = visible && !memberGrant;
   const source = savedOnly ? ("saved" as const) : undefined;
   const { t } = useLingui();
   const [path, setPath] = useState("");
@@ -79,7 +80,7 @@ export function FilesApp({
     return () => {
       uploadOwner.current = null;
     };
-  }, [botId, scopeKey]);
+  }, [botId, memberGrant, scopeKey]);
   useLayoutEffect(() => {
     visibility.current = visible ? {} : null;
     return () => {
@@ -109,7 +110,7 @@ export function FilesApp({
         setError({ message: errorText(cause, t`Could not list files`) });
       }
     },
-    [botId, t],
+    [botId, memberGrant, source, t],
   );
 
   useEffect(() => {
@@ -142,7 +143,7 @@ export function FilesApp({
       window.clearInterval(timer);
       unsubscribe();
     };
-  }, [botId, path, preview, source, visible]);
+  }, [botId, memberGrant, path, preview, source, visible]);
 
   async function open(entry: Entry) {
     if (entry.kind === "dir") return load(entry.path);
@@ -271,7 +272,7 @@ export function FilesApp({
         <span className="min-w-0 flex-1 truncate text-muted-foreground" dir="auto">
           ~/{location}
         </span>
-        {visible ? <ComputerStorageButton botId={botId} /> : null}
+        {showStorage ? <ComputerStorageButton botId={botId} /> : null}
         {preview ? (
           <Button
             variant="ghost"
@@ -311,7 +312,7 @@ export function FilesApp({
           <span role="alert" className="text-destructive">
             {error.message}
           </span>
-          {visible && error.recovery && isRpcRecoveryScopeCurrent(error.recovery.scope) ? (
+          {showStorage && error.recovery && isRpcRecoveryScopeCurrent(error.recovery.scope) ? (
             <ComputerStorageButton botId={botId} expectedTarget={error.recovery.target} />
           ) : null}
         </div>

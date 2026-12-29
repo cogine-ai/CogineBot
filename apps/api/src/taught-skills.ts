@@ -301,14 +301,19 @@ export async function expireTeachingSessionIfNeeded(deps: TaughtSkillsDeps, skil
   return expireTaughtSkillTeaching(deps, skillId);
 }
 
+async function refreshOwnedSkill(deps: TaughtSkillsDeps, actor: SkillActor, skillId: string) {
+  // Authorize the expiry check, then recheck the grant on the row we actually use.
+  await getOwnedSkill(deps, actor, skillId);
+  await expireTeachingSessionIfNeeded(deps, skillId);
+  return getOwnedSkill(deps, actor, skillId);
+}
+
 export async function stopTeachingSession(
   deps: TaughtSkillsDeps,
   actor: SkillActor,
   skillId: string,
 ): Promise<TaughtSkill> {
-  await getOwnedSkill(deps, actor, skillId);
-  await expireTeachingSessionIfNeeded(deps, skillId);
-  const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+  const current = await refreshOwnedSkill(deps, actor, skillId);
   if (current.status === "draft" || current.status === "saved") {
     await releaseTeachingComputerControlForBot(
       deps,
@@ -350,10 +355,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async get(actor: SkillActor, skillId: string): Promise<TaughtSkill> {
-      const row = await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, row.id);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
-      return mapTaughtSkill(current);
+      return mapTaughtSkill(await refreshOwnedSkill(deps, actor, skillId));
     },
 
     async start(actor: SkillActor, botId: string, goal: string): Promise<TaughtSkill> {
@@ -428,9 +430,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       skillId: string,
       event: TeachRecordingEvent,
     ): Promise<TaughtSkill> {
-      await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, skillId);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+      const current = await refreshOwnedSkill(deps, actor, skillId);
       if (current.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
@@ -442,9 +442,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async snapshot(actor: SkillActor, skillId: string): Promise<TaughtSkill> {
-      await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, skillId);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+      const current = await refreshOwnedSkill(deps, actor, skillId);
       if (current.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }

@@ -16,6 +16,8 @@ import { createRoot } from "react-dom/client";
 import type { NavigateFunction } from "react-router-dom";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FilesApp } from "../components/computer/FilesApp";
+import { MemberToolGrant } from "../lib/member-tools";
 import {
   mergeThreadSnapshot,
   prependThreadMessagePage,
@@ -381,7 +383,26 @@ async function openPanelAndStartComputer() {
   expect(bootCalls).toEqual(["chief"]);
 }
 
-it("opens a private member computer directly from its transcript card", async () => {
+it("keeps storage diagnostics out of private computer files when the grant changes", async () => {
+  const files = (grant?: string) =>
+    act(async () => {
+      root.render(
+        <MemberToolGrant.Provider value={grant}>
+          <FilesApp botId={chief.id} canUpload={false} savedOnly visible />
+        </MemberToolGrant.Provider>,
+      );
+    });
+  await files();
+  expect(button("Storage")).toBeTruthy();
+  await files("private-grant");
+  expect(container.querySelector('[aria-label="Storage"]')).toBeNull();
+  expect(callsTo("computer.files").at(-1)?.[1]).toMatchObject({
+    memberGrant: "private-grant",
+    source: "saved",
+  });
+});
+
+it("refreshes private computer control from a transcript card without takeover events", async () => {
   const memberGrant = "private-grant";
   const initial = bootstrap();
   initial.bots[0] = {
@@ -407,17 +428,25 @@ it("opens a private member computer directly from its transcript card", async ()
   };
   boundary.bootstrap.mockResolvedValue({ ...initial, thread });
   const fallback = boundary.call.getMockImplementation()!;
-  boundary.call.mockImplementation((path, ...args) =>
-    path === "threads.get" ? Promise.resolve(thread) : fallback(path, ...args),
-  );
+  boundary.call.mockImplementation((path, ...args) => {
+    if (path === "threads.get") return Promise.resolve(thread);
+    if (path === "computer.release") currentComputer = status(chief.id, "running");
+    return fallback(path, ...args);
+  });
   await render();
   await click(container.querySelector<HTMLElement>('[data-testid="computer-card-open"]')!);
   expect(callsTo("computer.boot")[0]?.[1]).toMatchObject({ botId: chief.id, memberGrant });
   currentComputer = status(chief.id, "running");
   await act(async () => firstBoot.resolve(currentComputer));
-  expect(document.querySelector('[data-testid="computer-chrome"]')?.textContent).toContain(
-    "Watching",
-  );
+  const chrome = document.querySelector<HTMLElement>('[data-testid="computer-chrome"]')!;
+  expect(chrome.textContent).toContain("Watching");
+  await click(button("Take control", chrome));
+  expect(chrome.textContent).toContain("You have control");
+  await click(button("I’m done", chrome));
+  expect(chrome.textContent).toContain("Watching");
+  for (const [, input] of callsTo("computer.status")) {
+    expect(input).toEqual({ botId: chief.id, memberGrant });
+  }
 });
 
 it.each([

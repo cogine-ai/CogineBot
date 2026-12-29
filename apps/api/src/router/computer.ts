@@ -106,20 +106,10 @@ async function computerStatus(
     }
   } catch (error) {
     if (!memberGrant || !(error instanceof ComputerLimitError)) throw error;
-    return {
-      ...toComputerStatus(botId, null, null, deps.sandbox),
-      mode: "dedicated",
-      kind: "none",
-      privateUnavailable: "limit",
-    };
+    return toComputerStatus(botId, null, null, deps.sandbox, "limit");
   }
   if (memberGrant && !bot.computer)
-    return {
-      ...toComputerStatus(botId, null, null, deps.sandbox),
-      mode: "dedicated",
-      kind: "none",
-      privateUnavailable: "unavailable",
-    };
+    return toComputerStatus(botId, null, null, deps.sandbox, "unavailable");
   const busyBotName = await resolveBusyBotName(deps.prisma, {
     computerId: bot.computer?.id,
     botId,
@@ -380,7 +370,7 @@ export function createComputerRoutes({
   taughtSkills,
   procedures: { authed, newWork },
 }: RouterBindings) {
-  // A grant can be withdrawn while the provider is reading data or opening a terminal.
+  // A grant can be withdrawn during a provider call or a control handoff.
   async function readAuth<T>(
     { context, next }: { context: { actor: Actor }; next: MiddlewareNextFn<T> },
     { botId, memberGrant }: { botId: string; memberGrant?: string },
@@ -736,7 +726,7 @@ export function createComputerRoutes({
       });
       return { ok: true as const };
     }),
-    takeover: newWork.computer.takeover.handler(async ({ context, input }) => {
+    takeover: newWork.computer.takeover.use(readAuth).handler(async ({ context, input }) => {
       let bot = await computerBot(deps, context.actor, input);
       if (
         !bot.computer?.providerRef ||
@@ -844,16 +834,20 @@ export function createComputerRoutes({
 
       const leaseId = randomUUID();
       const expiresAt = new Date(Date.now() + takeoverLeaseMs());
+      // A concurrent takeover may only be reused under the same grant.
+      const memberScope = input.memberGrant
+        ? {
+            memberCleanup: null,
+            memberThread: { memberGrant: input.memberGrant, memberBotId: bot.id },
+          }
+        : {};
       const granted = await deps.prisma.computer.updateMany({
         where: {
           id: bot.computer.id,
           state: "running",
           restorePending: false,
           maintenanceId: null,
-          ...(input.memberGrant && {
-            memberCleanup: null,
-            memberThread: { memberGrant: input.memberGrant },
-          }),
+          ...memberScope,
           controlHolder: { not: "user" },
           controlLeaseId: null,
           // A Dedicated run may request takeover after the snapshot above.
@@ -871,9 +865,10 @@ export function createComputerRoutes({
         },
       });
       if (granted.count !== 1) {
-        const current = await deps.prisma.computer.findUniqueOrThrow({
-          where: { id: bot.computer.id },
+        const current = await deps.prisma.computer.findUnique({
+          where: { id: bot.computer.id, ...memberScope },
         });
+        if (!current) throw new IsolationError();
         if (
           current.restorePending ||
           !hasActiveComputerControl(current) ||

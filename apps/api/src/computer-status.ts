@@ -85,10 +85,15 @@ export function toComputerStatus(
   } | null,
   busyBotName: string | null = null,
   sandbox?: SandboxProvider,
+  privateUnavailable?: ComputerStatus["privateUnavailable"],
 ): ComputerStatus {
-  const kind = ((computer?.kind.trim() ?? "fake") || "none") as ComputerStatus["kind"];
+  const kind = privateUnavailable
+    ? "none"
+    : (((computer?.kind.trim() ?? "fake") || "none") as ComputerStatus["kind"]);
   const mode =
-    computer?.scope === "dedicated" || computer?.scope === "member" ? "dedicated" : "team";
+    privateUnavailable || computer?.scope === "dedicated" || computer?.scope === "member"
+      ? "dedicated"
+      : "team";
   const screen = computerScreenSize(kind);
   const providerDisabled = !computer?.providerRef && sandbox?.describe().id === "none";
   if (kind === "none" || providerDisabled) {
@@ -97,6 +102,7 @@ export function toComputerStatus(
       mode,
       kind,
       state: "stopped",
+      ...(privateUnavailable && { privateUnavailable }),
       ...(providerDisabled ? { providerDisabled: true as const } : {}),
       controlHolder: "none",
       controlBotId: null,

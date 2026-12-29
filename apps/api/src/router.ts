@@ -930,15 +930,26 @@ export function createRouter(deps: RouterDeps) {
       list: authed.skills.list.handler(async ({ context, input }) => {
         try {
           if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
+          return await taughtSkills.list(
+            { ...context.actor, memberGrant: input.memberGrant },
+            input.botId,
+          );
         } catch (error) {
           if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
           throw error;
         }
-        return taughtSkills.list({ ...context.actor, memberGrant: input.memberGrant }, input.botId);
       }),
-      get: authed.skills.get.handler(async ({ context, input }) =>
-        taughtSkills.get({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
-      ),
+      get: authed.skills.get.handler(async ({ context, input }) => {
+        try {
+          return await taughtSkills.get(
+            { ...context.actor, memberGrant: input.memberGrant },
+            input.skillId,
+          );
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
+      }),
       start: newWork.skills.start.handler(async ({ context, input }) => {
         if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
         return taughtSkills.start(
