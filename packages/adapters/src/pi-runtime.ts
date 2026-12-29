@@ -1375,11 +1375,14 @@ function withoutSteeringMessages(
   return result;
 }
 
-function resolveEffectiveToolCallBudget(requestBudget?: { limit: number; warnAt?: number }): {
+export function resolveEffectiveToolCallBudget(
+  requestBudget?: { limit: number; warnAt?: number },
+  env: NodeJS.ProcessEnv = process.env,
+): {
   limit: number;
   warnAt: number;
 } {
-  const envLimit = maxToolCallsPerTurn();
+  const envLimit = maxToolCallsPerTurn(env);
   const reqLimit =
     requestBudget && Number.isFinite(requestBudget.limit) && requestBudget.limit > 0
       ? Math.floor(requestBudget.limit)
@@ -1391,13 +1394,12 @@ function resolveEffectiveToolCallBudget(requestBudget?: { limit: number; warnAt?
         ? envLimit
         : reqLimit;
   if (limit <= 0) return { limit: 0, warnAt: 0 };
+  const defaultWarnAt = limit >= 10 ? Math.floor(limit * 0.7) : 0;
   const requestedWarn =
     requestBudget?.warnAt && Number.isFinite(requestBudget.warnAt) && requestBudget.warnAt > 0
       ? Math.floor(requestBudget.warnAt)
-      : limit >= 10
-        ? Math.floor(limit * 0.7)
-        : 0;
-  const warnAt = requestedWarn > 0 && requestedWarn < limit ? requestedWarn : 0;
+      : 0;
+  const warnAt = requestedWarn > 0 && requestedWarn < limit ? requestedWarn : defaultWarnAt;
   return { limit, warnAt };
 }
 

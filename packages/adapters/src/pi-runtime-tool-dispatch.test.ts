@@ -391,6 +391,7 @@ import {
   maxToolCallsPerTurn,
   PiAgentRuntime,
   providerFailureText,
+  resolveEffectiveToolCallBudget,
 } from "./pi-runtime.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 import { toolResultFingerprint } from "./tool-loop.js";
@@ -1922,6 +1923,25 @@ describe("Pi connector tool dispatch", () => {
     expect(urgent).toContain("仅剩 16 次");
     budget.count = 150;
     expect(consumeToolCallBudgetNotice(budget, "zh")).toBeUndefined();
+  });
+
+  it("recalculates warnAt against the effective ceiling when MAX_TOOL_CALLS_PER_TURN lowers the limit", () => {
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 112 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 70 });
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 80 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 80 });
+    expect(resolveEffectiveToolCallBudget({ limit: 160, warnAt: 112 }, {})).toEqual({
+      limit: 160,
+      warnAt: 112,
+    });
   });
 
   it("lets a parallel tool batch finish before the optional fuse aborts", async () => {
