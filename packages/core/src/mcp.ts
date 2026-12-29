@@ -102,3 +102,17 @@ export function mcpServerConfig(input: {
       : {},
   };
 }
+
+/** A saved probe describes reachability at check time, independently of current authorization. */
+export function mcpServerStatus(server: McpServer) {
+  if (!server.enabled) return null;
+  const { health, oauthStatus, hasSecret } = server;
+  const historical = health?.status === "ok" || health?.status === "error";
+  const time = historical && health.checkedAt ? Date.parse(health.checkedAt) : Number.NaN;
+  return {
+    health,
+    historical,
+    checkedAt: Number.isFinite(time) ? time : null,
+    authorization: oauthStatus === "none" && hasSecret ? ("credential" as const) : oauthStatus,
+  };
+}

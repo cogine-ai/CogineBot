@@ -1,5 +1,6 @@
 import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
 import { McpServerToolCatalogSchema } from "@rakazo/contracts";
+import { mcpServerStatus } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
@@ -72,14 +73,16 @@ function transportLabel(server: McpServer) {
 }
 
 function statusText(server: McpServer, checkTime: Intl.DateTimeFormat) {
-  if (!server.enabled) return t("Disabled");
-  const health = server.health;
-  const parts = [connectionText(health), authorizationText(server)].filter(Boolean);
-  if (health?.status === "ok" || health?.status === "error") {
-    const time = health.checkedAt ? Date.parse(health.checkedAt) : Number.NaN;
-    const label = Number.isFinite(time)
-      ? [t("Last check"), checkTime.format(time)].join(" · ")
-      : t("Last check");
+  const status = mcpServerStatus(server);
+  if (!status) return t("Disabled");
+  const parts = [connectionText(status.health), authorizationText(status.authorization)].filter(
+    Boolean,
+  );
+  if (status.historical) {
+    const label =
+      status.checkedAt !== null
+        ? [t("Last check"), checkTime.format(status.checkedAt)].join(" · ")
+        : t("Last check");
     return [label, parts.join(" · ")].join("\n");
   }
   return parts.length ? parts.join(" · ") : undefined;
@@ -95,11 +98,11 @@ function connectionText(health: McpServer["health"]) {
   return [t("Reachable"), count === 1 ? t("1 tool") : t("{count} tools", { count })].join(" · ");
 }
 
-function authorizationText(server: McpServer) {
-  if (server.oauthStatus === "unknown") return t("OAuth status unavailable");
-  if (server.oauthStatus === "connected") return t("OAuth connected");
-  if (server.oauthStatus === "reconnect") return t("OAuth expired");
-  return server.hasSecret ? t("Credential saved") : undefined;
+function authorizationText(authorization: McpServer["oauthStatus"] | "credential") {
+  if (authorization === "unknown") return t("OAuth status unavailable");
+  if (authorization === "connected") return t("OAuth connected");
+  if (authorization === "reconnect") return t("OAuth expired");
+  return authorization === "credential" ? t("Credential saved") : undefined;
 }
 
 function McpPage({

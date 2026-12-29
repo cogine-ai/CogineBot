@@ -88,6 +88,7 @@ vi.mock("./IntegrationAppIcon", () => ({
 }));
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({
+    i18n: { locale: "en-US" },
     t: (parts: TemplateStringsArray, ...values: unknown[]) =>
       parts.reduce((text, part, index) => text + part + (values[index] ?? ""), ""),
   }),
@@ -302,6 +303,10 @@ it("handles OAuth outcomes and disconnect on configured remote MCP servers", asy
   const onRefresh = vi.fn().mockResolvedValue(undefined);
 
   await act(async () => root.render(<AppBundleDetail state={state} onRefresh={onRefresh} />));
+  expect(container.textContent).toContain("Last check");
+  expect(container.textContent).toContain("Reachable · 4 tools");
+  expect(container.textContent).toContain("OAuth expired");
+  expect(container.textContent).not.toMatch(/Invalid Date|1970|Connected ·/);
   const reconnectBtn = [...container.querySelectorAll("button")].find((b) =>
     b.textContent?.includes("Reconnect OAuth"),
   )!;

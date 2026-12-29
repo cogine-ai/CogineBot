@@ -16,6 +16,7 @@ vi.mock("@lingui/core/macro", () => ({
 vi.mock("@lingui/react/macro", () => ({
   Trans: ({ children }: { children?: ReactNode }) => children,
   useLingui: () => ({
+    i18n: { locale: "en-US" },
     t: (parts: TemplateStringsArray, ...values: unknown[]) =>
       parts.reduce((text, part, index) => text + part + (values[index] ?? ""), ""),
   }),
@@ -206,47 +207,57 @@ it("fills form fields and setup hint from quick-fill MCP presets", async () => {
 });
 
 it("displays persisted server health status and runs on-demand Check", async () => {
-  api.list.mockResolvedValue([
-    {
-      id: "srv-1",
-      spaceId: "space-1",
-      slug: "deepwiki-3b9731",
-      name: "DeepWiki",
-      description: "",
-      transport: "streamable_http",
-      endpoint: "https://mcp.deepwiki.com/mcp",
-      command: null,
-      args: [],
-      envKeys: [],
-      headerKeys: [],
-      hasSecret: false,
-      oauthStatus: "none",
-      health: {
-        status: "ok",
-        message: null,
-        code: null,
-        toolCount: 3,
-        checkedAt: "2026-12-23T00:00:00Z",
-      },
-      enabled: true,
-      verbatimResults: false,
-      allowServerGuidance: true,
-      guidanceChanged: true,
-      botScope: "selected",
-      botIds: ["bot-1"],
-      allowAllTools: false,
-      allowedTools: [],
-      revision: 1,
-      createdAt: "2026-12-23T00:00:00Z",
-      updatedAt: "2026-12-23T00:00:00Z",
+  const server = {
+    id: "srv-1",
+    spaceId: "space-1",
+    slug: "deepwiki-3b9731",
+    name: "DeepWiki",
+    description: "",
+    transport: "streamable_http",
+    endpoint: "https://mcp.deepwiki.com/mcp",
+    command: null,
+    args: [],
+    envKeys: [],
+    headerKeys: [],
+    hasSecret: true,
+    oauthStatus: "unknown",
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 3,
+      checkedAt: "2026-12-23T00:00:00Z",
     },
-  ]);
+    enabled: true,
+    verbatimResults: false,
+    allowServerGuidance: true,
+    guidanceChanged: true,
+    botScope: "selected",
+    botIds: ["bot-1"],
+    allowAllTools: false,
+    allowedTools: [],
+    revision: 1,
+    createdAt: "2026-12-23T00:00:00Z",
+    updatedAt: "2026-12-23T00:00:00Z",
+  };
+  api.list.mockResolvedValue([server]);
+  const date = new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeStyle: "short" });
+  const before = date.format(Date.parse(server.health.checkedAt));
   await render();
-  expect(host.textContent).toContain("Connected · 3 tools");
+  expect(api.check).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Last check");
+  expect(host.textContent).toContain(before);
+  expect(host.textContent).toContain("Reachable · 3 tools");
+  expect(host.textContent).toContain("OAuth status unavailable");
+  expect(host.textContent).not.toMatch(/Connected|Credential saved|Connection status unavailable/);
   expect(host.textContent).toContain("Guidance changed · Review");
   const checkButton = [...host.querySelectorAll("button")].find(
     (node) => node.textContent === "Check",
   )!;
+  const checkedAt = "2026-12-28T12:00:00Z";
+  api.list.mockResolvedValue([{ ...server, health: { ...server.health, checkedAt } }]);
   await act(async () => checkButton.click());
+  expect(host.textContent).toContain(date.format(Date.parse(checkedAt)));
+  expect(host.textContent).not.toContain(before);
   expect(api.check).toHaveBeenCalledExactlyOnceWith({ id: "srv-1" });
 });

@@ -11074,3 +11074,31 @@ msgstr ""
 #: src/pages/KnowledgeSection.tsx
 msgid "Your private memory"
 msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "{count} टूल"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 टूल"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "क्रेडेंशियल सहेजा गया"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "पिछली जाँच"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "जाँच का कोई रिकॉर्ड नहीं है"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "OAuth की स्थिति उपलब्ध नहीं है"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "संपर्क हो गया"

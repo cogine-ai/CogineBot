@@ -53,7 +53,17 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   let oauthStatus: McpServer["oauthStatus"] = "unknown";
   let hasSecret = true;
   let authorizationBegins = 0;
-  const server = serverFixture({ hasSecret, oauthStatus });
+  const server = serverFixture({
+    hasSecret,
+    oauthStatus,
+    health: {
+      status: "ok",
+      message: null,
+      code: null,
+      toolCount: 3,
+      checkedAt: "2026-12-23T00:00:00Z",
+    },
+  });
   const browserOrigin = new URL(page.url()).origin;
   let releaseCompletion = () => {};
   let markCompletionStarted = () => {};
@@ -113,7 +123,9 @@ test("connects an MCP server through the OAuth popup callback", async ({ page },
   await page.getByRole("tab", { name: "Tool sources", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Configured servers" })).toBeVisible();
   await expect(page.getByText("Linear MCP", { exact: true })).toBeVisible();
-  await expect(page.getByText("Connection status unavailable.", { exact: true })).toBeVisible();
+  await expect(page.getByText("OAuth status unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Last check.*Reachable · 3 tools/)).toBeVisible();
+  await captureScreenshot(page, testInfo, "mcp-last-check");
   await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
   oauthStatus = "none";
   hasSecret = false;

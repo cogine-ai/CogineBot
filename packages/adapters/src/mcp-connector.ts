@@ -138,7 +138,7 @@ async function mapWithConcurrency<T, R>(
 }
 
 function serverAllowedKey(
-  server: Pick<McpServer, "allowAllTools" | "allowedTools"> &
+  server: Pick<McpServer, "allowAllTools" | "allowedTools" | "botScope" | "secretId"> &
     Partial<
       Pick<McpServer, "allowServerGuidance" | "approvedGuidanceHash" | "observedGuidanceHash">
     >,
@@ -149,7 +149,7 @@ function serverAllowedKey(
   const guidanceKey = server.allowServerGuidance
     ? `g:${server.approvedGuidanceHash ?? ""}:${server.observedGuidanceHash ?? ""}`
     : "g:0";
-  return `${toolsKey}\0${guidanceKey}`;
+  return `${server.botScope}\0${server.secretId ?? ""}\0${toolsKey}\0${guidanceKey}`;
 }
 
 function isMcpMethodNotFound(error: unknown): boolean {
@@ -327,7 +327,10 @@ function savedLoopbackAccessToken(material: OAuthMaterial, endpoint: URL): strin
   return oauth?.tokens?.access_token;
 }
 
+class StaleMcpServerError extends Error {}
+
 type DiscoveryFailure = {
+  secretId: string | null;
   checkedAt: Date;
   until: number;
   delay: number;
@@ -338,6 +341,20 @@ type DiscoveryState = {
   checkedAt: Date;
   failure?: DiscoveryFailure;
 };
+
+function currentDiscoveryFailure(server: McpServer, state?: DiscoveryState) {
+  if (
+    !state?.failure ||
+    state.revision !== server.revision ||
+    state.failure.secretId !== server.secretId
+  )
+    return undefined;
+  const recovered =
+    server.healthRevision === server.revision &&
+    server.healthStatus === "ok" &&
+    (server.healthCheckedAt?.getTime() ?? 0) > state.failure.checkedAt.getTime();
+  return recovered ? undefined : state.failure;
+}
 
 type ConnectedSession = {
   session: McpSession;
@@ -354,7 +371,16 @@ type ConnectedSession = {
   processExited?: () => boolean;
   removeCredentialFiles?: () => Promise<void>;
 };
+type PendingToolList = {
+  allowedKey: string;
+  checkedAt: Date;
+  controller: AbortController;
+  promise: ReturnType<McpSession["listTools"]>;
+  waiters: number;
+};
+
 type SessionEntry = ConnectedSession & {
+  pendingList?: PendingToolList;
   serverId: string;
   revision: number;
   active: number;
@@ -363,6 +389,14 @@ type SessionEntry = ConnectedSession & {
   retired?: boolean;
   closing?: Promise<void>;
 };
+
+// Runtime OAuth can adopt a new record during connection or an RPC. Only the
+// session's own persistence callback can advance its credential identity.
+function observedServer(server: McpServer, entry?: SessionEntry): McpServer {
+  return entry?.recordId && entry.recordId !== server.secretId
+    ? { ...server, secretId: entry.recordId }
+    : server;
+}
 
 function unchangedAfterRedaction(
   value: unknown,
@@ -375,6 +409,7 @@ function unchangedAfterRedaction(
 }
 type PendingSession = {
   revision: number;
+  secretId: string | null;
   promise: Promise<SessionEntry>;
   invalidatedRef?: string;
   ref?: string;
@@ -704,7 +739,7 @@ export class McpConnector implements ConnectorProvider {
       throw new Error("MCP server is unavailable");
     context.signal.throwIfAborted();
     this.shutdown.signal.throwIfAborted();
-    const key = `${this.sessionKey(server, context)} ${server.revision}`;
+    const key = `${this.sessionKey(server, context)} ${server.revision}\0${serverAllowedKey(server)}`;
     let probe = this.probes.get(key);
     if (!probe) {
       probe = this.discoverServer(server, { ...context, signal: this.shutdown.signal }, true)
@@ -734,6 +769,44 @@ export class McpConnector implements ConnectorProvider {
     return withAbort(probe, context.signal);
   }
 
+  // The acquired session already binds the server revision and identity. Share only the
+  // transport request: authorization, redaction, audit and cancellation stay per caller.
+  private listForDiscovery(
+    entry: SessionEntry,
+    allowedKey: string,
+    checkedAt: Date,
+    signal: AbortSignal,
+    force: boolean,
+  ) {
+    signal.throwIfAborted();
+    if (force) {
+      entry.pendingList = undefined;
+      return { checkedAt, promise: withAbort(entry.session.listTools({ signal }), signal) };
+    }
+
+    if (entry.pendingList?.allowedKey !== allowedKey) {
+      const controller = new AbortController();
+      const promise = entry.session.listTools({ signal: controller.signal }).finally(() => {
+        if (entry.pendingList?.promise === promise) entry.pendingList = undefined;
+      });
+      entry.pendingList = { allowedKey, checkedAt, controller, promise, waiters: 0 };
+    }
+    const pending = entry.pendingList;
+    pending.waiters++;
+    const promise = withAbort(pending.promise, signal).finally(() => {
+      if (--pending.waiters === 0 && signal.aborted) {
+        if (entry.pendingList === pending) entry.pendingList = undefined;
+        pending.controller.abort();
+      }
+    });
+    return { checkedAt: pending.checkedAt, promise, pending };
+  }
+
+  private nextObservationTime() {
+    this.lastObservationTime = Math.max(Date.now(), this.lastObservationTime + 1);
+    return new Date(this.lastObservationTime);
+  }
+
   private async discoverServer(
     server: McpServer,
     context: AdapterContext,
@@ -743,15 +816,8 @@ export class McpConnector implements ConnectorProvider {
   ) {
     context.signal.throwIfAborted();
     const key = this.sessionKey(server, context);
-    const previous = this.discoveries.get(key);
-    this.lastObservationTime = Math.max(Date.now(), this.lastObservationTime + 1);
-    const checkedAt = new Date(this.lastObservationTime);
-    const recovered =
-      server.healthRevision === server.revision &&
-      server.healthStatus === "ok" &&
-      (server.healthCheckedAt?.getTime() ?? 0) > (previous?.failure?.checkedAt.getTime() ?? 0);
-    const backoff =
-      previous?.revision === server.revision && !recovered ? previous.failure : undefined;
+    const backoff = currentDiscoveryFailure(server, this.discoveries.get(key));
+    let checkedAt = this.nextObservationTime();
     const signal = combineSignals(
       context.signal,
       this.shutdown.signal,
@@ -790,12 +856,7 @@ export class McpConnector implements ConnectorProvider {
       if (force) await withAbort(write, signal).catch(() => undefined);
       return { tools: [], health, checkedAt, offeredTools: [] };
     }
-    if (
-      !force &&
-      backoff &&
-      Date.now() < backoff.until &&
-      this.sessions.get(key)?.revision !== server.revision
-    ) {
+    if (!force && backoff && Date.now() < backoff.until) {
       return {
         tools: [unavailableTool(server)],
         health: backoff.health,
@@ -805,13 +866,14 @@ export class McpConnector implements ConnectorProvider {
     }
     const allowedKey = serverAllowedKey(server);
     const cachedDiscovery =
-      useRunCache && !force ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
+      useRunCache && !force && !backoff ? this.runDiscoveryCache.get(context)?.get(key) : undefined;
     if (
       cachedDiscovery &&
       cachedDiscovery.revision === server.revision &&
       cachedDiscovery.allowedKey === allowedKey &&
       this.sessions.get(key) === cachedDiscovery.session &&
-      !this.retired.has(cachedDiscovery.session)
+      !this.retired.has(cachedDiscovery.session) &&
+      !this.stdioNeedsReplacement(cachedDiscovery.session)
     ) {
       return {
         tools: cachedDiscovery.tools,
@@ -843,35 +905,43 @@ export class McpConnector implements ConnectorProvider {
     this.startReaper();
 
     let entry: SessionEntry | undefined;
+    let pendingList: PendingToolList | undefined;
     let listed: Awaited<ReturnType<McpSession["listTools"]>> | undefined;
     let guidanceSnapshot: SanitizedMcpGuidanceSnapshot | undefined;
     let health: McpHealthUpdate;
     try {
       entry = await this.acquire(server, context, signal);
-      if (
-        crossRunCachedDiscovery &&
-        entry === crossRunCachedDiscovery.entry.session &&
-        this.sessions.get(key) === entry &&
-        !this.retired.has(entry)
-      ) {
-        if (crossRunCachedDiscovery.stale) {
-          this.scheduleBackgroundRefresh(key, server, allowedKey, context);
-        }
+      // A concurrent read may have finished while connecting or revalidating credentials.
+      const current = !force
+        ? this.cachedDiscoveryEntry(key, server, allowedKey, performance.now())
+        : undefined;
+      if (current && entry === current.entry.session) {
+        if (current.stale) this.scheduleBackgroundRefresh(key, server, allowedKey, context);
         return {
-          tools: crossRunCachedDiscovery.entry.tools,
-          health: crossRunCachedDiscovery.entry.health,
-          checkedAt: crossRunCachedDiscovery.entry.checkedAt,
+          tools: current.entry.tools,
+          health: current.entry.health,
+          checkedAt: current.entry.checkedAt,
           offeredTools: [],
         };
       }
+      // Credential checks can reorder callers. Order overlapping observations at
+      // dispatch, before a forced list detaches all readers of the previous list.
+      if (checkedAt.getTime() < this.lastObservationTime) checkedAt = this.nextObservationTime();
       const caps = entry.session.serverCapabilities();
       const supportsTools = !caps || caps.tools !== undefined || (!caps.prompts && !caps.resources);
-      listed = supportsTools
-        ? await withAbort(entry.session.listTools({ signal }), signal).catch((error: unknown) => {
-            if (isMcpMethodNotFound(error)) return { tools: [] };
-            throw error;
-          })
-        : { tools: [] };
+      if (supportsTools) {
+        const read = this.listForDiscovery(entry, allowedKey, checkedAt, signal, force);
+        pendingList = read.pending;
+        // Guidance probes run per caller, so each needs its own observation time
+        // for the database and cache to order changes to prompts or resources.
+        if (!server.allowServerGuidance) checkedAt = read.checkedAt;
+        listed = await read.promise.catch((error: unknown) => {
+          if (isMcpMethodNotFound(error)) return { tools: [] };
+          throw error;
+        });
+      } else {
+        listed = { tools: [] };
+      }
       const {
         fileSecrets,
         launchSecrets,
@@ -932,6 +1002,8 @@ export class McpConnector implements ConnectorProvider {
     } catch (error) {
       context.signal.throwIfAborted();
       this.shutdown.signal.throwIfAborted();
+      if (error instanceof StaleMcpServerError) throw error;
+      if (entry?.retired) throw new Error("MCP session changed; retry");
       const reason = signal.aborted ? new Error("MCP tool discovery timed out") : error;
       const secrets = entry
         ? [
@@ -950,11 +1022,19 @@ export class McpConnector implements ConnectorProvider {
         combineSignals(context.signal, AbortSignal.timeout(1_000)),
       ).catch(() => undefined);
     } finally {
-      if (entry) this.release(entry);
+      // Hold the session through the final install check. A concurrent failure
+      // could otherwise retire it before this successful probe can publish.
+      try {
+        if (listed) await active();
+      } finally {
+        if (entry) this.release(entry);
+      }
     }
-    if (listed) await active();
     context.signal.throwIfAborted();
     this.shutdown.signal.throwIfAborted();
+    if (listed && entry && (entry.retired || this.stdioNeedsReplacement(entry))) {
+      throw new Error("MCP session changed; retry");
+    }
     const rugPullDetected = Boolean(
       listed &&
         server.allowServerGuidance &&
@@ -964,21 +1044,31 @@ export class McpConnector implements ConnectorProvider {
           guidanceSnapshot.capabilities.guidanceHash,
         ),
     );
+    // One waiter's deadline says nothing about a listing still serving its peers.
+    if (!listed && signal.aborted && pendingList?.waiters) {
+      return { tools: [unavailableTool(server)], health, checkedAt, offeredTools: [] };
+    }
+    const observed = observedServer(server, entry);
     const latest = this.discoveries.get(key);
-    if (
+    const isNewer =
       !latest ||
       latest.revision < server.revision ||
-      (latest.revision === server.revision && latest.checkedAt < checkedAt) ||
-      rugPullDetected
-    ) {
+      (latest.revision === server.revision && latest.checkedAt < checkedAt);
+    if (isNewer) {
       const observation: DiscoveryState = { revision: server.revision, checkedAt };
       if (!listed) {
-        if (entry) this.retire(key, entry);
+        // Record the failure even when another call needs this transport. A newer
+        // successful probe can supersede the failure and repopulate the cache.
+        if (entry && this.sessions.get(key) === entry) {
+          if (entry.active === 0) this.retire(key, entry);
+          else this.discoveryCache.delete(key);
+        }
         const delay = Math.min(
           !force && backoff ? backoff.delay * 2 : DISCOVERY_BACKOFF_MS,
           DISCOVERY_BACKOFF_MAX_MS,
         );
         observation.failure = {
+          secretId: observed.secretId,
           checkedAt,
           delay,
           until: Date.now() + delay,
@@ -986,9 +1076,13 @@ export class McpConnector implements ConnectorProvider {
         };
       }
       this.discoveries.set(key, observation);
+    }
+    // Persist guidance changes through the database's timestamp guard without
+    // letting an older observation replace the latest in-memory catalog.
+    if (isNewer || rugPullDetected) {
       const write = recordMcpServerHealth(
         this.prisma,
-        server,
+        observed,
         health,
         checkedAt,
         force || rugPullDetected,
@@ -1065,7 +1159,8 @@ export class McpConnector implements ConnectorProvider {
       ...guidanceTools,
     ];
     if (
-      !this.shutdown.signal.aborted &&
+      !signal.aborted &&
+      this.discoveries.get(key)?.checkedAt === checkedAt &&
       entry &&
       this.sessions.get(key) === entry &&
       !this.retired.has(entry)
@@ -1281,13 +1376,7 @@ export class McpConnector implements ConnectorProvider {
         if (server.installId)
           await assertManagedPluginActive(this.prisma, server.installId, context);
         const observation = this.discoveries.get(this.sessionKey(server, context));
-        const failure = observation?.failure;
-        const recovered =
-          server.healthRevision === server.revision &&
-          server.healthStatus === "ok" &&
-          (server.healthCheckedAt?.getTime() ?? 0) > (failure?.checkedAt.getTime() ?? 0);
-        const health =
-          observation?.revision === server.revision && !recovered ? failure?.health : undefined;
+        const health = currentDiscoveryFailure(server, observation)?.health;
         yield health
           ? {
               type: "error",
@@ -1346,7 +1435,7 @@ export class McpConnector implements ConnectorProvider {
         ) {
           await recordMcpServerHealth(
             this.prisma,
-            server,
+            observedServer(server, acquired),
             {
               status: "ok",
               message: null,
@@ -1893,7 +1982,29 @@ export class McpConnector implements ConnectorProvider {
     const sessionKey = this.sessionKey(server, context);
     const existing = this.sessions.get(sessionKey);
     if (existing && this.stdioNeedsReplacement(existing)) this.retire(sessionKey, existing);
-    if (existing && !existing.retired && existing.revision === server.revision) {
+    // OAuth can replace the record without changing revision. A queued snapshot
+    // must prove it is current before displacing a different live credential.
+    const sameRevision = existing && !existing.retired && existing.revision === server.revision;
+    if (sameRevision && (existing.recordId ?? null) !== (server.secretId ?? null)) {
+      const recordId = existing.recordId;
+      const current = await withAbort(
+        this.prisma.mcpServer.findFirst({
+          where: {
+            id: server.id,
+            spaceId: context.spaceId,
+            userId: context.userId,
+            revision: server.revision,
+            enabled: true,
+            secretId: server.secretId,
+          },
+          select: { id: true },
+        }),
+        context.signal,
+      );
+      if (!current) throw new StaleMcpServerError("MCP server credentials changed; retry");
+      if (this.sessions.get(sessionKey) !== existing || existing.recordId !== recordId)
+        return this.sessionFor(server, context);
+    } else if (sameRevision) {
       try {
         await this.assertBuiltinFeishuOwner(server, context);
       } catch (error) {
@@ -1903,7 +2014,7 @@ export class McpConnector implements ConnectorProvider {
       if (existing.ref && server.secretId) {
         try {
           const plaintext = await this.secrets.load(existing.ref, {
-            recordId: existing.recordId ?? server.secretId,
+            recordId: server.secretId,
             signal: context.signal,
           });
           if (credentialDigest(plaintext) !== existing.digest) this.retire(sessionKey, existing);
@@ -1925,7 +2036,8 @@ export class McpConnector implements ConnectorProvider {
       return this.sessionFor(server, context);
     }
     const pending = this.connecting.get(sessionKey);
-    if (pending?.revision === server.revision) return pending.promise;
+    if (pending?.revision === server.revision && pending.secretId === server.secretId)
+      return pending.promise;
     if ((pending?.revision ?? existing?.revision ?? 0) > server.revision)
       throw new Error("MCP server permissions or credentials changed; retry");
     if (pending) {
@@ -1974,7 +2086,11 @@ export class McpConnector implements ConnectorProvider {
       if (connected.stdio) this.startReaper();
       return connected;
     });
-    this.connecting.set(sessionKey, { revision: server.revision, promise });
+    this.connecting.set(sessionKey, {
+      revision: server.revision,
+      secretId: server.secretId,
+      promise,
+    });
     try {
       return await promise;
     } finally {

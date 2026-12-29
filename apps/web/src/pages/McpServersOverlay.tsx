@@ -27,6 +27,7 @@ import {
 } from "@rakazo/ui-web";
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { McpServerStatus } from "../components/integrations/McpServerStatus";
 import { McpTelemetryBar } from "../components/integrations/McpTelemetryBar";
 import { McpToolAccess } from "../components/integrations/McpToolAccess";
 import type { McpServerPreset } from "../components/integrations/mcp-presets";
@@ -34,13 +35,6 @@ import { MCP_SERVER_PRESETS } from "../components/integrations/mcp-presets";
 import { connectMcpOauth, MCP_OAUTH_CHANNEL } from "../lib/mcp-connect";
 import { useSpaceRpc } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
-
-function oauthStatusText(server: McpServer): string | null {
-  if (server.oauthStatus === "unknown") return t`Connection status unavailable.`;
-  if (server.oauthStatus === "connected") return t`OAuth connected`;
-  if (server.oauthStatus === "reconnect") return t`OAuth expired`;
-  return server.hasSecret ? t`credential saved` : null;
-}
 
 function oauthActionLabel(server: McpServer, pending: boolean): string {
   if (server.oauthStatus === "unknown") return t`Check status`;
@@ -529,7 +523,6 @@ export function McpServersOverlay({
               </p>
             ) : (
               displayedServers.map((server) => {
-                const statusText = oauthStatusText(server);
                 const oauthAvailable = server.transport !== "stdio" || server.stdioOAuthConfigured;
                 const isBuiltinFeishu = server.command === BUILTIN_FEISHU_MCP_COMMAND;
                 return (
@@ -542,23 +535,7 @@ export function McpServersOverlay({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{server.name}</span>
-                          {server.health?.status === "ok" ? (
-                            <span className="rounded-full bg-success/12 px-2 py-0.5 text-[10.5px] font-medium text-success">
-                              {server.health.toolCount !== null ? (
-                                <Trans>Connected · {server.health.toolCount} tools</Trans>
-                              ) : (
-                                <Trans>Connected</Trans>
-                              )}
-                            </span>
-                          ) : server.health?.status === "error" ? (
-                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[10.5px] font-medium text-destructive">
-                              <Trans>Unavailable</Trans>
-                            </span>
-                          ) : server.health?.status === "installing" ? (
-                            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
-                              <Trans>Installing</Trans>
-                            </span>
-                          ) : null}
+                          <McpServerStatus server={server} />
                           {server.guidanceChanged ? (
                             <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
                               <Trans>Guidance changed · Review</Trans>
@@ -589,15 +566,10 @@ export function McpServersOverlay({
                           (server.endpoint ?? server.command ?? server.slug)
                         )}
                       </p>
-                      {server.health?.status === "error" && server.health.message ? (
+                      {server.enabled &&
+                      server.health?.status === "error" &&
+                      server.health.message ? (
                         <p className="mt-1 text-xs text-destructive">{server.health.message}</p>
-                      ) : null}
-                      {statusText ? (
-                        <p
-                          className={`mt-2 text-[11px] ${server.oauthStatus === "reconnect" ? "text-warning" : "text-muted-foreground"}`}
-                        >
-                          {statusText}
-                        </p>
                       ) : null}
                       <McpTelemetryBar telemetry={server.telemetry} className="mt-1.5" />
                       <McpToolAccess server={server} onSaved={refresh} />

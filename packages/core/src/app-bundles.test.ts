@@ -222,11 +222,18 @@ describe("app-bundles", () => {
       },
     });
 
+    const uncertain = makeServer({
+      ...disabledServer,
+      id: "srv-unknown",
+      enabled: true,
+      oauthStatus: "unknown",
+      health: { status: "ok", message: null, code: null, toolCount: 3, checkedAt: null },
+    });
     const state = deriveAppBundleState(deepwiki, {
-      mcpServers: [disabledServer, erroredServer],
+      mcpServers: [disabledServer, erroredServer, uncertain],
       skills: [],
     });
-    expect(state.mcpServers).toHaveLength(2);
+    expect(state.mcpServers).toHaveLength(3);
     expect(state.connected).toBe(false);
     expect(state.activeToolCount).toBe(0);
   });

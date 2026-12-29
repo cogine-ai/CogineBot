@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatchTransaction } from "./connector-dispatch.js";
 import { InfisicalSecretStore } from "./infisical-secret-store.js";
 import { allowlistDrift, McpConnector } from "./mcp-connector.js";
+import { sanitizeGuidanceSnapshot } from "./mcp-context-boundary.js";
 import type { McpOAuthBroker, OAuthMaterial } from "./mcp-oauth.js";
 import { StoredMcpOAuthProvider } from "./mcp-oauth.js";
 import { McpSession } from "./mcp-transport.js";
@@ -260,10 +261,15 @@ describe("MCP discovery lifecycle", () => {
         enteredSecond();
         return second;
       });
+    // A different allowlist requires an independent observation even on the same session.
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([SHARED_SERVER])
+      .mockResolvedValue([{ ...SHARED_SERVER, allowAllTools: false, allowedTools: ["echo"] }]);
     const cancelled = new AbortController();
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const connector = new McpConnector(
-      { mcpServer: { findMany: async () => [SHARED_SERVER], updateMany } } as never,
+      { mcpServer: { findMany, updateMany } } as never,
       {} as never,
       { network: { ...TEST_NETWORK, fetch: mcpFetch({ failNext: false, initializations: 0 }) } },
     );
@@ -3162,74 +3168,625 @@ describe("MCP cross-run discovery cache and bounded concurrency", () => {
     }
   });
 
-  it("caps simultaneous MCP discoveries via maxConcurrentDiscoveries and serves warm follow-ups in 0 probes", async () => {
-    const servers = Array.from({ length: 12 }, (_, index) => ({
+  function blockedDiscovery(endpoint = SERVER.endpoint, oauth?: McpOAuthBroker) {
+    const server = {
       ...SHARED_SERVER,
-      id: `srv-${index}`,
-      serverId: `srv-${index}`,
-      slug: `s${index}`,
-      endpoint: `https://mcp-${index}.example.test/mcp`,
-    }));
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let listCalls = 0;
-    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      const message = JSON.parse(await request.text()) as { id?: number; method?: string };
-      if (message.method === "initialize") {
-        return Response.json({
-          jsonrpc: "2.0",
-          id: message.id,
-          result: {
-            protocolVersion: "2025-11-25",
-            capabilities: { tools: {} },
-            serverInfo: { name: "pool-test", version: "1" },
-          },
-        });
-      }
-      if (message.method === "tools/list") {
-        listCalls += 1;
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        inFlight -= 1;
-        return Response.json({
-          jsonrpc: "2.0",
-          id: message.id,
-          result: {
-            tools: [{ name: "ping", inputSchema: { type: "object" } }],
-          },
-        });
-      }
-      return new Response(null, { status: 202 });
+      endpoint,
+      allowedTools: [] as string[],
+      secretId: "fixture-record",
+      botScope: "all",
+      assignments: [{ botId: "bot-1" }],
+    };
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const findMany = vi.fn(async () => [{ ...server }]);
+    const findInstall = vi.fn().mockResolvedValue({
+      spaceId: server.spaceId,
+      userId: server.userId,
+      kind: "plugin",
+      status: "installed",
     });
+    const fetch = mcpFetch({ failNext: false, initializations: 0 }, endpoint);
+    const load = vi.fn().mockResolvedValue(JSON.stringify({ secret: "fixture-initial" }));
     const connector = new McpConnector(
       {
         mcpServer: {
-          findMany: async () => servers,
-          updateMany: async () => ({ count: 1 }),
+          findMany,
+          findFirst: async ({ where }: { where: { secretId?: string } }) =>
+            where.secretId === undefined || where.secretId === server.secretId
+              ? { ...server }
+              : null,
+          updateMany,
+        },
+        deploymentSettings: { findUnique: async () => ({ ownerUserId: "u1" }) },
+        capabilityInstall: { findFirst: findInstall },
+        secret: {
+          findFirst: async ({ where }: { where: { id: string } }) =>
+            where.id === server.secretId ? { id: where.id, ciphertext: where.id } : null,
         },
       } as never,
-      {} as never,
-      { network: { ...TEST_NETWORK, fetch }, maxConcurrentDiscoveries: 3 },
+      { load } as never,
+      { network: { ...TEST_NETWORK, fetch } },
+      oauth,
     );
-    try {
-      const cold = await connector.discoverTools(makeContext());
-      expect(cold.map((tool) => tool.name)).toEqual(
-        servers.map((server) => `mcp__${server.slug}__ping`),
-      );
-      expect(listCalls).toBe(12);
-      expect(maxInFlight).toBeLessThanOrEqual(3);
-      expect(maxInFlight).toBeGreaterThanOrEqual(2);
-
-      // Warm second run serves all 12 servers from cache with 0 network calls.
-      const warm = await connector.discoverTools(makeContext());
-      expect(warm.map((tool) => tool.name)).toEqual(cold.map((tool) => tool.name));
-      expect(listCalls).toBe(12);
-    } finally {
+    const result = (name: string) => ({
+      tools: [{ name, inputSchema: { type: "object" as const } }],
+    });
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    const list = vi
+      .spyOn(McpSession.prototype, "listTools")
+      .mockResolvedValue(result("fresh"))
+      .mockImplementationOnce(async () => {
+        await gate;
+        return result("old");
+      });
+    async function close() {
+      release();
+      list.mockRestore();
       await connector.close();
     }
+    return {
+      server,
+      connector,
+      list,
+      release,
+      fail,
+      findMany,
+      findInstall,
+      updateMany,
+      load,
+      close,
+    };
+  }
+
+  it("records health and guidance against the credential adopted during a forced check", async () => {
+    const providerFor = vi
+      .fn<McpOAuthBroker["providerFor"]>()
+      .mockImplementation(async (_server, _context, loaded, onPersisted) => {
+        onPersisted?.({ id: "replacement", ref: "fixture-ref", material: loaded!.material });
+        return undefined;
+      });
+    const { server, connector, release, updateMany, close } = blockedDiscovery(undefined, {
+      providerFor,
+    } as unknown as McpOAuthBroker);
+    try {
+      release();
+      const check = await connector.listServerTools({ ...server } as never, makeContext());
+      expect(check.health.status).toBe("ok");
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ secretId: "replacement" }),
+          data: expect.objectContaining({
+            healthStatus: "ok",
+            observedGuidanceHash: check.capabilities?.guidanceHash,
+          }),
+        }),
+      );
+    } finally {
+      await close();
+    }
   });
+
+  it("does not let a stale credential snapshot evict a rotated session or install cooldown", async () => {
+    const { server, connector, findMany, list, release, updateMany, close } = blockedDiscovery();
+    const stale = { ...server };
+    server.secretId = "fixture-replacement";
+    try {
+      release();
+      const current = await connector.discoverTools(makeContext());
+      expect(current).toHaveLength(1);
+      findMany.mockResolvedValueOnce([stale]);
+      expect(await connector.discoverTools(makeContext())).toEqual([]);
+      expect(await connector.discoverTools(makeContext())).toEqual(current);
+      expect(list).toHaveBeenCalledOnce();
+      expect(updateMany).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  });
+
+  it("does not apply a previous credential's cooldown to its replacement", async () => {
+    const { server, connector, list, fail, close } = blockedDiscovery();
+    try {
+      const first = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      fail(new Error("listing failed"));
+      expect(await first).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      server.secretId = "fixture-replacement";
+      expect(await connector.discoverTools(makeContext())).toMatchObject([
+        { name: "mcp__demo__fresh" },
+      ]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it("keeps discovery health and cooldown when an ordinary call holds the session", async () => {
+    const { connector, list, fail, updateMany, close } = blockedDiscovery();
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const call = vi.spyOn(McpSession.prototype, "callTool").mockImplementation(async () => {
+      await gate;
+      return { content: [{ type: "text", text: "ok" }] };
+    });
+    try {
+      const listing = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const running = connector
+        .execute(
+          {
+            tool: "mcp__demo__echo",
+            route: {
+              connectorId: "mcp",
+              resourceId: SERVER.id,
+              resourceRevision: SERVER.revision,
+              toolName: "echo",
+            },
+            args: {},
+            executionId: "fixture",
+          },
+          makeContext(),
+        )
+        [Symbol.asyncIterator]()
+        .next();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+      fail(new Error("listing failed"));
+      const unavailable = await listing;
+      expect(unavailable).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      finish();
+      expect(await running).toMatchObject({ value: { type: "result" } });
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ healthStatus: "error" }) }),
+      );
+      expect(await connector.discoverTools(makeContext())).toEqual(unavailable);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      call.mockRestore();
+      await close();
+    }
+  });
+
+  it("does not let a failed background refresh retire a pending explicit check", async () => {
+    const { server, connector, list, release, updateMany, close } = blockedDiscovery();
+    const clock = vi.spyOn(performance, "now");
+    let reject!: (reason: Error) => void;
+    let resume!: () => void;
+    try {
+      release();
+      const original = await connector.discoverTools(makeContext());
+      list.mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+      );
+      clock.mockReturnValue(performance.now() + 61_000);
+      expect(await connector.discoverTools(makeContext())).toEqual(original);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      list.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resume = () => resolve({ tools: [] });
+          }),
+      );
+      const check = connector.check({ ...server } as never, makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      reject(new Error("refresh failed"));
+      await vi.waitFor(() => expect(updateMany).toHaveBeenCalledTimes(2));
+      resume();
+      expect(await check).toMatchObject({ status: "ok", toolCount: 0 });
+      expect(await connector.discoverTools(makeContext())).toEqual([]);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      resume?.();
+      clock.mockRestore();
+      await close();
+    }
+  });
+
+  it.each(["listing", "install verification"])(
+    "allows a forced check to recover when the older listing fails during %s",
+    async (phase) => {
+      const { server, connector, list, fail, findInstall, updateMany, close } = blockedDiscovery();
+      Object.assign(server, { installId: "fixture-install" });
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      try {
+        const old = connector.discoverTools(makeContext());
+        await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+        list.mockImplementationOnce(async () => {
+          if (phase === "listing") await gate;
+          else {
+            findInstall.mockImplementationOnce(async () => {
+              await gate;
+              return { ...server, kind: "plugin", status: "installed" };
+            });
+          }
+          return { tools: [] };
+        });
+        const check = connector.check({ ...server } as never, makeContext());
+        await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        if (phase === "install verification")
+          await vi.waitFor(() => expect(findInstall).toHaveBeenCalledTimes(3));
+        fail(new Error("listing failed"));
+        expect(await old).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+        resume();
+        expect(await check).toMatchObject({ status: "ok", toolCount: 0 });
+        expect(await connector.discoverTools(makeContext())).toEqual([]);
+        expect(list).toHaveBeenCalledTimes(2);
+        expect(updateMany.mock.calls.map(([write]) => write.data.healthStatus)).toEqual([
+          "error",
+          "ok",
+        ]);
+      } finally {
+        resume();
+        await close();
+      }
+    },
+  );
+
+  it("discards a list completed after the session grant expired", async () => {
+    const endpoint = "http://localhost:8123/api/mcp";
+    const { connector, list, release, load, updateMany, close } = blockedDiscovery(endpoint);
+    const obtainedAt = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(obtainedAt);
+    load.mockResolvedValue(
+      JSON.stringify({
+        oauth: {
+          obtainedAt,
+          tokens: { access_token: "fixture-grant", expires_in: 60 },
+          discoveryState: {
+            authorizationServerUrl: new URL(endpoint).origin,
+            resourceMetadata: { resource: endpoint },
+          },
+        },
+      }),
+    );
+    try {
+      const old = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      clock.mockReturnValue(obtainedAt + 60_001);
+      release();
+      expect(await old).toEqual([]);
+      expect(updateMany).not.toHaveBeenCalled();
+      load.mockResolvedValue(JSON.stringify({ secret: "fixture-renewed" }));
+      expect(await connector.discoverTools(makeContext())).toMatchObject([
+        { name: "mcp__demo__fresh" },
+      ]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      await close();
+    }
+  });
+
+  it.each([0, 1])("keeps a cold read alive when caller %i leaves", async (index) => {
+    const { connector, list, release, close } = blockedDiscovery();
+    const callers = [new AbortController(), new AbortController()];
+    try {
+      const reads = callers.map(({ signal }) =>
+        connector.discoverTools({ ...makeContext(), signal }),
+      );
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      callers[index]!.abort();
+      expect(await reads[index]).toEqual([]);
+      expect(list.mock.calls[0]?.[0]?.signal?.aborted).toBe(false);
+      release();
+      expect(await reads[1 - index]).toMatchObject([{ name: "mcp__demo__old" }]);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  });
+
+  it("aborts the last abandoned list and lets a new reader retry before it settles", async () => {
+    const { connector, list, release, close, updateMany } = blockedDiscovery();
+    const caller = new AbortController();
+    try {
+      const read = connector.discoverTools({ ...makeContext(), signal: caller.signal });
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      caller.abort();
+      expect(await read).toEqual([]);
+      expect(list.mock.calls[0]?.[0]?.signal?.aborted).toBe(true);
+      expect(updateMany).not.toHaveBeenCalled();
+      const fresh = await connector.discoverTools(makeContext());
+      expect(fresh).toMatchObject([{ name: "mcp__demo__fresh" }]);
+      release();
+      expect(await connector.discoverTools(makeContext())).toEqual(fresh);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it("shares a failed list, honors backoff and retries after cooldown", async () => {
+    const { connector, list, fail, close } = blockedDiscovery();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      const reads = [
+        connector.discoverTools(makeContext()),
+        connector.discoverTools(makeContext()),
+      ];
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      fail(new Error("offline"));
+      for (const tools of await Promise.all(reads))
+        expect(tools).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+      await connector.discoverTools(makeContext());
+      expect(list).toHaveBeenCalledOnce();
+      clock.mockReturnValue(Date.now() + 31000);
+      expect(await connector.discoverTools(makeContext())).toMatchObject([
+        { name: "mcp__demo__fresh" },
+      ]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      await close();
+    }
+  });
+
+  it.each([false, true])(
+    "isolates a timeout while another reader waits (concurrent check: %s)",
+    async (checking) => {
+      const { server, connector, list, release, close, updateMany } = blockedDiscovery();
+      const deadline = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+      try {
+        const first = connector.discoverTools(makeContext());
+        const second = connector.discoverTools(makeContext());
+        await vi.waitFor(() => expect(list).toHaveBeenCalled());
+        let finishCheck!: () => void;
+        const checkGate = new Promise<void>((resolve) => {
+          finishCheck = resolve;
+        });
+        if (checking)
+          list.mockImplementationOnce(async () => {
+            await checkGate;
+            return { tools: [] };
+          });
+        const check = checking ? connector.check({ ...server } as never, makeContext()) : undefined;
+        if (checking) await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        deadline.abort();
+        expect(await first).toMatchObject([{ name: "mcp__demo__unavailable" }]);
+        finishCheck();
+        if (check) expect(await check).toMatchObject({ status: "ok" });
+        release();
+        expect(await second).toMatchObject([{ name: "mcp__demo__old" }]);
+        expect(updateMany).toHaveBeenCalledOnce();
+        expect(list).toHaveBeenCalledTimes(checking ? 2 : 1);
+      } finally {
+        timeout.mockRestore();
+        await close();
+      }
+    },
+  );
+
+  it("orders independent guidance observations even when callers share one tool list", async () => {
+    const { server, connector, list, release, updateMany, close } = blockedDiscovery();
+    const original = { prompts: [{ name: "guide" }] };
+    const changed = { prompts: [{ name: "changed" }] };
+    const approvedGuidanceHash = sanitizeGuidanceSnapshot(original).capabilities.guidanceHash;
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash });
+    const capabilities = vi
+      .spyOn(McpSession.prototype, "serverCapabilities")
+      .mockReturnValue({ tools: {}, prompts: {} });
+    const prompts = vi
+      .spyOn(McpSession.prototype, "listPrompts")
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(changed);
+    try {
+      const first = connector.discoverTools(makeContext());
+      const second = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      release();
+      expect(await first).toHaveLength(2);
+      expect(await second).toHaveLength(1);
+      expect(list).toHaveBeenCalledOnce();
+      expect(prompts).toHaveBeenCalledTimes(2);
+      const [matching, drift] = updateMany.mock.calls.map(([write]) => write.data);
+      expect(matching.observedGuidanceHash).toBe(approvedGuidanceHash);
+      expect(drift.observedGuidanceHash).toBe(
+        sanitizeGuidanceSnapshot(changed).capabilities.guidanceHash,
+      );
+      expect(drift.healthCheckedAt.getTime()).toBeGreaterThan(matching.healthCheckedAt.getTime());
+      expect(await connector.discoverTools(makeContext())).toHaveLength(1);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      prompts.mockRestore();
+      capabilities.mockRestore();
+      await close();
+    }
+  });
+
+  it("keeps the forced catalog when a reader joins during credential revalidation", async () => {
+    const { server, connector, list, load, release, updateMany, close } = blockedDiscovery();
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash: "a".repeat(64) });
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      const first = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      load.mockClear().mockImplementationOnce(async () => {
+        await gate;
+        return JSON.stringify({ secret: "fixture-initial" });
+      });
+      const forced = connector.listServerTools({ ...server } as never, makeContext());
+      await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+      const second = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      resume();
+      const check = await forced;
+      expect(check.tools.map((tool) => tool.name)).toEqual(["fresh"]);
+      release();
+      for (const read of await Promise.all([first, second])) {
+        expect(read.map((tool) => tool.name)).toEqual(["mcp__demo__old"]);
+      }
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(["mcp__demo__fresh"]);
+      expect(list).toHaveBeenCalledTimes(2);
+      const times = updateMany.mock.calls.map(([write]) => write.data.healthCheckedAt.getTime());
+      expect(new Date(Math.max(...times)).toISOString()).toBe(check.health.checkedAt);
+    } finally {
+      resume();
+      await close();
+    }
+  });
+
+  it("keeps a newer forced catalog when a slower list also reports changed guidance", async () => {
+    const { server, connector, list, release, close } = blockedDiscovery();
+    Object.assign(server, { allowServerGuidance: true, approvedGuidanceHash: "a".repeat(64) });
+    try {
+      const old = connector.discoverTools(makeContext());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const check = await connector.listServerTools({ ...server } as never, makeContext());
+      expect(check.capabilities?.guidanceChanged).toBe(true);
+      expect(check.tools.map((tool) => tool.name)).toEqual(["fresh"]);
+      release();
+      await old;
+      const warm = await connector.discoverTools(makeContext());
+      expect(warm.map((tool) => tool.name)).toEqual(["mcp__demo__fresh"]);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["force", "revision", "allowlist", "user", "space", "scope", "rotation", "record"])(
+    "isolates a pending read across a change of %s",
+    async (change) => {
+      const { connector, server, list, load, release, close } = blockedDiscovery();
+      try {
+        const old = connector.discoverTools(makeContext());
+        await vi.waitFor(() => expect(list).toHaveBeenCalled());
+        const next = makeContext();
+        if (change === "revision") server.revision++;
+        if (change === "scope") {
+          server.botScope = "selected";
+          expect(await connector.discoverTools({ ...next, botId: "excluded" })).toEqual([]);
+        }
+        if (change === "rotation")
+          load.mockResolvedValue(JSON.stringify({ secret: "fixture-next" }));
+        if (change === "record") server.secretId = "fixture-next-record";
+        if (change === "allowlist") {
+          server.allowAllTools = false;
+          server.allowedTools = ["fresh"];
+        }
+        if (change === "user") next.userId = "u2";
+        if (change === "space") next.spaceId = "w2";
+        const newRead =
+          change === "force"
+            ? connector.check({ ...server } as never, next)
+            : connector.discoverTools(next);
+        await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        await newRead;
+        release();
+        const previous = await old;
+        if (["revision", "rotation", "record"].includes(change)) expect(previous).toEqual([]);
+        expect(await connector.discoverTools({ ...next })).toMatchObject([
+          { name: "mcp__demo__fresh" },
+        ]);
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  it.each([
+    ["discoverTools", 8],
+    ["discoverCatalogTools", 8],
+    ["discoverTools", 3],
+  ] as const)(
+    "coalesces four cold %s reads with a concurrency limit of %i",
+    async (method, limit) => {
+      const servers = Array.from({ length: 16 }, (_, index) => ({
+        ...SHARED_SERVER,
+        id: `srv-${index}`,
+        serverId: `srv-${index}`,
+        slug: `s${index}`,
+        endpoint: `https://mcp-${index}.example.test/mcp`,
+      }));
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let listCalls = 0;
+      const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const message = JSON.parse(await request.text()) as { id?: number; method?: string };
+        if (message.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: "2025-11-25",
+              capabilities: { tools: {} },
+              serverInfo: { name: "pool-test", version: "1" },
+            },
+          });
+        }
+        if (message.method === "tools/list") {
+          listCalls += 1;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+          return Response.json({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              tools: [{ name: "ping", inputSchema: { type: "object" } }],
+            },
+          });
+        }
+        return new Response(null, { status: 202 });
+      });
+      const connector = new McpConnector(
+        {
+          mcpServer: {
+            findMany: async () => servers,
+            updateMany: async () => ({ count: 1 }),
+          },
+        } as never,
+        {} as never,
+        { network: { ...TEST_NETWORK, fetch }, maxConcurrentDiscoveries: limit },
+      );
+      try {
+        const results = await Promise.all(
+          Array.from({ length: 4 }, (_, i) =>
+            connector[method]({
+              ...makeContext(),
+              botId: method === "discoverTools" ? "bot-1" : `bot-${i}`,
+            }),
+          ),
+        );
+        const cold = results[0]!;
+        for (const result of results) expect(result).toEqual(cold);
+        expect(cold.map((tool) => tool.name)).toEqual(
+          servers.map((server) => `mcp__${server.slug}__ping`),
+        );
+        expect(listCalls).toBe(16);
+        expect(maxInFlight).toBeLessThanOrEqual(limit);
+        expect(maxInFlight).toBeGreaterThanOrEqual(2);
+
+        // Warm second run serves all 16 servers from cache with 0 network calls.
+        const warm = await connector[method](makeContext());
+        expect(warm.map((tool) => tool.name)).toEqual(cold.map((tool) => tool.name));
+        expect(listCalls).toBe(16);
+      } finally {
+        await connector.close();
+      }
+    },
+  );
 
   it("serves stale cache immediately within stale window while coalescing one background refresh", async () => {
     vi.useFakeTimers();
